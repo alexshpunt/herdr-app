@@ -6022,7 +6022,12 @@ globalThis.__gpui = (() => {
   const virtualList = (build, name) => (id, item_count, item_sizes, get_key, render) => {
     const shape = name + "(id, item_count, item_sizes, get_key, render)";
     checkListArgs(shape, item_count, get_key, render, RANGE_HINT);
-    if (Array.isArray(item_sizes) && item_sizes.length !== item_count) {
+    if (
+      (Array.isArray(item_sizes) ||
+        item_sizes instanceof Float64Array ||
+        item_sizes instanceof Float32Array) &&
+      item_sizes.length !== item_count
+    ) {
       throw new TypeError(
         shape + " was given " + item_sizes.length + " item sizes for " + item_count +
           " items; pass one number for a uniform extent, or one per item",
@@ -9241,43 +9246,118 @@ fn indexed_constructor(
     )
 }
 
-/// How far apart a virtualized list's items are: `number | number[]`.
+/// How far apart a virtualized list's items are:
+/// `number | number[] | Float64Array | Float32Array`.
 ///
 /// Two forms rather than base's one vector, because the length of that vector
 /// is also the item count — so mirroring it literally would put one number per
 /// row across the language boundary on every script render. A hundred thousand
 /// rows of a fixed height is one number here.
+///
+/// A list whose rows differ in height can still be big, so the per-item form
+/// takes up to [`MAX_ITEM_SIZES`] entries (the general bridge limit is far
+/// smaller), and takes them as a typed array too: its numbers are read
+/// straight from the buffer, where a plain array costs a property lookup and a
+/// conversion per element. A script that keeps its sizes in a `Float64Array`
+/// and changes the entries that moved pays one copy per render, not one bridge
+/// crossing per row.
 enum ItemExtents {
     Uniform(f64),
     PerItem(Vec<f64>),
 }
+
+/// The most per-item sizes one virtual list takes. Equal to the item budget of a
+/// whole render, so the size table can never be the part that is refused first.
+const MAX_ITEM_SIZES: usize = MAX_VIRTUAL_ITEMS_PER_RENDER;
 
 impl<'js> FromJs<'js> for ItemExtents {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
         if let Some(uniform) = value.as_number() {
             return Ok(Self::Uniform(uniform));
         }
-        let items = value.as_array().ok_or_else(|| {
-            Exception::throw_type(ctx, "item_sizes must be a number or an array of numbers")
-        })?;
-        let length = host_modules::bridge_array_len(ctx, &items).map_err(|_| {
+        let too_many = || {
             Exception::throw_range(
                 ctx,
-                &format!(
-                    "item_sizes may contain at most {} entries",
-                    host_modules::MAX_BRIDGE_ARRAY_ITEMS
-                ),
+                &format!("item_sizes may contain at most {MAX_ITEM_SIZES} entries"),
+            )
+        };
+        let allocation = || {
+            Exception::throw_range(ctx, "the item_sizes array could not be allocated")
+        };
+        if let Some(object) = value.as_object() {
+            if let Ok(sizes) = rquickjs::TypedArray::<f64>::from_object(object.clone()) {
+                return Ok(Self::PerItem(typed_extents(
+                    ctx,
+                    sizes.as_bytes(),
+                    8,
+                    MAX_ITEM_SIZES,
+                    |chunk| f64::from_le_bytes(chunk.try_into().expect("an eight-byte chunk")),
+                )?));
+            }
+            if let Ok(sizes) = rquickjs::TypedArray::<f32>::from_object(object.clone()) {
+                return Ok(Self::PerItem(typed_extents(
+                    ctx,
+                    sizes.as_bytes(),
+                    4,
+                    MAX_ITEM_SIZES,
+                    |chunk| {
+                        f64::from(f32::from_le_bytes(
+                            chunk.try_into().expect("a four-byte chunk"),
+                        ))
+                    },
+                )?));
+            }
+        }
+        let items = value.as_array().ok_or_else(|| {
+            Exception::throw_type(
+                ctx,
+                "item_sizes must be a number, an array of numbers or a Float64Array",
             )
         })?;
+        let length = host_modules::array_len_within(ctx, &items, MAX_ITEM_SIZES)
+            .map_err(|_| too_many())?;
         let mut extents = Vec::new();
-        extents.try_reserve_exact(length).map_err(|_| {
-            Exception::throw_range(ctx, "the item_sizes array could not be allocated")
-        })?;
+        extents.try_reserve_exact(length).map_err(|_| allocation())?;
         for extent in items.iter::<f64>() {
             extents.push(extent?);
         }
         Ok(Self::PerItem(extents))
     }
+}
+
+/// The numbers of a typed array, copied out of its buffer in one pass.
+///
+/// Read as little-endian bytes rather than as a `&[T]`: the buffer is the
+/// script's, so nothing promises the alignment a typed slice needs, and the
+/// compiler turns this loop into the same straight copy anyway.
+fn typed_extents<'js>(
+    ctx: &Ctx<'js>,
+    bytes: Option<&[u8]>,
+    width: usize,
+    limit: usize,
+    read: impl Fn(&[u8]) -> f64,
+) -> JsResult<Vec<f64>> {
+    // `None` is a detached buffer: the script gave away the memory it was
+    // asked to read.
+    let Some(bytes) = bytes else {
+        return Err(Exception::throw_type(
+            ctx,
+            "item_sizes is a detached typed array",
+        ));
+    };
+    let count = bytes.len() / width;
+    if count > limit {
+        return Err(Exception::throw_range(
+            ctx,
+            &format!("item_sizes may contain at most {limit} entries"),
+        ));
+    }
+    let mut extents = Vec::new();
+    extents.try_reserve_exact(count).map_err(|_| {
+        Exception::throw_range(ctx, "the item_sizes array could not be allocated")
+    })?;
+    extents.extend(bytes.chunks_exact(width).map(read));
+    Ok(extents)
 }
 
 /// A script function taken as a constructor argument, saved on the way in.
