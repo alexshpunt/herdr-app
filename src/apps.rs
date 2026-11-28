@@ -29,6 +29,25 @@ pub struct Registration {
     /// Which open app its button shows again instead of opening another.
     #[serde(default)]
     pub reuse: Reuse,
+    /// Pane views only: the pane keeps showing its terminal, on first entry
+    /// and on every switch to the view, until the view's mod calls `ready()`.
+    #[serde(default, rename = "pendingUntilReady")]
+    pub pending_until_ready: bool,
+    /// Pane views only: how long to wait for `ready()` before showing the view
+    /// anyway, in milliseconds (default 1000, at most 10000).
+    #[serde(default, rename = "readyTimeout")]
+    pub ready_timeout: Option<u64>,
+}
+
+/// How long a pending pane view may keep the terminal in front.
+pub const READY_TIMEOUT_DEFAULT_MS: u64 = 1000;
+pub const READY_TIMEOUT_MAX_MS: u64 = 10_000;
+
+impl Registration {
+    /// The wait for `ready()`; `None` when the view is not pending.
+    pub fn ready_timeout(&self) -> Option<std::time::Duration> {
+        self.pending_until_ready.then(|| std::time::Duration::from_millis(self.ready_timeout.unwrap_or(READY_TIMEOUT_DEFAULT_MS).min(READY_TIMEOUT_MAX_MS)))
+    }
 }
 
 /// Which open app an `app.open` shows again (given new props from

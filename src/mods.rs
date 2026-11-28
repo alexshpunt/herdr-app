@@ -528,6 +528,8 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
+    /// A pane view's mod says its first full frame is laid out (`ready()`).
+    PaneViewReady { pane: String },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// A browser pane asked for a new window: a link clicked in the shown tab.
@@ -1308,6 +1310,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         copies.insert(copy, Rc::downgrade(&reads));
     });
     let props = inst.props.clone();
+    let view_pane = (inst.props.get("view").and_then(Value::as_str) == Some("gui")).then(|| inst.props.get("pane").and_then(Value::as_str).map(str::to_owned)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
@@ -1328,6 +1331,29 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
             Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
+        })
+        .script(crate::mod_stream::SCRIPT, ["spawnStream"])
+        .function("_streamOpen", move |a| {
+            let command = a.string(0)?.to_owned();
+            if checking() { tracing::warn!("check: mod spawned a stream `{command}`; the child runs for real"); }
+            let spec = crate::mod_stream::Spec { command, args: strings(a.get(1)), cwd: opt_str(a.get(2), "cwd"), on: opt_str(a.get(2), "on"), home: home() };
+            let id = crate::mod_stream::open(copy, spec).map_err(HostError::new)?;
+            Ok(HostValue::Number(id as f64))
+        })
+        .async_function("_streamNext", |a| {
+            let id = a.get(0).and_then(HostValue::as_number).ok_or_else(|| HostError::new("a stream id is expected"))? as u64;
+            let next = crate::mod_stream::next(id).map_err(HostError::new)?;
+            Ok(async move { next.await.map(|v| to_host(&v)).map_err(HostError::new) })
+        })
+        .function("_streamWrite", |a| {
+            let id = a.get(0).and_then(HostValue::as_number).ok_or_else(|| HostError::new("a stream id is expected"))? as u64;
+            crate::mod_stream::write(id, a.string(1)?).map_err(HostError::new)?;
+            Ok(HostValue::Null)
+        })
+        .function("_streamKill", |a| {
+            let id = a.get(0).and_then(HostValue::as_number).ok_or_else(|| HostError::new("a stream id is expected"))? as u64;
+            crate::mod_stream::kill(id).map_err(HostError::new)?;
+            Ok(HostValue::Null)
         })
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
@@ -1581,6 +1607,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
+        .function("ready", move |_| match &view_pane {
+            Some(pane) => {
+                request(Request::PaneViewReady { pane: pane.clone() });
+                Ok(HostValue::Null)
+            }
+            None => Err(HostError::new("ready() is for a pane view (mod.json pane_view); this mod is not one")),
+        })
         .function("shared", |a| {
             let k = a.string(0)?;
             Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))

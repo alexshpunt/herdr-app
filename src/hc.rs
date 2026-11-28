@@ -19,6 +19,8 @@ pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
+/// What the core lets an exec stream's stdin take before it reads some (the same as its stdout window).
+const STDIN_WINDOW: usize = 256 * 1024;
 
 pub enum Stream {
     Data(Vec<u8>),
@@ -230,6 +232,47 @@ struct Routes {
     streams: HashMap<u32, async_channel::Sender<Stream>>,
     /// Frames for a channel whose attach reply hasn't been handled yet.
     early: HashMap<u32, Vec<Stream>>,
+    /// What the core has taken of the bytes written to an exec stream's stdin.
+    credits: HashMap<u32, Arc<StdinCredit>>,
+}
+
+/// How many bytes may still be written to an exec stream's stdin: the core
+/// grants a window and gives bytes back as the program reads them.
+pub struct StdinCredit {
+    left: Mutex<usize>,
+    more: std::sync::Condvar,
+}
+
+impl StdinCredit {
+    fn new(window: usize) -> Arc<Self> {
+        Arc::new(Self { left: Mutex::new(window), more: std::sync::Condvar::new() })
+    }
+
+    fn grant(&self, n: usize) {
+        *self.left.lock().unwrap() += n;
+        self.more.notify_all();
+    }
+
+    /// Waits until some credit is left and takes at most `want` of it; `None`
+    /// when `give_up` says so (checked every 50 ms) before then.
+    pub fn take(&self, want: usize, give_up: impl Fn() -> bool) -> Option<usize> {
+        let mut left = self.left.lock().unwrap();
+        while *left == 0 {
+            if give_up() { return None; }
+            left = self.more.wait_timeout(left, Duration::from_millis(50)).unwrap().0;
+        }
+        let n = want.min(*left);
+        *left -= n;
+        Some(n)
+    }
+}
+
+/// A program running on a machine's core, as `machine.exec_stream` opens it.
+pub struct ExecStream {
+    pub channel: u32,
+    /// Its stdout (`Stream::Data`), then why it ended (`Stream::Closed`).
+    pub stream: async_channel::Receiver<Stream>,
+    pub stdin: Arc<StdinCredit>,
 }
 
 /// The supported core API generation; a generation change requires a matching app update.
@@ -430,6 +473,12 @@ impl Core {
                     }
                     continue;
                 }
+                if kind == CREDIT {
+                    if let (Some(credit), 4) = (r.credits.get(&channel), payload.len()) {
+                        credit.grant(u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize);
+                    }
+                    continue;
+                }
                 let item = match kind {
                     DATA => Stream::Data(payload),
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
@@ -445,6 +494,7 @@ impl Core {
                 if closing {
                     r.automatic_input.remove(&channel);
                     r.streams.remove(&channel);
+                    r.credits.remove(&channel);
                 }
             }
             // The core went away: tell every pane, and fail calls still waiting.
@@ -542,6 +592,24 @@ impl Core {
         Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
     }
 
+    /// Starts a program on a machine's core (`on`: its name in `hc machine ls`, none: this
+    /// computer's core) that runs until it ends or `detach` is called: its stdout arrives as
+    /// `Stream::Data` (give each chunk back with `credit`), its stdin is `send`t as DATA
+    /// within `stdin`'s window.
+    pub fn exec_stream(&self, argv: Vec<String>, cwd: Option<String>, on: Option<&str>) -> Result<ExecStream> {
+        let result = self.call_timeout("machine.exec_stream", json!({"argv": argv, "cwd": cwd, "on": on}), Duration::from_secs(30))?;
+        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("exec_stream returned no channel"))? as u32;
+        let (tx, rx) = async_channel::unbounded();
+        let stdin = StdinCredit::new(STDIN_WINDOW);
+        let mut r = self.routes.lock().unwrap();
+        for item in r.early.remove(&channel).unwrap_or_default() {
+            let _ = tx.try_send(item);
+        }
+        r.streams.insert(channel, tx);
+        r.credits.insert(channel, stdin.clone());
+        Ok(ExecStream { channel, stream: rx, stdin })
+    }
+
     pub fn input(&self, channel: u32, bytes: &[u8]) {
         if !bytes.is_empty() {
             self.send(channel, DATA, bytes);
@@ -580,6 +648,7 @@ impl Core {
         let mut routes = self.routes.lock().unwrap();
         routes.streams.remove(&channel);
         routes.automatic_input.remove(&channel);
+        routes.credits.remove(&channel);
         drop(routes);
         self.send(channel, CLOSE, &[]);
     }

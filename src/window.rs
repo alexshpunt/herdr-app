@@ -317,6 +317,39 @@ const VIEW_HOLD_BANNER_HEIGHT: f32 = 28.0;
 const VIEW_HOLD_BANNER_PADDING: f32 = 10.0;
 /// Text size of that banner, in logical pixels.
 const VIEW_HOLD_BANNER_TEXT: f32 = 13.0;
+/// A pane view that registered `pendingUntilReady`, from the moment the pane
+/// wants to show it. The terminal stays in front until the view's mod calls
+/// `ready()` or `timeout` passes; the gate ends when the pane stops wanting the view.
+struct ViewGate {
+    since: Instant,
+    timeout: Duration,
+    ready: bool,
+    /// The deadline passed (the timer that wakes the window ran).
+    expired: bool,
+    /// A timer that wakes the window at the deadline is running.
+    timer: bool,
+}
+
+/// What a pane shows of its pane view right now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ViewState {
+    /// The terminal: the person chose it, or the view cannot show.
+    Terminal,
+    /// The terminal, while the view lays out its first frame beneath it.
+    Preparing,
+    /// The view.
+    Shown,
+}
+
+impl ViewGate {
+    fn new(timeout: Duration) -> Self {
+        Self { since: Instant::now(), timeout, ready: false, expired: false, timer: false }
+    }
+
+    fn open(&self) -> bool {
+        self.ready || self.expired || self.since.elapsed() >= self.timeout
+    }
+}
 
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
@@ -425,6 +458,9 @@ pub struct AppWindow {
     swapped: HashMap<String, String>,
     /// Local choices awaiting the core's terminal listing.
     written_views: HashMap<String, String>,
+    /// Pane views waiting for their mod's `ready()` (pane → gate). Interior
+    /// mutability: `pane_view_mode` is asked from `&self` paths and starts a gate.
+    view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
@@ -594,6 +630,7 @@ impl AppWindow {
             agent_focused: None,
             swapped: HashMap::new(),
             written_views: HashMap::new(),
+            view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             focused_view_mode: None,
             header_heights: HashMap::new(),
@@ -1409,7 +1446,8 @@ impl AppWindow {
                         }
                     }
                 }
-                if self.pane_view_mode(&n.id) == "gui" && let Some(inst) = self.pane_view_instance(n) {
+                // A pane view that is not ready yet is laid out beneath the terminal.
+                if (self.pane_view_mode(&n.id) == "gui" || self.pane_view_preparing(&n.id)) && let Some(inst) = self.pane_view_instance(n) {
                     mods.push((format!("{}#view", n.id), inst));
                 }
                 match n.content() {
@@ -1533,14 +1571,17 @@ impl AppWindow {
         if let Some(pane) = slot.strip_suffix("#footer") && self.footer_heights.remove(pane).is_some() {
             self.hidden_fit = Default::default();
         }
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+        if let Some(copy) = self.copies.remove(slot) {
+            // Its streams die with it.
+            crate::mod_stream::close_copy(copy.id);
+            if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
+                runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
+            }
         }
     }
 
     pub(crate) fn close_mods_now(&self, deadline: std::time::Instant, window: &mut Window, cx: &mut Context<Self>) {
+        crate::mod_stream::close_all();
         let Some(runtime) = &self.runtime else { return };
         mods::final_cleanup(self.core.clone(), deadline, || {
             for root in self.copies.values().filter_map(|copy| copy.root.as_ref()) {
@@ -1687,6 +1728,7 @@ impl AppWindow {
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
         let (mut terms, mods_visible) = self.visible();
+        self.tend_view_gates(window, cx);
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
         // Agent blocks reuse their agent's pane view even when its tab isn't shown.
@@ -1975,10 +2017,65 @@ impl AppWindow {
         self.pane_view_hold(pane).filter(|_| self.pane_view_choice(pane) == "gui")
     }
 
+    /// The mode the pane shows now: its GUI only once the view is ready, when it
+    /// registered `pendingUntilReady`; the terminal stays in front until then.
     fn pane_view_mode(&self, pane: &str) -> &'static str {
+        if self.pane_view_gate(pane) == ViewState::Shown { "gui" } else { "tui" }
+    }
+
+    /// Whether a pane that would show its GUI is held back by the view's own
+    /// readiness: its slot is laid out beneath the terminal meanwhile.
+    fn pane_view_preparing(&self, pane: &str) -> bool {
+        self.pane_view_gate(pane) == ViewState::Preparing
+    }
+
+    fn pane_view_gate(&self, pane: &str) -> ViewState {
         let mode = self.pane_view_choice(pane);
         let failed = self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
-        if mode == "gui" && !failed && self.pane_view_hold(pane).is_none() && self.pane_views_for(pane).iter().any(|(v, available)| v.id() == "gui" && *available) { "gui" } else { "tui" }
+        let timeout = if mode == "gui" && !failed && self.pane_view_hold(pane).is_none() {
+            self.pane_views_for(pane).iter().find(|(v, available)| v.id() == "gui" && *available).map(|(v, _)| v.reg.ready_timeout())
+        } else { None };
+        match timeout {
+            None => ViewState::Terminal,
+            Some(None) => ViewState::Shown,
+            Some(Some(timeout)) => {
+                let mut gates = self.view_gates.borrow_mut();
+                if gates.entry(pane.to_owned()).or_insert_with(|| ViewGate::new(timeout)).open() { ViewState::Shown } else { ViewState::Preparing }
+            }
+        }
+    }
+
+    /// Ends the gates of panes that do not want their GUI any more (so the next
+    /// entry waits again) and starts the timer of each gate that has none.
+    fn tend_view_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<String> = self.view_gates.borrow().keys().cloned().collect();
+        for pane in panes {
+            let state = self.pane_view_gate(&pane);
+            let mut gates = self.view_gates.borrow_mut();
+            if state == ViewState::Terminal {
+                gates.remove(&pane);
+                continue;
+            }
+            let Some(gate) = gates.get_mut(&pane) else { continue };
+            if gate.open() || gate.timer { continue; }
+            gate.timer = true;
+            let wait = gate.timeout.saturating_sub(gate.since.elapsed());
+            drop(gates);
+            let key = pane.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(gate) = this.view_gates.borrow_mut().get_mut(&key) { gate.expired = true; gate.timer = false; }
+                    this.sync(window, cx);
+                });
+            }).detach();
+        }
+    }
+
+    /// The pane's view says its first full frame is laid out: show it.
+    fn pane_view_ready(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(); gate.ready = true; waiting });
+        if preparing { self.sync(window, cx); }
     }
 
     /// Why a pane that would show its GUI shows the terminal for now: the program
@@ -5188,6 +5285,7 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
             Request::Control { cmd, reply } => {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
@@ -5449,6 +5547,8 @@ impl AppWindow {
                 continue;
             }
             copy.source_revision = revision;
+            // The reloaded code starts its own streams.
+            crate::mod_stream::close_copy(copy.id);
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
             if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
@@ -5755,7 +5855,7 @@ impl AppWindow {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
                     let id = n.id.clone();
-                    div()
+                    let terminal = div()
                         .size_full()
                         .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                             // Overlay terminals keep their own focus; chrome blocks share the pane focus API.
@@ -5781,6 +5881,13 @@ impl AppWindow {
                                 .child(div().flex_1().min_h_0().w_full().child(shown_terminal(&t.view, cx))),
                             None => body.child(shown_terminal(&t.view, cx)),
                         })
+                        .into_any_element();
+                    if !self.pane_view_preparing(&n.id) { return terminal; }
+                    // The pane view is not ready: it lays out and paints its first frame at
+                    // zero opacity beneath the terminal, which keeps the pointer.
+                    div().size_full().relative()
+                        .child(div().absolute().top_0().left_0().size_full().opacity(0.0).child(self.render_slot(&format!("{}#view", n.id), cx)))
+                        .child(div().size_full().occlude().child(terminal))
                         .into_any_element()
                 }
                 None => div().into_any_element(),

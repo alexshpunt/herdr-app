@@ -423,6 +423,9 @@ pub struct HostModule {
     /// The module's TypeScript face, if the host wrote one. See
     /// [`HostModule::declarations`].
     declarations: Option<String>,
+    /// JavaScript appended to the generated module, and the names it exports.
+    /// See [`HostModule::script`].
+    script: Option<(String, Vec<String>)>,
 }
 
 impl HostModule {
@@ -440,7 +443,29 @@ impl HostModule {
             components: BTreeMap::new(),
             cancellation_values: BTreeMap::new(),
             declarations: None,
+            script: None,
         }
+    }
+
+    /// Appends JavaScript to the module the script imports, exporting `exports`.
+    ///
+    /// For an API whose shape is an object with methods and callbacks, which a
+    /// host call cannot pass (see [`HostArguments`]): the source wraps the
+    /// module's own functions, which it can call by name because it is part of
+    /// the same module. Every name in `exports` must also be declared by
+    /// [`Self::declarations`], as the registered functions are.
+    pub fn script(
+        mut self,
+        source: impl Into<String>,
+        exports: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.script = Some((source.into(), exports.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// The JavaScript [`Self::script`] appended to the module.
+    pub(crate) fn script_source(&self) -> Option<&str> {
+        self.script.as_ref().map(|(source, _)| source.as_str())
     }
 
     /// Exports one Rust-built element constructor from this module.
@@ -654,7 +679,19 @@ impl HostModule {
     }
 
     fn has_export(&self, name: &str) -> bool {
-        self.has(name) || self.components.contains_key(name)
+        self.has(name)
+            || self.components.contains_key(name)
+            || self
+                .script
+                .as_ref()
+                .is_some_and(|(_, exports)| exports.iter().any(|it| it == name))
+    }
+
+    /// The names [`Self::script`] exports.
+    fn script_exports(&self) -> impl Iterator<Item = &str> {
+        self.script
+            .iter()
+            .flat_map(|(_, exports)| exports.iter().map(String::as_str))
     }
 
     /// Whether this name answers with a promise.
@@ -716,6 +753,7 @@ impl HostModule {
             .function_names()
             .into_iter()
             .chain(self.component_names())
+            .chain(self.script_exports())
             .filter(|name| !declared.contains(name))
             .collect();
         let extra: Vec<&str> = declared

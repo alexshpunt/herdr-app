@@ -449,3 +449,88 @@ export default class Footer extends View {
         );
     });
 }
+
+#[test]
+fn a_pending_pane_view_keeps_the_terminal_until_it_is_ready() {
+    in_own_process("pane_view_ready");
+}
+
+#[gpui::test]
+fn pane_view_ready(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pane_view_ready") {
+        return;
+    }
+    let probe = r#"import { View, div } from 'gpui-kit';
+import { nextCommand, ready } from 'herdr';
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) { if (await nextCommand() === 'go') ready(); }
+    });
+  }
+  render() { return div().size_full(); }
+}
+"#;
+    let layout = json!({"id":"context", "type":"block", "content":{"tab":"active"}});
+    let (view, cx) = open_window(cx, "ready-probe", probe, layout);
+    std::fs::write(
+        crate::mods::app_dir().join("mods/ready-probe/mod.json"),
+        r#"{"place":"none","pane_view":{"id":"gui","label":"GUI","pendingUntilReady":true,"readyTimeout":5000,"when":[{"label":"bridge"}]}}"#,
+    )
+    .unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.folders.retain(|id, _| id == "ready-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+        this.live.insert("term-a".into(), json!({"state":"live", "labels":{"bridge":"ready", "herdr.view":"gui"}}));
+        window.activate_window();
+        this.sync(window, cx);
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let set_view = |cx: &mut gpui::VisualTestContext, mode: &str| {
+        view.update_in(cx, |this, window, cx| {
+            this.live.get_mut("term-a").unwrap()["labels"]["herdr.view"] = json!(mode);
+            this.sync(window, cx);
+        });
+        draw(cx);
+    };
+    view.update(cx, |this, _| {
+        assert_eq!(this.pane_view_mode("a"), "tui", "the terminal stays in front until the view is ready");
+        assert!(this.pane_view_preparing("a"));
+        assert!(this.visible().1.iter().any(|(slot, _)| slot == "a#view"), "the view is laid out beneath the terminal");
+    });
+    // The mod says it is ready: the next frame shows the view.
+    let copy = view.update(cx, |this, _| this.copies["a#view"].id);
+    crate::mods::send_command_to(copy, "go");
+    cx.run_until_parked();
+    draw(cx);
+    view.update(cx, |this, _| {
+        assert_eq!(this.pane_view_mode("a"), "gui");
+        assert!(!this.pane_view_preparing("a"));
+    });
+    // Every switch to the view waits again.
+    set_view(cx, "tui");
+    view.update(cx, |this, _| {
+        assert_eq!(this.pane_view_mode("a"), "tui");
+        assert!(this.view_gates.borrow().is_empty(), "leaving the view ends its gate");
+    });
+    set_view(cx, "gui");
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "tui", "a second entry waits for ready() again"));
+    // A mod that never answers is shown after its timeout.
+    cx.executor().advance_clock(std::time::Duration::from_millis(4900));
+    cx.run_until_parked();
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "tui"));
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    draw(cx);
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "gui", "the timeout shows the view anyway"));
+}
