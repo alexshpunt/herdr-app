@@ -9285,19 +9285,19 @@ impl<'js> FromJs<'js> for ItemExtents {
             Exception::throw_range(ctx, "the item_sizes array could not be allocated")
         };
         if let Some(object) = value.as_object() {
-            if let Ok(sizes) = rquickjs::TypedArray::<f64>::from_object(object.clone()) {
+            if rquickjs::TypedArray::<f64>::from_object(object.clone()).is_ok() {
                 return Ok(Self::PerItem(typed_extents(
                     ctx,
-                    sizes.as_bytes(),
+                    object,
                     8,
                     MAX_ITEM_SIZES,
                     |chunk| f64::from_le_bytes(chunk.try_into().expect("an eight-byte chunk")),
                 )?));
             }
-            if let Ok(sizes) = rquickjs::TypedArray::<f32>::from_object(object.clone()) {
+            if rquickjs::TypedArray::<f32>::from_object(object.clone()).is_ok() {
                 return Ok(Self::PerItem(typed_extents(
                     ctx,
-                    sizes.as_bytes(),
+                    object,
                     4,
                     MAX_ITEM_SIZES,
                     |chunk| {
@@ -9332,14 +9332,22 @@ impl<'js> FromJs<'js> for ItemExtents {
 /// compiler turns this loop into the same straight copy anyway.
 fn typed_extents<'js>(
     ctx: &Ctx<'js>,
-    bytes: Option<&[u8]>,
+    view: &Object<'js>,
     width: usize,
     limit: usize,
     read: impl Fn(&[u8]) -> f64,
 ) -> JsResult<Vec<f64>> {
+    // The view's own window into its buffer, asked of the view the way a
+    // script would: a view may start anywhere in a bigger buffer.
+    let offset: usize = view.get("byteOffset")?;
+    let length: usize = view.get("byteLength")?;
+    let buffer = rquickjs::ArrayBuffer::from_js(ctx, view.get::<_, Value>("buffer")?)?;
     // `None` is a detached buffer: the script gave away the memory it was
     // asked to read.
-    let Some(bytes) = bytes else {
+    let Some(bytes) = buffer
+        .as_bytes()
+        .and_then(|bytes| bytes.get(offset..offset.checked_add(length)?))
+    else {
         return Err(Exception::throw_type(
             ctx,
             "item_sizes is a detached typed array",
