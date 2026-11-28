@@ -13,6 +13,65 @@ export interface ExecResult {
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
 export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
 
+/** How a program started with `spawnStream` ended. */
+export interface StreamExit {
+  /** Its exit code; null when a signal ended it, or it never started. */
+  code: number | null;
+  /** The signal that ended it (Linux and macOS), else null. */
+  signal: string | null;
+  /** The last 16 KiB it wrote to stderr (lossy UTF-8). */
+  stderr: string;
+  /** `kill()`, the mod unloading or reloading, or the app quitting ended it. */
+  killed: boolean;
+  /** Why it could not run or was stopped: not installed, no such folder, the machine is
+   *  unreachable or its core lacks `machine.exec_stream`, the connection to the core was
+   *  lost, a line longer than 16 MiB. Absent or null when it ran and ended on its own. */
+  error?: string | null;
+}
+
+/** A long-lived program started with `spawnStream`. */
+export interface Stream {
+  /** Calls `handler(line)` for each line it prints, as it arrives (the line break is not part
+   *  of it; a `\r` before it goes too). Lines come in order, one batch per turn; a line of
+   *  about 1 MB is fine, one over 16 MiB stops the program. While the mod is slower than the
+   *  program, the program is held back (a bounded queue, 8 MiB), never buffered without end.
+   *  Register `onLine` and `onExit` in the same turn as `spawnStream`: lines are delivered
+   *  from the first registration on. Returns a function that removes the handler. */
+  onLine(handler: (line: string) => void): () => void;
+  /** Calls `handler(exit)` once, after the last line, when the program ended or was killed.
+   *  A handler added after that is called at once. Returns a function that removes it. */
+  onExit(handler: (exit: StreamExit) => void): () => void;
+  /** Writes `line` and a newline to its stdin, without waiting for it: the bytes queue (32 MiB
+   *  at most; `write` throws beyond that, or when the stream has ended). */
+  write(line: string): void;
+  /** Ends the program and everything it started. `onExit` follows with `killed: true`. */
+  kill(): void;
+}
+
+/**
+ * Starts a program that keeps running and talks line by line: a persistent channel, where `exec`
+ * costs a process per request. It runs with the user's real environment, as `exec` does.
+ * `on`: on that machine (a space's `machine`) through herdr-core, which needs the same
+ * herdr-core on that machine; its home by default. `cwd`: its folder there.
+ * A program that cannot start does not throw: `onExit` gets `error`.
+ * It ends with `kill()`, when the mod unloads or reloads, and when the app quits. A mod keeps
+ * at most 8 streams open.
+ *   const stream = spawnStream("node", ["server.js"], { on: props().machine });
+ *   stream.onLine((line) => { this.rows.push(JSON.parse(line)); cx.notify(); });
+ *   stream.onExit((exit) => { this.error = exit.error ?? exit.stderr; cx.notify(); });
+ *   stream.write(JSON.stringify({ page: 3 }));
+ */
+export function spawnStream(command: string, args?: string[], options?: { cwd?: string; on?: string | null }): Stream;
+
+/** @internal The parts `spawnStream` is made of; not for mods. */
+export function _streamOpen(command: string, args: string[], options: { cwd?: string; on?: string | null }): number;
+/** @internal */
+export function _streamNext(id: number): Promise<{ lines: string[]; exit: StreamExit | null }>;
+/** @internal */
+export function _streamWrite(id: number, line: string): null;
+/** @internal */
+export function _streamKill(id: number): null;
+
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 
@@ -656,6 +715,21 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
 /** Size is not a prop: root div/h_flex/v_flex.on_size_change reports logical px.
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
+
+/**
+ * For a pane view (mod.json `pane_view`) registered with `"pendingUntilReady": true`: says its
+ * first full frame is laid out, so the pane may switch from its terminal to this view.
+ * Until then the pane keeps showing its terminal, on first entry and on every switch to the view
+ * (`pane.view`, the toggle, a saved choice), while the view is rendered beneath it at zero
+ * opacity, so what appears is the finished picture. After `readyTimeout` ms (default 1000, at
+ * most 10000) the view is shown anyway.
+ * Each time the pane starts to wait (first entry and every switch) the copy gets the command
+ * `"prepare"` through `nextCommand()`: refresh the content, let it render, then call `ready()`.
+ * A call while the pane is not waiting is ignored, so an earlier `ready()` does not carry over to
+ * the next switch, and a copy that never answers `"prepare"` waits out the timeout every time.
+ * Throws in a mod that is not a pane view. `props().view` is "gui" and `props().pane` names the pane.
+ */
+export function ready(): null;
 
 /** Reads a value every mod can see (persisted). */
 export function shared(key: string): unknown;

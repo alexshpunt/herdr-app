@@ -1246,6 +1246,17 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   mode, so its state survives switches. It draws the copy only in GUI mode.
   When the pane takes keyboard focus, the copy receives `"focus"` through
   `nextCommand()` and should focus its own handle.
+  `"pendingUntilReady": true` keeps the terminal shown after a switch to GUI
+  (first entry and every later switch) until the copy calls `ready()` (from
+  `herdr`); then the GUI replaces the terminal in one frame, with no blank or
+  half-drawn view between. The copy is laid out beneath the terminal
+  meanwhile, invisible. Each time the pane starts to wait, the copy gets the
+  command `"prepare"` through `nextCommand()`: refresh, let it render, call
+  `ready()`. A `ready()` while the pane is not waiting is ignored, so call it
+  after every `"prepare"`. If it has not come within `"readyTimeout"`
+  milliseconds (default 1000, at most 10000), the GUI is shown anyway. Without
+  the flag the GUI shows at once, as before. `ready()` only works in a pane
+  view copy.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
@@ -1574,6 +1585,15 @@ All of it is in `herdr.d.ts`. In short:
   not `process.run`; `on: space.machine` runs there, omitted means local).
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
   locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
+  `spawnStream(cmd, args, { cwd, on })` starts a program that keeps running and
+  returns `{ onLine(fn), onExit(fn), write(line), kill() }`: stdout arrives line
+  by line as it is printed (a 1 MB line is fine, 16 MiB is the limit), `write`
+  queues a line for stdin without waiting. `on: space.machine` runs it there
+  through herdr-core (a core with `machine.exec_stream`). A slow mod holds the
+  program back (an 8 MiB queue) instead of growing memory. It ends on `kill()`,
+  when the mod unloads or reloads, and when the app quits; `onExit` gets
+  `{ code, signal, stderr, killed, error }`. At most 8 streams per mod. Register
+  `onLine` and `onExit` in the same turn as the call.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `env(name)` (this computer's environment variable,
   null when unset), `playSound("done" | "blocked" | file)`.

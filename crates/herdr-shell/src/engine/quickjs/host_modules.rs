@@ -279,6 +279,12 @@ impl Loader for HostModuleLoader {
             );
         }
 
+        // The host's own JavaScript: it sees the bindings above by name.
+        if let Some(script) = found.script_source() {
+            source.push_str(script);
+            source.push('\n');
+        }
+
         Module::declare(ctx.clone(), name, source)
     }
 }
@@ -294,6 +300,11 @@ fn surface_key(module: &host_modules::HostModule) -> String {
     for name in module.component_names() {
         hash.update([2]);
         hash.update(name.as_bytes());
+        hash.update([0]);
+    }
+    if let Some(script) = module.script_source() {
+        hash.update([3]);
+        hash.update(script.as_bytes());
         hash.update([0]);
     }
     format!("{:x}", hash.finalize())
