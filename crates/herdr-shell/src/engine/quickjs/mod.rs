@@ -9328,8 +9328,11 @@ impl<'js> FromJs<'js> for ItemExtents {
 /// The numbers of a typed array, copied out of its buffer in one pass.
 ///
 /// Read as little-endian bytes rather than as a `&[T]`: the buffer is the
-/// script's, so nothing promises the alignment a typed slice needs, and the
-/// compiler turns this loop into the same straight copy anyway.
+/// script's, so nothing promises the alignment a typed slice needs.
+///
+/// The window comes from the view's own `byteOffset`, `byteLength` and `buffer`
+/// and not from `TypedArray::as_bytes`: in the release app on Windows that
+/// returned an empty slice for a live array (the debug tests did not show it).
 fn typed_extents<'js>(
     ctx: &Ctx<'js>,
     view: &Object<'js>,
