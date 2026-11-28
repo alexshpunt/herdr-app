@@ -2055,7 +2055,6 @@ impl AppWindow {
             let state = self.pane_view_gate(&pane);
             let mut gates = self.view_gates.borrow_mut();
             if state == ViewState::Terminal {
-                eprintln!("DEBUG gate removed {pane}: choice={} hold={:?} failed={}", self.pane_view_choice(&pane), self.pane_view_hold(&pane), self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none()));
                 gates.remove(&pane);
                 continue;
             }
@@ -2064,7 +2063,6 @@ impl AppWindow {
             // and call `ready()`; a copy that is not loaded yet gets it once it is.
             if !gate.announced && !gate.open() && let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|c| c.root.is_some() && c.id != 0) {
                 gate.announced = crate::mods::queue_command_to(copy.id, "prepare");
-                eprintln!("DEBUG prepare sent {pane} copy={} ok={}", copy.id, gate.announced);
             }
             if gate.open() || gate.timer { continue; }
             gate.timer = true;

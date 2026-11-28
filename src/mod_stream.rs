@@ -577,6 +577,9 @@ impl Run {
             core.detach(channel);
             self.stream.closed.store(true, Ordering::Relaxed);
             info["error"] = json!(e);
+        } else if self.stream.closed.load(Ordering::Relaxed) {
+            // The mod ended it (kill, unload): closing the channel is not a lost connection.
+            info["error"] = Value::Null;
         }
         self.exit(info);
     }
