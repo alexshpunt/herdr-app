@@ -2059,6 +2059,7 @@ impl AppWindow {
                 continue;
             }
             let Some(gate) = gates.get_mut(&pane) else { continue };
+            eprintln!("DEBUG tend {pane}: announced={} open={} copy={:?}", gate.announced, gate.open(), self.copies.get(&format!("{pane}#view")).map(|c| (c.id, c.root.is_some())));
             // Tell the view's mod each time it is about to be shown, so it can refresh
             // and call `ready()`; a copy that is not loaded yet gets it once it is.
             if !gate.announced && !gate.open() && let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|c| c.root.is_some() && c.id != 0) {
@@ -2082,6 +2083,7 @@ impl AppWindow {
 
     /// The pane's view says its first full frame is laid out: show it.
     fn pane_view_ready(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("DEBUG ready {pane}: gate={}", self.view_gates.borrow().contains_key(pane));
         let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(); gate.ready = true; waiting });
         if preparing { self.sync(window, cx); }
     }
