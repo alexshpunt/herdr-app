@@ -515,7 +515,11 @@ impl Run {
         let started = match core.exec_stream(argv, spec.cwd.clone(), Some(&machine)) {
             Ok(started) => started,
             Err(e) => {
-                return self.failed(format!("cannot run {} on {machine}: {e:#}", spec.command));
+                return self.failed(format!(
+                    "cannot run {} on {machine}: {}",
+                    spec.command,
+                    with_core_hint(&format!("{e:#}"))
+                ));
             }
         };
         let channel = started.channel;
@@ -585,6 +589,23 @@ impl Run {
     }
 }
 
+/// What a failed `machine.exec_stream` call says, plus what to upgrade when it shows the core is
+/// too old: this computer's core must know the method (herdr-core fork-18-1 or newer); the
+/// machine's own core may be older when the machine is reached through a transport (`hc machine
+/// add --via` or an ssh target), because the core then runs the program through it.
+fn with_core_hint(message: &str) -> String {
+    if message.contains("unknown method") || message.contains("exec_stream") {
+        format!(
+            "{message}. spawnStream with `on` needs herdr-core fork-18-1 or newer on this computer \
+             (update it with the app's release installer; `hc --version` shows it). The machine's \
+             own core may be older if the machine was added with a transport (`hc machine add --via` \
+             or an ssh target)"
+        )
+    } else {
+        message.to_owned()
+    }
+}
+
 #[cfg(unix)]
 fn signal_name(signal: i32) -> String {
     match signal {
@@ -620,6 +641,18 @@ fn kill_tree(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_core_error_says_what_to_upgrade() {
+        let old = with_core_hint("machine.exec_stream: unknown method");
+        assert!(
+            old.starts_with("machine.exec_stream: unknown method. "),
+            "{old}"
+        );
+        assert!(old.contains("fork-18-1") && old.contains("--via"), "{old}");
+        // Other failures are the core's own words.
+        assert_eq!(with_core_hint("no such machine `x`"), "no such machine `x`");
+    }
 
     /// Runs a future to its end on this thread.
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {

@@ -51,8 +51,12 @@ export interface Stream {
 /**
  * Starts a program that keeps running and talks line by line: a persistent channel, where `exec`
  * costs a process per request. It runs with the user's real environment, as `exec` does.
- * `on`: on that machine (a space's `machine`) through herdr-core, which needs the same
- * herdr-core on that machine; its home by default. `cwd`: its folder there.
+ * `on`: on that machine (a space's `machine`) through herdr-core; its home by default. This
+ * computer's herdr-core must be fork-18-1 or newer (`machine.exec_stream`). The machine's own
+ * core may be older when the machine was added with a transport (`hc machine add --via ...` or an
+ * ssh target): the core then runs the program through it as a POSIX `sh` line, and the machine
+ * needs `sh`. Without that the call fails with an error that says what to upgrade.
+ * `cwd`: its folder there.
  * A program that cannot start does not throw: `onExit` gets `error`.
  * It ends with `kill()`, when the mod unloads or reloads, and when the app quits. A mod keeps
  * at most 8 streams open.
@@ -71,6 +75,36 @@ export function _streamNext(id: number): Promise<{ lines: string[]; exit: Stream
 export function _streamWrite(id: number, line: string): null;
 /** @internal */
 export function _streamKill(id: number): null;
+
+/** How long the app's frames took since this mod last called `frameStats`; times in milliseconds. */
+export interface FrameStats {
+  /** Frames drawn in the period. */
+  count: number;
+  /** Median, 95th percentile and slowest `draw` time of those frames (nearest rank: each is a frame that was drawn). */
+  p50: number;
+  p95: number;
+  max: number;
+  /** Frames whose draw took longer than a 60 Hz display's interval (16.7 ms). */
+  dropped: number;
+  /** Frames presented to the display in the period. */
+  presented: number;
+  /** The longest wait between two presented frames, also across calls. It grows while the window
+   *  is idle, so read it only while something animates or streams. */
+  gapMax: number;
+  /** The period's length in seconds: the time since the previous call. */
+  seconds: number;
+}
+
+/**
+ * Frame timing of the whole window, for checking that a view or a stream does not cost frames.
+ * The first call starts recording and returns zeros; each later call summarizes the frames since
+ * the previous one. Each mod has its own period. GPUI paints one window, so this is the cost of
+ * everything drawn in it, not of one pane.
+ *   frameStats();                 // start
+ *   // ...stream into the view for a few seconds...
+ *   const { p95, dropped } = frameStats();
+ */
+export function frameStats(): FrameStats;
 
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;

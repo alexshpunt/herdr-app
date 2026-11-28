@@ -31,6 +31,7 @@ mod macos;
 mod macos_check;
 mod mods;
 mod mod_files;
+mod frame_stats;
 mod mod_stream;
 mod process_cwd;
 mod programs;

@@ -308,6 +308,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     // The fixture runs no programs and shows no pane view; these only have to exist.
     module = module.script(crate::mod_stream::SCRIPT, ["spawnStream"]);
     module = module.function("ready", |_| Ok(HostValue::Null));
+    module = module.function("frameStats", |_| Ok(HostValue::Null));
     for name in ["_streamOpen", "_streamWrite", "_streamKill"] {
         module = module.function(name, move |_| Err(HostError::new(format!("fixture: unexpected {name}"))));
     }

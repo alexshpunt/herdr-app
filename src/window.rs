@@ -1576,6 +1576,7 @@ impl AppWindow {
         if let Some(copy) = self.copies.remove(slot) {
             // Its streams die with it.
             crate::mod_stream::close_copy(copy.id);
+            crate::frame_stats::forget(copy.id);
             if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
                 runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
             }

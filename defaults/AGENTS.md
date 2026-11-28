@@ -1589,11 +1589,16 @@ All of it is in `herdr.d.ts`. In short:
   returns `{ onLine(fn), onExit(fn), write(line), kill() }`: stdout arrives line
   by line as it is printed (a 1 MB line is fine, 16 MiB is the limit), `write`
   queues a line for stdin without waiting. `on: space.machine` runs it there
-  through herdr-core (a core with `machine.exec_stream`). A slow mod holds the
+  through herdr-core: this computer's core must be fork-18-1 or newer; the machine's own core may be
+  older when the machine has a transport (`hc machine add --via`, an ssh target); an error says
+  what to upgrade. A slow mod holds the
   program back (an 8 MiB queue) instead of growing memory. It ends on `kill()`,
   when the mod unloads or reloads, and when the app quits; `onExit` gets
   `{ code, signal, stderr, killed, error }`. At most 8 streams per mod. Register
   `onLine` and `onExit` in the same turn as the call.
+  `frameStats()` returns `{ count, p50, p95, max, dropped, presented, gapMax, seconds }`: how
+  long the window's frames took to draw (milliseconds) since this mod last called it; the first
+  call starts recording. Window-level (one GPUI window), `dropped` counts draws over 16.7 ms.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `env(name)` (this computer's environment variable,
   null when unset), `playSound("done" | "blocked" | file)`.
