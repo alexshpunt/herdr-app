@@ -1269,6 +1269,33 @@ mod tests {
         );
     }
 
+    /// A script prelude's exports are part of the module's face: they must be
+    /// declared, and a declared name that only the script provides is registered.
+    #[test]
+    fn script_exports_count_as_registered_and_must_be_declared() {
+        let script = "export function stream() { return 1; }";
+        let declared = HostModule::new("tools")
+            .script(script, ["stream"])
+            .declarations("export function stream(): number;\n");
+        assert!(declared.has_export("stream"));
+        declared
+            .validate()
+            .expect("a declared script export is valid");
+
+        let error = HostModule::new("tools")
+            .script(script, ["stream"])
+            .declarations("export function other(): number;\n")
+            .validate()
+            .unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("registered but not declared: stream"),
+            "{}",
+            error.message()
+        );
+    }
+
     /// A helper type is not an export, and must not be read as a missing one.
     #[test]
     fn only_exported_functions_are_read_as_exports() {
