@@ -1470,7 +1470,8 @@ definite height from their container: a `flex_1()` chain with no explicit
 or `Float32Array`; the per-item forms take up to 1,000,000 items. For a long list
 of rows of different heights keep the sizes in a `Float64Array`, set the entries
 that changed in place and pass it again: it is read in one pass, not once per
-element like an array (200,000 rows describe in about a millisecond). `track_scroll` works on a
+element like an array (a render of 200,000 rows costs about a millisecond more than one
+of 1,000). `track_scroll` works on a
 plain scroll area and the virtual-list pair; `list` and `uniform_list` keep
 their own position, so pair a `Scrollbar` of the same id instead.
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as

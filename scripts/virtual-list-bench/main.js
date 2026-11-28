@@ -1,13 +1,14 @@
 // Benchmark mod: a virtual list of 200,000 rows of different heights that scrolls, changes sizes
 // and grows while `frameStats()` records the window's frame times. See README.md.
 //
-// It is not a shipped mod. Copy this folder to `<HERDR_APP_HOME>/mods/virtual-list-bench/`; it
-// shows as a pane on the right, runs its phases once, shows the numbers and writes them to
+// It is not a shipped mod. Copy this folder to `<HERDR_APP_HOME>/mods/virtual-list-bench/` and show
+// it in a layout block (`{ "type": "block", "content": { "mod": "virtual-list-bench" } }`). It
+// runs its phases once, shows the numbers and writes them to
 // `<app home>/virtual-list-bench-<time>.json`.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { frameStats, appHome, writeTextFile, theme, checking } from "herdr";
+import { frameStats, appHome, writeTextFile, theme, checking, props } from "herdr";
 
 const COUNT = 200000;
 const TICK_MS = 8;
@@ -25,7 +26,8 @@ const heightOf = (index) => 20 + ((index * 37) % 41);
 
 export default class VirtualListBench extends View {
   init(_props, cx) {
-    this.count = COUNT;
+    // `props.count` in the layout block overrides the size, for a comparison with a small list.
+    this.count = Number(props()?.count) || COUNT;
     this.sizes = new Float64Array(this.count);
     for (let index = 0; index < this.count; index++) this.sizes[index] = heightOf(index);
     this.scroll = VirtualListScrollHandle.new();
@@ -37,6 +39,10 @@ export default class VirtualListBench extends View {
     this.sinceAppend = 0;
     this.started = Date.now();
     this.phaseStarted = this.started;
+    this.ticks = 0;
+    this.tickGapMax = 0;
+    this.lastTick = this.started;
+    this.renderTimes = [];
     if (checking()) return;
     frameStats(); // starts the recording
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
@@ -45,10 +51,29 @@ export default class VirtualListBench extends View {
   tick(cx) {
     if (this.phase >= PHASES.length) return;
     const now = Date.now();
+    // How often the loop runs, and how long it waits between two runs: a script render that is
+    // slow shows here even when `frameStats()` (the window's draw time) does not.
+    this.ticks += 1;
+    this.tickGapMax = Math.max(this.tickGapMax, now - this.lastTick);
+    this.lastTick = now;
     const limit = this.phase < 0 ? WARMUP_MS : PHASE_MS;
     if (now - this.phaseStarted >= limit) {
       const stats = frameStats();
-      if (this.phase >= 0) this.results.push({ phase: PHASES[this.phase].name, rows: this.count, ...stats });
+      if (this.phase >= 0) {
+        const renders = this.renderTimes.sort((a, b) => a - b);
+        this.results.push({
+          phase: PHASES[this.phase].name,
+          rows: this.count,
+          ...stats,
+          ticks: this.ticks,
+          tickGapMax: this.tickGapMax,
+          scriptRenders: renders.length,
+          scriptRenderP95: renders.length ? renders[Math.floor(renders.length * 0.95)] : 0,
+        });
+      }
+      this.ticks = 0;
+      this.tickGapMax = 0;
+      this.renderTimes = [];
       this.phase += 1;
       this.phaseStarted = now;
       if (this.phase >= PHASES.length) {
@@ -93,6 +118,13 @@ export default class VirtualListBench extends View {
   }
 
   render(cx) {
+    const began = Date.now();
+    const view = this.describe(cx);
+    this.renderTimes.push(Date.now() - began);
+    return view;
+  }
+
+  describe(cx) {
     const t = theme();
     const done = this.phase >= PHASES.length;
     const title = done
@@ -110,7 +142,7 @@ export default class VirtualListBench extends View {
             const rows = [];
             for (let index = range.start; index < range.end; index++) {
               rows.push(
-                h_flex().h(this.sizes[index]).px(8).items_center()
+                h_flex().w_full().h(this.sizes[index]).px(8).items_center()
                   .bg(index % 2 ? t.surface : t.raised)
                   .child(div().text_color(t.foreground).child(`row ${index}  (${this.sizes[index]} px)`)),
               );
