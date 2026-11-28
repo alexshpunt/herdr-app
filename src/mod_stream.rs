@@ -614,7 +614,7 @@ fn kill_tree(pid: u32) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -666,6 +666,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn lines_arrive_whole_with_the_exit_code_and_the_end_of_stderr() {
         let id = open(
@@ -683,6 +684,7 @@ mod tests {
         assert_eq!(exit["killed"], false);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_program_ends_the_stream_with_an_error() {
         let id = open(2, spec("herdr_test_missing_program_1945", &[])).unwrap();
@@ -694,6 +696,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn lines_written_to_stdin_come_back_through_cat() {
         let id = open(3, spec("cat", &[])).unwrap();
@@ -718,6 +721,7 @@ mod tests {
         assert_eq!(exit["killed"], true);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_line_of_a_megabyte_is_one_line() {
         let id = open(
@@ -738,6 +742,7 @@ mod tests {
         assert_eq!(exit["code"], 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_slow_reader_holds_the_program_back_instead_of_filling_memory() {
         // 64 MiB of lines against an 8 MiB queue: the program stays blocked on its pipe.
@@ -752,6 +757,7 @@ mod tests {
         drain(id);
     }
 
+    #[cfg(unix)]
     #[test]
     fn killing_a_stream_ends_what_it_started() {
         let id = open(6, spec("sh", &["-c", "sleep 300 & echo started; wait"])).unwrap();
@@ -761,6 +767,7 @@ mod tests {
         assert!(find(id).is_err(), "closing a copy forgets its streams");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_mod_may_keep_only_so_many_streams() {
         let ids: Vec<u64> = (0..PER_COPY)
@@ -786,5 +793,100 @@ mod tests {
             }
         }
         assert!(result.is_err());
+    }
+
+    /// A PowerShell program, for the platform the app ships on.
+    #[cfg(windows)]
+    fn powershell(script: &str) -> Spec {
+        spec(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+        )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lines_arrive_whole_with_the_exit_code_and_the_end_of_stderr() {
+        let id = open(
+            11,
+            powershell(
+                "[Console]::Out.Write(\"a`r`nb`n`nlast\"); [Console]::Error.WriteLine('oops'); exit 3",
+            ),
+        )
+        .unwrap();
+        let (lines, exit) = drain(id);
+        assert_eq!(lines, ["a", "b", "", "last"]);
+        assert_eq!(exit["code"], 3);
+        assert_eq!(exit["stderr"].as_str().unwrap().trim(), "oops");
+        assert_eq!(exit["killed"], false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_missing_program_ends_the_stream_with_an_error() {
+        let id = open(12, spec("herdr_test_missing_program_1945", &[])).unwrap();
+        let (lines, exit) = drain(id);
+        assert!(lines.is_empty());
+        assert!(
+            exit["error"].as_str().unwrap().contains("cannot run"),
+            "{exit}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lines_written_to_stdin_come_back_and_kill_ends_the_program() {
+        let id = open(
+            13,
+            powershell("while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine($l) }"),
+        )
+        .unwrap();
+        for n in 0..50 {
+            write(id, &format!("line {n}")).unwrap();
+        }
+        let mut seen = Vec::new();
+        while seen.len() < 50 {
+            let batch = block_on(next(id).unwrap()).unwrap();
+            seen.extend(
+                batch["lines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l.as_str().unwrap().to_owned()),
+            );
+        }
+        assert_eq!((seen[0].as_str(), seen[49].as_str()), ("line 0", "line 49"));
+        kill(id).unwrap();
+        let (_, exit) = drain(id);
+        assert_eq!(exit["killed"], true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_line_of_a_megabyte_is_one_line() {
+        let id = open(
+            14,
+            powershell("[Console]::Out.Write('x' * 1048576); [Console]::Out.WriteLine(); [Console]::Out.WriteLine('done')"),
+        )
+        .unwrap();
+        let (lines, exit) = drain(id);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), 1 << 20);
+        assert_eq!(lines[1], "done");
+        assert_eq!(exit["code"], 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_closing_a_copy_kills_its_program() {
+        let id = open(
+            15,
+            powershell("[Console]::Out.WriteLine('started'); Start-Sleep 300"),
+        )
+        .unwrap();
+        let batch = block_on(next(id).unwrap()).unwrap();
+        assert_eq!(batch["lines"][0], "started");
+        close_copy(15);
+        assert!(find(id).is_err(), "closing a copy forgets its streams");
     }
 }
