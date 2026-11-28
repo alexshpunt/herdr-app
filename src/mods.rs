@@ -996,6 +996,17 @@ pub fn send_command_to(copy: u64, command: &str) -> bool {
     })
 }
 
+/// Queues `command` for one copy whether or not it is on screen yet: its
+/// `nextCommand()` returns it once it asks. For a pane view that is laid out
+/// beneath its terminal and so is not shown (`"prepare"`).
+pub fn queue_command_to(copy: u64, command: &str) -> bool {
+    COMMANDS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(_, _, tx)| !tx.is_closed());
+        c.iter().any(|(id, _, tx)| *id == copy && tx.try_send(command.to_owned()).is_ok())
+    })
+}
+
 /// The copies on screen now (`prepare_load` numbers them).
 pub fn set_shown_copies(copies: std::collections::HashSet<u64>) {
     SHOWN_COPIES.with(|s| *s.borrow_mut() = copies);
