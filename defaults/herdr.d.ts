@@ -723,10 +723,11 @@ export function props(): any;
  * (`pane.view`, the toggle, a saved choice), while the view is rendered beneath it at zero
  * opacity, so what appears is the finished picture. After `readyTimeout` ms (default 1000, at
  * most 10000) the view is shown anyway.
- * Call it each time the frame is laid out (after content and measured sizes are final, e.g. from
- * an `on_size_change` handler or a `cx.spawn` after the render): it is ignored while the pane is
- * not waiting, and once the view is shown, so extra calls cost nothing. Throws in a mod that is
- * not a pane view. `props().view` is "gui" and `props().pane` names the pane.
+ * Each time the pane starts to wait (first entry and every switch) the copy gets the command
+ * `"prepare"` through `nextCommand()`: refresh the content, let it render, then call `ready()`.
+ * A call while the pane is not waiting is ignored, so an earlier `ready()` does not carry over to
+ * the next switch, and a copy that never answers `"prepare"` waits out the timeout every time.
+ * Throws in a mod that is not a pane view. `props().view` is "gui" and `props().pane` names the pane.
  */
 export function ready(): null;
 

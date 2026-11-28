@@ -328,6 +328,8 @@ struct ViewGate {
     expired: bool,
     /// A timer that wakes the window at the deadline is running.
     timer: bool,
+    /// The view's mod was told (`"prepare"`) that it is about to be shown.
+    announced: bool,
 }
 
 /// What a pane shows of its pane view right now.
@@ -343,7 +345,7 @@ enum ViewState {
 
 impl ViewGate {
     fn new(timeout: Duration) -> Self {
-        Self { since: Instant::now(), timeout, ready: false, expired: false, timer: false }
+        Self { since: Instant::now(), timeout, ready: false, expired: false, timer: false, announced: false }
     }
 
     fn open(&self) -> bool {
@@ -2057,6 +2059,12 @@ impl AppWindow {
                 continue;
             }
             let Some(gate) = gates.get_mut(&pane) else { continue };
+            // Tell the view's mod each time it is about to be shown, so it can refresh
+            // and call `ready()`; a copy that is not loaded yet gets it once it is.
+            if !gate.announced && !gate.open() && let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|c| c.root.is_some() && c.id != 0) {
+                gate.announced = true;
+                crate::mods::send_command_to(copy.id, "prepare");
+            }
             if gate.open() || gate.timer { continue; }
             gate.timer = true;
             let wait = gate.timeout.saturating_sub(gate.since.elapsed());

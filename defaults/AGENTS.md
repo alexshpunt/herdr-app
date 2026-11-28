@@ -1248,12 +1248,15 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `nextCommand()` and should focus its own handle.
   `"pendingUntilReady": true` keeps the terminal shown after a switch to GUI
   (first entry and every later switch) until the copy calls `ready()` (from
-  `herdr`) once it has drawn its first full frame; then the GUI replaces the
-  terminal in one frame, with no blank or half-drawn view between. The copy is
-  already laid out beneath the terminal meanwhile, invisible. If `ready()` has
-  not come within `"readyTimeout"` milliseconds (default 1000, at most 10000),
-  the GUI is shown anyway. Without the flag the GUI shows at once, as before.
-  `ready()` only works in a pane view copy.
+  `herdr`); then the GUI replaces the terminal in one frame, with no blank or
+  half-drawn view between. The copy is laid out beneath the terminal
+  meanwhile, invisible. Each time the pane starts to wait, the copy gets the
+  command `"prepare"` through `nextCommand()`: refresh, let it render, call
+  `ready()`. A `ready()` while the pane is not waiting is ignored, so call it
+  after every `"prepare"`. If it has not come within `"readyTimeout"`
+  milliseconds (default 1000, at most 10000), the GUI is shown anyway. Without
+  the flag the GUI shows at once, as before. `ready()` only works in a pane
+  view copy.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.

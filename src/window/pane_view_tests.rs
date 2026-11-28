@@ -466,7 +466,12 @@ import { nextCommand, ready } from 'herdr';
 export default class Probe extends View {
   init(_, cx) {
     cx.spawn(async () => {
-      for (;;) { if (await nextCommand() === 'go') ready(); }
+      let auto = false;
+      for (;;) {
+        const command = await nextCommand();
+        if (command === 'auto') auto = true;
+        if (command === 'go' || (command === 'prepare' && auto)) ready();
+      }
     });
   }
   render() { return div().size_full(); }
@@ -533,4 +538,12 @@ export default class Probe extends View {
     cx.run_until_parked();
     draw(cx);
     view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "gui", "the timeout shows the view anyway"));
+    // Once the mod answers "prepare" with ready(), a switch shows the view without waiting.
+    crate::mods::send_command_to(copy, "auto");
+    cx.run_until_parked();
+    set_view(cx, "tui");
+    set_view(cx, "gui");
+    cx.run_until_parked();
+    draw(cx);
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "gui", "\"prepare\" reached the mod and its ready() opened the gate"));
 }
