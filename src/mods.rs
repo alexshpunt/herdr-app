@@ -1366,6 +1366,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::mod_stream::kill(id).map_err(HostError::new)?;
             Ok(HostValue::Null)
         })
+        .function("frameStats", move |_| Ok(to_host(&crate::frame_stats::take(copy))))
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
