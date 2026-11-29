@@ -5745,7 +5745,7 @@ impl AppWindow {
         let agent = self.agent_block().and_then(|block| self.agent_view(&block, &self.shown_agent()?));
         // An agent block can show the same terminal with different framing.
         if let Some(agent) = agent {
-            TerminalView::set_padding_extension(&agent.view, false, cx);
+            TerminalView::set_padding_extension(&agent.view, false, false, cx);
         }
         let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) else { return };
         let square_frame = self.pane_frame().is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
@@ -5753,7 +5753,8 @@ impl AppWindow {
             if let Some(terminal) = self.pane_term(&pane.id) {
                 let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
                     && !agent.is_some_and(|agent| agent.view == terminal.view);
-                TerminalView::set_padding_extension(&terminal.view, extend, cx);
+                let pi = self.pane_view_address(&pane.id).and_then(|address| self.live.get(&address)).is_some_and(foreground_pi);
+                TerminalView::set_padding_extension(&terminal.view, extend, extend && !pi, cx);
             }
         }
     }
@@ -7023,8 +7024,17 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     doomed
 }
 
-fn foreground_pi(_record: &Value) -> bool {
-    false
+// Stereo View's bridge also identifies Pi when its orchestration extension is not loaded.
+// A child in the foreground must keep the usual full-screen background treatment.
+fn foreground_pi(record: &Value) -> bool {
+    if record["state"] != "live" { return false; }
+    let Some(pid) = record.pointer("/foreground/pid").and_then(Value::as_u64) else { return false };
+    let orchestration = crate::agents::pi_label(record)
+        .is_some_and(|label| label["pid"].as_u64() == Some(pid));
+    let stereo = record.pointer("/labels/herdr.stereo.bridge").and_then(Value::as_str)
+        .and_then(|label| serde_json::from_str::<Value>(label).ok())
+        .is_some_and(|label| label["v"] == 1 && label["pid"].as_u64() == Some(pid));
+    orchestration || stereo
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {

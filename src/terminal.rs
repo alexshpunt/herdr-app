@@ -134,6 +134,7 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     extend_padding: bool,
+    extend_left_padding: bool,
     vt: Vt,
     core: Arc<Core>,
     channel: Option<u32>,
@@ -349,6 +350,7 @@ impl TerminalView {
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
                 extend_padding: false,
+                extend_left_padding: false,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 core: core.clone(),
                 channel: None,
@@ -695,10 +697,13 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) {
+    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, left: bool, cx: &mut App) {
         let redraw = {
             let mut grid = view.read(cx).grid.borrow_mut();
-            std::mem::replace(&mut grid.extend_padding, extend) != extend && grid.vt.rendered_alt_screen()
+            let changed = grid.extend_padding != extend || grid.extend_left_padding != left;
+            grid.extend_padding = extend;
+            grid.extend_left_padding = left;
+            changed && grid.vt.rendered_alt_screen()
         };
         if redraw {
             let id = view.entity_id();
@@ -2234,12 +2239,13 @@ enum GridEdge {
     Right,
 }
 
-fn padding_runs(frame: &vt::Frame, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
+fn padding_runs(frame: &vt::Frame, left: bool, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
     use GridEdge::*;
     let Some(first) = frame.rows.first().filter(|row| frame.alt_screen && !row.is_empty()) else { return };
     let rows = frame.rows.len();
     let cols = first.len();
     for (edge, len) in [(Top, cols), (Bottom, cols), (Left, rows), (Right, rows)] {
+        if edge == Left && !left { continue; }
         let background = |i: usize| match edge {
             Top => first.get(i),
             Bottom => frame.rows[rows - 1].get(i),
@@ -2342,11 +2348,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         let cols = frame.rows.first().map_or(0, |row| row.len());
         let grid_end = at(cols, frame.rows.len());
         let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
-        padding_runs(&frame, |edge, run, color| {
+        padding_runs(&frame, g.extend_left_padding, |edge, run, color| {
             let (start, end) = (run.start, run.end);
             let (a, b) = match edge {
                 GridEdge::Top | GridEdge::Bottom => {
-                    let x0 = if start == 0 { left } else { at(start, 0).x };
+                    let x0 = if start == 0 && g.extend_left_padding { left } else { at(start, 0).x };
                     let x1 = if end == cols { right } else { at(end, 0).x };
                     let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
                     (point(x0, y0), point(x1, y1))
@@ -4911,7 +4917,7 @@ mod tests {
         let mut vt = Vt::new(3, 3);
         let runs = |vt: &mut Vt| {
             let mut runs = Vec::new();
-            padding_runs(&vt.frame(), |edge, cells, color| runs.push((edge, cells, color)));
+            padding_runs(&vt.frame(), true, |edge, cells, color| runs.push((edge, cells, color)));
             runs
         };
         let paint = b"\x1b[1;1H\x1b[48;2;12;34;56m  \x1b[0m\x1b[2;1H\x1b[42m \x1b[0m\x1b[3;3H\x1b[38;2;65;43;21;7m \x1b[0m";
@@ -4928,6 +4934,9 @@ mod tests {
             (Right, 2..3, hsla(Rgb(65, 43, 21))),
         ];
         assert_eq!(runs(&mut vt), expected);
+        let mut without_left = Vec::new();
+        padding_runs(&vt.frame(), false, |edge, cells, color| without_left.push((edge, cells, color)));
+        assert_eq!(without_left, expected.iter().filter(|(edge, _, _)| *edge != Left).cloned().collect::<Vec<_>>());
 
         vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell").unwrap();
         let selected = vt.frame();
