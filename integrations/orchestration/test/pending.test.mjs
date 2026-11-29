@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { collectPending } from '../pending.mjs';
 
+test('finished work carries its end timestamp through the collector', () => {
+  const result = collectPending({ emit(_name, request) { request.add({ kind: 'shell', summary: 'fixture', state: 'finished', wakes: false, startedAt: 100, endedAt: 200 }); } });
+  assert.equal(result.items[0].endedAt, 200);
+});
+
 test('collects synchronous publications, bounds them, and prioritizes waking and newest items', () => {
   const events = { emit(name, request) {
     assert.equal(name, 'agent:pending-work');

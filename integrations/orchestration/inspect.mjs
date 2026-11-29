@@ -61,7 +61,7 @@ function boundTimeline(value) {
   return value;
 }
 
-/** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number}[], omitted: number}} collectPending */
+/** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number}} collectPending */
 export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
   let lastError, pendingQuestion, failed = false;
   const tools = new Map();
