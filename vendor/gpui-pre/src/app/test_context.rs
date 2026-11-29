@@ -991,6 +991,11 @@ impl VisualTestContext {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
     }
 
+    /// Whether the most recently drawn frame contains a tooltip.
+    pub fn tooltip_is_visible(&mut self) -> bool {
+        self.update(|window, _| window.tooltip_bounds.is_some())
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,
