@@ -1687,6 +1687,16 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Dismisses a visible or pending tooltip when this key changes between frames.
+    /// Use a key representing the content captured by the tooltip builder.
+    fn tooltip_content_key(mut self, key: impl Into<SharedString>) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().tooltip_content_key = Some(key.into());
+        self
+    }
+
     /// Constructs a tooltip when the element is hovered or long-pressed.
     /// The tooltip itself is also hoverable and won't disappear when the user moves the mouse into
     /// the tooltip. The fluent API equivalent to [`Interactivity::hoverable_tooltip`].
@@ -2197,6 +2207,7 @@ pub struct Interactivity {
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) hover_listener_mode: HoverListenerMode,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
+    pub(crate) tooltip_content_key: Option<SharedString>,
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
@@ -2381,6 +2392,17 @@ impl Interactivity {
                         element_state
                             .hover_state
                             .get_or_insert_with(Default::default);
+                    }
+                    if element_state.tooltip_content_key != self.tooltip_content_key {
+                        // Drop the retained view or pending show task before it can
+                        // display a builder captured from an earlier render.
+                        if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
+                            active_tooltip.borrow_mut().take();
+                        }
+                        if let Some(long_press) = element_state.long_press_tooltip_active.as_ref() {
+                            long_press.set(false);
+                        }
+                        element_state.tooltip_content_key = self.tooltip_content_key.clone();
                     }
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
@@ -3637,6 +3659,7 @@ pub struct InteractiveElementState {
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
+    tooltip_content_key: Option<SharedString>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
 }
 
