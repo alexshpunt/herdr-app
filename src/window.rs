@@ -7374,7 +7374,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(labels["herdr.helper-owner"].as_str().unwrap()).unwrap(), owner);
         assert!(super::AppWindow::launch_labels("sp1", "tb1", None, None).get("herdr.helper-owner").is_none());
         for relation in ["subagent", "replica"] {
-            let owner = json!({"terminal":"workstation/t1", "session":"s1", "relation":relation});
+            let owner = serde_json::json!({"terminal":"workstation/t1", "session":"s1", "relation":relation});
             let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner));
             assert_eq!(labels["herdr.relation"], relation);
         }
