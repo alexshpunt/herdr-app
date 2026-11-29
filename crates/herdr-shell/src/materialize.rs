@@ -41,13 +41,12 @@
 //! * **It is scoped.** Item rendering runs under [`ScopePhase::Layout`], which
 //!   forbids `cx.notify()` (a re-render requested from inside layout is a loop),
 //!   forbids creating retained state, and runs on the render-time budget.
-//! * **It registers nothing.** Callbacks cannot be registered from an item
-//!   renderer — see [`components::virtual_list`] for why, and for what a script
-//!   uses instead.
-//! * **It owns no arena.** Each batch describes itself into a temporary
-//!   [`SpecArena`] that is materialized through [`materialize_subtree`] and
-//!   dropped before the call returns, so nothing a row described outlives the
-//!   frame that drew it.
+//! * **Callbacks are frame-scoped.** Each batch has its own callback generation.
+//!   The frame retains it until its event handlers are replaced, so repeated
+//!   layout passes do not accumulate handlers.
+//! * **The arena is isolated.** Each batch describes itself into its own
+//!   [`SpecArena`], which is materialized through [`materialize_subtree`].
+//!   The frame retains the batch until its event handlers are replaced.
 //!
 //! The cost lands in `materialize_time` rather than in `script_render_time`;
 //! [`crate::metrics`] says what that means for reading the two counters.

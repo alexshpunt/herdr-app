@@ -3478,8 +3478,8 @@ impl ShellRuntime {
     /// * The batch describes itself into an arena of its own, swapped in for
     ///   the duration. The runtime's scratch arena belongs to whichever script
     ///   render is in progress; a batch writing into it would survive into that
-    ///   render's snapshot. Swapping is strictly nested, so a list inside a
-    ///   list is no different from one on its own.
+    ///   render's snapshot. The batch's callback generation stays alive with
+    ///   the frame's event handlers. Nested lazy list constructors are refused.
     /// * Nothing is drained afterwards. `dispatch_click` runs QuickJS's job
     ///   queue on the way out because an event handler may have resolved a
     ///   promise; a continuation is application code of unbounded length, and
