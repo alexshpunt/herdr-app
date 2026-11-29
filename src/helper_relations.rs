@@ -39,6 +39,29 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
         .get("state")
         .and_then(Value::as_str)
         .ok_or("missing terminal state")?;
+    // A live Pi may not have published its identity yet. Check the document
+    // independently first so an actual corrupt ownership record stays an error.
+    if state == "live" && pi.is_none() {
+        if stored.is_null() {
+            if version != 0 {
+                return Err("missing ownership document".into());
+            }
+        } else {
+            if stored.get("version").and_then(Value::as_u64) != Some(1)
+                || stored
+                    .get("targetSession")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return Err("invalid ownership document".into());
+            }
+            let owner = stored.get("owner").ok_or("missing ownership owner")?;
+            if !owner.is_null() && !identity(owner) {
+                return Err("invalid ownership owner".into());
+            }
+        }
+        return Ok(json!({"pending":true}));
+    }
     let session = pi
         .as_ref()
         .and_then(|v| v.get("session"))
@@ -104,6 +127,20 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
     })
 }
 
+fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, String> {
+    if before.get("state") != after.get("state")
+        || before.get("pid") != after.get("pid")
+        || before.get("foreground") != after.get("foreground")
+        || before.pointer("/labels/herdr.pi") != after.pointer("/labels/herdr.pi")
+        || before.pointer("/labels/herdr.helper-owner")
+            != after.pointer("/labels/herdr.helper-owner")
+        || before.pointer("/labels/herdr.relation") != after.pointer("/labels/herdr.relation")
+    {
+        return Ok(json!({"pending":true}));
+    }
+    normalize(after, doc)
+}
+
 fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
     let (on, id) = terminal
         .split_once('/')
@@ -147,16 +184,7 @@ pub fn read(core: &crate::hc::Core, terminals: &[String]) -> Value {
                     std::time::Duration::from_secs(5),
                 )
                 .map_err(|e| e.to_string())?;
-            if record.get("state") != after.get("state")
-                || record.get("pid") != after.get("pid")
-                || record.get("foreground") != after.get("foreground")
-                || record.pointer("/labels/herdr.pi") != after.pointer("/labels/herdr.pi")
-                || record.pointer("/labels/herdr.helper-owner")
-                    != after.pointer("/labels/herdr.helper-owner")
-            {
-                return Err("target changed during ownership read".into());
-            }
-            normalize(&after, &doc)
+            normalize_read(&record, &after, &doc)
         })();
         out.insert(
             terminal.clone(),
@@ -201,6 +229,47 @@ mod tests {
         );
         assert!(normalize(&record(), &json!({"version":1,"value":{"owner":null}})).is_err());
     }
+    #[test]
+    fn live_helper_waits_for_pi_identity_but_rejects_malformed_and_stale_identity() {
+        let empty = json!({"version":0,"value":null});
+        let mut starting = record();
+        starting["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.pi");
+        assert_eq!(
+            normalize(&starting, &empty).unwrap(),
+            json!({"pending":true})
+        );
+
+        let mut malformed = starting.clone();
+        malformed["labels"]["herdr.pi"] = json!("not json");
+        assert!(normalize(&malformed, &empty).is_err());
+        malformed["labels"]["herdr.pi"] = json!({"version":1,"pid":42}).to_string().into();
+        assert!(normalize(&malformed, &empty).is_err());
+
+        let mut stale = record();
+        stale["pid"] = json!(43);
+        assert!(normalize(&stale, &empty).is_err());
+    }
+
+    #[test]
+    fn changing_target_is_pending_instead_of_error_or_wrong_owner() {
+        let before = record();
+        let mut after = before.clone();
+        after["labels"]["herdr.pi"] = json!({"version":1,"pid":42,"session":"s2"})
+            .to_string()
+            .into();
+        assert_eq!(
+            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            json!({"pending":true})
+        );
+        assert_eq!(
+            normalize_read(&before, &before, &json!({"version":0,"value":null})).unwrap(),
+            json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+        );
+    }
+
     #[test]
     fn validates_addresses() {
         assert_eq!(
