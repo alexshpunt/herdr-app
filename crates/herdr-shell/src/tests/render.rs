@@ -4132,6 +4132,68 @@ export default class ScrollableQuotes extends View {
     draw(&mut context, &view);
 }
 
+/// A root created after conditional children retains its GPUI press across a
+/// script redraw, even when its arena address changes between the two frames.
+#[gpui::test]
+fn anonymous_root_keeps_its_press_when_construction_order_changes(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+export default class Root extends View {
+  init() { this.pressed = false; this.clicks = 0; }
+  render() {
+    const children = [div().child(`clicks=${this.clicks}`)];
+    if (this.pressed) children.push(div().child("extra"));
+    return div().w(200).h(120).children(children)
+      .on_mouse_down("left", (_event, cx) => { this.pressed = true; cx.notify(); })
+      .on_click((_event, cx) => { this.clicks++; cx.notify(); });
+  }
+}
+"#;
+    let view_type = runtime.load_source("root-identity", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("root view")
+        .read_with(&context, |root, _| root.0.clone());
+    let first_root = context.update(|_, cx| view.read(cx).snapshot().unwrap().root());
+
+    context.simulate_mouse_down(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let second_root = context.update(|_, cx| view.read(cx).snapshot().unwrap().root());
+    assert_ne!(
+        first_root, second_root,
+        "the test must change the root's SpecId"
+    );
+
+    context.simulate_mouse_up(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = context.update(|_, cx| view.read(cx).snapshot().unwrap().debug_tree());
+    assert!(
+        tree.contains("clicks=1"),
+        "press must survive the redraw: {tree}"
+    );
+}
 /// A `Scrollbar` is paired with its scroll area by name and by nothing else, so
 /// what has to be tested is that the pair survives a real frame: the area has
 /// to register a scroll position under its id, and the bar has to find it there
