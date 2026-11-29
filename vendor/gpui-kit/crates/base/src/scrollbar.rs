@@ -2894,6 +2894,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn thumb_drag_survives_hover_overlay_disappearing(cx: &mut TestAppContext) {
+        struct Root {
+            handle: TestHandle,
+            overlay: Rc<Cell<bool>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut root = div()
+                    .relative()
+                    .size(px(100.))
+                    .child(Scrollbar::vertical(&self.handle).mode(ScrollbarMode::Always));
+                if self.overlay.get() {
+                    root = root.child(
+                        div()
+                            .id("hover-actions")
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .size(px(20.)),
+                    );
+                }
+                root
+            }
+        }
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        let overlay = Rc::new(Cell::new(true));
+        let (view, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            let overlay = overlay.clone();
+            move |_, _| Root { handle, overlay }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(120.), px(35.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        let first = handle.offset().y;
+        overlay.set(false);
+        cx.update(|window, cx| {
+            cx.notify(view.entity_id());
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_mouse_move(
+            point(px(120.), px(65.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        assert!(
+            handle.offset().y < first,
+            "removing hover actions must not interrupt the drag"
+        );
+        cx.simulate_mouse_up(
+            point(px(120.), px(65.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
     fn thumb_drag_notifies_handle_start_and_end(cx: &mut TestAppContext) {
         let (cx, handle) = harness(
             cx,
