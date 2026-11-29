@@ -131,18 +131,29 @@ pub(in crate::materialize) fn virtual_list(
         click: behavior.on_item_click,
         secondary_click: behavior.on_item_secondary_click,
     };
-    let describe = move |_: &mut VirtualItems,
-                         range: Range<usize>,
-                         window: &mut Window,
-                         cx: &mut Context<VirtualItems>| {
-        render_range(&weak, get_key, render_items, handlers, range, window, cx)
-    };
-
     let sizes = spec.sizes().clone();
+    // The constructor's renderer is replaced below so the script also receives
+    // the exact positions used by base during prepaint.
+    let empty = |_: &mut VirtualItems,
+                 _: Range<usize>,
+                 _: &mut Window,
+                 _: &mut Context<VirtualItems>| Vec::<AnyElement>::new();
     let mut list = match spec.axis() {
-        Axis::Vertical => v_virtual_list(host, identity, sizes, describe),
-        Axis::Horizontal => h_virtual_list(host, identity, sizes, describe),
+        Axis::Vertical => v_virtual_list(host, identity, sizes, empty),
+        Axis::Horizontal => h_virtual_list(host, identity, sizes, empty),
     }
+    .with_geometry_renderer(move |range, geometry, window, cx| {
+        render_range(
+            &weak,
+            get_key,
+            render_items,
+            handlers,
+            range,
+            geometry,
+            window,
+            cx,
+        )
+    })
     .track_scroll(&scroll);
 
     if let Some(index) = behavior.item_to_measure_index {
@@ -212,6 +223,7 @@ pub(in crate::materialize) fn render_range(
     render_items: CallbackId,
     handlers: ItemHandlers,
     range: Range<usize>,
+    geometry: Option<&[(Pixels, Pixels)]>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
@@ -220,9 +232,14 @@ pub(in crate::materialize) fn render_range(
     };
 
     runtime.metrics().time_frame_script(|| {
-        let Some(described) =
-            runtime.render_virtual_items(render_items, get_key, range.clone(), window, cx)
-        else {
+        let Some(described) = runtime.render_virtual_items(
+            render_items,
+            get_key,
+            range.clone(),
+            geometry,
+            window,
+            cx,
+        ) else {
             return Vec::new();
         };
 

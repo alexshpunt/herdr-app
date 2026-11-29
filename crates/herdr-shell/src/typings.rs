@@ -2130,6 +2130,11 @@ const ELEMENTS: &str = r#"
   export interface ItemRange {
     start: number;
     end: number;
+    /** For virtual lists, item positions relative to the content viewport, in script pixels.
+     * Indexed from start. Null during the separate cross-axis measurement pass.
+     * The size includes the gap after the item. Other list types return null.
+     */
+    geometry: { offset: number; size: number }[] | null;
   }
 
   /**

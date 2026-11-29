@@ -349,7 +349,7 @@ mod component_callback_value_tests {
         let mut context = VisualTestContext::from_window(*window, cx);
         for _ in 0..20 {
             let batch = context
-                .update(|window, cx| runtime.render_virtual_items(render, key, 0..1, window, cx))
+                .update(|window, cx| runtime.render_virtual_items(render, key, 0..1, None, window, cx))
                 .expect("batch");
             assert_eq!(runtime.live_callbacks(), baseline + 1);
             let lease = batch.lease();
@@ -359,7 +359,7 @@ mod component_callback_value_tests {
             assert_eq!(runtime.live_callbacks(), baseline);
             assert!(
                 context
-                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, window, cx))
+                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, None, window, cx))
                     .is_none()
             );
             assert_eq!(runtime.live_callbacks(), baseline);
@@ -3491,6 +3491,7 @@ impl ShellRuntime {
         id: CallbackId,
         get_key: CallbackId,
         range: std::ops::Range<usize>,
+        geometry: Option<&[(gpui::Pixels, gpui::Pixels)]>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<crate::spec::ItemSpecs> {
@@ -3556,6 +3557,19 @@ impl ShellRuntime {
             let payload = Object::new(ctx.clone())?;
             payload.set("start", range.start)?;
             payload.set("end", range.end)?;
+            if let Some(geometry) = geometry {
+                let positions = rquickjs::Array::new(ctx.clone())?;
+                let scale = crate::value::pixel_scale();
+                for (index, (offset, size)) in geometry.iter().enumerate() {
+                    let item = Object::new(ctx.clone())?;
+                    item.set("offset", crate::value::script_px(*offset, scale))?;
+                    item.set("size", crate::value::script_px(*size, scale))?;
+                    positions.set(index, item)?;
+                }
+                payload.set("geometry", positions)?;
+            } else {
+                payload.set("geometry", rquickjs::Null)?;
+            }
             let produced: Value =
                 handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
             let items = produced.into_array().ok_or_else(|| {

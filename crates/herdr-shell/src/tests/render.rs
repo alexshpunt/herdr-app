@@ -10596,6 +10596,48 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_geometry_tracks_in_place_size_changes(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+export default class Rows extends View {
+  init() { this.sizes = new Float64Array([20, 20, 20]); }
+  render(cx) {
+    return div().w(100).h(60).child(
+      v_virtual_list("rows", 3, this.sizes, i => String(i), range => {
+        if (range.geometry) globalThis.geometry = range.geometry;
+        return Array.from({length: range.end - range.start}, () => div());
+      }).on_item_click((_, cx) => { this.sizes[0] = 40; cx.notify(); })
+    );
+  }
+}
+"#;
+    let view_type = runtime.load_source("geometry.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        ScriptView::new(runtime_for_view, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let initial = runtime
+        .with_js(|ctx| ctx.eval::<f64, _>("globalThis.geometry[1].offset"))
+        .unwrap();
+    assert_eq!(initial, 20.);
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let updated = runtime
+        .with_js(|ctx| ctx.eval::<f64, _>("globalThis.geometry[1].offset"))
+        .unwrap();
+    assert_eq!(updated, 40.);
+}
+
+#[gpui::test]
 fn a_virtual_list_reports_which_row_was_clicked(cx: &mut TestAppContext) {
     assert_a_click_reports_the_row_key(cx, &virtual_list_source(""), 50.);
 }

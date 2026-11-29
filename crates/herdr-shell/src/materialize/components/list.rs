@@ -103,7 +103,16 @@ pub(in crate::materialize) fn list(
             });
 
             let mut list = uniform_list(identity.clone(), item_count, move |range, window, cx| {
-                render_range(&weak, get_key, render_items, handlers, range, window, cx)
+                render_range(
+                    &weak,
+                    get_key,
+                    render_items,
+                    handlers,
+                    range,
+                    None,
+                    window,
+                    cx,
+                )
             })
             .track_scroll(&scroll)
             // Base's virtual list fills its box unless told otherwise; the
@@ -151,6 +160,7 @@ pub(in crate::materialize) fn list(
                     render_items,
                     handlers,
                     index..index + 1,
+                    None,
                     window,
                     cx,
                 )
