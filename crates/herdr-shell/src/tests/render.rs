@@ -10625,16 +10625,18 @@ export default class Rows extends View {
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let initial = runtime
-        .with_js(|ctx| ctx.eval::<f64, _>("globalThis.geometry[1].offset"))
-        .unwrap();
-    assert_eq!(initial, 20.);
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.geometry[1].offset !== 20) throw new Error('wrong initial offset')",
+        )
+        .expect("initial geometry");
     context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let updated = runtime
-        .with_js(|ctx| ctx.eval::<f64, _>("globalThis.geometry[1].offset"))
-        .unwrap();
-    assert_eq!(updated, 40.);
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.geometry[1].offset !== 40) throw new Error('wrong updated offset')",
+        )
+        .expect("updated geometry");
 }
 
 #[gpui::test]

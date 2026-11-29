@@ -2237,11 +2237,8 @@ impl ShellRuntime {
 
     /// Evaluates a fragment of script in this runtime's context.
     ///
-    /// Test-only, and used by one caller: `tests::benchmark` has to time a loop
-    /// of bare `__apply` calls to separate the cost of crossing the language
-    /// boundary from the cost of what happens on the far side, and a view's
-    /// `render()` cannot express that loop without the surrounding element
-    /// construction being part of the measurement.
+    /// Test-only: supports bare `__apply` benchmarks and script assertions
+    /// against runtime state after a rendered frame.
     #[cfg(test)]
     pub(crate) fn eval_for_benchmark(&self, source: &str) -> Result<()> {
         self.with_js(|ctx| ctx.eval::<(), _>(source))
