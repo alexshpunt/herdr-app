@@ -5796,7 +5796,7 @@ impl AppWindow {
         let agent = self.agent_block().and_then(|block| self.agent_view(&block, &self.shown_agent()?));
         // An agent block can show the same terminal with different framing.
         if let Some(agent) = agent {
-            TerminalView::set_padding_extension(&agent.view, false, cx);
+            TerminalView::set_padding_extension(&agent.view, false, false, cx);
         }
         let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) else { return };
         let square_frame = self.pane_frame().is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
@@ -5804,7 +5804,8 @@ impl AppWindow {
             if let Some(terminal) = self.pane_term(&pane.id) {
                 let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
                     && !agent.is_some_and(|agent| agent.view == terminal.view);
-                TerminalView::set_padding_extension(&terminal.view, extend, cx);
+                let pi = self.pane_view_address(&pane.id).and_then(|address| self.live.get(&address)).is_some_and(foreground_pi);
+                TerminalView::set_padding_extension(&terminal.view, extend, extend && !pi, cx);
             }
         }
     }
@@ -7074,6 +7075,24 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     doomed
 }
 
+// Stereo View's bridge also identifies Pi when its orchestration extension is not loaded.
+// A child in the foreground must keep the usual full-screen background treatment.
+fn foreground_pi(record: &Value) -> bool {
+    if record["state"] != "live" { return false; }
+    let Some(pid) = record.pointer("/foreground/pid").and_then(Value::as_u64) else { return false };
+    let orchestration = crate::agents::pi_label(record)
+        .is_some_and(|label| label["pid"].as_u64() == Some(pid));
+    let stereo = record.pointer("/labels/herdr.stereo.bridge").and_then(Value::as_str)
+        .and_then(|label| serde_json::from_str::<Value>(label).ok())
+        .is_some_and(|label| label["v"] == 1 && label["pid"].as_u64() == Some(pid));
+    let argv = record.pointer("/foreground/argv").and_then(Value::as_array);
+    let named_pi = argv.is_some_and(|args| {
+        let args: Vec<String> = args.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        crate::programs::of(None, &args)["key"] == "pi"
+    });
+    orchestration || stereo || named_pi
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -7346,6 +7365,36 @@ mod tests {
     include!("window/mod_reload_tests.rs");
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn pi_background_does_not_paint_over_the_left_padding() {
+        use super::foreground_pi;
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10},
+            "labels":{"herdr.stereo.bridge":json!({"v":1,"pid":10,"socket":"/tmp/stereo-ABCDEF/s"}).to_string()}});
+        assert!(foreground_pi(&record));
+        record["foreground"]["pid"] = json!(20);
+        assert!(!foreground_pi(&record)); // a fullscreen child still fills the pane
+        record["foreground"] = json!(null);
+        assert!(!foreground_pi(&record));
+        record["foreground"] = json!({"pid":10});
+        record["state"] = json!("finished");
+        assert!(!foreground_pi(&record));
+        record["state"] = json!("live");
+        record["labels"]["herdr.stereo.bridge"] = json!("invalid");
+        assert!(!foreground_pi(&record));
+        record["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":10,"session":"session"}).to_string());
+        assert!(foreground_pi(&record));
+    }
+
+    #[test]
+    fn pi_without_extensions_is_recognized_only_from_the_foreground() {
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10,"argv":["pi","--no-extensions"]}});
+        assert!(super::foreground_pi(&record));
+        record["foreground"] = json!({"pid":20,"argv":["vim"]});
+        assert!(!super::foreground_pi(&record));
+    }
 
     #[test]
     fn a_live_pi_session_folder_wins_over_its_process_folder() {
