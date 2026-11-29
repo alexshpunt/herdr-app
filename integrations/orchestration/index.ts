@@ -126,6 +126,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const invoke = (name: string, args: Record<string, unknown>) => prepare(name, args)();
     const ensureCurrent = () => { if (client !== current) throw new Error('Herdr bridge changed; reacquire it for the current session'); };
     provide({ version: 1, command: invoke,
+      origin() { ensureCurrent(); return current.context(); },
       commandTracked(name: string, args: Record<string, unknown>, options: { toolCallId?: string | null } = {}) {
         ensureCurrent();
         if (options.toolCallId != null && (typeof options.toolCallId !== 'string' || !options.toolCallId)) throw new Error('Invalid tool call ID');

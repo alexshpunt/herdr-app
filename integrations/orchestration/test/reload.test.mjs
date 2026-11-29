@@ -40,6 +40,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   await session.bindExtensions({onError:error=>{throw error}});
   const bridge = () => { let api; bus.emit('herdr:bridge', { provide: value => { api = value; } }); assert.ok(api); return api; };
   assert.equal(bridge().version, 1);
+  assert.equal((await bridge().origin()).terminal, 'm/t1');
   assert.equal((await bridge().command('agent.history', { terminal: 'm/t2' })).version, 'first');
   assert.equal((await bridge().command('agent.remove', { terminal: 'm/t2' })).name, 'agent.remove');
   const tracked = await bridge().commandTracked('agent.inspect', { terminal: 'm/t2' }, { toolCallId: 'tool-1' });
