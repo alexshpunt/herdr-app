@@ -34,7 +34,9 @@ export async function ownership(core, { action, terminal, caller, expected, revi
       if (!identity(initial)) throw error('HERDR_OWNERSHIP_INVALID', 'The initial helper owner is invalid');
     }
     if (early && !initial) throw error('HERDR_OWNERSHIP_STALE', 'The finished terminal has no initial helper owner');
-    return { initial, early, targetSession: expected?.session ?? pi?.session };
+    const targetSession = expected?.session ?? pi?.session;
+    if (initial && typeof pi?.helperSession === 'string' && pi.helperSession !== targetSession) initial = null;
+    return { initial, early, targetSession };
   }
   for (let attempt = 0; attempt < 16; attempt++) {
     const { initial, early, targetSession } = await target();
@@ -45,9 +47,9 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     const stored = current.value;
     if (stored !== null && (!stored || stored.version !== 1 || typeof stored.targetSession !== 'string' || !(stored.owner === null || identity(stored.owner))))
       throw error('HERDR_OWNERSHIP_INVALID', 'The ownership document is invalid');
-    if (stored && stored.targetSession !== targetSession)
-      throw error('HERDR_OWNERSHIP_STALE', 'The ownership document belongs to a different Pi session; inspect it before proceeding');
-    const owner = stored ? stored.owner : initial;
+    // A document for an earlier Pi session cannot confer ownership of its replacement.
+    // The next claim replaces it using the same CAS revision.
+    const owner = stored ? (stored.targetSession === targetSession ? stored.owner : null) : initial;
     if (action === 'read') return { owner, revision: current.version };
     if (action === 'claim' && owner?.session === caller.session) return { owner, revision: current.version };
     if (action === 'claim' && owner) throw error('HERDR_OWNERSHIP_BUSY', 'Another agent owns this agent; its owner must release it first');

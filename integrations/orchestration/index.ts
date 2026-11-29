@@ -109,6 +109,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let startup: 'pending' | 'started' | 'failed' = 'pending';
   let error: string | undefined;
   let ownerSession: string | undefined;
+  let helperSession: string | undefined;
   let publishing = Promise.resolve();
   let lastPublication = '';
   pi.events.on('herdr:bridge', (request: unknown) => {
@@ -150,7 +151,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
       const route = ipc ? { inspect: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
-      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(error ? { error } : {}) };
+      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -179,8 +180,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     // /reload must never reopen the fallback window of an already-started agent.
     // Session history also proves success when publishing the label was interrupted.
     if (ctx.sessionManager.getBranch().some(entry => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted')) startup = 'started';
+    helperSession = owner.labels?.['herdr.helper-owner'] ? session : undefined;
     try {
       const previous = JSON.parse(owner.labels?.['herdr.pi'] ?? '{}');
+      if (helperSession && previous.version === 1) {
+        const first = previous.helperSession ?? previous.session;
+        if (typeof first === 'string' && first) helperSession = first;
+      }
       if (previous.pid === process.pid && previous.session === session && previous.startup === 'started') startup = 'started';
     } catch { /* An unrelated/malformed label cannot establish successful startup. */ }
     const ipcUrl = new URL('./ipc.mjs', import.meta.url); ipcUrl.searchParams.set('load', suffix);
