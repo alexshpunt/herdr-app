@@ -7034,7 +7034,12 @@ fn foreground_pi(record: &Value) -> bool {
     let stereo = record.pointer("/labels/herdr.stereo.bridge").and_then(Value::as_str)
         .and_then(|label| serde_json::from_str::<Value>(label).ok())
         .is_some_and(|label| label["v"] == 1 && label["pid"].as_u64() == Some(pid));
-    orchestration || stereo
+    let argv = record.pointer("/foreground/argv").and_then(Value::as_array);
+    let named_pi = argv.is_some_and(|args| {
+        let args: Vec<String> = args.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        crate::programs::of(None, &args)["key"] == "pi"
+    });
+    orchestration || stereo || named_pi
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
@@ -7322,6 +7327,15 @@ mod tests {
         assert!(!foreground_pi(&record));
         record["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":10,"session":"session"}).to_string());
         assert!(foreground_pi(&record));
+    }
+
+    #[test]
+    fn pi_without_extensions_is_recognized_only_from_the_foreground() {
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10,"argv":["pi","--no-extensions"]}});
+        assert!(super::foreground_pi(&record));
+        record["foreground"] = json!({"pid":20,"argv":["vim"]});
+        assert!(!super::foreground_pi(&record));
     }
 
     #[test]
