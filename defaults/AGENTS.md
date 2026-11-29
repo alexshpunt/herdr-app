@@ -517,6 +517,10 @@ bottom edge when `top` is larger (and `top` px below the top edge when
 - `terminal_cell_width`: column width multiplier (default 1, clamped to 0.8..2),
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
+- `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+  In tab panes with a square frame, full-screen programs on the alternate
+  screen extend each edge cell's background through the adjoining padding.
+  A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
@@ -607,6 +611,10 @@ The tab block says how each pane of the shown tab is wrapped:
   unavailable with that text as its `reason`. For a focused
   terminal block outside a pane, `focused().view` is `tui` and `views` is empty.
 - `lone: true` frames a tab's only pane too (default: only when split).
+  Set `"focus_lone": false` in the pane frame to keep the regular border
+  when the tab has one pane or a pane is zoomed. The header and the rest
+  of the frame still show. By default the focus line shows whenever a
+  framed pane has the keyboard.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 

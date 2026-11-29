@@ -12,8 +12,28 @@ pub(super) fn padding(n: &Node) -> (f32, f32) {
     n.padding.map_or((0.0, 0.0), |p| p.axes())
 }
 
-pub(super) fn frame_border(frame: &PaneFrame, focused: bool) -> Option<&Line> {
-    if focused { frame.focus.as_ref().or(frame.border.as_ref()) } else { frame.border.as_ref() }
+#[derive(Clone, Copy)]
+pub(super) struct TabFrame<'a> {
+    pub(super) style: &'a PaneFrame,
+    show_focus: bool,
+}
+
+impl<'a> TabFrame<'a> {
+    pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
+        let split = panes > 1;
+        (style.lone || split).then_some(Self {
+            style,
+            show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()),
+        })
+    }
+
+    pub(super) fn border(self, focused: bool) -> Option<&'a Line> {
+        if focused && self.show_focus {
+            self.style.focus.as_ref().or(self.style.border.as_ref())
+        } else {
+            self.style.border.as_ref()
+        }
+    }
 }
 
 pub(super) fn header_height(header: &Header) -> f32 {
@@ -34,9 +54,24 @@ pub(super) fn pane_header_height(header: &Header, requested: Option<f32>) -> f32
     }
 }
 
+/// The look of the frame a pane is drawn in: the tab's frame, which also
+/// decides whether the focus line shows.
+pub(super) trait FrameStyle {
+    fn pane_frame(&self) -> &PaneFrame;
+}
+
+impl FrameStyle for &PaneFrame {
+    fn pane_frame(&self) -> &PaneFrame { *self }
+}
+
+impl FrameStyle for TabFrame<'_> {
+    fn pane_frame(&self) -> &PaneFrame { self.style }
+}
+
 /// The space reserved by the frame's slots for a given view. Hover slots
 /// overlay the pane and filtered slots reserve no space.
-pub(super) fn frame_slot_height(frame: &PaneFrame, view: &str, header_request: Option<f32>, footer_request: Option<f32>) -> f32 {
+pub(super) fn frame_slot_height(frame: impl FrameStyle, view: &str, header_request: Option<f32>, footer_request: Option<f32>) -> f32 {
+    let frame = frame.pane_frame();
     let height = |slot: Option<&Header>, request| slot
         .filter(|h| h.shows_in(view) && !h.hover())
         .map_or(0.0, |h| pane_header_height(h, request));
@@ -141,19 +176,86 @@ fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&P
 }
 
 /// `requested`: the height the pane's header mod asked for (`pane.header_height`).
-fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32, requested: Option<f32>, footer_requested: Option<f32>) -> Option<Size<Pixels>> {
-    let bounds = block_bounds(n, Bounds::new(Point::default(), size), target, frame, focused, zoom)?;
+fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<'_>>, focused: &HashSet<String>, zoom: f32, requested: Option<f32>, footer_requested: Option<f32>) -> Option<Size<Pixels>> {
+    let bounds = block_bounds(n, Bounds::new(Point::default(), size), target, frame.map(|f| f.style), focused, zoom)?;
     let n = n.find(target)?;
     let (y, x) = padding(n);
     let mut size = inset(bounds.size, 2.0 * x * zoom, 2.0 * y * zoom);
     if let Some(frame) = frame.filter(|_| n.is_pane()) {
-        let border = frame_border(frame, focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
+        let border = frame.border(focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
         // A hidden terminal keeps the geometry it will have in TUI mode,
         // even when the pane's visible GUI uses different chrome.
         let slots = frame_slot_height(frame, "tui", requested, footer_requested) * zoom;
         size = inset(size, 2.0 * border, 2.0 * border + slots);
     }
     Some(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabFrame, pane_size};
+    use crate::layout::{Axis, Content, Line, Node, PaneFrame};
+    use crate::model::Tab;
+    use gpui::px;
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_single_pane_uses_the_resting_border_and_keeps_its_header() {
+        let mut style: PaneFrame = serde_json::from_value(json!({
+            "lone": true,
+            "focus_lone": false,
+            "focus": { "width": 3, "color": "accent" },
+            "header": { "height": 10, "content": { "mod": "pane" } }
+        })).unwrap();
+        let tab = Tab::new("tab", "", "a", "t1");
+        let size = gpui::size(px(100.), px(80.));
+        let focused = HashSet::from(["a".into()]);
+        let inner = |frame: TabFrame<'_>| pane_size(&tab.root, size, "a", Some(frame), &focused, 1., None, None).unwrap();
+
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert!(frame.border(true).is_none());
+        assert_eq!(inner(frame), gpui::size(px(100.), px(70.)));
+
+        style.border = Some(Line { width: 3., color: "border".into() });
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "border");
+        assert_eq!(inner(frame), gpui::size(px(94.), px(64.)));
+
+        style.focus_lone = None;
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert_eq!(inner(frame), gpui::size(px(94.), px(64.)));
+    }
+
+    #[test]
+    fn the_focus_line_can_show_only_in_an_unzoomed_split() {
+        let mut style: PaneFrame = serde_json::from_value(json!({
+            "focus_lone": false,
+            "focus": { "width": 3, "color": "accent" }
+        })).unwrap();
+        let mut tab = Tab::new("tab", "", "a", "t1");
+        let other = Node::block("b", Content::Terminal { terminal: "t2".into() });
+        assert!(tab.root.split("a", Axis::Row, other, "row".into()));
+        let size = gpui::size(px(100.), px(80.));
+        let focused = HashSet::from(["a".into()]);
+        let inner = |shown: &Node, frame: TabFrame<'_>| pane_size(shown, size, "a", Some(frame), &focused, 1., None, None).unwrap();
+
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert!(frame.border(false).is_none());
+        assert_eq!(inner(tab.shown(), frame), gpui::size(px(44.), px(74.)));
+
+        tab.zoomed = Some("a".into());
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert!(frame.border(true).is_none());
+        assert_eq!(inner(tab.shown(), frame), size);
+
+        style.focus_lone = None;
+        let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
+        assert_eq!(frame.border(true).unwrap().color, "accent");
+        assert_eq!(inner(tab.shown(), frame), gpui::size(px(94.), px(74.)));
+    }
 }
 
 /// The tab area and the cell size.
@@ -185,7 +287,7 @@ impl AppWindow {
     fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, window: &Window) -> Option<(u16, u16)> {
         let (context, area) = self.context_area()?;
         let frame = match context.content() {
-            Some(Content::Context { pane: Some(frame), .. }) if frame.lone || panes > 1 => Some(frame),
+            Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
             _ => None,
         };
         let zoom = settings::zoom();
