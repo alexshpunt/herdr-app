@@ -65,6 +65,14 @@ test('mailbox retries explicit CAS conflicts but not unknown effects', async () 
   await assert.rejects(requestViaMailbox(unknown, route, identity, { do: 'tab.new', args: {} }, { timeout: 50, pollMs: 0 }), /unknown/);
   assert.equal(unknown.calls.filter(([method]) => method === 'doc.set').length, 1);
 });
+test('concurrent mailbox mutations survive explicit admission conflicts', async () => {
+  const core = fixture();
+  const calls = Array.from({ length: 6 }, (_, i) => requestViaMailbox(core, route, identity, { do: 'agent.send', args: { terminal: `t${i}` } }, { timeout: 2000, pollMs: 1 }));
+  const results = await Promise.all(calls);
+  assert.equal(results.length, 6);
+  assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 6);
+  assert.deepEqual(core.value.requests, {});
+});
 test('a completed request is acknowledged after a concurrent mailbox update', async () => {
   const core = fixture({ acknowledgementConflicts: 2 });
   const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 200, pollMs: 1 });
