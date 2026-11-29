@@ -10817,6 +10817,163 @@ export default class Probe extends View {
     );
 }
 
+/// Renders `body` as the whole of a view and returns the description, or the
+/// error the render raised.
+fn render_virtual_list_source(
+    cx: &mut TestAppContext,
+    name: &str,
+    body: &str,
+) -> Result<String, String> {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = format!(
+        r#"
+import {{ div, View }} from "gpui-kit";
+import {{ v_virtual_list, h_virtual_list }} from "gpui-base";
+
+export default class Sizes extends View {{
+  render() {{
+    {body}
+  }}
+}}
+"#
+    );
+    let view_type = runtime.load_source(name, &source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .map_err(|error| error.to_string())
+}
+
+#[gpui::test]
+fn item_sizes_accept_a_typed_array_far_past_the_general_bridge_limit(cx: &mut TestAppContext) {
+    // 200,000 rows of changing height: twenty times the general bridge limit,
+    // read from the buffer rather than element by element.
+    let tree = render_virtual_list_source(
+        cx,
+        "typed-sizes.js",
+        r#"
+    const sizes = new Float64Array(200000);
+    for (let index = 0; index < sizes.length; index++) sizes[index] = 20 + (index % 7);
+    return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect("a Float64Array of 200,000 sizes must be accepted");
+    assert!(
+        tree.contains("v_virtual_list \"rows\" \u{d7}200000"),
+        "the list must keep every item: {tree}"
+    );
+
+    let tree = render_virtual_list_source(
+        cx,
+        "typed-sizes-f32.js",
+        r#"
+    const sizes = new Float32Array(30000).fill(18);
+    return h_virtual_list("columns", 30000, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect("a Float32Array must be accepted");
+    assert!(
+        tree.contains("h_virtual_list \"columns\" \u{d7}30000"),
+        "{tree}"
+    );
+}
+
+#[gpui::test]
+fn item_sizes_take_a_plain_array_past_the_general_bridge_limit(cx: &mut TestAppContext) {
+    let tree = render_virtual_list_source(
+        cx,
+        "array-sizes.js",
+        r#"
+    const sizes = new Array(50000).fill(24);
+    return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect("an array of 50,000 sizes must be accepted");
+    assert!(
+        tree.contains("v_virtual_list \"rows\" \u{d7}50000"),
+        "{tree}"
+    );
+}
+
+#[gpui::test]
+fn item_sizes_stop_at_a_million_entries(cx: &mut TestAppContext) {
+    let tree = render_virtual_list_source(
+        cx,
+        "million-sizes.js",
+        r#"
+    const sizes = new Float64Array(1000000).fill(20);
+    return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect("exactly a million sizes must be accepted");
+    assert!(
+        tree.contains("v_virtual_list \"rows\" \u{d7}1000000"),
+        "{tree}"
+    );
+
+    let error = render_virtual_list_source(
+        cx,
+        "too-many-sizes.js",
+        r#"
+    const sizes = new Float64Array(1000001).fill(20);
+    return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect_err("a million and one sizes must be refused");
+    assert!(error.contains("item_sizes"), "{error}");
+}
+
+#[gpui::test]
+fn a_typed_array_of_item_sizes_must_match_the_item_count(cx: &mut TestAppContext) {
+    let error = render_virtual_list_source(
+        cx,
+        "typed-mismatch.js",
+        r#"
+    return v_virtual_list("rows", 3, new Float64Array(2), (index) => String(index), () => []);
+"#,
+    )
+    .expect_err("two extents for three items must fail where it was written");
+    assert!(error.contains("item sizes"), "{error}");
+}
+
+#[gpui::test]
+fn a_typed_array_view_of_item_sizes_reads_only_its_own_window(cx: &mut TestAppContext) {
+    // A view into the middle of a larger buffer: the offset and length of the
+    // view decide which numbers are the list's.
+    let tree = render_virtual_list_source(
+        cx,
+        "typed-window.js",
+        r#"
+    const buffer = new Float64Array(10).fill(5);
+    const sizes = buffer.subarray(2, 7);
+    return v_virtual_list("rows", 5, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect("a subarray is a typed array too");
+    assert!(tree.contains("v_virtual_list \"rows\" \u{d7}5"), "{tree}");
+}
+
+#[gpui::test]
+fn item_sizes_that_are_not_finite_are_refused_in_a_typed_array(cx: &mut TestAppContext) {
+    let error = render_virtual_list_source(
+        cx,
+        "typed-nan.js",
+        r#"
+    const sizes = new Float64Array(3).fill(10);
+    sizes[1] = NaN;
+    return v_virtual_list("rows", 3, sizes, (index) => String(index), () => []);
+"#,
+    )
+    .expect_err("a NaN size must be refused");
+    assert!(error.contains("item size"), "{error}");
+}
+
 #[gpui::test]
 fn a_virtual_list_rejects_a_sparse_item_size_array_without_allocating_it(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));

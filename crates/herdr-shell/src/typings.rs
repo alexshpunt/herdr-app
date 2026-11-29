@@ -3068,7 +3068,18 @@ const BASE: &str = r#"  /** A row. */
    *   deliberate difference, because mirroring it would put one number per row
    *   across the language boundary on every render, and a uniform hundred
    *   thousand rows is the case worth making cheap. An array must be exactly
-   *   `item_count` long.
+   *   `item_count` long, and at most 1,000,000 long (the most items the lists of
+   *   one render may describe together).
+   *
+   *   For many rows of different sizes, keep the sizes in a `Float64Array` (or a
+   *   `Float32Array`) and pass it: the host reads its buffer in one pass, where
+   *   a plain array costs a property lookup and a conversion per element, so a
+   *   list of 200,000 rows stays cheap to describe on every render. Change the
+   *   entries that moved in place (`sizes[index] = height`) and pass the same
+   *   array again; to add rows, make a longer array and copy the old one in
+   *   (`bigger.set(sizes)`). The host copies the numbers when the list is
+   *   described, so a later write to the array shows on the next render, not
+   *   by itself.
    * @param get_key An item's stable domain key, from its current index. It is
    *   the row's element identity, and it is what `on_item_click` reports — so a
    *   click queued before a filter or a sort reordered the list still names the
@@ -3080,7 +3091,7 @@ const BASE: &str = r#"  /** A row. */
   export function v_virtual_list(
     id: string | number,
     item_count: number,
-    item_sizes: number | number[],
+    item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
   ): NativeElement;
@@ -3089,7 +3100,7 @@ const BASE: &str = r#"  /** A row. */
   export function h_virtual_list(
     id: string | number,
     item_count: number,
-    item_sizes: number | number[],
+    item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
   ): NativeElement;

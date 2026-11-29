@@ -90,6 +90,20 @@ pub(super) const MAX_BRIDGE_ARRAY_ITEMS: usize = 10_000;
 const GENERATION_TAG: &str = "?m=";
 
 pub(super) fn bridge_array_len(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<usize> {
+    array_len_within(ctx, array, MAX_BRIDGE_ARRAY_ITEMS)
+}
+
+/// The length of `array`, refused above `limit` entries.
+///
+/// For a call that owns a bigger budget than the general bridge limit and says
+/// so itself, such as a virtual list's per-item sizes. The length is checked
+/// before a single element is read, so a sparse array with a huge `length` costs
+/// nothing.
+pub(super) fn array_len_within(
+    ctx: &Ctx<'_>,
+    array: &Array<'_>,
+    limit: usize,
+) -> JsResult<usize> {
     // Do not use `Array::len`: rquickjs 0.12 asserts that QuickJS returned a
     // signed integer, while valid JS arrays may have lengths above i32::MAX and
     // QuickJS represents those as floating-point values.
@@ -103,12 +117,10 @@ pub(super) fn bridge_array_len(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<usi
             "array length must be a finite non-negative integer",
         ));
     }
-    if length > MAX_BRIDGE_ARRAY_ITEMS as f64 {
+    if length > limit as f64 {
         return Err(Exception::throw_range(
             ctx,
-            &format!(
-                "array has {length:.0} items, over the {MAX_BRIDGE_ARRAY_ITEMS}-item bridge limit"
-            ),
+            &format!("array has {length:.0} items, over the {limit}-item bridge limit"),
         ));
     }
     Ok(length as usize)
