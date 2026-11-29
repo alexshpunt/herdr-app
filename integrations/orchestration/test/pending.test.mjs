@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { collectPending } from '../pending.mjs';
+test('preserves a bounded wake event supplied by a publisher', () => {
+  const result = collectPending({ emit(_name, request) { request.add({ kind: 'fixture', summary: 'job', state: 'running', wakes: true, wakeOn: 'x'.repeat(300), startedAt: 1 }); } });
+  assert.equal(result.items[0].wakeOn, 'x'.repeat(200));
+});
 
 test('finished work carries its end timestamp through the collector', () => {
   const result = collectPending({ emit(_name, request) { request.add({ kind: 'shell', summary: 'fixture', state: 'finished', wakes: false, startedAt: 100, endedAt: 200 }); } });
