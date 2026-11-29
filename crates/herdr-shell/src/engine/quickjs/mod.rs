@@ -357,9 +357,11 @@ mod component_callback_value_tests {
             assert_eq!(runtime.live_callbacks(), baseline + 1);
             drop(lease);
             assert_eq!(runtime.live_callbacks(), baseline);
-            assert!(context
-                .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, window, cx))
-                .is_none());
+            assert!(
+                context
+                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, window, cx))
+                    .is_none()
+            );
             assert_eq!(runtime.live_callbacks(), baseline);
         }
     }
