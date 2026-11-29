@@ -48,15 +48,17 @@ function callSummary(tool, args = {}) {
 // Escaped control characters can make JSON much larger than its source strings.
 function boundTimeline(value) {
   while (Buffer.byteLength(JSON.stringify(value)) > 48 * 1024) {
-    if (value.pending.length) {
+    const candidates = [...value.events.filter(event => event.text?.length > 32).map(event => [event, 'text']), ...['pendingQuestion', 'lastError'].filter(key => value[key]?.length > 32).map(key => [value, key])];
+    candidates.sort(([a, ak], [b, bk]) => b[bk].length - a[ak].length);
+    if (candidates.length) {
+      const [target, key] = candidates[0];
+      target[key] = clip(target[key], Math.max(32, Math.floor(target[key].length * 0.75)));
+    } else if (value.pending.length) {
       value.pending.pop();
       value.pendingOmitted = (value.pendingOmitted ?? 0) + 1;
-      continue;
+    } else {
+      break;
     }
-    const candidates = [...value.events.filter(event => event.text).map(event => [event, 'text']), ...['pendingQuestion', 'lastError'].filter(key => value[key]).map(key => [value, key])];
-    candidates.sort(([a, ak], [b, bk]) => b[bk].length - a[ak].length);
-    const [target, key] = candidates[0];
-    target[key] = clip(target[key], Math.max(32, Math.floor(target[key].length * 0.75)));
   }
   return value;
 }

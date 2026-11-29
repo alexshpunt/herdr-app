@@ -16,6 +16,14 @@ test('inspection collects pending items from extensions for every snapshot', () 
   assert.deepEqual(inspection.timeline().pending, []);
 });
 
+test('keeps a waking item when a heavily escaped reply exceeds the transport budget', () => {
+  const item = { kind: 'shell', summary: 'fixture-build', state: 'running', wakes: true, startedAt: 1 };
+  const ctx = { isIdle: () => true, sessionManager: { getBranch: () => [entry('assistant', [text('\u0000'.repeat(12000))])] } };
+  const result = createInspection(ctx, () => ({ items: [item], omitted: 0 })).timeline();
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 48 * 1024);
+  assert.deepEqual(result.pending, [item]);
+});
+
 test('pending items removed to fit transport are counted without exceeding the limit', () => {
   const items = Array.from({ length: 40 }, (_, i) => ({ kind: 'shell', summary: '\u0000'.repeat(500), state: 'running', wakes: true, startedAt: i }));
   const ctx = { isIdle: () => true, sessionManager: { getBranch: () => [] } };
