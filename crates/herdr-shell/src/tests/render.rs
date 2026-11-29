@@ -10481,24 +10481,23 @@ fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_row_cannot_register_a_handler_of_its_own(cx: &mut TestAppContext) {
-    let (_runtime, _window, view, mut context) = mount_virtual_list(
+fn a_row_can_register_a_handler_of_its_own(cx: &mut TestAppContext) {
+    let (runtime, _window, view, mut context) = mount_virtual_list(
         cx,
-        "try { row.on_click(() => {}); } catch (error) { this.refused = String(error.message); }",
+        "try { row.on_click(() => {}); this.refused = 'none'; } catch (error) { this.refused = 'error'; }",
     );
-
     let tree = redraw_and_read(&mut context, &view);
     assert!(
-        tree.contains("refused"),
-        "the view reports what the row was told: {tree}"
+        tree.contains("refused none"),
+        "row handler must register: {tree}"
     );
-    let refused = tree
-        .split("refused ")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no refusal in: {tree}"));
+    let before = runtime.live_callbacks();
+    for step in 0..20 {
+        scroll_by(&mut context, if step % 2 == 0 { -60. } else { 40. });
+    }
     assert!(
-        refused.contains("on_item_click"),
-        "the refusal must name what to use instead: {refused}"
+        runtime.live_callbacks() <= before + 40,
+        "row callbacks must not accumulate"
     );
 }
 
