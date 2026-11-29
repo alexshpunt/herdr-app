@@ -10596,6 +10596,76 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_opt_in_reuses_ranges_and_retains_row_handlers(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_flex, v_virtual_list } from "gpui-base";
+export default class Rows extends View {
+  init() { this.calls = 0; this.version = 0; this.clicked = 0; }
+  render(cx) {
+    return v_flex().w(200).h(160)
+      .child(v_virtual_list("rows", 1, 40, () => "row", range => {
+        this.calls++;
+        return Array.from({length: range.end - range.start}, () =>
+          div().h(40).w(200).on_click((_, cx) => {
+            this.clicked++; this.version++; cx.notify();
+          }).child(`version ${this.version}`));
+      }, {content_key: String(this.version)}))
+      .child(`calls ${this.calls} clicked ${this.clicked}`);
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("retained-ranges.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    let first = redraw_and_read(&mut context, &view);
+    let second = redraw_and_read(&mut context, &view);
+    assert_eq!(
+        first, second,
+        "unchanged range should not enter script again"
+    );
+    context.simulate_mouse_move(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_down(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_up(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.run_until_parked();
+    let changed = redraw_and_read(&mut context, &view);
+    assert!(
+        changed.contains("clicked 1"),
+        "retained row handler must still run: {changed}"
+    );
+    let after = redraw_and_read(&mut context, &view);
+    assert_ne!(first, after, "changed key must describe the rows again");
+}
+
+#[gpui::test]
 fn virtual_list_geometry_tracks_in_place_size_changes(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");

@@ -31,7 +31,7 @@
 //! [`Scrollbar`]: gpui_base::Scrollbar
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -50,7 +50,7 @@ use crate::{
         components::scrollbar::{SharedScroll, shared_scroll_position},
         materialize_subtree, warn_ignored_key, warn_unhonoured_a11y,
     },
-    spec::{CallbackId, VirtualListSpec},
+    spec::{CallbackId, ItemSpecs, VirtualListSpec},
 };
 
 /// The entity base's constructor takes.
@@ -90,6 +90,23 @@ pub(in crate::materialize) fn warn_lazy_list_misuse(
 
 struct VirtualItems;
 
+#[derive(PartialEq)]
+struct RangeKey {
+    content: String,
+    axis: Axis,
+    count: usize,
+    range: Range<usize>,
+    sizes: Vec<gpui::Size<Pixels>>,
+    geometry: Option<Vec<(Pixels, Pixels)>>,
+}
+
+#[derive(Default)]
+pub(in crate::materialize) struct RangeCache {
+    runtime: Weak<ShellRuntime>,
+    content: Option<String>,
+    entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
+}
+
 impl Render for VirtualItems {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
@@ -121,6 +138,26 @@ pub(in crate::materialize) fn virtual_list(
     let identity = ElementId::Name(SharedString::from(spec.id().to_owned()));
     let scroll = scroll_position(runtime, &behavior, &identity, window, cx);
     let host = window.use_keyed_state((identity.clone(), "virtual-list"), cx, |_, _| VirtualItems);
+    let cache = window
+        .use_keyed_state((identity.clone(), "virtual-list-ranges"), cx, |_, _| {
+            Rc::new(RefCell::new(RangeCache::default()))
+        })
+        .read(cx)
+        .clone();
+    let content_key = spec.content_key().map(str::to_owned);
+    let axis = spec.axis();
+    let cache_sizes = spec.sizes().clone();
+    {
+        let mut cache = cache.borrow_mut();
+        if content_key.is_none()
+            || cache.content != content_key
+            || !Weak::ptr_eq(&cache.runtime, &Rc::downgrade(runtime))
+        {
+            cache.entries.clear();
+            cache.runtime = Rc::downgrade(runtime);
+            cache.content = content_key.clone();
+        }
+    }
 
     // Weak, so an element outliving its runtime renders nothing rather than
     // keeping the VM alive for the length of a frame.
@@ -150,6 +187,9 @@ pub(in crate::materialize) fn virtual_list(
             handlers,
             range,
             geometry,
+            content_key
+                .as_deref()
+                .map(|content| (&cache, content, axis, &cache_sizes)),
             window,
             cx,
         )
@@ -224,6 +264,12 @@ pub(in crate::materialize) fn render_range(
     handlers: ItemHandlers,
     range: Range<usize>,
     geometry: Option<&[(Pixels, Pixels)]>,
+    cache: Option<(
+        &Rc<RefCell<RangeCache>>,
+        &str,
+        Axis,
+        &Rc<Vec<gpui::Size<Pixels>>>,
+    )>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
@@ -232,15 +278,46 @@ pub(in crate::materialize) fn render_range(
     };
 
     runtime.metrics().time_frame_script(|| {
-        let Some(described) = runtime.render_virtual_items(
-            render_items,
-            get_key,
-            range.clone(),
-            geometry,
-            window,
-            cx,
-        ) else {
-            return Vec::new();
+        let key = cache.as_ref().map(|(_, content, axis, sizes)| RangeKey {
+            content: (*content).to_owned(),
+            axis: *axis,
+            count: sizes.len(),
+            range: range.clone(),
+            sizes: sizes.get(range.clone()).unwrap_or_default().to_vec(),
+            geometry: geometry.map(<[_]>::to_vec),
+        });
+        let cached = cache.as_ref().and_then(|(cache, _, _, _)| {
+            cache
+                .borrow()
+                .entries
+                .iter()
+                .find(|(entry, _)| Some(entry) == key.as_ref())
+                .map(|(_, items)| items.clone())
+        });
+        let described = if let Some(items) = cached {
+            items
+        } else {
+            let Some(items) = runtime.render_virtual_items(
+                render_items,
+                get_key,
+                range.clone(),
+                geometry,
+                window,
+                cx,
+            ) else {
+                return Vec::new();
+            };
+            let items = Rc::new(items);
+            if let (Some((cache, _, _, _)), Some(key)) = (cache, key) {
+                let mut cache = cache.borrow_mut();
+                // Measurement and visible ranges are the two regular callers.
+                // Bound retained arenas even while scrolling through many ranges.
+                if cache.entries.len() == 2 {
+                    cache.entries.remove(0);
+                }
+                cache.entries.push((key, items.clone()));
+            }
+            items
         };
 
         // Base zips the returned elements against the range, so a short answer

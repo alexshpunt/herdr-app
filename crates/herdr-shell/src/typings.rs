@@ -3079,6 +3079,11 @@ const BASE: &str = r#"  /** A row. */
    *   Required.
    * @param render  Called with the visible range; returns one element per item
    *   in it.
+   * @param options Pass `content_key` to opt into retaining descriptions for
+   *   unchanged ranges. Change it whenever row content, keys, handler captures,
+   *   selection, hover, theme, width or other renderer dependencies change.
+   *   Geometry is checked separately. Omit it to describe rows on every frame.
+   *   Retained handlers keep their original captures until the key changes.
    */
   export function v_virtual_list(
     id: string | number,
@@ -3086,6 +3091,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key: string },
   ): NativeElement;
 
   /** `v_virtual_list` along the other axis; `item_sizes` are widths. */
@@ -3095,6 +3101,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key: string },
   ): NativeElement;
 
   /**

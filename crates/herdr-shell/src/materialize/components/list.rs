@@ -110,6 +110,7 @@ pub(in crate::materialize) fn list(
                     handlers,
                     range,
                     None,
+                    None,
                     window,
                     cx,
                 )
@@ -160,6 +161,7 @@ pub(in crate::materialize) fn list(
                     render_items,
                     handlers,
                     index..index + 1,
+                    None,
                     None,
                     window,
                     cx,

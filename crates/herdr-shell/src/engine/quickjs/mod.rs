@@ -6101,7 +6101,7 @@ globalThis.__gpui = (() => {
 
   const RANGE_HINT = "once per visible range, not once per item";
 
-  const virtualList = (build, name) => (id, item_count, item_sizes, get_key, render) => {
+  const virtualList = (build, name) => (id, item_count, item_sizes, get_key, render, options) => {
     const shape = name + "(id, item_count, item_sizes, get_key, render)";
     checkListArgs(shape, item_count, get_key, render, RANGE_HINT);
     if (
@@ -6115,7 +6115,11 @@ globalThis.__gpui = (() => {
           " items; pass one number for a uniform extent, or one per item",
       );
     }
-    return element(build(String(id), item_count, item_sizes, get_key, render));
+    const key = options?.content_key;
+    if (key != null && typeof key !== "string") {
+      throw new TypeError("content_key must be a string");
+    }
+    return element(build(String(id), item_count, item_sizes, get_key, render, key ?? null));
   };
 
   // `list` and `uniform_list`: GPUI's own lazy lists. Both cross the boundary
@@ -9554,7 +9558,8 @@ fn virtual_list_constructor(
                   count: usize,
                   extents: ItemExtents,
                   get_key: ItemKeyResolver,
-                  render: ItemRenderer|
+                  render: ItemRenderer,
+                  content_key: Option<String>|
                   -> JsResult<SpecId> {
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
@@ -9619,6 +9624,7 @@ fn virtual_list_constructor(
                         Rc::new(sizes),
                         get_key,
                         callback,
+                        content_key,
                     ),
                 ))))
             },
