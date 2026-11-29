@@ -1731,7 +1731,6 @@ impl AppWindow {
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
         let (mut terms, mods_visible) = self.visible();
-        self.tend_view_gates(window, cx);
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
         // Agent blocks reuse their agent's pane view even when its tab isn't shown.
@@ -1820,6 +1819,9 @@ impl AppWindow {
                 self.copies.insert(slot, copy);
             }
         }
+        // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
+        // that starts it (on the first show of its pane there is no copy before).
+        self.tend_view_gates(window, cx);
         self.publish_shown_copies();
 
         self.fit_gui_panes(window, cx);
