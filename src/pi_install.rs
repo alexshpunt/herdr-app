@@ -23,6 +23,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/client.mjs"),
     ),
     (
+        "ownership.mjs",
+        include_str!("../integrations/orchestration/ownership.mjs"),
+    ),
+    (
         "recovery.mjs",
         include_str!("../integrations/orchestration/recovery.mjs"),
     ),
