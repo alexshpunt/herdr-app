@@ -18,7 +18,7 @@ Before a Linux Rust build or test, account for at least 13 GiB of additional tar
 
 # CI
 
-Only the Windows build matters: this fork ships for Windows alone. Before merging a pull request, wait for the Windows jobs only. Do not wait for, rerun or fix the macOS and Linux jobs.
+Build and test on the Windows build worker (ZinPC) while you work, and verify there: it is faster than CI. Don't wait for CI jobs or use CI artifacts to test; merge once the build and the tests pass on the worker. CI and the fork release run on their own after the merge, and the user's app updates itself from the release. Only the Windows build matters: this fork ships for Windows alone. Do not rerun or fix the macOS and Linux jobs.
 
 # Pull requests
 

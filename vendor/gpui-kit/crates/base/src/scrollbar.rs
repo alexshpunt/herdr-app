@@ -154,6 +154,7 @@ struct ScrollbarStateInner {
     hovered_axis: Option<Axis>,
     hovered_on_thumb: Option<Axis>,
     dragged_axis: Option<Axis>,
+    mouse_drag: bool,
     drag_pos: Point<Pixels>,
     last_scroll_offset: Point<Pixels>,
     last_scroll_time: Option<Instant>,
@@ -174,6 +175,7 @@ impl Default for ScrollbarState {
             hovered_axis: None,
             hovered_on_thumb: None,
             dragged_axis: None,
+            mouse_drag: false,
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: point(px(0.), px(0.)),
             last_scroll_time: None,
@@ -564,6 +566,7 @@ impl ScrollbarStateInner {
         }
 
         state.dragged_axis = Some(axis);
+        state.mouse_drag = false;
         state.last_update = Instant::now();
         state.drag_update_scheduled = false;
         state.drag_update_generation = state.drag_update_generation.wrapping_add(1);
@@ -573,6 +576,7 @@ impl ScrollbarStateInner {
     fn with_unset_drag_pos(&self, now: Instant) -> Self {
         let mut state = *self;
         state.dragged_axis = None;
+        state.mouse_drag = false;
         state.drag_update_scheduled = false;
         state.drag_update_generation = state.drag_update_generation.wrapping_add(1);
         state.last_scroll_time = Some(now);
@@ -1714,7 +1718,10 @@ impl Element for Scrollbar {
                             let scroll_handle = self.scroll_handle.clone();
 
                             move |event: &MouseDownEvent, phase, _, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) {
+                                if phase.bubble()
+                                    && event.button == gpui::MouseButton::Left
+                                    && bounds.contains(&event.position)
+                                {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {
@@ -1722,7 +1729,9 @@ impl Element for Scrollbar {
                                         let pos = event.position - thumb_bounds.origin;
 
                                         scroll_handle.start_drag();
-                                        state.set(state.get().with_drag_pos(axis, pos));
+                                        let mut dragging = state.get().with_drag_pos(axis, pos);
+                                        dragging.mouse_drag = true;
+                                        state.set(dragging);
                                         // Active styling can change the inset or minimum length.
                                         // Keep the original grab point under the pointer on that frame.
                                         scroll_handle.set_offset(active_geometry.drag_offset(
@@ -1785,8 +1794,24 @@ impl Element for Scrollbar {
                                 }
                             }
 
+                            // If capture was lost, the release may have gone to another window.
+                            // End a mouse drag on the first move without its button; a touch drag
+                            // has its own Ended/Cancelled events and must not be affected.
+                            if state.get().dragged_axis == Some(axis)
+                                && state.get().mouse_drag
+                                && !event.dragging()
+                            {
+                                scroll_handle.end_drag();
+                                state.set(state.get().with_unset_drag_pos(Instant::now()));
+                                cx.notify(view_id);
+                                return;
+                            }
+
                             // Move thumb position on dragging
-                            if state.get().dragged_axis == Some(axis) && event.dragging() {
+                            if state.get().dragged_axis == Some(axis)
+                                && state.get().mouse_drag
+                                && event.dragging()
+                            {
                                 // Stop the event propagation to avoid selecting text or other side effects.
                                 cx.stop_propagation();
 
@@ -1819,12 +1844,15 @@ impl Element for Scrollbar {
                         }
                     });
 
-                    window.on_mouse_event({
+                    window.observe_mouse_event({
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
 
-                        move |event: &MouseUpEvent, phase, _, cx| {
-                            if phase.bubble() && state.get().dragged_axis == Some(axis) {
+                        move |event: &MouseUpEvent, _, cx| {
+                            if event.button == gpui::MouseButton::Left
+                                && state.get().mouse_drag
+                                && state.get().dragged_axis == Some(axis)
+                            {
                                 scroll_handle.set_offset(active_geometry.drag_offset(
                                     axis,
                                     event.position,
@@ -2853,6 +2881,170 @@ mod tests {
         assert_eq!(handle.offset().x, px(0.));
         assert_eq!(handle.drag_starts.get(), 1);
         assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn thumb_drag_follows_pointer_outside_viewport_after_redraw(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(120.), px(35.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = handle.offset().y;
+        cx.simulate_mouse_move(
+            point(px(120.), px(65.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            handle.offset().y < first,
+            "the drag must keep moving after it leaves the viewport"
+        );
+        cx.simulate_mouse_up(
+            point(px(120.), px(65.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn losing_the_left_button_cancels_the_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(120.), px(35.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(point(px(120.), px(65.)), None, Modifiers::default());
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(
+            handle.drag_ends.get(),
+            1,
+            "a lost release must cancel the drag"
+        );
+        let offset = handle.offset();
+        cx.simulate_mouse_move(
+            point(px(120.), px(80.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        assert_eq!(
+            handle.offset(),
+            offset,
+            "a later press elsewhere must not resume the old drag"
+        );
+    }
+
+    #[gpui::test]
+    fn right_button_does_not_start_a_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_starts.get(), 0);
+    }
+
+    #[gpui::test]
+    fn another_button_release_does_not_end_the_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(95.), px(20.)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 0);
+        cx.simulate_mouse_move(
+            point(px(80.), px(60.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        assert!(handle.offset().y < px(0.));
+        cx.simulate_mouse_up(
+            point(px(80.), px(60.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn thumb_release_is_seen_even_if_capture_stops_propagation(cx: &mut TestAppContext) {
+        struct Root(TestHandle);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                use gpui::InteractiveElement as _;
+                div()
+                    .relative()
+                    .size(px(100.))
+                    .on_paint(|_, window, _| {
+                        window.on_mouse_event(|_: &MouseUpEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                cx.stop_propagation();
+                            }
+                        });
+                    })
+                    .child(Scrollbar::vertical(&self.0).mode(ScrollbarMode::Always))
+            }
+        }
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| Root(handle)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(120.), px(60.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+        assert!(handle.offset().y < px(0.));
     }
 
     #[gpui::test]
