@@ -1580,12 +1580,12 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         assert_eq!(data.frame_count(), 2);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(!context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));
-        // GPUI's image clock is wall time, not the test executor's clock.
-        std::thread::sleep(Duration::from_millis(25));
+        // Advance only the test clock, so scheduling delays cannot skip a frame.
+        context.executor().advance_clock(Duration::from_millis(25));
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)), "the next animation frame must paint (explicit id: {explicit})");
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
-        std::thread::sleep(Duration::from_millis(25));
+        context.executor().advance_clock(Duration::from_millis(25));
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));

@@ -946,6 +946,8 @@ mod tests {
     fn fork_builds_order_by_build_number_after_their_base() {
         assert!(newer("0.1.22-fork.12.1", "0.1.22-fork.9.1"));
         assert!(newer("0.1.22-fork.12.2", "0.1.22-fork.12.1"));
+        assert!(newer("0.1.22-fork.13.1", "0.1.22-fork.12.2"));
+        assert!(!newer("0.1.22-fork.12.2", "0.1.22-fork.13.1"));
         assert!(newer("0.1.22-fork.1.1", "0.1.22"));
         assert!(newer("0.1.22-fork.1.1", "0.1.21-fork.99.1"));
         assert!(newer("0.1.23", "0.1.22-fork.99.1"));
