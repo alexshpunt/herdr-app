@@ -120,6 +120,17 @@ export function helperRelations(terminals: string[]): Promise<Record<string,
   { error: string }
 >>;
 
+/** Captured launch and ownership changes on each target core, keyed by terminal.
+ * This is historical data, not a substitute for helperRelations on a reachable terminal.
+ * A null owner records a release. A null targetSession means the Pi had not published one
+ * at launch. Errors contains unreachable or invalid remote cores by machine name; the
+ * promise rejects if the local core fails. Entries may outlive their root tab. */
+export function helperHistory(): Promise<{ entries: Record<string, {
+  terminal: string; owner: string | null; ownerSession: string | null;
+  kind: "subagent" | "replica" | "tamed" | null; targetSession: string | null;
+  requestId: string; revision: number; space?: string; tab?: string; name?: string | null;
+}>, errors: Record<string, string> }>;
+
 export interface WorkflowProfile {
   id: string;
   name: string;

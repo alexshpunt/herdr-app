@@ -227,7 +227,7 @@ test('ownership requests authenticate the caller and operate on the target core'
   app.owner = async () => ({ address: 't1' });
   app.context = async () => ({ terminal: 'workstation/t1' });
   app.coreFactory = () => { throw new Error('ownership must route through the App, not the caller core'); };
-  app.app = async args => { const wire = JSON.parse(args[2]); return { value: await core.call(wire.method, wire.params) }; };
+  app.app = async args => { const wire = JSON.parse(args[2]); assert.equal(wire.target, 'remote/t9'); return { value: await core.call(wire.method, wire.params) }; };
   const result = await app.ownership({ action: 'claim', terminal: 'remote/t9', expected: target, caller: { terminal: 'fake/t1', session: 'fake' } });
   assert.deepEqual(result.owner, { terminal: 'workstation/t1', session: 'caller-session' });
   assert.equal(calls.find(([method]) => method === 'doc.set')[1].on, 'remote');

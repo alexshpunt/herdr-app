@@ -3264,6 +3264,10 @@ impl AppWindow {
             r => r,
         })
         .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
+        if let Some(owner) = owner {
+            let entry = json!({"terminal":addr,"owner":owner["terminal"],"ownerSession":owner["session"],"kind":owner["relation"],"requestId":owner["requestId"],"space":space,"tab":ctx,"name":owner["name"],"targetSession":null,"revision":0});
+            crate::helper_relations::capture(&self.core, entry).map_err(|e| format!("terminal started but helper history could not be saved; outcome unknown: {e}"))?;
+        }
         self.born.borrow_mut().insert(addr.clone(), Instant::now());
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
@@ -5165,11 +5169,27 @@ impl AppWindow {
                                         _ => false,
                                     };
                                     if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
+                                    let target = wire["args"]["target"].as_str().unwrap_or_default().to_owned();
+                                    if method == "doc.set" {
+                                        let matches = crate::helper_relations::ownership_document(&target).is_ok_and(|(on, name)| params["name"] == name && params["on"].as_str() == on);
+                                        if !matches { let _ = reply.send(json!({"error":"Invalid ownership target"})); return; }
+                                    }
+                                    let request_id = claim.id.clone();
                                     let core = this.core.clone();
                                     let method = method.to_owned();
                                     cx.background_executor().spawn(async move {
-                                        let response = match core.call(&method, params) {
-                                            Ok(value) => json!({"value":value}),
+                                        let response = match core.call(&method, params.clone()) {
+                                            Ok(value) => {
+                                                let captured = if method == "doc.set" {
+                                                    let owner = &params["value"]["owner"];
+                                                    let entry = json!({"terminal":target,"owner":owner["terminal"],"ownerSession":owner["session"],"kind":params["value"]["relation"],"targetSession":params["value"]["targetSession"],"revision":value["version"],"requestId":request_id});
+                                                    crate::helper_relations::capture(&core, entry)
+                                                } else { Ok(()) };
+                                                match captured {
+                                                    Ok(()) => json!({"value":value}),
+                                                    Err(error) => json!({"failure":{"message":format!("Ownership changed but helper history could not be saved: {error}"),"kind":"unknown"}}),
+                                                }
+                                            },
                                             Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
                                         };
                                         let _ = reply.send(response);

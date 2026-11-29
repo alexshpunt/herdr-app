@@ -235,7 +235,8 @@ impl Claim {
         };
         anyhow::ensure!((flag == true || matches!(flag.as_str(), Some("subagent" | "replica"))) && matches!(wire["do"].as_str(), Some("space.new" | "tab.new")), "Invalid helper launch request");
         let session = self.accepted["session"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Missing caller session"))?;
-        let mut owner = json!({"terminal":address,"session":session});
+        let mut owner = json!({"terminal":address,"session":session,"requestId":self.id});
+        if let Some(name) = wire["args"]["name"].as_str() { owner["name"] = json!(name); }
         if let Some(relation) = flag.as_str() { owner["relation"] = json!(relation); }
         Ok(Some((wire, owner)))
     }
@@ -503,13 +504,13 @@ mod tests {
         let (claims, _) = claim_document(&mut value, &route, &record(), 1000).unwrap();
         let (wire, owner) = claims[0].helper_launch("workstation/t1").unwrap().unwrap();
         assert_eq!(wire, json!({"do":"space.new","args":{"name":"worker","argv":["pi"]}}));
-        assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1"}));
+        assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1","requestId":"request-1","name":"worker"}));
         for relation in ["subagent", "replica"] {
             let mut typed = document(&route);
             typed["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":relation}});
             let (claims, _) = claim_document(&mut typed, &route, &record(), 1000).unwrap();
             let (_, owner) = claims[0].helper_launch("workstation/t1").unwrap().unwrap();
-            assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1","relation":relation}));
+            assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1","relation":relation,"requestId":"request-1"}));
         }
         let mut ordinary = document(&route);
         let (claims, _) = claim_document(&mut ordinary, &route, &record(), 1000).unwrap();
