@@ -2043,9 +2043,19 @@ impl AppWindow {
             Some(None) => ViewState::Shown,
             Some(Some(timeout)) => {
                 let mut gates = self.view_gates.borrow_mut();
+                // A gate starts when the person first sees the pane, not when the app asks
+                // about it (the state it publishes covers every pane): a gate started for a
+                // pane in a space nobody has shown yet would run out unseen, and the first
+                // show would draw the view at once, before its mod has anything to show.
+                if !gates.contains_key(pane) && !self.pane_in_shown_tab(pane) { return ViewState::Shown; }
                 if gates.entry(pane.to_owned()).or_insert_with(|| ViewGate::new(timeout)).open() { ViewState::Shown } else { ViewState::Preparing }
             }
         }
+    }
+
+    /// Whether a pane is in the tab shown now.
+    fn pane_in_shown_tab(&self, pane: &str) -> bool {
+        self.shows_tab() && self.model.active_tab().is_some_and(|c| c.shown().visible_blocks().iter().any(|n| n.id == pane))
     }
 
     /// Ends the gates of panes that do not want their GUI any more (so the next

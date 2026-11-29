@@ -547,3 +547,88 @@ export default class Probe extends View {
     draw(cx);
     view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "gui", "\"prepare\" reached the mod and its ready() opened the gate"));
 }
+
+#[test]
+fn a_pending_pane_view_waits_on_the_first_show_of_a_hidden_space() {
+    in_own_process("pane_view_first_show");
+}
+
+#[gpui::test]
+fn pane_view_first_show(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pane_view_first_show") {
+        return;
+    }
+    let probe = r#"import { View, div } from 'gpui-kit';
+import { nextCommand, ready } from 'herdr';
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) if (await nextCommand() === 'go') ready();
+    });
+  }
+  render() { return div().size_full(); }
+}
+"#;
+    let layout = json!({"id":"context", "type":"block", "content":{"tab":"active"}});
+    let (view, cx) = open_window(cx, "first-show-probe", probe, layout);
+    std::fs::write(
+        crate::mods::app_dir().join("mods/first-show-probe/mod.json"),
+        r#"{"place":"none","pane_view":{"id":"gui","label":"GUI","pendingUntilReady":true,"readyTimeout":1000,"when":[{"label":"bridge"}]}}"#,
+    )
+    .unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.folders.retain(|id, _| id == "first-show-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("one", "one", "/", super::Tab::new("tab-one", "", "a", "term-a"));
+        this.model.add_space_unshown("two", "two", "/", super::Tab::new("tab-two", "", "b", "term-b"));
+        for term in ["term-a", "term-b"] {
+            this.live.insert(term.into(), json!({"state":"live", "labels":{"bridge":"ready", "herdr.view":"gui"}}));
+        }
+        window.activate_window();
+        this.sync(window, cx);
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    draw(cx);
+    // The second space stays hidden past the view's timeout: nothing waits for it unseen.
+    cx.executor().advance_clock(std::time::Duration::from_millis(5000));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert!(!this.view_gates.borrow().contains_key("b"), "a pane nobody sees has no gate");
+        assert!(!this.visible().1.iter().any(|(slot, _)| slot == "b#view"), "the hidden pane has no copy yet");
+        this.sync(window, cx);
+    });
+    draw(cx);
+    // First show: the terminal stays in front while the view lays out beneath it.
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.model.select_tab("tab-two"));
+        this.sync(window, cx);
+    });
+    draw(cx);
+    view.update(cx, |this, _| {
+        assert_eq!(this.pane_view_mode("b"), "tui", "the first show waits for ready() like a switch to the GUI");
+        assert!(this.pane_view_preparing("b"));
+        assert!(this.visible().1.iter().any(|(slot, _)| slot == "b#view"), "the view is laid out beneath the terminal");
+    });
+    let copy = view.update(cx, |this, _| this.copies["b#view"].id);
+    crate::mods::send_command_to(copy, "go");
+    cx.run_until_parked();
+    draw(cx);
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("b"), "gui"));
+    // Away and back: the view is warm, so the pane shows it at once.
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.model.select_tab("tab-one"));
+        this.sync(window, cx);
+        assert!(this.model.select_tab("tab-two"));
+        this.sync(window, cx);
+    });
+    draw(cx);
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("b"), "gui"));
+}
