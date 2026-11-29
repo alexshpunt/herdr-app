@@ -177,3 +177,90 @@ fn honours_tooltip(component: &Component) -> bool {
         Component::Div | Component::HFlex | Component::VFlex | Component::Button(_)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{InteractiveElement as _, Modifiers, TestAppContext, div, point, px};
+    use std::time::Duration;
+
+    struct ChangingButton {
+        changed: bool,
+    }
+
+    impl Render for ChangingButton {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let behavior = Behavior {
+                tooltip: Some(if self.changed { "new" } else { "old" }.into()),
+                ..Default::default()
+            };
+            with_tooltip(div().id("button").w(px(100.)).h(px(40.)), &behavior, window)
+        }
+    }
+
+    #[gpui::test]
+    fn pending_tooltip_is_cancelled_when_content_changes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (button, context) = cx.add_window_view(|_, _| ChangingButton { changed: false });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|_, cx| {
+            button.update(cx, |button, cx| {
+                button.changed = true;
+                cx.notify();
+            })
+        });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !context.tooltip_is_visible(),
+            "a pending tooltip must not show stale content"
+        );
+    }
+
+    #[gpui::test]
+    fn tooltip_hides_when_button_state_changes_under_the_pointer(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (button, context) = cx.add_window_view(|_, _| ChangingButton { changed: false });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(context.tooltip_is_visible());
+        context.update(|_, cx| button.update(cx, |_, cx| cx.notify()));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            context.tooltip_is_visible(),
+            "an unchanged tooltip should stay visible"
+        );
+
+        context.update(|_, cx| {
+            button.update(cx, |button, cx| {
+                button.changed = true;
+                cx.notify();
+            })
+        });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !context.tooltip_is_visible(),
+            "the old tooltip must disappear after its text changes"
+        );
+
+        context.simulate_mouse_move(point(px(150.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            context.tooltip_is_visible(),
+            "a fresh hover should show the new tooltip"
+        );
+    }
+}
