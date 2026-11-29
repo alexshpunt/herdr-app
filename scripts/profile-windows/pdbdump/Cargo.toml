@@ -1,0 +1,10 @@
+[package]
+name = "pdbdump"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pdb = "0.8"
+rustc-demangle = "0.1"
+
+[workspace]
