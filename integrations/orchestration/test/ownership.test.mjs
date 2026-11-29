@@ -102,5 +102,24 @@ test('a stale Pi identity is refused before changing ownership', async () => {
   assert.equal(core.writes, 0);
   await run(core, 'claim');
   core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: 22, session: 'replacement' });
-  await assert.rejects(run(core, 'read', alice, { pid: 22, session: 'replacement' }));
+  await assert.rejects(run(core, 'release', alice, target, 1));
+});
+
+test('a replacement session can be claimed after earlier ownership', async () => {
+  const core = fixture({ marker: alice });
+  await run(core, 'release', alice, target, (await run(core, 'read')).revision);
+  const replacement = { pid: 22, session: 'replacement' };
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...replacement, helperSession: target.session });
+  assert.equal((await run(core, 'read', bob, replacement)).owner, null);
+  const result = await run(core, 'claim', bob, replacement);
+  assert.equal(result.owner.session, bob.session);
+  await assert.rejects(run(core, 'release', alice, replacement, result.revision));
+});
+
+test('initial launch ownership does not carry into a replacement session', async () => {
+  const core = fixture({ marker: alice });
+  const replacement = { pid: 22, session: 'replacement' };
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...replacement, helperSession: target.session });
+  assert.equal((await run(core, 'read', bob, replacement)).owner, null);
+  assert.equal((await run(core, 'claim', bob, replacement)).owner.session, bob.session);
 });
