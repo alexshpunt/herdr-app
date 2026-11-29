@@ -52,7 +52,7 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     const owner = stored ? (stored.targetSession === targetSession ? stored.owner : null) : initial;
     if (action === 'read') return { owner, revision: current.version };
     if (action === 'claim' && owner?.session === caller.session) return { owner, revision: current.version };
-    if (action === 'claim' && owner) throw error('HERDR_OWNERSHIP_BUSY', 'Owned elsewhere');
+    if (action === 'claim' && owner) throw error('HERDR_OWNERSHIP_BUSY', 'Another agent owns this agent; its owner must release it first');
     if (action === 'release' && owner?.session !== caller.session)
       throw error('HERDR_OWNERSHIP_NOT_OWNER', 'Only the current owner can release this agent');
     if (action === 'release' && revision !== current.version)
