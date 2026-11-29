@@ -1731,7 +1731,6 @@ impl AppWindow {
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
         let (mut terms, mods_visible) = self.visible();
-        self.tend_view_gates(window, cx);
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
         // Agent blocks reuse their agent's pane view even when its tab isn't shown.
@@ -1820,6 +1819,9 @@ impl AppWindow {
                 self.copies.insert(slot, copy);
             }
         }
+        // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
+        // that starts it (on the first show of its pane there is no copy before).
+        self.tend_view_gates(window, cx);
         self.publish_shown_copies();
 
         self.fit_gui_panes(window, cx);
@@ -2043,9 +2045,19 @@ impl AppWindow {
             Some(None) => ViewState::Shown,
             Some(Some(timeout)) => {
                 let mut gates = self.view_gates.borrow_mut();
+                // A gate starts when the person first sees the pane, not when the app asks
+                // about it (the state it publishes covers every pane): a gate started for a
+                // pane in a space nobody has shown yet would run out unseen, and the first
+                // show would draw the view at once, before its mod has anything to show.
+                if !gates.contains_key(pane) && !self.pane_in_shown_tab(pane) { return ViewState::Shown; }
                 if gates.entry(pane.to_owned()).or_insert_with(|| ViewGate::new(timeout)).open() { ViewState::Shown } else { ViewState::Preparing }
             }
         }
+    }
+
+    /// Whether a pane is in the tab shown now.
+    fn pane_in_shown_tab(&self, pane: &str) -> bool {
+        self.shows_tab() && self.model.active_tab().is_some_and(|c| c.shown().visible_blocks().iter().any(|n| n.id == pane))
     }
 
     /// Ends the gates of panes that do not want their GUI any more (so the next
