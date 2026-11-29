@@ -7023,6 +7023,10 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     doomed
 }
 
+fn foreground_pi(_record: &Value) -> bool {
+    false
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -7288,6 +7292,27 @@ mod tests {
     include!("window/mod_reload_tests.rs");
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn pi_background_does_not_paint_over_the_left_padding() {
+        use super::foreground_pi;
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10},
+            "labels":{"herdr.stereo.bridge":json!({"v":1,"pid":10,"socket":"/tmp/stereo-ABCDEF/s"}).to_string()}});
+        assert!(foreground_pi(&record));
+        record["foreground"]["pid"] = json!(20);
+        assert!(!foreground_pi(&record)); // a fullscreen child still fills the pane
+        record["foreground"] = json!(null);
+        assert!(!foreground_pi(&record));
+        record["foreground"] = json!({"pid":10});
+        record["state"] = json!("finished");
+        assert!(!foreground_pi(&record));
+        record["state"] = json!("live");
+        record["labels"]["herdr.stereo.bridge"] = json!("invalid");
+        assert!(!foreground_pi(&record));
+        record["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":10,"session":"session"}).to_string());
+        assert!(foreground_pi(&record));
+    }
 
     #[test]
     fn a_live_pi_session_folder_wins_over_its_process_folder() {
