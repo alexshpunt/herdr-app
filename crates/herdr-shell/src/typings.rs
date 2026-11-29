@@ -1553,20 +1553,9 @@ const ELEMENT_METHODS: &str = r#"    /**
      * key names the item that was pressed; the index would name whatever slid
      * into its place.
      *
-     * One handler for the list rather than one per row, and that is a limit
-     * rather than a shorthand: a handler registered inside the item renderer
-     * throws. Handlers belong to the render pass that registered them and are
-     * released with it; a row is rebuilt on every frame the list is scrolled,
-     * so a per-row handler would accumulate for as long as the view stood —
-     * twenty visible rows over a thousand frames is twenty thousand functions
-     * nothing can reach and nothing releases.
-     *
-     * The key is normally enough: the script already holds the data the row was
-     * built from. A row with several independently clickable parts needs a
-     * handler lifetime scoped to one batch of items, which this runtime does
-     * not have yet; when it does, this restriction lifts and `on_click` inside
-     * an item renderer starts working, with no change to anything written
-     * against `on_item_click`.
+     * Use a handler on a row or its children for independent controls. Their
+     * handlers live with the frame that displayed them and are released when
+     * that frame is replaced.
      */
     on_item_click<Self extends Element>(this: Self, handler: (key: string, cx: Context) => void): Self;
     /**
@@ -1578,8 +1567,8 @@ const ELEMENT_METHODS: &str = r#"    /**
      *
      * A press rather than a click, because that is when a context menu opens:
      * the row is still under the pointer, so the menu can name what it is for
-     * before it is drawn over it. And one handler for the list rather than one
-     * per row, for the reason `on_item_click` gives.
+     * before it is drawn over it. Alternatively, register handlers on the row
+     * or its children.
      *
      * It is delivered on the row, so a handler for the same button on an
      * element around the list still fires after it, in the ordinary bubble
@@ -3034,14 +3023,12 @@ const BASE: &str = r#"  /** A row. */
    * out, so the call happens from inside layout, twice per frame (once to
    * measure a representative row, once to place the visible ones).
    *
-   * Two consequences follow from that, and both are enforced rather than
-   * documented away:
+   * Row elements may register handlers, hover styles and tooltips. Their
+   * handlers are released when the frame is replaced.
    *
-   * * **No handlers inside the renderer.** `on_click` and the rest throw if
-   *   called there. Use `on_item_click` on the list — see its note for why.
-   * * **No state inside the renderer.** `InputState.new()`, `cx.focus_handle()`
-   *   and the rest throw there as they do in `render()`, and `cx.notify()` is
-   *   refused: asking for a re-render from inside layout is a loop.
+   * `InputState.new()`, `cx.focus_handle()` and the rest throw inside the
+   * renderer as they do in `render()`. `cx.notify()` is also refused: asking
+   * for a re-render from inside layout is a loop.
    *
    * What the layout pass does *not* cost you is the `cx` you already had: the
    * renderer is a closure inside `render(cx)`, so the row helpers written

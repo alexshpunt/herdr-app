@@ -12,35 +12,12 @@
 //! along with what confines it. This file is about the two decisions the
 //! confinement forced.
 //!
-//! # A row cannot register a handler
+//! # Row handlers
 //!
-//! The natural script for a list is `row.on_click(...)`, one handler per row.
-//! It cannot work here, and the reason is worth writing down because it is not
-//! obvious from either side.
-//!
-//! Callbacks belong to the snapshot that registered them: a generation is
-//! opened when a script render begins, committed when it succeeds, and retired
-//! when the snapshot drops. That lifetime is exactly right for a description
-//! that stands until script state changes — and exactly wrong for a row, which
-//! is rebuilt on every frame the list is on screen. Twenty visible rows over a
-//! thousand frames of scrolling would leave twenty thousand persistent
-//! JavaScript functions in the arena, unreachable and unreleased, for as long
-//! as the view stood.
-//!
-//! So registering one is refused where it is written, and the list carries a
-//! single `on_item_click((key, cx) => …)` instead — registered from the view's
-//! `render()`, in the ordinary way, with the ordinary lifetime. The key comes
-//! from the list's required `get_key(index)` and is captured with the hit box.
-//! An event delivered from an older frame therefore still identifies the item
-//! that owned that box rather than whichever item later moved into its index.
-//!
-//! What it does not cover is a row with *several* independently clickable
-//! parts. Doing that properly needs a callback generation scoped to a batch of
-//! items — opened when the batch is described, retired when the next batch
-//! replaces it — which is a lifetime `CallbackArena` does not have today. The
-//! shape is recorded in the implementation plan as P9; nothing here forecloses
-//! it, and the refusal above becomes an ordinary registration against the
-//! batch's generation when it exists.
+//! Each item batch has its own callback generation. The frame's event table
+//! retains it for as long as its rows can receive events; replacing the frame
+//! releases it. List-level handlers still report the stable key captured with
+//! the row's hit box, even if items are reordered before an event arrives.
 //!
 //! # The geometry is base's, the pairing is by name
 //!
@@ -269,19 +246,31 @@ pub(in crate::materialize) fn render_range(
             .zip(described.keys())
             .map(|(root, key)| {
                 let item = materialize_subtree(&runtime, described.arena(), *root, window, cx);
-                if handlers.is_empty() {
+                let item = if handlers.is_empty() {
                     item
                 } else {
                     clickable(item, key.clone(), handlers, &runtime)
-                }
+                };
+                let lease = described.lease();
+                // GPUI's frame event table retains this closure until it replaces
+                // the frame, including while events from the old frame dispatch.
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "gpui-shell-virtual-batch-item:{key}"
+                    ))))
+                    .size_full()
+                    .child(item)
+                    .on_mouse_move(move |_, _, _| {
+                        let _ = &lease;
+                    })
+                    .into_any_element()
             })
             .collect()
     })
 }
 
 /// The list-level handlers a row reports through. Both are optional, and a
-/// list that asked for neither gets its rows exactly as the renderer built
-/// them.
+/// list that asked for neither uses only the row's own handlers.
 #[derive(Clone, Copy, Default)]
 pub(in crate::materialize) struct ItemHandlers {
     /// `on_item_click`: the key, on a click.

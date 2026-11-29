@@ -10484,12 +10484,14 @@ fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut Test
 fn a_row_can_register_a_handler_of_its_own(cx: &mut TestAppContext) {
     let (runtime, _window, view, mut context) = mount_virtual_list(
         cx,
-        "try { row.on_click(() => {}); this.refused = 'none'; } catch (error) { this.refused = 'error'; }",
+        "row.on_click((_event, cx) => { this.refused = `row-${index}`; cx.notify(); });",
     );
+    context.simulate_click(point(px(10.), px(30.)), Modifiers::default());
+    context.run_until_parked();
     let tree = redraw_and_read(&mut context, &view);
     assert!(
-        tree.contains("refused none"),
-        "row handler must register: {tree}"
+        tree.contains("refused row-1"),
+        "the clicked row's handler must run: {tree}"
     );
     let before = runtime.live_callbacks();
     for step in 0..20 {

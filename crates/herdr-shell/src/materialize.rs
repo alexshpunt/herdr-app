@@ -460,13 +460,10 @@ struct Behavior {
     on_size_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
-    /// One handler for the whole list rather than one per row, and that is a
-    /// deliberate limit rather than a convenience: see
-    /// [`components::virtual_list`].
+    /// This list-level handler receives the key captured with the row.
     on_item_click: Option<CallbackId>,
     /// Reports a secondary press on a virtual list row, with the row's key and
-    /// the press itself. Registered on the list for the same reason
-    /// `on_item_click` is.
+    /// the press itself.
     on_item_secondary_click: Option<CallbackId>,
     /// Which item a `VirtualList` measures to infer its cross-axis size.
     /// `None` keeps base's own default, which is the first.
