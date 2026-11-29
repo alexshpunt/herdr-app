@@ -48,6 +48,11 @@ function callSummary(tool, args = {}) {
 // Escaped control characters can make JSON much larger than its source strings.
 function boundTimeline(value) {
   while (Buffer.byteLength(JSON.stringify(value)) > 48 * 1024) {
+    if (value.pending.length) {
+      value.pending.pop();
+      value.pendingOmitted = (value.pendingOmitted ?? 0) + 1;
+      continue;
+    }
     const candidates = [...value.events.filter(event => event.text).map(event => [event, 'text']), ...['pendingQuestion', 'lastError'].filter(key => value[key]).map(key => [value, key])];
     candidates.sort(([a, ak], [b, bk]) => b[bk].length - a[ak].length);
     const [target, key] = candidates[0];
@@ -56,7 +61,8 @@ function boundTimeline(value) {
   return value;
 }
 
-export function createInspection(ctx) {
+/** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number}[], omitted: number}} collectPending */
+export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
   let lastError, pendingQuestion, failed = false;
   const tools = new Map();
   const message = value => {
@@ -114,7 +120,8 @@ export function createInspection(ctx) {
           }
         }
       }
-      return boundTimeline({ busy: !ctx.isIdle(), failed, ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
+      const { items: pending, omitted: pendingOmitted } = collectPending();
+      return boundTimeline({ busy: !ctx.isIdle(), failed, pending, pendingOmitted, ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
     },
     history(params = {}) {
       const { query, caseSensitive, before, limit } = validateHistoryParams(params);
