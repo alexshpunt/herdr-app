@@ -2856,6 +2856,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn thumb_drag_follows_pointer_outside_viewport_after_redraw(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(120.), px(35.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = handle.offset().y;
+        cx.simulate_mouse_move(
+            point(px(120.), px(65.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            handle.offset().y < first,
+            "the drag must keep moving after it leaves the viewport"
+        );
+        cx.simulate_mouse_up(
+            point(px(120.), px(65.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
     fn thumb_drag_notifies_handle_start_and_end(cx: &mut TestAppContext) {
         let (cx, handle) = harness(
             cx,
