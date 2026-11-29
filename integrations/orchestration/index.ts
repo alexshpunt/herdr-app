@@ -10,7 +10,7 @@ import { importFresh } from './client.mjs';
 import { childDepth } from './orchestration.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
-const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'workflow.get'];
+const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'machine.list', 'workflow.get'];
 type Service = InstanceType<typeof import('./orchestration.mjs').Orchestrator>;
 /** Placement needed by agents to address their terminal and open links in their space. */
 export function formatOrigin(origin: { terminal: string; space: string }): string {
@@ -131,6 +131,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const invoke = (name: string, args: Record<string, unknown>) => prepare(name, args)();
     const ensureCurrent = () => { if (client !== current) throw new Error('Herdr bridge changed; reacquire it for the current session'); };
     provide({ version: 1, command: invoke,
+      origin() { ensureCurrent(); return current.context(); },
       commandTracked(name: string, args: Record<string, unknown>, options: { toolCallId?: string | null } = {}) {
         ensureCurrent();
         if (options.toolCallId != null && (typeof options.toolCallId !== 'string' || !options.toolCallId)) throw new Error('Invalid tool call ID');

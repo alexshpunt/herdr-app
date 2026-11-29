@@ -575,6 +575,12 @@ Close an overlay by its id or mod name (default: the top dialog or popup, else t
 |---|---|
 | `id` | no |
 
+## `machine.list`
+
+List this app's local core and configured non-temporary remote machines, including disconnected machines. Returns local {name, id} and machines [{name, id, state}].
+
+No arguments.
+
 ## `agent.list`
 
 List Pi agents in the running app, optionally in an exact space or on one machine (empty string: this computer). Returns stable terminal, space and tab ids, current PID and Pi session, and startup state.

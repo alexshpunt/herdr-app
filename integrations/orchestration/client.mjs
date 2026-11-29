@@ -105,7 +105,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
   const admissionDeadline = Date.now() + lifetime;
   // The bridge does not propagate cancellation. Never leave a mutation queued
   // for later dispatch after its caller may have stopped waiting.
-  const readOnly = wire.ls === true || ['workflow.get', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
+  const readOnly = wire.ls === true || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
   let expires, admitted = false;
   do {
     const current = await core.call('doc.get', { name: route.mailbox });
@@ -245,7 +245,7 @@ export class AppClient {
     if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
     const wire = args[0] === 'ls' ? { ls: true } : { do: args[1], args: JSON.parse(args[2] ?? '{}') };
     const core = this.coreFactory(), tracker = this.tracking.getStore();
-    const readOnly = wire.ls === true || ['workflow.get', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
+    const readOnly = wire.ls === true || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
     const capture = tracker && (!readOnly || wire.do === tracker.operation);
     try {
       if (capture && route.receipts !== 1) throw Object.assign(new Error('Update Herdr App before using durable recovery.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'app-version' });

@@ -351,6 +351,24 @@ pub struct Core {
     lost: async_channel::Receiver<()>,
 }
 
+/// Read the initiating core's configured machines, independent of live terminals.
+pub fn machine_catalog(core: &Core) -> Result<Value, String> {
+    let listing = core.call("machine.list", json!({})).map_err(|e| format!("{e:#}"))?;
+    machine_catalog_from(&core.hello, &listing)
+}
+
+fn machine_catalog_from(hello: &Value, listing: &Value) -> Result<Value, String> {
+    let local = &hello["core"];
+    let name = local["name"].as_str().ok_or("Core did not report its name")?;
+    let id = local["id"].as_str().ok_or("Core did not report its id")?;
+    let machines = listing["machines"].as_array().ok_or("Core returned an invalid machine list")?;
+    let machines: Result<Vec<_>, String> = machines.iter().filter(|machine| machine["temporary"] != true).map(|machine| {
+        let name = machine["name"].as_str().ok_or("Core returned a machine without a name")?;
+        Ok(json!({"name":name, "id":machine["id"], "state":machine["state"]}))
+    }).collect();
+    Ok(json!({"local":{"name":name,"id":id},"machines":machines?}))
+}
+
 pub struct Attached {
     pub channel: u32,
     pub stream: async_channel::Receiver<Stream>,
@@ -685,6 +703,18 @@ pub fn offline() -> Arc<Core> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_catalog_includes_empty_and_disconnected_machines_and_rejects_bad_lists() {
+        let hello = json!({"core":{"name":"workstation","id":"abc"}});
+        let listing = json!({"machines":[{"name":"remote","id":"def","state":"disconnected","secret":"not exposed"}, {"name":"sandbox","temporary":true}]});
+        assert_eq!(machine_catalog_from(&hello, &listing).unwrap(), json!({
+            "local":{"name":"workstation","id":"abc"},
+            "machines":[{"name":"remote","id":"def","state":"disconnected"}]
+        }));
+        assert!(machine_catalog_from(&hello, &json!({})).is_err());
+        assert!(machine_catalog_from(&hello, &json!({"machines":[{}]})).is_err());
+    }
 
     #[test]
     fn startup_errors_keep_the_cores_message_and_recovery_hint() {
