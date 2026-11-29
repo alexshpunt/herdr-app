@@ -2948,6 +2948,78 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_button_release_does_not_end_the_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(95.), px(20.)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 0);
+        cx.simulate_mouse_move(
+            point(px(80.), px(60.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        assert!(handle.offset().y < px(0.));
+        cx.simulate_mouse_up(
+            point(px(80.), px(60.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn thumb_release_is_seen_even_if_capture_stops_propagation(cx: &mut TestAppContext) {
+        struct Root(TestHandle);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                use gpui::InteractiveElement as _;
+                div()
+                    .relative()
+                    .size(px(100.))
+                    .on_paint(|_, window, _| {
+                        window.on_mouse_event(|_: &MouseUpEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                cx.stop_propagation();
+                            }
+                        });
+                    })
+                    .child(Scrollbar::vertical(&self.0).mode(ScrollbarMode::Always))
+            }
+        }
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| Root(handle)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(120.), px(60.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+        assert!(handle.offset().y < px(0.));
+    }
+
+    #[gpui::test]
     fn thumb_drag_notifies_handle_start_and_end(cx: &mut TestAppContext) {
         let (cx, handle) = harness(
             cx,
