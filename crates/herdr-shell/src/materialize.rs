@@ -1064,7 +1064,7 @@ fn materialize_component(
         Component::Div => flex_element(
             runtime,
             div(),
-            id,
+            root_aware_element_id(snapshot, id, behavior.key.clone()),
             refinement,
             behavior,
             states,
@@ -1075,7 +1075,7 @@ fn materialize_component(
         Component::HFlex => flex_element(
             runtime,
             h_flex(),
-            id,
+            root_aware_element_id(snapshot, id, behavior.key.clone()),
             refinement,
             behavior,
             states,
@@ -1086,7 +1086,7 @@ fn materialize_component(
         Component::VFlex => flex_element(
             runtime,
             v_flex(),
-            id,
+            root_aware_element_id(snapshot, id, behavior.key.clone()),
             refinement,
             behavior,
             states,
@@ -2214,10 +2214,9 @@ fn warn_unhonoured_a11y(behavior: &Behavior, component: &str, honoured: &[&str])
 /// A plain `div` becomes stateful when a state style needs an identity, or when
 /// the script named it.
 ///
-/// A script-given name wins, because it is the only identity that survives the
-/// script reordering its own tree. Without one the identity is the node's
-/// address in the description, which is stable for as long as the snapshot lives
-/// and across rebuilds only while the tree keeps its shape.
+/// A script-given name wins. An anonymous snapshot root keeps its identity
+/// across rebuilds; other anonymous nodes use their arena address, so scripts
+/// should name descendants whose identity must survive construction changes.
 // Nine arguments, because a scroll area now also has to reach window element
 // state for the position it shares with an explicit `Scrollbar`. Bundling them
 // into a struct would move the same nine values one line up and no further.
@@ -2225,7 +2224,7 @@ fn warn_unhonoured_a11y(behavior: &Behavior, component: &str, honoured: &[&str])
 fn flex_element(
     runtime: &Rc<ShellRuntime>,
     element: gpui::Div,
-    id: SpecId,
+    identity: gpui::ElementId,
     refinement: StyleRefinement,
     behavior: Behavior,
     states: StateStyles,
@@ -2271,7 +2270,6 @@ fn flex_element(
     // needs to build the thing base has no component for: a listbox option, a
     // toolbar, a composite whose keyboard focus stays on its container.
     let focus = tracked_focus(runtime, &behavior, "div");
-    let identity = element_id(id, behavior.key.clone());
     let stateful = element.id(identity.clone());
     let stateful = with_gpui_focus(stateful, &behavior, focus.as_ref());
     let stateful = with_input_handlers(stateful, &behavior, runtime);
@@ -2562,6 +2560,21 @@ fn warn_ignored_key(behavior: &Behavior, component: &str) {
     }
 }
 
+/// A snapshot has one structural root, regardless of the order in which the
+/// script constructed its children. Its GPUI view supplies the outer scope;
+/// this reserved identity therefore cannot collide with a sibling view or with
+/// an anonymous descendant. Temporary list arenas retain their existing IDs.
+fn root_aware_element_id(
+    snapshot: Option<&RenderSnapshot>,
+    id: SpecId,
+    key: Option<SharedString>,
+) -> gpui::ElementId {
+    if key.is_none() && snapshot.is_some_and(|snapshot| snapshot.root() == id) {
+        gpui::ElementId::NamedInteger("gpui-shell-snapshot-root".into(), 0)
+    } else {
+        element_id(id, key)
+    }
+}
 /// The script's name for an element, or its address in the description.
 fn element_id(id: SpecId, key: Option<SharedString>) -> gpui::ElementId {
     match key {
@@ -3761,6 +3774,22 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
 mod motion_identity_tests {
     use super::*;
 
+    #[test]
+    fn snapshot_root_identity_preserves_explicit_names_and_temporary_arena_ids() {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let first = RenderSnapshot::new(&runtime, 0, 4, SpecArena::new(), None, None);
+        let second = RenderSnapshot::new(&runtime, 0, 9, SpecArena::new(), None, None);
+        assert_eq!(
+            root_aware_element_id(Some(&first), 4, None),
+            root_aware_element_id(Some(&second), 9, None)
+        );
+        assert_eq!(
+            root_aware_element_id(Some(&first), 4, Some("named".into())),
+            gpui::ElementId::Name("named".into())
+        );
+        assert_eq!(root_aware_element_id(None, 4, None), element_id(4, None));
+        assert_eq!(root_aware_element_id(Some(&first), 3, None), element_id(3, None));
+    }
     #[test]
     fn a_stale_hover_exit_is_suppressed_but_a_real_exit_is_dispatched() {
         use gpui::{point, px};
