@@ -10,6 +10,8 @@ npm test --prefix integrations/plannotator
 
 Pi loads the integration into its own process. After changing it, reload Pi and verify the behavior in the running Herdr App. Check the installed app and the loaded integration, not only the files on disk.
 
+Rust analysis in this repository can consume several GiB and saturate the interactive laptop. Use the build worker for Rust checks and stop a task-owned local rust-analyzer when it is not needed.
+
 A Linux `cargo build` or `cargo test` needs the Rust and Zig versions that README's "Build from source" names and the packages that the "Linux build dependencies" step of `.github/workflows/ci.yml` installs. When `zig` on PATH is another version, point the `ZIG` variable at Zig 0.16.0.
 
 Before a Linux Rust build or test, account for at least 13 GiB of additional target artifacts even in a previously built checkout, and leave at least 10 GiB free after that growth. Reclaim task-owned build output or use CI if there is not enough space.

@@ -168,16 +168,18 @@ test('each agent opens in a new space named after it; a fallback joins its given
   // A sub-agent's launch tells its Pi how deeply it is nested.
   await app.launch({ ...input, space: 'laptop/sp1', depth: 1 });
   assert.deepEqual(calls[3][1].argv.slice(-2), ['--herdr-depth', '1']);
+  assert.equal(calls[3][1].helper, true);
+  assert.equal(calls[0][1].helper, undefined);
 });
-test('a replica opens its session copy with Pi in a new tab of the caller\u2019s space', async () => {
+test('a replica opens its session copy with Pi in a new space on the caller’s machine', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');
   const calls = [];
   app.context = async () => ({ machine: 'laptop', space: 'laptop/sp1' });
-  app.command = async (name, args) => { calls.push([name, args]); return { terminal: 'laptop/t4', tab: 'laptop/tb4' }; };
+  app.command = async (name, args) => { calls.push([name, args]); return { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp2' }; };
   const input = { name: 'check-auth', session: '/home/u/.pi/agent/sessions/x/replica.jsonl', folder: '/repo', model: 'p/main', thinking: 'high', task: 'Check auth\n"quoted"' };
-  assert.deepEqual(await app.replicate(input), { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp1' });
-  assert.deepEqual(calls[0], ['tab.new', { space: 'laptop/sp1', name: 'check-auth', folder: '/repo',
-    argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false }]);
+  assert.deepEqual(await app.replicate(input), { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp2' });
+  assert.deepEqual(calls[0], ['space.new', { machine: 'laptop', tab: 'check-auth', name: 'check-auth', folder: '/repo',
+    argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false, helper: true }]);
   await app.replicate({ ...input, session: 'C:\\Users\\u\\s.jsonl', folder: 'C:\\repo', thinking: undefined });
   assert.deepEqual(calls[1][1].argv, ['pi', '--session', 'C:\\Users\\u\\s.jsonl', '--model', 'p/main']);
   await app.replicate({ ...input, depth: 2 });
@@ -185,6 +187,25 @@ test('a replica opens its session copy with Pi in a new tab of the caller\u2019s
   for (const bad of [{ task: ' ' }, { folder: 'repo' }, { session: '/tmp/s.txt' }, { session: 'relative.jsonl' }, { thinking: 'max' }, { model: undefined }, { depth: 0 }, { depth: '1' }])
     await assert.rejects(app.replicate({ ...input, ...bad }), /agent\.replicate/);
   assert.equal(calls.length, 3, 'invalid input launches nothing');
+});
+test('ownership requests authenticate the caller and operate on the target core', async () => {
+  const calls = [];
+  const target = { pid: 22, session: 'target-session' };
+  const core = { async call(method, args) {
+    calls.push([method, args]);
+    if (method === 'terminal.get') return { state: 'live', pid: 22, labels: { 'herdr.pi': JSON.stringify({ version: 1, ...target }) } };
+    if (method === 'doc.get') return { version: 0, value: null };
+    if (method === 'doc.set') return { version: 1 };
+    throw new Error(`Unexpected ${method}`);
+  }, close() {} };
+  const app = new AppClient(() => {}, 12, 'caller-session');
+  app.owner = async () => ({ address: 't1' });
+  app.context = async () => ({ terminal: 'workstation/t1' });
+  app.coreFactory = () => { throw new Error('ownership must route through the App, not the caller core'); };
+  app.app = async args => { const wire = JSON.parse(args[2]); return { value: await core.call(wire.method, wire.params) }; };
+  const result = await app.ownership({ action: 'claim', terminal: 'remote/t9', expected: target, caller: { terminal: 'fake/t1', session: 'fake' } });
+  assert.deepEqual(result.owner, { terminal: 'workstation/t1', session: 'caller-session' });
+  assert.equal(calls.find(([method]) => method === 'doc.set')[1].on, 'remote');
 });
 test('tracked calls preserve session, tool call, and result until the exact revision is acknowledged', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-tracked-'));

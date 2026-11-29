@@ -46,6 +46,12 @@ test('request receipts survive reload and prevent duplicate launches', () => fix
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
   await assert.rejects(new Orchestrator(api, root).create({ ...input, message: 'different task' }), /different/);
 }));
+test('a request cannot be replayed with a different helper depth', () => fixture(async root => {
+  const api = client();
+  await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 });
+  await assert.rejects(new Orchestrator(api, root).create(input, undefined, undefined, { depth: 2 }));
+  assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
 test('a caller cannot put an agent into an existing space', () => fixture(async root => {
   const api = client();
   await new Orchestrator(api, root, { pollMs: 0 }).create({ ...input, space: 'm/sp1', newSpace: { name: 'shared' } });
@@ -98,15 +104,13 @@ test('fallback opens a new space after an early exit closes the primary space', 
   assert.equal(result.attempts[0].outcome, 'exited');
   assert.equal(result.attempts[1].space, 'm/sp2');
 }));
-test('a sub-agent and its fallback open as tabs of the caller\u2019s space, one level deeper', () => fixture(async root => {
+test('a sub-agent and its fallback preserve depth in a dedicated space', () => fixture(async root => {
   const api = client([record('failed'), record('failed'), record('started')]);
-  api.inspect = async terminal => terminal === 'm/t2' ? { ...record(null), state: 'finished' } : record('started');
   let next = 1;
-  api.launch = async args => { api.calls.push(['launch', args]); return { terminal: `m/t${++next}`, tab: `m/tb${next}`, space: 'm/sp1' }; };
-  const result = await new Orchestrator(api, root, { pollMs: 0 }).create(input, undefined, undefined, { space: 'm/sp1', depth: 2 });
+  api.launch = async args => { api.calls.push(['launch', args]); return { terminal: `m/t${++next}`, tab: `m/tb${next}`, space: 'm/sp2' }; };
+  const result = await new Orchestrator(api, root, { pollMs: 0 }).create(input, undefined, undefined, { depth: 2 });
   assert.equal(result.outcome, 'started');
-  // Even after the primary exited, the fallback stays next to the caller instead of opening a space.
-  assert.deepEqual(api.calls.map(call => [call[1].model, call[1].space, call[1].depth]), [['p/main', 'm/sp1', 2], ['p/backup', 'm/sp1', 2]]);
+  assert.deepEqual(api.calls.map(call => [call[1].model, call[1].space, call[1].depth]), [['p/main', undefined, 2], ['p/backup', 'm/sp2', 2]]);
 }));
 test('replicas and sub-agents nest three levels below the agent the user started', () => {
   assert.equal(childDepth('agent.subagent', 0), 1);

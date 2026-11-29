@@ -56,9 +56,8 @@ export class Orchestrator {
     await rename(temp, file);
   }
   /**
-   * Launch a workflow agent and observe its startup. `placement.space` opens it as a
-   * tab of that space, primary and fallback alike (a sub-agent next to its caller);
-   * otherwise it gets a space of its own. `placement.depth` marks a nested agent.
+   * Launch a workflow agent in a space of its own and observe its startup.
+   * `placement.depth` marks a nested agent.
    */
   async create(input, signal, update = (_data) => {}, placement = {}) {
     aborted(signal);
@@ -76,7 +75,7 @@ export class Orchestrator {
     const thinking = input.thinking ?? profile.thinking ?? 'high';
     const key = hash(`${origin.machine ?? ''}\n${input.requestId}`);
     const file = path.join(this.root, `${key}.json`);
-    const fingerprint = hash(JSON.stringify(input));
+    const fingerprint = hash(JSON.stringify(placement.depth === undefined ? input : { input, depth: placement.depth }));
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     let receipt = { version: 1, requestId: input.requestId, fingerprint, name: input.name, model, outcome: 'unknown', detail: 'Launch intent saved; the effect is not yet confirmed. Inspect Herdr before using another requestId.', attempts: [] };
     try {
@@ -98,7 +97,7 @@ export class Orchestrator {
       receipt.outcome = 'unknown';
       receipt.detail = 'Launch intent saved; inspect Herdr before retrying an unconfirmed launch.';
       await this.save(file, receipt);
-      const target = await this.client.launch({ ...input, model: chosen, thinking, space: placement.space ?? space, depth: placement.depth });
+      const target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth });
       for (const field of ['terminal', 'tab', 'space']) nonempty(target[field], `launch result ${field}`);
       receipt = { ...receipt, ...target, outcome: 'pending', detail: 'Waiting for the first successful assistant response', attempts: [...receipt.attempts, { model: chosen, thinking, ...target }] };
       await this.save(file, receipt);

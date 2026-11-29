@@ -224,6 +224,18 @@ pub struct Claim {
     pub wire: Value,
     accepted: Value,
 }
+impl Claim {
+    /// Extract the internal helper flag and bind ownership to the validated mailbox caller.
+    pub fn helper_launch(&self, address: &str) -> anyhow::Result<Option<(Value, Value)>> {
+        let mut wire = self.wire.clone();
+        let Some(flag) = wire["args"].as_object_mut().and_then(|args| args.remove("helper")) else {
+            return Ok(None);
+        };
+        anyhow::ensure!(flag == true && matches!(wire["do"].as_str(), Some("space.new" | "tab.new")), "Invalid helper launch request");
+        let session = self.accepted["session"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Missing caller session"))?;
+        Ok(Some((wire, json!({"terminal":address,"session":session}))))
+    }
+}
 fn claim_document(
     value: &mut Value,
     route: &Value,
@@ -476,6 +488,30 @@ mod tests {
         ] {
             assert!(!valid_wire(&wire));
         }
+    }
+    #[test]
+    fn helper_marker_uses_only_the_authenticated_caller() {
+        let route = new_route();
+        let mut value = document(&route);
+        value["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":true,"name":"worker","argv":["pi"]}});
+        let (claims, _) = claim_document(&mut value, &route, &record(), 1000).unwrap();
+        let (wire, owner) = claims[0].helper_launch("workstation/t1").unwrap().unwrap();
+        assert_eq!(wire, json!({"do":"space.new","args":{"name":"worker","argv":["pi"]}}));
+        assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1"}));
+        let mut ordinary = document(&route);
+        let (claims, _) = claim_document(&mut ordinary, &route, &record(), 1000).unwrap();
+        assert!(claims[0].helper_launch("workstation/t1").unwrap().is_none());
+        let mut forged = document(&route);
+        forged["requests"]["request-1"]["session"] = json!("forged");
+        forged["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":true}});
+        assert!(claim_document(&mut forged, &route, &record(), 1000).unwrap().0.is_empty());
+        for name in ["space.new", "tab.new"] {
+            assert!(crate::commands::validate_args(crate::commands::find(name).unwrap(), &json!({"helper":true})).is_err());
+        }
+        let mut invalid = document(&route);
+        invalid["requests"]["request-1"]["wire"] = json!({"do":"agent.send","args":{"helper":true}});
+        let (claims, _) = claim_document(&mut invalid, &route, &record(), 1000).unwrap();
+        assert!(claims[0].helper_launch("workstation/t1").is_err());
     }
     #[test]
     fn a_remote_caller_cannot_mutate_its_own_agent() {
