@@ -1581,11 +1581,11 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(!context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));
         // Advance only the test clock, so scheduling delays cannot skip a frame.
-        context.advance_clock(Duration::from_millis(25));
+        context.executor().advance_clock(Duration::from_millis(25));
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)), "the next animation frame must paint (explicit id: {explicit})");
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
-        context.advance_clock(Duration::from_millis(25));
+        context.executor().advance_clock(Duration::from_millis(25));
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));
