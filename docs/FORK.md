@@ -40,6 +40,62 @@ anything. It installs the core or updates the core the app uses, keeping running
 terminals alive. It replaces `%LOCALAPPDATA%\Programs\herdr-app`; an open app
 keeps running until it quits.
 
+## Install a local fork build
+
+Use this path for a verified change already merged to `master` when the fork
+release has not finished. Build on the Windows worker. Do not use an ordinary
+source build: it does not update itself.
+
+1. Fetch `master` in the worker checkout and check out the merged commit. Check
+   that it contains the change and initialize the `vendor/ghostty` submodule.
+   Use the Rust, Zig and Windows build dependencies from the release workflow.
+2. Read the installed app's version and the latest published fork version from
+   `https://github.com/alexshpunt/herdr-app/releases/latest/download/manifest.json`.
+   Choose a version with the crate version from `Cargo.toml` and the latest
+   published release's run number, with an attempt number greater than both the
+   published and installed attempts. For example, after `0.1.18-fork.97.1`,
+   use `0.1.18-fork.97.2`. If the installed build uses a later run or a newer
+   crate version than the release, stop and resolve that mismatch before
+   installing. The next release run, `0.1.18-fork.98.1` in this example, sorts
+   after the local build and can replace it. A rerun of the same release may
+   also publish a higher attempt: check the release before installing.
+3. From Git Bash on the worker, set the chosen version and run the same packager
+   as the release workflow:
+
+   ```sh
+   export HERDR_FORK_VERSION=0.1.18-fork.97.2 # use the version chosen above
+   export ZIG='C:/path/to/zig.exe'
+   unset HERDR_APP_RELEASE CARGO_TARGET_DIR
+   scripts/fork-package
+   ```
+
+   It sets `HERDR_FORK_RELEASE`, builds the release executable, checks the
+   embedded version and creates `dist/herdr-app-windows-x86_64.tar.gz` with its
+   `.sha256`. Copy both files to a private local folder on the target Windows
+   machine. Check their hashes after transfer. The app archive is identical in
+   shape to a published app release; herdr-core is a separate release asset.
+4. In the target user's interactive Windows session, check that no other app
+   installer or update is running and that `%LOCALAPPDATA%\Programs\herdr-app.old`
+   is absent. Use the release installer from this checkout, pointing its app
+   source at the local folder. The folder must contain both files, and the URI
+   conversion preserves spaces in its path:
+
+   ```powershell
+   $archiveDir = 'C:\path\to\local-fork-build'
+   $env:HERDR_FORK_RELEASE_URL = ([uri]($archiveDir + '\')).AbsoluteUri.TrimEnd('/')
+   try { & 'C:\path\to\checkout\distribution\fork-install.ps1' }
+   finally { Remove-Item Env:HERDR_FORK_RELEASE_URL -ErrorAction SilentlyContinue }
+   ```
+
+   The installer verifies the app archive, resolves the latest herdr-core fork
+   to one immutable release and verifies its archive. It updates the existing
+   core through `hc update`, preserving running terminals. `distribution/core-version`
+   is the minimum supported core, not a pinned release. Do not stop the core.
+5. Quit and reopen the app once after the installer succeeds. Check the running
+   app's version and Settings → Updates, and confirm that terminals reconnect.
+   The local version is newer than the release available at build time; the next
+   fork release can update it through the normal updater.
+
 ## Updates
 
 An installed fork build updates itself and its core from the fork's GitHub
