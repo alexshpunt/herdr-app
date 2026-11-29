@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn machine_catalog_includes_empty_and_disconnected_machines_and_rejects_bad_lists() {
         let hello = json!({"core":{"name":"workstation","id":"abc"}});
-        let listing = json!({"machines":[{"name":"remote","id":"def","state":"disconnected","secret":"not exposed"}]});
+        let listing = json!({"machines":[{"name":"remote","id":"def","state":"disconnected","secret":"not exposed"}, {"name":"sandbox","temporary":true}]});
         assert_eq!(machine_catalog_from(&hello, &listing).unwrap(), json!({
             "local":{"name":"workstation","id":"abc"},
             "machines":[{"name":"remote","id":"def","state":"disconnected"}]
