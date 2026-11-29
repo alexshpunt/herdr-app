@@ -10662,7 +10662,20 @@ export default class Rows extends View {
         "retained row handler must still run: {changed}"
     );
     let after = redraw_and_read(&mut context, &view);
-    assert_ne!(first, after, "changed key must describe the rows again");
+    let calls = |tree: &str| -> usize {
+        tree.split("calls ")
+            .nth(1)
+            .expect("calls")
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!(
+        calls(&after) > calls(&first),
+        "changed key must describe rows again: {after}"
+    );
 }
 
 #[gpui::test]

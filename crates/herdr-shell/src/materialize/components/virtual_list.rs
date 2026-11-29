@@ -104,6 +104,7 @@ struct RangeKey {
 pub(in crate::materialize) struct RangeCache {
     runtime: Weak<ShellRuntime>,
     content: Option<String>,
+    owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
     entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
 }
 
@@ -144,18 +145,24 @@ pub(in crate::materialize) fn virtual_list(
         })
         .read(cx)
         .clone();
-    let content_key = spec.content_key().map(str::to_owned);
+    let owner = runtime.virtual_item_owner(spec.render_items());
+    let content_key = spec
+        .content_key()
+        .filter(|_| owner.is_some())
+        .map(str::to_owned);
     let axis = spec.axis();
     let cache_sizes = spec.sizes().clone();
     {
         let mut cache = cache.borrow_mut();
         if content_key.is_none()
             || cache.content != content_key
+            || cache.owner != owner
             || !Weak::ptr_eq(&cache.runtime, &Rc::downgrade(runtime))
         {
             cache.entries.clear();
             cache.runtime = Rc::downgrade(runtime);
             cache.content = content_key.clone();
+            cache.owner = owner;
         }
     }
 
