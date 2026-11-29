@@ -41,13 +41,12 @@
 //! * **It is scoped.** Item rendering runs under [`ScopePhase::Layout`], which
 //!   forbids `cx.notify()` (a re-render requested from inside layout is a loop),
 //!   forbids creating retained state, and runs on the render-time budget.
-//! * **It registers nothing.** Callbacks cannot be registered from an item
-//!   renderer — see [`components::virtual_list`] for why, and for what a script
-//!   uses instead.
-//! * **It owns no arena.** Each batch describes itself into a temporary
-//!   [`SpecArena`] that is materialized through [`materialize_subtree`] and
-//!   dropped before the call returns, so nothing a row described outlives the
-//!   frame that drew it.
+//! * **Callbacks are frame-scoped.** Each batch has its own callback generation.
+//!   The frame retains it until its event handlers are replaced, so repeated
+//!   layout passes do not accumulate handlers.
+//! * **The arena is isolated.** Each batch describes itself into its own
+//!   [`SpecArena`], which is materialized through [`materialize_subtree`].
+//!   The frame retains the batch until its event handlers are replaced.
 //!
 //! The cost lands in `materialize_time` rather than in `script_render_time`;
 //! [`crate::metrics`] says what that means for reading the two counters.
@@ -460,13 +459,10 @@ struct Behavior {
     on_size_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
-    /// One handler for the whole list rather than one per row, and that is a
-    /// deliberate limit rather than a convenience: see
-    /// [`components::virtual_list`].
+    /// This list-level handler receives the key captured with the row.
     on_item_click: Option<CallbackId>,
     /// Reports a secondary press on a virtual list row, with the row's key and
-    /// the press itself. Registered on the list for the same reason
-    /// `on_item_click` is.
+    /// the press itself.
     on_item_secondary_click: Option<CallbackId>,
     /// Which item a `VirtualList` measures to infer its cross-axis size.
     /// `None` keeps base's own default, which is the first.

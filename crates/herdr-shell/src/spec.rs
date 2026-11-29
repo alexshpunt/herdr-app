@@ -862,23 +862,34 @@ impl SpecNode {
 ///
 /// A batch of rows is described into an arena of its own rather than into the
 /// runtime's scratch arena, which belongs to whichever script render is in
-/// progress and is reset by the next one. This one is materialized and dropped
-/// inside the layout pass that asked for it, so nothing a row described
-/// outlives the frame that drew it — and two batches cannot see each other's
-/// nodes.
+/// progress and is reset by the next one. The frame retains the batch snapshot
+/// while its rows can receive events. Separate batches cannot see each other's
+/// nodes or callbacks.
 pub struct ItemSpecs {
-    arena: SpecArena,
+    snapshot: crate::snapshot::RenderSnapshot,
     roots: SmallVec<[SpecId; 16]>,
     keys: Vec<String>,
 }
 
 impl ItemSpecs {
-    pub(crate) fn new(arena: SpecArena, roots: SmallVec<[SpecId; 16]>, keys: Vec<String>) -> Self {
-        Self { arena, roots, keys }
+    pub(crate) fn new(
+        snapshot: crate::snapshot::RenderSnapshot,
+        roots: SmallVec<[SpecId; 16]>,
+        keys: Vec<String>,
+    ) -> Self {
+        Self {
+            snapshot,
+            roots,
+            keys,
+        }
     }
 
     pub fn arena(&self) -> &SpecArena {
-        &self.arena
+        self.snapshot.arena()
+    }
+
+    pub(crate) fn lease(&self) -> crate::snapshot::RenderSnapshot {
+        self.snapshot.clone()
     }
 
     /// One root per item, in the order the script returned them.

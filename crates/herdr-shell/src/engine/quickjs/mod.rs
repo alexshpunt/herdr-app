@@ -331,6 +331,42 @@ mod component_callback_value_tests {
     }
 
     #[gpui::test]
+    fn virtual_item_batches_release_callbacks_and_rollback_errors(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let (render, _) = callback(
+            &runtime,
+            r#"() => [__gpui.Button.new("row").on_click(() => {})]"#,
+            None,
+        );
+        let (bad, _) = callback(
+            &runtime,
+            r#"() => { __gpui.Button.new("row").on_click(() => {}); throw Error('failed'); }"#,
+            None,
+        );
+        let (key, _) = callback(&runtime, "(index) => String(index)", None);
+        let baseline = runtime.live_callbacks();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        for _ in 0..20 {
+            let batch = context
+                .update(|window, cx| runtime.render_virtual_items(render, key, 0..1, window, cx))
+                .expect("batch");
+            assert_eq!(runtime.live_callbacks(), baseline + 1);
+            let lease = batch.lease();
+            drop(batch);
+            assert_eq!(runtime.live_callbacks(), baseline + 1);
+            drop(lease);
+            assert_eq!(runtime.live_callbacks(), baseline);
+            assert!(
+                context
+                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, window, cx))
+                    .is_none()
+            );
+            assert_eq!(runtime.live_callbacks(), baseline);
+        }
+    }
+
+    #[gpui::test]
     fn component_callback_results_are_closed_and_jobs_are_drained(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let (callback, _) = callback(
@@ -3442,8 +3478,8 @@ impl ShellRuntime {
     /// * The batch describes itself into an arena of its own, swapped in for
     ///   the duration. The runtime's scratch arena belongs to whichever script
     ///   render is in progress; a batch writing into it would survive into that
-    ///   render's snapshot. Swapping is strictly nested, so a list inside a
-    ///   list is no different from one on its own.
+    ///   render's snapshot. The batch's callback generation stays alive with
+    ///   the frame's event handlers. Nested lazy list constructors are refused.
     /// * Nothing is drained afterwards. `dispatch_click` runs QuickJS's job
     ///   queue on the way out because an event handler may have resolved a
     ///   promise; a continuation is application code of unbounded length, and
@@ -3490,7 +3526,30 @@ impl ShellRuntime {
         // and every helper would need a second, list-only plumbing.
         scope::adopt(entry.registered_in);
 
-        let outer = std::mem::take(&mut *self.arena.borrow_mut());
+        if self.callbacks.borrow().is_building() {
+            tracing::error!("virtual list renderer cannot nest callback recording");
+            return None;
+        }
+        let callback_generation = self.callbacks.borrow_mut().begin();
+        struct BatchGuard<'a> {
+            runtime: &'a ShellRuntime,
+            previous: bool,
+            active: bool,
+        }
+        impl Drop for BatchGuard<'_> {
+            fn drop(&mut self) {
+                self.runtime.interactive_inline_layout.set(self.previous);
+                if self.active {
+                    self.runtime.callbacks.borrow_mut().abort();
+                }
+            }
+        }
+        let mut callbacks = BatchGuard {
+            runtime: self,
+            previous: self.interactive_inline_layout.replace(true),
+            active: true,
+        };
+        let temporary = TemporarySpecArena::enter(self);
         let described = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let key_handler = key_entry.value.clone().restore(ctx)?;
@@ -3526,10 +3585,22 @@ impl ShellRuntime {
             }
             Ok((roots, keys))
         });
-        let arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
+        let arena = temporary.finish();
 
         match described {
-            Ok((roots, keys)) => Some(crate::spec::ItemSpecs::new(arena, roots, keys)),
+            Ok((roots, keys)) => {
+                self.callbacks.borrow_mut().commit();
+                callbacks.active = false;
+                let snapshot = RenderSnapshot::new(
+                    self,
+                    callback_generation,
+                    roots.first().copied().unwrap_or(0),
+                    arena,
+                    entry.application.clone(),
+                    entry.view.clone(),
+                );
+                Some(crate::spec::ItemSpecs::new(snapshot, roots, keys))
+            }
             Err(error) => {
                 tracing::error!("error in virtual list item renderer: {error}");
                 None
@@ -3551,8 +3622,8 @@ impl ShellRuntime {
     /// It differs from the list in one way. A chrome handler is called once per
     /// callback-and-payload combination, then its description is replayed from
     /// the owning dock's bounded cache. It may not register callbacks of its
-    /// own — the `Layout` phase already refuses that — and its elements report
-    /// what they do through
+    /// own: this layout callback has no frame-scoped callback generation. Its
+    /// elements report what they do through
     /// [`DockCommand`](crate::dock::DockCommand)s instead.
     ///
     /// The outer `None` means the handler was unavailable or threw and must not
@@ -8404,9 +8475,7 @@ impl ShellRuntime {
                 {
                     return Err(Exception::throw_type(
                         ctx,
-                        "`on_action` cannot be registered from a virtual list's item \
-                         renderer: the rows are rebuilt every frame, so a handler \
-                         registered there would pile up for as long as the view stood",
+                        "`on_action` cannot be registered in this layout callback: it has no callback lifetime",
                     ));
                 }
                 let action = args
@@ -8448,9 +8517,7 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         &format!(
-                            "`{method}` cannot be registered from a virtual list's item \
-                             renderer: the rows are rebuilt every frame, so a handler \
-                             registered there would pile up for as long as the view stood"
+                            "`{method}` cannot be registered in this layout callback: it has no callback lifetime"
                         ),
                     ));
                 }
@@ -8536,29 +8603,15 @@ impl ShellRuntime {
             | "empty_group"
             | "drop_indicator"
             | "dock" => {
-                // A handler registered from inside a virtual list's item
-                // renderer has nowhere to live. Callbacks belong to the
-                // snapshot that registered them and are retired with it; the
-                // snapshot outlives thousands of frames, while the rows are
-                // rebuilt on every one — so twenty handlers a frame would
-                // accumulate, unreachable and unreleased, for as long as the
-                // description stood. Refused where it was written rather than
-                // leaked quietly. `on_item_click` on the list is the one
-                // handler that covers the rows, and it is registered from
-                // `render()` like every other.
+                // Only layout renderers with a bounded callback generation can
+                // register handlers. Other layout callbacks must remain pure.
                 if scope::current_phase() == Some(ScopePhase::Layout)
                     && !self.interactive_inline_layout.get()
                 {
                     return Err(Exception::throw_type(
                         ctx,
                         &format!(
-                            "`{method}` cannot be registered from a virtual list's item \
-                             renderer: the rows are rebuilt every frame, so a handler \
-                             registered there would pile up for as long as the view stood. \
-                             Use `on_item_click((key, cx) => ...)` or \
-                             `on_item_secondary_click((key, event, cx) => ...)` on the list \
-                             itself, and read the row out of your own data with the stable key \
-                             it gives you"
+                            "`{method}` cannot be registered in this layout callback: it has no callback lifetime"
                         ),
                     ));
                 }
