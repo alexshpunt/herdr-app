@@ -141,7 +141,7 @@ test('a full mailbox admits a new request after another caller acknowledges its 
 test('a mailbox full past the deadline does not submit a new mutation', async () => {
   const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'accepted', expires: Date.now() + 5000 }]));
   const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied');
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'queue');
   assert.equal(core.calls.filter(([method]) => method === 'doc.set' || method === 'terminal.label').length, 0);
   assert.deepEqual(core.value.requests, entries);
 });
