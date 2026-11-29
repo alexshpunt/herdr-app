@@ -182,6 +182,7 @@ fn valid_wire(wire: &Value) -> bool {
             wire["do"].as_str(),
             Some(
                 "workflow.get"
+                    | "machine.list"
                     | "agent.list"
                     | "agent.inspect"
                     | "agent.history"
@@ -465,6 +466,7 @@ mod tests {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_.".contains(&c)));
         assert!(valid_wire(&json!({"ls":true})));
+        assert!(valid_wire(&json!({"do":"machine.list","args":{}})));
         assert!(valid_wire(&json!({"do":"agent.history","args":{"terminal":"remote/t1"}})));
         assert!(!targets_caller(&json!({"do":"agent.history","args":{"terminal":"remote/t1"}}), "remote/t1"));
         assert!(valid_wire(&json!({"do":"space.new","args":{}})));

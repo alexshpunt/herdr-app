@@ -10,7 +10,7 @@ import { importFresh } from './client.mjs';
 import { childDepth } from './orchestration.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
-const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'workflow.get'];
+const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'machine.list', 'workflow.get'];
 type Client = InstanceType<typeof import('./client.mjs').AppClient>;
 type Service = InstanceType<typeof import('./orchestration.mjs').Orchestrator>;
 /** Placement needed by agents to address their terminal and open links in their space. */

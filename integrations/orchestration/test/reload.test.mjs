@@ -49,6 +49,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   // A replica launch goes through the client's own validation, not a raw tab.new, one level deeper than its caller.
   assert.deepEqual(await bridge().command('agent.replicate', { name: 'r', depth: 9 }), { replicated: { name: 'r', depth: 1 } });
   assert.equal((await bridge().command('workflow.get', {})).name, 'workflow.get');
+  assert.equal((await bridge().command('machine.list', {})).name, 'machine.list');
   // A sub-agent is a workflow-profile launch: a profile the App does not have starts nothing.
   await assert.rejects(bridge().command('agent.subagent', { requestId: 'sub-1', name: 'research', folder: root, profile: 'missing', task: 'Look it up.' }),
     /^Error: agent\.subagent refused: Unknown workflow profile missing\. Current profiles: none/);

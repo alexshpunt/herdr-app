@@ -3903,6 +3903,7 @@ impl AppWindow {
             .then(|| (self.model.active.clone(), self.model.spaces.iter().map(|p| (p.id.clone(), p.active.clone())).collect::<Vec<_>>()));
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
+            "machine.list" => { self.answer(crate::hc::machine_catalog(&self.core)); return; }
             "workflow.get" => { self.answer(crate::workflow::get()); return; }
             "workflow.set" => { self.answer(crate::workflow::set(a)); self.refresh_mods(cx); return; }
             "workflow.add" => { self.answer(crate::workflow::add(a)); self.refresh_mods(cx); return; }
@@ -5316,6 +5317,15 @@ impl AppWindow {
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {
                         self.launch_pi_request(name, args, machine, false, Some(reply), window, cx);
+                        return;
+                    }
+                    if name == "machine.list" {
+                        let core = self.core.clone();
+                        cx.background_executor().spawn(async move {
+                            let command = crate::commands::find("machine.list").expect("registered machine command");
+                            let result = crate::commands::validate_args(command, &args).and_then(|()| crate::hc::machine_catalog(&core));
+                            let _ = reply.send(result.unwrap_or_else(|error| json!({"error":error})));
+                        }).detach();
                         return;
                     }
                     if matches!(name, "workflow.get" | "workflow.set" | "workflow.add" | "workflow.remove") {
