@@ -192,7 +192,10 @@ where
 {
     let id: ElementId = id.into();
     let scroll_handle = VirtualListScrollHandle::new();
-    let render_range = move |visible_range, _geometry, window: &mut Window, cx: &mut App| {
+    let render_range = move |visible_range: Range<usize>,
+                             _geometry: Option<&[(Pixels, Pixels)]>,
+                             window: &mut Window,
+                             cx: &mut App| {
         view.update(cx, |this, cx| {
             f(this, visible_range, window, cx)
                 .into_iter()
