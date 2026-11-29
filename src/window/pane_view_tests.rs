@@ -560,13 +560,14 @@ fn pane_view_first_show(cx: &mut gpui::TestAppContext) {
         return;
     }
     let probe = r#"import { View, div } from 'gpui-kit';
-import { nextCommand, ready, setShared, shared } from 'herdr';
+import { nextCommand, props, ready, setShared, shared } from 'herdr';
 export default class Probe extends View {
   init(_, cx) {
+    const key = 'first-show.prepare.' + props().pane;
     cx.spawn(async () => {
       for (;;) {
         const command = await nextCommand();
-        if (command === 'prepare') setShared('first-show.prepare', (shared('first-show.prepare') ?? 0) + 1);
+        if (command === 'prepare') setShared(key, (shared(key) ?? 0) + 1);
         if (command === 'go') ready();
       }
     });
@@ -623,7 +624,7 @@ export default class Probe extends View {
     });
     // The copy starts with the first show and is told to prepare in the same pass.
     cx.run_until_parked();
-    assert_eq!(crate::mods::shared("first-show.prepare"), Some(json!(1)), "the mod got \"prepare\" when its copy started");
+    assert_eq!(crate::mods::shared("first-show.prepare.b"), Some(json!(1)), "the mod got \"prepare\" when its copy started");
     let copy = view.update(cx, |this, _| this.copies["b#view"].id);
     crate::mods::send_command_to(copy, "go");
     cx.run_until_parked();
