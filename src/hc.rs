@@ -362,7 +362,7 @@ fn machine_catalog_from(hello: &Value, listing: &Value) -> Result<Value, String>
     let name = local["name"].as_str().ok_or("Core did not report its name")?;
     let id = local["id"].as_str().ok_or("Core did not report its id")?;
     let machines = listing["machines"].as_array().ok_or("Core returned an invalid machine list")?;
-    let machines: Result<Vec<_>, String> = machines.iter().map(|machine| {
+    let machines: Result<Vec<_>, String> = machines.iter().filter(|machine| machine["temporary"] != true).map(|machine| {
         let name = machine["name"].as_str().ok_or("Core returned a machine without a name")?;
         Ok(json!({"name":name, "id":machine["id"], "state":machine["state"]}))
     }).collect();

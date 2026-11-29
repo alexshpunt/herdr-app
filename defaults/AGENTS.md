@@ -943,7 +943,7 @@ The main ones:
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
-  `machine.list {}` returns this app's local core and configured remote machines, including disconnected machines.
+  `machine.list {}` returns this app's local core and configured non-temporary remote machines, including disconnected machines.
   `agent.list {space?, machine?}` lists Pi agents with stable terminal, space and tab ids,
   current PID/session and startup state. Use exact ids, not display names.
   `agent.inspect {terminal, lines?, screen?}` reads the Pi timeline and current identity without Usage.

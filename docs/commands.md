@@ -577,7 +577,7 @@ Close an overlay by its id or mod name (default: the top dialog or popup, else t
 
 ## `machine.list`
 
-List this app's local core and configured remote machines, including disconnected machines. Returns local {name, id} and machines [{name, id, state}].
+List this app's local core and configured non-temporary remote machines, including disconnected machines. Returns local {name, id} and machines [{name, id, state}].
 
 ## `agent.list`
 

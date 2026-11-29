@@ -106,7 +106,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("overlay.close", &[opt("id")], "Close an overlay by its id or mod name (default: the top dialog or popup, else the front window); an error if none is open."),
     // The app.
     // User-owned Pi agents and workflow choices.
-    cmd("machine.list", &[], "List this app's local core and configured remote machines, including disconnected machines. Returns local {name, id} and machines [{name, id, state}]."),
+    cmd("machine.list", &[], "List this app's local core and configured non-temporary remote machines, including disconnected machines. Returns local {name, id} and machines [{name, id, state}]."),
     cmd("agent.list", &[opt("space"), opt("machine")], "List Pi agents in the running app, optionally in an exact space or on one machine (empty string: this computer). Returns stable terminal, space and tab ids, current PID and Pi session, and startup state."),
     cmd("agent.inspect", &[req("terminal"), opt("lines"), opt("screen")], "Inspect an exact terminal address: Pi timeline, current identity, question and error. Set screen true for the full terminal screen and 0–400 history lines (default 80), or false for metadata only. An unavailable Pi returns an error; reload its integration."),
     cmd("agent.history", &[req("terminal"), opt("query"), opt("caseSensitive"), opt("before"), opt("limit")], "Read the current Pi session branch. Page before an exclusive item index (default end), limit 1–50 (default 20). Query searches literal text, at most 200 characters, newest matches first; caseSensitive defaults to false."),
