@@ -2283,6 +2283,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let scale = window.scale_factor();
     let frame = g.vt.frame();
     let extend_padding = g.extend_padding && frame.alt_screen;
+    let extend_left_padding = g.extend_left_padding;
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let top = grid_top(f32::from(bounds.size.height), f32::from(cell.height) * g.vt.rows as f32, pad_top, pad_bottom);
     let origin = bounds.origin + point(px(pad_x), px(top));
@@ -2348,11 +2349,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         let cols = frame.rows.first().map_or(0, |row| row.len());
         let grid_end = at(cols, frame.rows.len());
         let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
-        padding_runs(&frame, g.extend_left_padding, |edge, run, color| {
+        padding_runs(&frame, extend_left_padding, |edge, run, color| {
             let (start, end) = (run.start, run.end);
             let (a, b) = match edge {
                 GridEdge::Top | GridEdge::Bottom => {
-                    let x0 = if start == 0 && g.extend_left_padding { left } else { at(start, 0).x };
+                    let x0 = if start == 0 && extend_left_padding { left } else { at(start, 0).x };
                     let x1 = if end == cols { right } else { at(end, 0).x };
                     let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
                     (point(x0, y0), point(x1, y1))
