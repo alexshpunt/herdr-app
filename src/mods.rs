@@ -1452,6 +1452,19 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(to_host(&Value::Array(out)))
             })
         })
+        .async_function("helperRelations", |a| {
+            let terminals = strings(a.get(0));
+            if terminals.len() > 256 { return Err(HostError::new("at most 256 terminals per ownership read")); }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = crate::hc::Core::connect().map(|core| crate::helper_relations::read(&core, &terminals)).map_err(|e| e.to_string());
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let relations = rx.recv().await.map_err(|_| HostError::new("the ownership read was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&relations))
+            })
+        })
         .async_function("knownAgents", |a| {
             let on = opt_str(a.get(0), "on");
             // The table is loaded on the window thread; workers have only defaults.

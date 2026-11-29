@@ -109,6 +109,17 @@ export function frameStats(): FrameStats;
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 
+/** Resolve helper ownership on the target cores. Each address maps to either the current
+ * owner and relation, a released/unowned result (both null), or an error. A failed read is
+ * never a release. `ownerSession` identifies the owning Pi session; compare it with the
+ * owner's current session before grouping. A missing launch relation yields a null kind.
+ * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
+ * addresses. The promise rejects if the local core cannot be reached. */
+export function helperRelations(terminals: string[]): Promise<Record<string,
+  { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
+  { error: string }
+>>;
+
 export interface WorkflowProfile {
   id: string;
   name: string;
