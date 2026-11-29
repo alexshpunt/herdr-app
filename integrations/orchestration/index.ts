@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { childDepth } from './orchestration.mjs';
+import { collectPending } from './pending.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
 const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'machine.list', 'workflow.get'];
@@ -195,7 +196,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const currentClient = candidate;
     const inspectUrl = new URL('./inspect.mjs', import.meta.url); inspectUrl.searchParams.set('load', suffix);
     const { createInspection } = await importFresh(inspectUrl.href) as typeof import('./inspect.mjs');
-    inspection = createInspection(ctx);
+    inspection = createInspection(ctx, () => collectPending(pi.events));
     const currentSession = () => {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
@@ -237,7 +238,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     if (!inspection) return;
     const url = new URL('./inspect.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
     const { createInspection } = await importFresh(url.href) as typeof import('./inspect.mjs');
-    inspection = createInspection(ctx);
+    inspection = createInspection(ctx, () => collectPending(pi.events));
   };
   pi.on('session_tree', restoreInspection);
   pi.on('session_compact', restoreInspection);
