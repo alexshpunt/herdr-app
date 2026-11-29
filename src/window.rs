@@ -3245,7 +3245,10 @@ impl AppWindow {
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
-        if let Some(owner) = owner { labels["herdr.helper-owner"] = json!(owner.to_string()); }
+        if let Some(owner) = owner {
+            labels["herdr.helper-owner"] = json!(owner.to_string());
+            if let Some(relation) = owner["relation"].as_str() { labels["herdr.relation"] = json!(relation); }
+        }
         labels
     }
 
@@ -7370,6 +7373,11 @@ mod tests {
         let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner));
         assert_eq!(serde_json::from_str::<serde_json::Value>(labels["herdr.helper-owner"].as_str().unwrap()).unwrap(), owner);
         assert!(super::AppWindow::launch_labels("sp1", "tb1", None, None).get("herdr.helper-owner").is_none());
+        for relation in ["subagent", "replica"] {
+            let owner = json!({"terminal":"workstation/t1", "session":"s1", "relation":relation});
+            let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner));
+            assert_eq!(labels["herdr.relation"], relation);
+        }
     }
     include!("window/pane_view_tests.rs");
     include!("window/mod_reload_tests.rs");

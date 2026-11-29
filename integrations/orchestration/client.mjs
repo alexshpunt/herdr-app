@@ -315,7 +315,7 @@ export class AppClient {
   // the caller's tab bar. Only a startup fallback joins its primary's space.
   async launch(input) {
     const depth = input.depth ? ['--herdr-depth', String(input.depth)] : [];
-    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth], task: input.message, focus: false, ...(input.depth ? { helper: true } : {}) };
+    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth], task: input.message, focus: false, ...(input.depth ? { helper: 'subagent' } : {}) };
     if (input.space) {
       const result = await this.command('tab.new', { ...common, space: input.space, name: input.name });
       return { ...result, space: result.space || input.space };
@@ -337,6 +337,6 @@ export class AppClient {
     const origin = await this.context();
     const argv = ['pi', '--session', input.session, '--model', input.model, ...(input.thinking ? ['--thinking', input.thinking] : []),
       ...(input.depth ? ['--herdr-depth', String(input.depth)] : [])];
-    return this.command('space.new', { machine: origin.machine ?? '', name: input.name, tab: input.name, folder: input.folder, argv, task: input.task, focus: false, helper: true });
+    return this.command('space.new', { machine: origin.machine ?? '', name: input.name, tab: input.name, folder: input.folder, argv, task: input.task, focus: false, helper: 'replica' });
   }
 }

@@ -193,7 +193,7 @@ test('each agent opens in a new space named after it; a fallback joins its given
   // A sub-agent's launch tells its Pi how deeply it is nested.
   await app.launch({ ...input, space: 'laptop/sp1', depth: 1 });
   assert.deepEqual(calls[3][1].argv.slice(-2), ['--herdr-depth', '1']);
-  assert.equal(calls[3][1].helper, true);
+  assert.equal(calls[3][1].helper, 'subagent');
   assert.equal(calls[0][1].helper, undefined);
 });
 test('a replica opens its session copy with Pi in a new space on the caller’s machine', async () => {
@@ -204,7 +204,7 @@ test('a replica opens its session copy with Pi in a new space on the caller’s 
   const input = { name: 'check-auth', session: '/home/u/.pi/agent/sessions/x/replica.jsonl', folder: '/repo', model: 'p/main', thinking: 'high', task: 'Check auth\n"quoted"' };
   assert.deepEqual(await app.replicate(input), { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp2' });
   assert.deepEqual(calls[0], ['space.new', { machine: 'laptop', tab: 'check-auth', name: 'check-auth', folder: '/repo',
-    argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false, helper: true }]);
+    argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false, helper: 'replica' }]);
   await app.replicate({ ...input, session: 'C:\\Users\\u\\s.jsonl', folder: 'C:\\repo', thinking: undefined });
   assert.deepEqual(calls[1][1].argv, ['pi', '--session', 'C:\\Users\\u\\s.jsonl', '--model', 'p/main']);
   await app.replicate({ ...input, depth: 2 });

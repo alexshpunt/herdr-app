@@ -27,6 +27,18 @@ function fixture({ marker, unknown = false } = {}) {
 }
 const run = (core, action, caller = alice, expected = target, revision) => ownership(core, { action, terminal: 'remote/t9', caller, expected, revision });
 
+test('ownership records a tamed relation atomically with the current owner', async () => {
+  const core = fixture();
+  await run(core, 'claim', alice);
+  const write = core.calls.find(([method]) => method === 'doc.set')[1];
+  assert.equal(write.value.relation, 'tamed');
+  assert.deepEqual(write.value.owner, alice);
+  await run(core, 'release', alice, target, 1);
+  const release = core.calls.filter(([method]) => method === 'doc.set').at(-1)[1];
+  assert.equal(release.value.relation, null);
+  assert.equal(release.value.owner, null);
+});
+
 test('a free agent can be claimed by only one simultaneous caller', async () => {
   const core = fixture();
   const results = await Promise.allSettled([run(core, 'claim', alice), run(core, 'claim', bob)]);

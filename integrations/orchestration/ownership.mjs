@@ -60,7 +60,7 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     // Recheck just before the CAS. A second check after the CAS detects a target change
     // during the write; the resulting ownership stays bound to the old Pi session.
     await target();
-    const next = { version: 1, targetSession: expected.session, owner: action === 'claim' ? caller : null };
+    const next = { version: 1, targetSession: expected.session, owner: action === 'claim' ? caller : null, relation: action === 'claim' ? 'tamed' : null };
     let written;
     try {
       written = await core.call('doc.set', { ...args, version: current.version, value: next });
