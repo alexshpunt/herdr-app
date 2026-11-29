@@ -10,8 +10,7 @@ import { importFresh } from './client.mjs';
 import { childDepth } from './orchestration.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
-const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'machine.list', 'workflow.get'];
-type Client = InstanceType<typeof import('./client.mjs').AppClient>;
+const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'machine.list', 'workflow.get'];
 type Service = InstanceType<typeof import('./orchestration.mjs').Orchestrator>;
 /** Placement needed by agents to address their terminal and open links in their space. */
 export function formatOrigin(origin: { terminal: string; space: string }): string {
@@ -42,14 +41,18 @@ export function formatAgentOutcome(value: unknown): string {
   }
 }
 
-/** A sub-agent is a workflow-profile launch, with startup fallback, as a tab of the caller's own space. */
-async function startSubagent(client: Client, service: Service | undefined, args: Record<string, unknown>, depth: number) {
+/** A sub-agent is a workflow-profile launch in a dedicated space with startup fallback. */
+export async function startSubagent(service: Service | undefined, args: Record<string, unknown>, depth: number) {
   if (!service) throw new Error('agent.subagent is unavailable until this Pi finishes connecting to Herdr; retry shortly');
   for (const key of ['requestId', 'name', 'folder', 'profile', 'task'])
     if (typeof args[key] !== 'string' || !(args[key] as string).trim()) throw new Error(`agent.subagent needs a non-empty ${key}`);
-  const origin = await client.context();
-  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string };
-  try { return await service.create(input, undefined, undefined, { space: origin.space, depth }); }
+  for (const key of ['model', 'thinking'])
+    if (args[key] !== undefined && (typeof args[key] !== 'string' || !(args[key] as string).trim())) throw new Error(`agent.subagent needs a non-empty ${key}`);
+  if (args.machine !== undefined && typeof args.machine !== 'string') throw new Error('agent.subagent needs a string machine');
+  if (args.fallbackModel !== undefined && args.fallbackModel !== null && (typeof args.fallbackModel !== 'string' || !args.fallbackModel.trim())) throw new Error('agent.subagent needs a non-empty fallbackModel or null');
+  if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(args.thinking as string)) throw new Error('agent.subagent got an unknown thinking level');
+  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string, ...(args.machine !== undefined ? { machine: args.machine as string } : {}), ...(args.model !== undefined ? { model: args.model as string } : {}), ...(args.thinking !== undefined ? { thinking: args.thinking as string } : {}), ...(args.fallbackModel !== undefined ? { fallbackModel: args.fallbackModel as string | null } : {}) };
+  try { return await service.create(input, undefined, undefined, { depth }); }
   catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const fields = error && typeof error === 'object' ? error as { code?: string; effect?: string; requestId?: string } : {};
@@ -106,6 +109,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let startup: 'pending' | 'started' | 'failed' = 'pending';
   let error: string | undefined;
   let ownerSession: string | undefined;
+  let helperSession: string | undefined;
   let publishing = Promise.resolve();
   let lastPublication = '';
   pi.events.on('herdr:bridge', (request: unknown) => {
@@ -118,10 +122,11 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const prepare = (name: string, args: Record<string, unknown>) => {
       if (!BRIDGE_COMMANDS.includes(name)) throw new Error('Unsupported Herdr bridge command');
       if (client !== current) throw new Error('Herdr bridge changed; reload or retry the read');
+      if (name === 'agent.ownership') return () => current.ownership(args);
       if (name !== 'agent.replicate' && name !== 'agent.subagent') return () => current.command(name, args);
       const child = childDepth(name, depth());
       if (name === 'agent.replicate') return () => current.replicate({ ...args, depth: child });
-      return () => startSubagent(current, orchestrator, args, child);
+      return () => startSubagent(orchestrator, args, child);
     };
     const invoke = (name: string, args: Record<string, unknown>) => prepare(name, args)();
     const ensureCurrent = () => { if (client !== current) throw new Error('Herdr bridge changed; reacquire it for the current session'); };
@@ -147,7 +152,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
       const route = ipc ? { inspect: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
-      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(error ? { error } : {}) };
+      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -176,8 +181,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     // /reload must never reopen the fallback window of an already-started agent.
     // Session history also proves success when publishing the label was interrupted.
     if (ctx.sessionManager.getBranch().some(entry => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted')) startup = 'started';
+    helperSession = owner.labels?.['herdr.helper-owner'] ? session : undefined;
     try {
       const previous = JSON.parse(owner.labels?.['herdr.pi'] ?? '{}');
+      if (helperSession && previous.version === 1) {
+        const first = previous.helperSession ?? previous.session;
+        if (typeof first === 'string' && first) helperSession = first;
+      }
       if (previous.pid === process.pid && previous.session === session && previous.startup === 'started') startup = 'started';
     } catch { /* An unrelated/malformed label cannot establish successful startup. */ }
     const ipcUrl = new URL('./ipc.mjs', import.meta.url); ipcUrl.searchParams.set('load', suffix);
@@ -305,16 +315,15 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       },
     });
   }
-  register('agent', 'Use agent to start an independent agent for the user in a new Herdr space of its own: a task the user asked to run on its own, or the next task of a series the user made you orchestrate. The user owns it. The first message is submitted at launch; a profile\'s fallback model is used only when startup fails before the first successful response.', [
-    'Use agent only at the user\'s request or as the orchestrator of a series of tasks the user gave you. For a part of your own task use replicate; for a side track of your own work use subagent.',
-    'Read herdr:profiles before choosing a profile, and choose the one whose description fits the task, or the one the user names. Use an explicit model override only when the user names a model.',
-    'Use the task\'s issue ID as requestId and give the accepted task link in message. After an interruption, reuse the same requestId and inputs; never retry an unconfirmed launch under a new key.',
+  register('agent', 'Use agent to start a separate, independent agent when the user explicitly asks for one. It starts in a new Herdr space and belongs to the user. The first message is submitted at launch; a profile\'s fallback model is used only when startup fails before the first successful response.', [
+    'Use agent only when the user explicitly asks for a separate, independent agent. For work whose result you need, use subagent or replicate.',
+    'Read herdr:profiles before choosing a profile, and choose the profile whose description fits the task, or the one the user names. Use an explicit model override only when the user names a model.',
+    'Choose a stable unique requestId, such as the issue ID when the task has one. After an interruption, reuse the same requestId and inputs; never retry an unconfirmed launch under a new key.',
     'Tell the user where each agent is and report a launch that did not start, with its reason. Do not supervise, message or close the user\'s agents unless the user asks.',
-    'As the orchestrator of a series, wait with wait_for_agents for the agents whose results you need next, with background: true while you have other work. Answer what the task and the user\'s decisions already settle, bring real forks to the user, and start the next tasks as they unblock.',
   ], Type.Object({
     requestId: Type.String({ minLength: 1, description: 'Stable unique task key, such as its issue ID. Reuse the same key and inputs after interruption; do not choose a new key to retry an unknown launch.' }),
     name: Type.String({ minLength: 1, description: 'Visible agent name; it also names the agent’s new space and tab.' }),
-    message: Type.String({ minLength: 1, description: 'First task message, including its accepted task link.' }),
+    message: Type.String({ minLength: 1, description: 'First task message. Include its accepted task link when it has one.' }),
     folder: Type.String({ minLength: 1, description: 'Absolute repository folder on the target machine.' }),
     profile: Type.String({ minLength: 1, description: 'Workflow profile ID; read herdr:profiles for the current profiles and what each is for.' }),
     machine: Type.Optional(Type.String({ description: 'Configured machine for the agent’s new space; default this Pi’s machine. Empty string selects the app’s local machine.' })),

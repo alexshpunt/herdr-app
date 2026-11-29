@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ownership } from '../ownership.mjs';
+
+const target = { pid: 22, session: 'worker' };
+const alice = { terminal: 'workstation/t1', session: 'alice' };
+const bob = { terminal: 'workstation/t2', session: 'bob' };
+function fixture({ marker, unknown = false } = {}) {
+  let value = null, version = 0, writes = 0;
+  const record = { address: 't9', state: 'live', pid: 22, labels: {
+    'herdr.pi': JSON.stringify({ version: 1, ...target }),
+    ...(marker ? { 'herdr.helper-owner': JSON.stringify(marker) } : {}),
+  } };
+  const calls = [];
+  return { record, calls, get writes() { return writes; }, async call(method, args) {
+    calls.push([method, structuredClone(args)]);
+    if (method === 'terminal.get') return structuredClone(record);
+    if (method === 'doc.get') return { value: structuredClone(value), version };
+    if (method === 'doc.set') {
+      writes++;
+      if (unknown) throw Object.assign(new Error('transport failed'), { code: 'transport' });
+      if (args.version !== version) throw Object.assign(new Error('conflict'), { code: 'conflict' });
+      value = structuredClone(args.value); return { version: ++version };
+    }
+    throw Error(`unexpected ${method}`);
+  } };
+}
+const run = (core, action, caller = alice, expected = target, revision) => ownership(core, { action, terminal: 'remote/t9', caller, expected, revision });
+
+test('a free agent can be claimed by only one simultaneous caller', async () => {
+  const core = fixture();
+  const results = await Promise.allSettled([run(core, 'claim', alice), run(core, 'claim', bob)]);
+  assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(x => x.status === 'rejected').length, 1);
+  assert.ok([alice.session, bob.session].includes((await run(core, 'read')).owner.session));
+  for (const [, args] of core.calls.filter(([name]) => name.startsWith('doc.'))) {
+    assert.equal(args.on, 'remote');
+    assert.ok(args.name.length <= 32);
+  }
+});
+
+test('initial launch ownership prevents adoption until the owner releases it', async () => {
+  const core = fixture({ marker: alice });
+  assert.equal((await run(core, 'read')).owner.session, alice.session);
+  await assert.rejects(run(core, 'claim', bob));
+  await run(core, 'release', alice, target, (await run(core, 'read')).revision);
+  assert.equal((await run(core, 'read')).owner, null);
+  assert.equal((await run(core, 'claim', bob)).owner.session, bob.session);
+  await assert.rejects(run(core, 'release', alice));
+});
+
+test('repeating a claim by the owner does not write again', async () => {
+  const core = fixture();
+  await run(core, 'claim');
+  const writes = core.writes;
+  await run(core, 'claim');
+  assert.equal(core.writes, writes);
+});
+
+test('ownership revisions distinguish release and later reacquisition by the same owner', async () => {
+  const core = fixture();
+  const first = await run(core, 'claim');
+  await run(core, 'release', alice, target, first.revision);
+  const second = await run(core, 'claim');
+  assert.notEqual(first.revision, second.revision);
+  await assert.rejects(run(core, 'release', alice, target, first.revision));
+  assert.equal((await run(core, 'read')).revision, second.revision);
+});
+
+test('an uncertain write is not retried', async () => {
+  const core = fixture({ unknown: true });
+  await assert.rejects(run(core, 'claim'), error => error.effect === 'unknown');
+  assert.equal(core.writes, 1);
+});
+
+test('the owner can read a finished helper for its final stop but cannot claim it', async () => {
+  const core = fixture({ marker: alice });
+  core.record.state = 'finished';
+  core.record.pid = null;
+  assert.equal((await run(core, 'read')).owner.session, alice.session);
+  await assert.rejects(run(core, 'claim', bob));
+});
+test('a finished helper can be checked before its Pi identity was observed', async () => {
+  const core = fixture({ marker: alice });
+  core.record.state = 'finished';
+  core.record.pid = null;
+  const result = await ownership(core, { action: 'read', terminal: 'remote/t9', caller: alice });
+  assert.equal(result.owner.session, alice.session);
+});
+test('an early-exited helper without a Pi label retains its initial owner', async () => {
+  const core = fixture({ marker: alice });
+  core.record.state = 'finished';
+  core.record.pid = null;
+  delete core.record.labels['herdr.pi'];
+  const args = { terminal: 'remote/t9', caller: alice };
+  assert.equal((await ownership(core, { ...args, action: 'read' })).owner.session, alice.session);
+  await assert.rejects(ownership(core, { ...args, action: 'claim' }));
+});
+test('a stale Pi identity is refused before changing ownership', async () => {
+  const core = fixture();
+  await assert.rejects(run(core, 'claim', alice, { pid: 42, session: 'worker' }));
+  assert.equal(core.writes, 0);
+  await run(core, 'claim');
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: 22, session: 'replacement' });
+  await assert.rejects(run(core, 'release', alice, target, 1));
+});
+
+test('a replacement session can be claimed after earlier ownership', async () => {
+  const core = fixture({ marker: alice });
+  await run(core, 'release', alice, target, (await run(core, 'read')).revision);
+  const replacement = { pid: 22, session: 'replacement' };
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...replacement, helperSession: target.session });
+  assert.equal((await run(core, 'read', bob, replacement)).owner, null);
+  const result = await run(core, 'claim', bob, replacement);
+  assert.equal(result.owner.session, bob.session);
+  await assert.rejects(run(core, 'release', alice, replacement, result.revision));
+});
+
+test('initial launch ownership does not carry into a replacement session', async () => {
+  const core = fixture({ marker: alice });
+  const replacement = { pid: 22, session: 'replacement' };
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...replacement, helperSession: target.session });
+  assert.equal((await run(core, 'read', bob, replacement)).owner, null);
+  assert.equal((await run(core, 'claim', bob, replacement)).owner.session, bob.session);
+});

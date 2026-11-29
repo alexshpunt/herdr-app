@@ -3240,9 +3240,19 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, window)
+    }
+
+    fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>) -> Value {
+        let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        if let Some(owner) = owner { labels["herdr.helper-owner"] = json!(owner.to_string()); }
+        labels
+    }
+
+    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
-        let labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        let labels = Self::launch_labels(space, ctx, on, owner);
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
@@ -3291,7 +3301,7 @@ impl AppWindow {
     /// A space with its first tab and terminal, shown at once unless focus is false.
     /// `machine`: another machine (`hc machine ls`). Without `folder`, it starts in the
     /// focused pane's folder when that pane is on the same machine, else in that machine's home.
-    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, owner: Option<&Value>, window: &Window) -> Result<Value, String> {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
@@ -3301,7 +3311,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, here, on.is_some(), home);
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window)?;
+        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3312,7 +3322,7 @@ impl AppWindow {
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, owner: Option<&Value>, window: &Window) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -3322,7 +3332,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, || Some(self.folder_for(&space)), on.is_some(), home);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, window)?;
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -3646,7 +3656,7 @@ impl AppWindow {
             return;
         }
         if let Some((name, args, machine)) = self.pi_launch(name, &args, true) {
-            self.launch_pi_request(name, args, machine, true, None, window, cx);
+            self.launch_pi_request(name, args, machine, true, None, None, window, cx);
             return;
         }
         // A click or key has nobody to read the reply: show why it failed.
@@ -3787,7 +3797,11 @@ impl AppWindow {
 
     /// Runs a command and says what it made or why not. Scripts and agents
     /// (`person: false`) never get a dialog: a missing argument is an error.
-    fn run_as(&mut self, name: &str, mut args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    fn run_as(&mut self, name: &str, args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        self.run_as_owned(name, args, person, None, window, cx)
+    }
+
+    fn run_as_owned(&mut self, name: &str, mut args: Value, person: bool, owner: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Value {
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -3806,7 +3820,7 @@ impl AppWindow {
                 s.extend(extra.clone());
             }
             args = short;
-            return self.run_as(n, args, person, window, cx);
+            return self.run_as_owned(n, args, person, owner, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
@@ -3856,7 +3870,7 @@ impl AppWindow {
             && let Err(error) = self.require_document(space.machine.as_deref())
         { return json!({"error":error}); }
         self.reply = None;
-        self.dispatch(name, &args, person, window, cx);
+        self.dispatch_owned(name, &args, person, owner, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
     }
@@ -3898,6 +3912,10 @@ impl AppWindow {
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch_owned(name, a, person, None, window, cx);
+    }
+
+    fn dispatch_owned(&mut self, name: &str, a: &Value, person: bool, owner: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         // Creation is one UI update: background items keep the existing selection.
         let selection = (matches!(name, "space.new" | "tab.new") && a.get("focus").and_then(Value::as_bool) == Some(false))
             .then(|| (self.model.active.clone(), self.model.spaces.iter().map(|p| (p.id.clone(), p.active.clone())).collect::<Vec<_>>()));
@@ -3944,7 +3962,7 @@ impl AppWindow {
             "space.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, window);
+                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, owner, window);
                 self.answer(r);
             }
             "space.close" => {
@@ -3997,9 +4015,9 @@ impl AppWindow {
                     Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
-                        self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
+                        self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, owner, window)
                     }
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
+                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, owner, window),
                 };
                 self.answer(r);
             }
@@ -4213,7 +4231,7 @@ impl AppWindow {
                         let name = Self::owned(a, "name")
                             .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
                             .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
+                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, None, window)
                     }
                 };
                 self.answer(r);
@@ -5124,6 +5142,7 @@ impl AppWindow {
                         };
                         for claim in claims {
                             let (reply, receive) = std::sync::mpsc::channel();
+                            let helper: anyhow::Result<Option<(Value, Value)>> = claim.helper_launch(&address);
                             let wire = claim.wire.clone();
                             let dispatched = this.update_in(cx, |this, window, cx| {
                                 if generation != this.core_generation || this.agent_placement(&address).is_none() {
@@ -5134,7 +5153,39 @@ impl AppWindow {
                                     let _ = reply.send(json!({"error":"Do not manage the calling Pi through its own Herdr agent tool."}));
                                     return;
                                 }
-                                this.handle(Request::Control { cmd: wire, reply }, window, cx);
+                                if wire["do"] == "agent.ownership.rpc" {
+                                    let method = wire["args"]["method"].as_str().unwrap_or_default();
+                                    let params = wire["args"]["params"].clone();
+                                    let valid = match method {
+                                        "terminal.get" => params["terminal"].as_str().is_some(),
+                                        "doc.get" | "doc.set" => params["name"].as_str().is_some_and(|name| name.len() == 31 && name.starts_with("ho.") && name[3..].bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())),
+                                        _ => false,
+                                    };
+                                    if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
+                                    let core = this.core.clone();
+                                    let method = method.to_owned();
+                                    cx.background_executor().spawn(async move {
+                                        let response = match core.call(&method, params) {
+                                            Ok(value) => json!({"value":value}),
+                                            Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
+                                        };
+                                        let _ = reply.send(response);
+                                    }).detach();
+                                    return;
+                                }
+                                match helper {
+                                    Ok(Some((wire, owner))) => {
+                                        let name = wire["do"].as_str().unwrap_or_default();
+                                        let args = &wire["args"];
+                                        if let Some((name, args, machine)) = this.pi_launch(name, args, false) {
+                                            this.launch_pi_request(name, args, machine, false, Some(owner), Some(reply), window, cx);
+                                        } else {
+                                            let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
+                                        }
+                                    }
+                                    Ok(None) => this.handle(Request::Control { cmd: wire, reply }, window, cx),
+                                    Err(error) => { let _ = reply.send(json!({"error":error.to_string()})); }
+                                }
                             }).is_ok();
                             if !dispatched { return; }
                             let writer = core.clone();
@@ -5279,7 +5330,7 @@ impl AppWindow {
         Some((name.into(), args, machine))
     }
 
-    fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::pi_install::launch(&core, machine.as_deref()) }).await;
@@ -5289,7 +5340,7 @@ impl AppWindow {
                         let mut args = args;
                         if let Some(argv) = Self::argv(&args) { runtime.extend(argv.into_iter().skip(1)); }
                         args["argv"] = json!(runtime);
-                        this.run_as(&name, args, person, window, cx)
+                        this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
                     }
                     Err(error) => json!({"error":format!("Cannot start Pi with the Herdr integration: {error}")}),
                 };
@@ -5316,7 +5367,7 @@ impl AppWindow {
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {
-                        self.launch_pi_request(name, args, machine, false, Some(reply), window, cx);
+                        self.launch_pi_request(name, args, machine, false, None, Some(reply), window, cx);
                         return;
                     }
                     if name == "machine.list" {
@@ -5755,7 +5806,7 @@ impl AppWindow {
         let agent = self.agent_block().and_then(|block| self.agent_view(&block, &self.shown_agent()?));
         // An agent block can show the same terminal with different framing.
         if let Some(agent) = agent {
-            TerminalView::set_padding_extension(&agent.view, false, cx);
+            TerminalView::set_padding_extension(&agent.view, false, false, cx);
         }
         let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) else { return };
         let square_frame = self.pane_frame().is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
@@ -5763,7 +5814,8 @@ impl AppWindow {
             if let Some(terminal) = self.pane_term(&pane.id) {
                 let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
                     && !agent.is_some_and(|agent| agent.view == terminal.view);
-                TerminalView::set_padding_extension(&terminal.view, extend, cx);
+                let pi = self.pane_view_address(&pane.id).and_then(|address| self.live.get(&address)).is_some_and(foreground_pi);
+                TerminalView::set_padding_extension(&terminal.view, extend, extend && !pi, cx);
             }
         }
     }
@@ -7033,6 +7085,24 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     doomed
 }
 
+// Stereo View's bridge also identifies Pi when its orchestration extension is not loaded.
+// A child in the foreground must keep the usual full-screen background treatment.
+fn foreground_pi(record: &Value) -> bool {
+    if record["state"] != "live" { return false; }
+    let Some(pid) = record.pointer("/foreground/pid").and_then(Value::as_u64) else { return false };
+    let orchestration = crate::agents::pi_label(record)
+        .is_some_and(|label| label["pid"].as_u64() == Some(pid));
+    let stereo = record.pointer("/labels/herdr.stereo.bridge").and_then(Value::as_str)
+        .and_then(|label| serde_json::from_str::<Value>(label).ok())
+        .is_some_and(|label| label["v"] == 1 && label["pid"].as_u64() == Some(pid));
+    let argv = record.pointer("/foreground/argv").and_then(Value::as_array);
+    let named_pi = argv.is_some_and(|args| {
+        let args: Vec<String> = args.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        crate::programs::of(None, &args)["key"] == "pi"
+    });
+    orchestration || stereo || named_pi
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -7294,10 +7364,47 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn helper_owner_is_in_initial_terminal_labels_only_when_present() {
+        let owner = serde_json::json!({"terminal":"workstation/t1","session":"s1"});
+        let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(labels["herdr.helper-owner"].as_str().unwrap()).unwrap(), owner);
+        assert!(super::AppWindow::launch_labels("sp1", "tb1", None, None).get("herdr.helper-owner").is_none());
+    }
     include!("window/pane_view_tests.rs");
     include!("window/mod_reload_tests.rs");
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn pi_background_does_not_paint_over_the_left_padding() {
+        use super::foreground_pi;
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10},
+            "labels":{"herdr.stereo.bridge":json!({"v":1,"pid":10,"socket":"/tmp/stereo-ABCDEF/s"}).to_string()}});
+        assert!(foreground_pi(&record));
+        record["foreground"]["pid"] = json!(20);
+        assert!(!foreground_pi(&record)); // a fullscreen child still fills the pane
+        record["foreground"] = json!(null);
+        assert!(!foreground_pi(&record));
+        record["foreground"] = json!({"pid":10});
+        record["state"] = json!("finished");
+        assert!(!foreground_pi(&record));
+        record["state"] = json!("live");
+        record["labels"]["herdr.stereo.bridge"] = json!("invalid");
+        assert!(!foreground_pi(&record));
+        record["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":10,"session":"session"}).to_string());
+        assert!(foreground_pi(&record));
+    }
+
+    #[test]
+    fn pi_without_extensions_is_recognized_only_from_the_foreground() {
+        use serde_json::json;
+        let mut record = json!({"state":"live", "pid":10, "foreground":{"pid":10,"argv":["pi","--no-extensions"]}});
+        assert!(super::foreground_pi(&record));
+        record["foreground"] = json!({"pid":20,"argv":["vim"]});
+        assert!(!super::foreground_pi(&record));
+    }
 
     #[test]
     fn a_live_pi_session_folder_wins_over_its_process_folder() {
