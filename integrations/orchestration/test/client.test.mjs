@@ -65,6 +65,31 @@ test('mailbox retries explicit CAS conflicts but not unknown effects', async () 
   await assert.rejects(requestViaMailbox(unknown, route, identity, { do: 'tab.new', args: {} }, { timeout: 50, pollMs: 0 }), /unknown/);
   assert.equal(unknown.calls.filter(([method]) => method === 'doc.set').length, 1);
 });
+test('concurrent mailbox mutations survive explicit admission conflicts', async () => {
+  const core = fixture();
+  const calls = Array.from({ length: 6 }, (_, i) => requestViaMailbox(core, route, identity, { do: 'agent.send', args: { terminal: `t${i}` } }, { timeout: 2000, pollMs: 1 }));
+  const results = await Promise.all(calls);
+  assert.equal(results.length, 6);
+  assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 6);
+  assert.deepEqual(core.value.requests, {});
+});
+test('mutation admission bounds conflicts and reports contention separately from a full queue', async () => {
+  const core = fixture({ conflicts: 100 });
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 2000 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'busy');
+  assert.equal(core.calls.filter(([method]) => method === 'doc.set').length, 8);
+  assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 0);
+});
+test('a slow read after a conflict cannot submit after the retry budget', async () => {
+  const base = fixture({ conflicts: 1 });
+  let reads = 0;
+  const core = { async call(method, args) {
+    if (method === 'doc.get' && ++reads === 2) await new Promise(resolve => setTimeout(resolve, 300));
+    return base.call(method, args);
+  } };
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 2000 }), error => error.reason === 'busy');
+  assert.equal(base.calls.filter(([method]) => method === 'doc.set').length, 1);
+  assert.equal(base.calls.filter(([method]) => method === 'terminal.label').length, 0);
+});
 test('a completed request is acknowledged after a concurrent mailbox update', async () => {
   const core = fixture({ acknowledgementConflicts: 2 });
   const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 200, pollMs: 1 });
@@ -116,7 +141,7 @@ test('a full mailbox admits a new request after another caller acknowledges its 
 test('a mailbox full past the deadline does not submit a new mutation', async () => {
   const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'accepted', expires: Date.now() + 5000 }]));
   const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied');
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'queue');
   assert.equal(core.calls.filter(([method]) => method === 'doc.set' || method === 'terminal.label').length, 0);
   assert.deepEqual(core.value.requests, entries);
 });
