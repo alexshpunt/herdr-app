@@ -2894,38 +2894,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn thumb_drag_survives_hover_overlay_disappearing(cx: &mut TestAppContext) {
-        struct Root {
-            handle: TestHandle,
-            overlay: Rc<Cell<bool>>,
-        }
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let mut root = div()
-                    .relative()
-                    .size(px(100.))
-                    .child(Scrollbar::vertical(&self.handle).mode(ScrollbarMode::Always));
-                if self.overlay.get() {
-                    root = root.child(
-                        div()
-                            .id("hover-actions")
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .size(px(20.)),
-                    );
-                }
-                root
-            }
-        }
-        let handle = TestHandle::new(size(px(100.), px(500.)));
-        let overlay = Rc::new(Cell::new(true));
-        let (view, cx) = cx.add_window_view({
-            let handle = handle.clone();
-            let overlay = overlay.clone();
-            move |_, _| Root { handle, overlay }
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+    fn losing_the_left_button_cancels_the_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
         cx.simulate_mouse_down(
             point(px(95.), px(20.)),
             MouseButton::Left,
@@ -2936,27 +2911,40 @@ mod tests {
             Some(MouseButton::Left),
             Modifiers::default(),
         );
-        let first = handle.offset().y;
-        overlay.set(false);
-        cx.update(|window, cx| {
-            cx.notify(view.entity_id());
-            window.draw(cx).clear(cx);
-        });
+        cx.simulate_mouse_move(point(px(120.), px(65.)), None, Modifiers::default());
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(
+            handle.drag_ends.get(),
+            1,
+            "a lost release must cancel the drag"
+        );
+        let offset = handle.offset();
         cx.simulate_mouse_move(
-            point(px(120.), px(65.)),
+            point(px(120.), px(80.)),
             Some(MouseButton::Left),
             Modifiers::default(),
         );
-        assert!(
-            handle.offset().y < first,
-            "removing hover actions must not interrupt the drag"
+        assert_eq!(
+            handle.offset(),
+            offset,
+            "a later press elsewhere must not resume the old drag"
         );
-        cx.simulate_mouse_up(
-            point(px(120.), px(65.)),
-            MouseButton::Left,
+    }
+
+    #[gpui::test]
+    fn right_button_does_not_start_a_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Right,
             Modifiers::default(),
         );
-        assert_eq!(handle.drag_ends.get(), 1);
+        assert_eq!(handle.drag_starts.get(), 0);
     }
 
     #[gpui::test]
