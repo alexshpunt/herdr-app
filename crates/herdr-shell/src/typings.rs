@@ -3082,8 +3082,10 @@ const BASE: &str = r#"  /** A row. */
    * @param options Pass `content_key` to opt into retaining descriptions for
    *   unchanged ranges. Change it whenever row content, keys, handler captures,
    *   selection, hover, theme, width or other renderer dependencies change.
-   *   Geometry is checked separately. Omit it to describe rows on every frame.
-   *   Retained handlers keep their original captures until the key changes.
+   *   The host separately checks the range, axis, count, item sizes, geometry,
+   *   pixel scale and owning view/application. Omit the option to describe rows
+   *   on every frame. Retained handlers keep their original captures until the
+   *   key changes; use the event's own `cx`, not a captured render context.
    */
   export function v_virtual_list(
     id: string | number,
