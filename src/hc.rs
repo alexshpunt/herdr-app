@@ -73,6 +73,22 @@ impl EventLines {
         EventLines { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
     }
 
+    /// Bounded candidates for ownership reads, newest finished first.
+    pub fn finished_helpers(&self) -> Value {
+        let mut records: Vec<&Value> = self.terminals.iter().filter(|t| {
+            t["state"] == "finished"
+                && t["address"].as_str().is_some_and(|s| !s.is_empty())
+                && (t.pointer("/labels/herdr.helper-owner").and_then(Value::as_str).is_some()
+                    || t.pointer("/labels/herdr.pi").and_then(Value::as_str).is_some())
+        }).collect();
+        records.sort_by(|a, b| b["finished_ms"].as_u64().unwrap_or(0).cmp(&a["finished_ms"].as_u64().unwrap_or(0))
+            .then_with(|| a["address"].as_str().cmp(&b["address"].as_str())));
+        Value::Array(records.into_iter().take(256).map(|t| json!({
+            "address": t["address"], "name": t["name"], "state": t["state"],
+            "labels": t["labels"], "finished_ms": t["finished_ms"]
+        })).collect())
+    }
+
     /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
         (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
@@ -753,6 +769,34 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+    }
+
+    #[test]
+    fn finished_helper_candidates_follow_events_and_remain_bounded() {
+        let mut records: Vec<Value> = (0..260).map(|i| json!({
+            "address": format!("t{i}"), "state": "finished", "name": format!("helper-{i}"),
+            "finished_ms": i, "labels": {"herdr.helper-owner": "owner"}
+        })).collect();
+        records.push(json!({"address":"remote/tlive", "state":"live", "name":"early", "labels":{"herdr.helper-owner":"owner"}}));
+        records.push(json!({"address":"tother", "state":"finished", "finished_ms":999, "labels":{}}));
+        records.push(json!({"address":"ttamed", "state":"finished", "finished_ms":998, "labels":{"herdr.pi":"identity"}}));
+        let mut lines = EventLines::new(&json!({"seq":1, "terminals":records}));
+        let candidates = lines.finished_helpers();
+        let candidates = candidates.as_array().unwrap();
+        assert_eq!(candidates.len(), 256);
+        assert_eq!(candidates[0]["address"], "ttamed");
+        assert_eq!(candidates[1]["address"], "t259");
+        assert_eq!(candidates[255]["address"], "t5");
+        assert_eq!(candidates[1]["labels"]["herdr.helper-owner"], "owner");
+        assert_eq!(candidates[1]["name"], "helper-259");
+        let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"remote/tlive","data":data}}));
+        lines.push(event(2, "finished", json!({"finished_ms":1000})).as_bytes());
+        assert_eq!(lines.finished_helpers()[0]["address"], "remote/tlive");
+        assert!(lines.live()["terminals"].as_array().unwrap().is_empty());
+        lines.push(event(3, "removed", json!({})).as_bytes());
+        assert_eq!(lines.finished_helpers()[0]["address"], "ttamed");
+        lines.push(format!("{}\n", json!({"method":"missed","params":{"seq":4,"terminals":[]}})).as_bytes());
+        assert_eq!(lines.finished_helpers(), json!([]));
     }
 
     #[test]

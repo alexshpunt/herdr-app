@@ -301,7 +301,7 @@ export class AppClient {
   async ownership(input) {
     const origin = await this.context();
     const core = { call: async (method, params) => {
-      const reply = await this.app(['do', 'agent.ownership.rpc', JSON.stringify({ method, params, target: input.terminal })]);
+      const reply = await this.app(['do', 'agent.ownership.rpc', JSON.stringify({ method, params })]);
       if (reply?.failure) throw Object.assign(new Error(reply.failure.message), { code: reply.failure.kind });
       return reply?.value;
     } };

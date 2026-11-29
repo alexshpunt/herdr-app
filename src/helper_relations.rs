@@ -2,126 +2,6 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const HISTORY: &str = "helper-history";
-
-/// A durable index of captured relations. Ownership documents remain authoritative.
-pub fn capture(core: &crate::hc::Core, entry: Value) -> Result<(), String> {
-    let terminal = entry
-        .get("terminal")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or("missing history terminal")?
-        .to_owned();
-    let (on, id) = address(&terminal)?;
-    let mut entry = entry;
-    entry["terminal"] = json!(id);
-    for _ in 0..16 {
-        let current = core
-            .call("doc.get", json!({"name":HISTORY,"on":on}))
-            .map_err(|e| e.to_string())?;
-        let version = current["version"]
-            .as_u64()
-            .ok_or("invalid history revision")?;
-        let mut value = current["value"].clone();
-        update_history(&mut value, id, &entry)?;
-        match core.call(
-            "doc.set",
-            json!({"name":HISTORY,"on":on,"version":version,"value":value}),
-        ) {
-            Ok(_) => return Ok(()),
-            Err(e) if crate::hc::error_kind(&e) == Some("conflict") => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("history changed concurrently".into())
-}
-
-fn update_history(history: &mut Value, terminal: &str, entry: &Value) -> Result<(), String> {
-    if history.is_null() {
-        *history = json!({"version":1,"entries":{}});
-    }
-    if history["version"] != 1 {
-        return Err("invalid helper history version".into());
-    }
-    let entries = history["entries"]
-        .as_object_mut()
-        .ok_or("invalid helper history entries")?;
-    let revision = entry["revision"]
-        .as_u64()
-        .ok_or("missing history revision")?;
-    if entries
-        .get(terminal)
-        .and_then(|v| v["revision"].as_u64())
-        .is_none_or(|old| revision >= old)
-    {
-        let mut next = entry.clone();
-        if let Some(previous) = entries.get(terminal) {
-            for key in ["space", "tab", "name"] {
-                if next.get(key).is_none() {
-                    if let Some(value) = previous.get(key) {
-                        next[key] = value.clone();
-                    }
-                }
-            }
-        }
-        entries.insert(terminal.to_owned(), next);
-    }
-    Ok(())
-}
-
-pub fn history(core: &crate::hc::Core) -> Result<Value, String> {
-    let machines = crate::hc::machine_catalog(core)?;
-    let mut entries = serde_json::Map::new();
-    let mut errors = serde_json::Map::new();
-    let mut locations = vec![None];
-    locations.extend(
-        machines["machines"]
-            .as_array()
-            .ok_or("invalid machine catalog")?
-            .iter()
-            .map(|m| m["name"].as_str()),
-    );
-    for on in locations {
-        let result = (|| -> Result<(), String> {
-            let doc = core
-                .call_timeout(
-                    "doc.get",
-                    json!({"name":HISTORY,"on":on}),
-                    std::time::Duration::from_secs(5),
-                )
-                .map_err(|e| e.to_string())?;
-            let value = &doc["value"];
-            if value.is_null() {
-                return Ok(());
-            }
-            if value["version"] != 1 {
-                return Err("invalid helper history version".into());
-            }
-            let stored = value["entries"]
-                .as_object()
-                .ok_or("invalid helper history entries")?;
-            for (id, item) in stored {
-                if address(id)?.0.is_some() {
-                    return Err("invalid stored terminal".into());
-                }
-                let terminal = on.map_or_else(|| id.clone(), |name| format!("{name}/{id}"));
-                let mut item = item.clone();
-                item["terminal"] = json!(terminal);
-                entries.insert(terminal, item);
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            if let Some(name) = on {
-                errors.insert(name.to_owned(), json!(error));
-            } else {
-                return Err(error);
-            }
-        }
-    }
-    Ok(json!({"entries":entries,"errors":errors}))
-}
-
 fn identity(value: &Value) -> bool {
     ["terminal", "session"].iter().all(|k| {
         value
@@ -238,12 +118,6 @@ fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
     Ok((on, id))
 }
 
-pub fn ownership_document(terminal: &str) -> Result<(Option<&str>, String), String> {
-    let (on, id) = address(terminal)?;
-    let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
-    Ok((on, format!("ho.{}", &digest[..28])))
-}
-
 /// Every result is independent: an inaccessible core is never interpreted as released.
 pub fn read(core: &crate::hc::Core, terminals: &[String]) -> Value {
     let mut out = serde_json::Map::new();
@@ -327,22 +201,6 @@ mod tests {
         );
         assert!(normalize(&record(), &json!({"version":1,"value":{"owner":null}})).is_err());
     }
-    #[test]
-    fn history_keeps_newer_release_and_reassignment_when_writes_finish_out_of_order() {
-        let mut history = Value::Null;
-        let launch = json!({"terminal":"remote/t9","owner":"t1","kind":"replica","requestId":"r1","revision":0});
-        let release =
-            json!({"terminal":"remote/t9","owner":null,"kind":null,"requestId":"r2","revision":1});
-        let reassigned = json!({"terminal":"remote/t9","owner":"t2","kind":"tamed","requestId":"r3","revision":2});
-        update_history(&mut history, "remote/t9", &launch).unwrap();
-        update_history(&mut history, "remote/t9", &reassigned).unwrap();
-        update_history(&mut history, "remote/t9", &release).unwrap();
-        assert_eq!(history["entries"]["remote/t9"], reassigned);
-        assert!(
-            update_history(&mut json!({"version":2,"entries":{}}), "remote/t9", &launch).is_err()
-        );
-    }
-
     #[test]
     fn validates_addresses() {
         assert_eq!(

@@ -248,7 +248,6 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         };
         Ok(std::future::ready(Ok(to_host(&result))))
     });
-    module = module.async_function("helperHistory", |_| Ok(async { Ok(to_host(&json!({"entries":{},"errors":{}}))) }));
     module = module.async_function("helperRelations", |_| Ok(async { Ok(to_host(&json!({}))) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
