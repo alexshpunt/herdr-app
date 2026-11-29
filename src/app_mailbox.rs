@@ -188,6 +188,7 @@ fn valid_wire(wire: &Value) -> bool {
                     | "agent.send"
                     | "agent.stop"
                     | "agent.remove"
+                    | "agent.ownership.rpc"
                     | "space.new"
                     | "tab.new"
             )
@@ -491,6 +492,7 @@ mod tests {
     }
     #[test]
     fn helper_marker_uses_only_the_authenticated_caller() {
+        assert!(valid_wire(&json!({"do":"agent.ownership.rpc","args":{"method":"doc.get","params":{"name":"ho.1234567890123456789012345678"}}})));
         let route = new_route();
         let mut value = document(&route);
         value["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":true,"name":"worker","argv":["pi"]}});
