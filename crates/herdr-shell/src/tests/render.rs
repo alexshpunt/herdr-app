@@ -10753,6 +10753,48 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_item_cache_keeps_overlapping_rows_during_scroll(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.builds = Array(20).fill(0);
+globalThis.offset = null;
+export default class Rows extends View {
+  render() {
+    return div().w(200).h(160).child(v_virtual_list("rows", 20, 40, i => String(i), range => {
+      globalThis.builds[range.start]++;
+      return [div().h(40).w_full().child(String(range.start))];
+    }, { item_cache: range => {
+      if (range.geometry) globalThis.offset = range.geometry[0].offset;
+      return Array.from({length: range.end - range.start}, (_, n) => String(range.start + n));
+    }}));
+  }
+}
+"#;
+    let view_type = runtime.load_source("item-scroll.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("globalThis.before = builds.slice(); globalThis.oldOffset = offset; if (before[1] < 1 || before[2] < 1) throw new Error('visible rows not rendered')").unwrap();
+    scroll_by(&mut context, -10.);
+    runtime.eval_for_benchmark("if (offset === oldOffset) throw new Error('geometry did not update'); if (builds[1] !== before[1] || builds[2] !== before[2]) throw new Error('overlapping rows rebuilt')").unwrap();
+}
+
+#[gpui::test]
 fn virtual_list_does_not_reuse_another_views_rows(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");

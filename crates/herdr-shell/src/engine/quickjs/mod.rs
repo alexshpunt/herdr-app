@@ -3487,6 +3487,7 @@ impl ShellRuntime {
         let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
         let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
         scope::adopt(entry.registered_in);
+        let temporary = TemporarySpecArena::enter(self);
         let result = self.with_js(|ctx| {
             let payload = Object::new(ctx.clone())?;
             payload.set("start", range.start)?;
@@ -3509,6 +3510,7 @@ impl ShellRuntime {
             }
             Ok(keys)
         });
+        drop(temporary.finish());
         match result { Ok(keys) => Some(keys), Err(error) => { tracing::error!("virtual list item_cache failed: {error}"); None } }
     }
 
