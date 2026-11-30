@@ -322,6 +322,43 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
 }
 
 #[gpui::test]
+fn snapshot_subscription_wakes_the_mod_only_for_selected_changes(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let root = staged.0.join("snapshot-watch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("main.js"), r#"
+import { View, div } from 'gpui-kit';
+import { nextSnapshotChange } from 'herdr';
+export default class Panel extends View {
+  init(_, cx) {
+    this.count = 0;
+    cx.spawn(async cx => { for (;;) { await nextSnapshotChange(['agents']); this.count++; cx.notify(); } });
+  }
+  render() { return div().child('changes:' + this.count); }
+}
+"#).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let policy = Policy::new().with_host_module(super::module(Instance { name: "snapshot-watch".into(), props: Value::Null }, 9089)).unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut panel = window.update(cx, |_, window, cx| {
+        let mut panel = DescriptionSession::load(runtime, &root, policy, window, cx).unwrap();
+        assert!(panel.describe(window, cx).unwrap().contains("changes:0"));
+        panel
+    }).unwrap();
+    cx.run_until_parked();
+    publish_spaces(json!([{ "id": "snapshot-watch-space" }]));
+    cx.run_until_parked();
+    window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:0"))).unwrap();
+    publish_agents(json!([{ "address": "snapshot-watch-agent", "status": "working" }]));
+    cx.run_until_parked();
+    window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:1"))).unwrap();
+    drop(panel);
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn mod_copies_share_code_without_sharing_props_state_or_lifetime(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

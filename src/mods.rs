@@ -1342,6 +1342,7 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
 }
 
 fn module(inst: Instance, copy: u64) -> HostModule {
+    SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| watchers.retain(|watcher| !watcher.sender.is_closed()));
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
