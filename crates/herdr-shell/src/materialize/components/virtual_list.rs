@@ -105,6 +105,48 @@ mod range_key_tests {
     use super::*;
     use gpui::{px, size};
 
+    #[gpui::test]
+    fn owner_changes_drop_retained_ranges(cx: &mut gpui::TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let (first, second) =
+            cx.update(|cx| (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id()));
+        let owner = Some((Some(first), Some(1)));
+        let mut cache = RangeCache::default();
+        cache.prepare(&runtime, Some("same".into()), owner);
+        let snapshot = crate::snapshot::RenderSnapshot::new(
+            &runtime,
+            0,
+            0,
+            crate::spec::SpecArena::new(),
+            None,
+            None,
+        );
+        let items = Rc::new(ItemSpecs::new(snapshot, Default::default(), Vec::new()));
+        let key = || RangeKey {
+            content: "same".into(),
+            axis: Axis::Vertical,
+            count: 0,
+            pixel_scale: 1.,
+            range: 0..0,
+            sizes: Vec::new(),
+            geometry: None,
+        };
+        cache.entries.push((key(), items.clone()));
+        cache.prepare(&runtime, Some("same".into()), owner);
+        assert_eq!(cache.entries.len(), 1, "same owner retains the range");
+        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(1))));
+        assert!(
+            cache.entries.is_empty(),
+            "another view must clear retained rows"
+        );
+        cache.entries.push((key(), items));
+        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(2))));
+        assert!(
+            cache.entries.is_empty(),
+            "another application generation must clear retained rows"
+        );
+    }
+
     #[test]
     fn geometry_changes_invalidate_an_otherwise_identical_range() {
         let key = |geometry| RangeKey {
@@ -130,6 +172,26 @@ pub(in crate::materialize) struct RangeCache {
     content: Option<String>,
     owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
     entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
+}
+
+impl RangeCache {
+    fn prepare(
+        &mut self,
+        runtime: &Rc<ShellRuntime>,
+        content: Option<String>,
+        owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+    ) {
+        if content.is_none()
+            || self.content != content
+            || self.owner != owner
+            || !Weak::ptr_eq(&self.runtime, &Rc::downgrade(runtime))
+        {
+            self.entries.clear();
+            self.runtime = Rc::downgrade(runtime);
+            self.content = content;
+            self.owner = owner;
+        }
+    }
 }
 
 impl Render for VirtualItems {
@@ -176,19 +238,9 @@ pub(in crate::materialize) fn virtual_list(
         .map(str::to_owned);
     let axis = spec.axis();
     let cache_sizes = spec.sizes().clone();
-    {
-        let mut cache = cache.borrow_mut();
-        if content_key.is_none()
-            || cache.content != content_key
-            || cache.owner != owner
-            || !Weak::ptr_eq(&cache.runtime, &Rc::downgrade(runtime))
-        {
-            cache.entries.clear();
-            cache.runtime = Rc::downgrade(runtime);
-            cache.content = content_key.clone();
-            cache.owner = owner;
-        }
-    }
+    cache
+        .borrow_mut()
+        .prepare(runtime, content_key.clone(), owner);
 
     // Weak, so an element outliving its runtime renders nothing rather than
     // keeping the VM alive for the length of a frame.
