@@ -255,7 +255,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("remoteFolderExists", |_| Ok(async { Ok(HostValue::Bool(false)) }));
     module = module.async_function("listFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
-    for name in ["nextCommand", "nextLink"] {
+    for name in ["nextCommand", "nextLink", "nextSnapshotChange"] {
         module = module.async_function(name, |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     }
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
