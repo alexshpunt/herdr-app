@@ -3,6 +3,7 @@
 
 mod agents;
 mod app_mailbox;
+mod helper_relations;
 mod apps;
 mod badge;
 mod workflow;

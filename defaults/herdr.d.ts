@@ -109,6 +109,18 @@ export function frameStats(): FrameStats;
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 
+/** Resolve helper ownership on the target cores. Each address maps to either the current
+ * owner and relation, a released/unowned result (both null), a pending identity, or an error.
+ * A failed or pending read is never a release. `ownerSession` identifies the owning Pi session; compare it with the
+ * owner's current session before grouping. A missing launch relation yields a null kind.
+ * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
+ * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
+ * The promise rejects if the local core cannot be reached. */
+export function helperRelations(terminals: string[]): Promise<Record<string,
+  { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
+  { pending: true } | { error: string }
+>>;
+
 export interface WorkflowProfile {
   id: string;
   name: string;
@@ -169,6 +181,15 @@ export function knownAgents(options?: { on?: string | null }): Promise<(Program 
 /** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
  *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
 export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
+
+/** Opens the local folder picker. Returns its absolute path and machine, or null on cancel.
+ * WSL paths map to the machine with the matching `wsl+<distribution>` editor authority.
+ * Missing or ambiguous mappings reject. Other network paths remain local. */
+export function pickLocatedFolder(options?: { prompt?: string }): Promise<{ path: string; machine: string | null } | null>;
+
+/** Checks an absolute directory path on a connected Unix machine. Resolves false when the
+ * path is not a directory and rejects on invalid input or a connection or command failure. */
+export function remoteFolderExists(machine: string, path: string): Promise<boolean>;
 
 /** Opens the system's file picker (this machine). Resolves with the chosen files' absolute
  *  paths, in the order the picker gives them, or null when the person cancels.
@@ -419,6 +440,11 @@ export function setAgentOrder(addresses: string[]): null;
  *  selection is null when absent or without an attached view. Updates when selection changes,
  *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end. Live. */
 export function terminals(): (Record<string, any> & TerminalSelectionState)[];
+
+/** Finished Pi or launched helper candidates from the current core event snapshot, newest
+ *  first. Records may disappear when removed or unavailable; absence does not mean ownership
+ *  was released. Check ownership with helperRelations(), in batches of at most 256. Live. */
+export function finishedHelpers(): { address: string; name: string | null; state: "finished"; labels: Record<string, string>; finished_ms: number | null }[];
 
 /** Reads up to 128 rows from an attached terminal view, or returns null without a view.
  *  from and count are nonnegative whole numbers. Row numbers match TerminalCell.

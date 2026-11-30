@@ -1631,6 +1631,12 @@ All of it is in `herdr.d.ts`. In short:
   rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
   `pickFolder({ prompt })`: the system's folder picker (here only),
   resolves with the folder or null.
+  `pickLocatedFolder({ prompt })`: the local system folder picker, returning `{ path, machine }`
+  or null on cancel. WSL paths map to the machine with a matching `wsl+<distribution>`
+  editor authority in machines.json; missing or ambiguous mappings reject. Other network
+  paths stay local. `remoteFolderExists(machine, path)` checks an absolute path on a
+  connected Unix machine; it returns false for a non-directory and rejects on invalid
+  input or connection failure. Use it when entering a remote path.
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.

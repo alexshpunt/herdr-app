@@ -149,7 +149,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("props".into(), props),
         ("checking".into(), json!(false)),
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
-        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("apps".into(), json!([])), ("focused".into(), Value::Null),
+        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("finishedHelpers".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("apps".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
@@ -248,8 +248,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         };
         Ok(std::future::ready(Ok(to_host(&result))))
     });
+    module = module.async_function("helperRelations", |_| Ok(async { Ok(to_host(&json!({}))) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("pickLocatedFolder", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("remoteFolderExists", |_| Ok(async { Ok(HostValue::Bool(false)) }));
     module = module.async_function("listFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     for name in ["nextCommand", "nextLink"] {

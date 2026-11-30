@@ -878,7 +878,7 @@ impl AppWindow {
                     let machines = if ask_machines || terminals { core.call("machine.list", json!({})).ok() } else { None };
                     let machines_changed = machines.as_ref().is_some_and(|m| m != &known_machines);
                     if let Some(m) = &machines { known_machines = m.clone(); }
-                    let listed = (terminals || machines_changed).then(|| event_lines.live_for(&core.hello, &known_machines));
+                    let listed = (terminals || machines_changed).then(|| (event_lines.live_for(&core.hello, &known_machines), event_lines.finished_helpers()));
                     (sub, machines, refresh, listed, event_lines, known_machines)
                 }).await;
                 let watching = sub.is_some();
@@ -899,7 +899,11 @@ impl AppWindow {
                     if watching { this.documents.entry(String::new()).or_default().connection(true, None, None); }
                     let changed = this.documents_updated(machines, vec![], window, cx);
                     match listed {
-                        Some(v) => this.terminals_listed(v, window, cx),
+                        Some((v, finished)) => {
+                            let changed = mods::publish_finished_helpers(finished);
+                            this.terminals_listed(v, window, cx);
+                            if changed { this.refresh_snapshot_mods(cx); }
+                        },
                         None => this.tend_terminals(false, window, cx),
                     }
                     if changed { this.sync(window, cx); }
@@ -3240,19 +3244,23 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, window)
+        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, None, window)
     }
 
-    fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>) -> Value {
+    fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
-        if let Some(owner) = owner { labels["herdr.helper-owner"] = json!(owner.to_string()); }
+        if let Some(owner) = owner {
+            labels["herdr.helper-owner"] = json!(owner.to_string());
+            if let Some(relation) = owner["relation"].as_str() { labels["herdr.relation"] = json!(relation); }
+            if let Some(name) = helper_name.map(str::trim).filter(|name| !name.is_empty()) { labels["herdr.helper-name"] = json!(name); }
+        }
         labels
     }
 
-    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, window: &Window) -> Result<(String, String), String> {
+    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
-        let labels = Self::launch_labels(space, ctx, on, owner);
+        let labels = Self::launch_labels(space, ctx, on, owner, helper_name);
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
@@ -3311,7 +3319,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, here, on.is_some(), home);
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, window)?;
+        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name)), window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3332,7 +3340,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, || Some(self.folder_for(&space)), on.is_some(), home);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, window)?;
+        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), window)?;
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -7367,9 +7375,15 @@ mod tests {
     #[test]
     fn helper_owner_is_in_initial_terminal_labels_only_when_present() {
         let owner = serde_json::json!({"terminal":"workstation/t1","session":"s1"});
-        let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner));
+        let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner), Some("helper"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(labels["herdr.helper-owner"].as_str().unwrap()).unwrap(), owner);
-        assert!(super::AppWindow::launch_labels("sp1", "tb1", None, None).get("herdr.helper-owner").is_none());
+        assert_eq!(labels["herdr.helper-name"], "helper");
+        assert!(super::AppWindow::launch_labels("sp1", "tb1", None, None, None).get("herdr.helper-owner").is_none());
+        for relation in ["subagent", "replica"] {
+            let owner = serde_json::json!({"terminal":"workstation/t1", "session":"s1", "relation":relation});
+            let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner), None);
+            assert_eq!(labels["herdr.relation"], relation);
+        }
     }
     include!("window/pane_view_tests.rs");
     include!("window/mod_reload_tests.rs");

@@ -1,0 +1,468 @@
+//! Read helper ownership without confusing immutable launch labels with later claims.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+fn identity(value: &Value) -> bool {
+    ["terminal", "session"].iter().all(|k| {
+        value
+            .get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    })
+}
+
+fn label(record: &Value, key: &str) -> Result<Option<Value>, String> {
+    match record.pointer(&format!("/labels/{key}")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => serde_json::from_str(raw)
+            .map(Some)
+            .map_err(|_| format!("invalid {key} label")),
+        _ => Err(format!("invalid {key} label")),
+    }
+}
+
+fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
+    let version = doc
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or("invalid ownership revision")?;
+    let stored = doc.get("value").ok_or("missing ownership value")?;
+    if version == 0 && !stored.is_null() {
+        return Err("invalid empty ownership document".into());
+    }
+    let pi = label(record, "herdr.pi")?;
+    let initial = label(record, "herdr.helper-owner")?;
+    if initial.as_ref().is_some_and(|v| !identity(v)) {
+        return Err("invalid initial owner".into());
+    }
+    let state = record
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or("missing terminal state")?;
+    // A live Pi may not have published its identity yet. Check the document
+    // independently first so an actual corrupt ownership record stays an error.
+    if state == "live" && pi.is_none() {
+        if stored.is_null() {
+            if version != 0 {
+                return Err("missing ownership document".into());
+            }
+        } else {
+            if stored.get("version").and_then(Value::as_u64) != Some(1)
+                || stored
+                    .get("targetSession")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return Err("invalid ownership document".into());
+            }
+            let owner = stored.get("owner").ok_or("missing ownership owner")?;
+            if !owner.is_null() && !identity(owner) {
+                return Err("invalid ownership owner".into());
+            }
+        }
+        return Ok(json!({"pending":true}));
+    }
+    let session = pi
+        .as_ref()
+        .and_then(|v| v.get("session"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let early = state == "finished" && pi.is_none() && initial.is_some();
+    if !early {
+        let valid_pi = pi.as_ref().is_some_and(|v| {
+            v.get("version").and_then(Value::as_u64) == Some(1)
+                && v.get("pid").and_then(Value::as_u64).is_some_and(|p| p > 0)
+        }) && session.is_some();
+        if !valid_pi {
+            return Err("target Pi identity is not available".into());
+        }
+        if state == "live" {
+            let pid = pi.as_ref().and_then(|p| p.get("pid"));
+            if record.get("pid") != pid && record.pointer("/foreground/pid") != pid {
+                // A kept terminal can recover into a shell after Pi exits. Use
+                // the same exit evidence as agent summaries, while retaining
+                // the ended session's CAS ownership and rejecting ambiguity.
+                if crate::agents::summary("", record, None)["exited"] != true {
+                    return Err("target Pi identity is stale".into());
+                }
+            }
+        } else if state != "finished" {
+            return Err("target terminal is not available".into());
+        }
+    }
+    let initial = initial.filter(|_| {
+        pi.as_ref()
+            .and_then(|p| p.get("helperSession"))
+            .and_then(Value::as_str)
+            .is_none_or(|s| Some(s) == session)
+    });
+    let (owner, kind) = if stored.is_null() {
+        if version != 0 {
+            return Err("missing ownership document".into());
+        }
+        let relation = record
+            .pointer("/labels/herdr.relation")
+            .and_then(Value::as_str);
+        let kind = relation.filter(|s| matches!(*s, "subagent" | "replica"));
+        (initial, kind)
+    } else {
+        if early || stored.get("version").and_then(Value::as_u64) != Some(1) {
+            return Err("invalid ownership document".into());
+        }
+        let target = stored
+            .get("targetSession")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("invalid ownership target")?;
+        let owner = stored.get("owner").ok_or("missing ownership owner")?;
+        if !owner.is_null() && !identity(owner) {
+            return Err("invalid ownership owner".into());
+        }
+        if Some(target) != session || owner.is_null() {
+            (None, None)
+        } else {
+            (Some(owner.clone()), Some("tamed"))
+        }
+    };
+    Ok(match owner {
+        Some(owner) => {
+            json!({"owner":owner["terminal"], "ownerSession":owner["session"], "kind":kind})
+        }
+        None => json!({"owner":null, "ownerSession":null, "kind":null}),
+    })
+}
+
+fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, String> {
+    if before.get("state") != after.get("state")
+        || before.get("pid") != after.get("pid")
+        || before.get("foreground") != after.get("foreground")
+        || crate::agents::summary("", before, None)["exited"]
+            != crate::agents::summary("", after, None)["exited"]
+        || before.pointer("/labels/herdr.pi") != after.pointer("/labels/herdr.pi")
+        || before.pointer("/labels/herdr.helper-owner")
+            != after.pointer("/labels/herdr.helper-owner")
+        || before.pointer("/labels/herdr.relation") != after.pointer("/labels/herdr.relation")
+    {
+        return Ok(json!({"pending":true}));
+    }
+    normalize(after, doc)
+}
+
+fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
+    let (on, id) = terminal
+        .split_once('/')
+        .map_or((None, terminal), |(m, id)| (Some(m), id));
+    if on.is_some_and(|m| m.is_empty() || m.chars().any(char::is_whitespace))
+        || !id.starts_with('t')
+        || id.len() < 2
+        || !id[1..].chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err("invalid terminal address".into());
+    }
+    Ok((on, id))
+}
+
+// One worker handles each machine at a time. A disconnected machine therefore
+// cannot occupy every worker with its own terminals and delay healthy machines.
+const READ_WORKERS: usize = 16;
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn read_batch<F>(terminals: &[String], budget: std::time::Duration, read_one: F) -> Value
+where
+    F: Fn(&str, std::time::Instant) -> Result<Value, String> + Sync,
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let deadline = std::time::Instant::now() + budget;
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut by_machine = std::collections::HashMap::new();
+    for terminal in terminals {
+        let machine = terminal.split_once('/').map_or("", |(machine, _)| machine);
+        let group = *by_machine.entry(machine).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[group].push(terminal);
+    }
+    // Reserve a share of the budget for each wave of machines, so a full
+    // wave of unreachable cores cannot starve the machines queued behind it.
+    let waves = groups.len().div_ceil(READ_WORKERS).max(1);
+    let group_budget = budget / waves as u32;
+    let next = AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(serde_json::Map::new());
+    std::thread::scope(|scope| {
+        for _ in 0..groups.len().min(READ_WORKERS) {
+            let read_one = &read_one;
+            let groups = &groups;
+            let next = &next;
+            let results = &results;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(group) = groups.get(index) else {
+                        break;
+                    };
+                    let group_deadline = deadline.min(std::time::Instant::now() + group_budget);
+                    for terminal in group {
+                        let result = if std::time::Instant::now() >= group_deadline {
+                            Err("ownership read deadline exceeded".to_owned())
+                        } else {
+                            read_one(terminal, group_deadline)
+                        };
+                        results.lock().unwrap().insert(
+                            (*terminal).to_owned(),
+                            match result {
+                                Ok(value) => value,
+                                Err(error) => json!({"error":error}),
+                            },
+                        );
+                    }
+                }
+            });
+        }
+    });
+    Value::Object(results.into_inner().unwrap())
+}
+
+fn read_one(
+    core: &crate::hc::Core,
+    terminal: &str,
+    deadline: std::time::Instant,
+) -> Result<Value, String> {
+    let (on, id) = address(terminal)?;
+    let name = format!("ho.{:x}", Sha256::digest(id.as_bytes()));
+    let name = &name[..31];
+    let call = |method, args| {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "ownership read deadline exceeded".to_owned())?;
+        core.call_timeout(method, args, remaining)
+            .map_err(|e| e.to_string())
+    };
+    let record = call("terminal.get", json!({"terminal":terminal}))?;
+    let doc = call("doc.get", json!({"name":name,"on":on}))?;
+    let after = call("terminal.get", json!({"terminal":terminal}))?;
+    normalize_read(&record, &after, &doc)
+}
+
+/// Every result is independent: an inaccessible core is never interpreted as released.
+pub fn read(core: &crate::hc::Core, terminals: &[String]) -> Value {
+    read_batch(terminals, READ_BUDGET, |terminal, deadline| {
+        read_one(core, terminal, deadline)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn record() -> Value {
+        json!({"state":"live","pid":42,"labels":{"herdr.pi":json!({"version":1,"pid":42,"session":"s1","helperSession":"s1"}).to_string(),"herdr.helper-owner":json!({"terminal":"workstation/t1","session":"owner"}).to_string(),"herdr.relation":"replica"}})
+    }
+    #[test]
+    fn disconnected_machine_does_not_hide_available_results() {
+        let mut terminals: Vec<String> = (0..25).map(|i| format!("offline/t{i}")).collect();
+        terminals.push("online/t1".to_owned());
+        let results = read_batch(
+            &terminals,
+            std::time::Duration::from_millis(100),
+            |terminal, deadline| {
+                if terminal.starts_with("offline/") {
+                    std::thread::sleep(
+                        deadline.saturating_duration_since(std::time::Instant::now()),
+                    );
+                    Err("unreachable".to_owned())
+                } else {
+                    Ok(json!({"owner":"online/t2", "ownerSession":"session", "kind":"tamed"}))
+                }
+            },
+        );
+        assert_eq!(results["online/t1"]["owner"], "online/t2");
+        for terminal in &terminals[..25] {
+            assert!(results[terminal]["error"].is_string());
+            assert!(results[terminal].get("owner").is_none());
+        }
+    }
+
+    #[test]
+    fn machine_waves_give_queued_machines_a_chance() {
+        let mut terminals: Vec<String> = (0..READ_WORKERS)
+            .map(|i| format!("offline{i}/t1"))
+            .collect();
+        terminals.push("online/t1".to_owned());
+        let results = read_batch(
+            &terminals,
+            std::time::Duration::from_secs(1),
+            |terminal, deadline| {
+                if terminal.starts_with("offline") {
+                    std::thread::sleep(
+                        deadline.saturating_duration_since(std::time::Instant::now()),
+                    );
+                    Err("unreachable".to_owned())
+                } else {
+                    Ok(json!({"pending":true}))
+                }
+            },
+        );
+        assert_eq!(results["online/t1"], json!({"pending":true}));
+        for terminal in &terminals[..READ_WORKERS] {
+            assert!(results[terminal]["error"].is_string());
+        }
+    }
+    #[test]
+    fn normalizes_launch_claim_release_and_replacement() {
+        let empty = json!({"version":0,"value":null});
+        assert_eq!(
+            normalize(&record(), &empty).unwrap(),
+            json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+        );
+        let claimed = json!({"version":1,"value":{"version":1,"targetSession":"s1","owner":{"terminal":"workstation/t2","session":"s2"}}});
+        assert_eq!(
+            normalize(&record(), &claimed).unwrap(),
+            json!({"owner":"workstation/t2","ownerSession":"s2","kind":"tamed"})
+        );
+        let mut released = claimed.clone();
+        released["value"]["owner"] = Value::Null;
+        assert_eq!(
+            normalize(&record(), &released).unwrap(),
+            json!({"owner":null,"ownerSession":null,"kind":null})
+        );
+        let mut stale = claimed;
+        stale["value"]["targetSession"] = json!("old");
+        assert_eq!(
+            normalize(&record(), &stale).unwrap(),
+            json!({"owner":null,"ownerSession":null,"kind":null})
+        );
+        assert!(normalize(&record(), &json!({"version":1,"value":{"owner":null}})).is_err());
+    }
+    #[test]
+    fn recovered_shell_preserves_ended_helper_ownership_without_hiding_stale_identity() {
+        let empty = json!({"version":0,"value":null});
+        let mut recovered = record();
+        recovered["pid"] = json!(99);
+        recovered["foreground"] = json!({"pid":99,"name":"bash"});
+        assert_eq!(
+            normalize(&recovered, &empty).unwrap(),
+            json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+        );
+        let released = json!({"version":1,"value":{"version":1,"targetSession":"s1","owner":null}});
+        assert_eq!(
+            normalize(&recovered, &released).unwrap()["owner"],
+            Value::Null
+        );
+        let mut ambiguous = recovered.clone();
+        ambiguous["foreground"]["pid"] = json!(100);
+        assert!(normalize(&ambiguous, &empty).is_err());
+        let mut corrupt = recovered;
+        corrupt["labels"]["herdr.pi"] = json!("invalid JSON");
+        assert!(normalize(&corrupt, &empty).is_err());
+    }
+    #[test]
+    fn live_helper_waits_for_pi_identity_but_rejects_malformed_and_stale_identity() {
+        let empty = json!({"version":0,"value":null});
+        let mut starting = record();
+        starting["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.pi");
+        assert_eq!(
+            normalize(&starting, &empty).unwrap(),
+            json!({"pending":true})
+        );
+
+        let mut malformed = starting.clone();
+        malformed["labels"]["herdr.pi"] = json!("not json");
+        assert!(normalize(&malformed, &empty).is_err());
+        malformed["labels"]["herdr.pi"] = json!({"version":1,"pid":42}).to_string().into();
+        assert!(normalize(&malformed, &empty).is_err());
+
+        let mut stale = record();
+        stale["pid"] = json!(43);
+        assert!(normalize(&stale, &empty).is_err());
+    }
+
+    #[test]
+    fn changing_target_is_pending_instead_of_error_or_wrong_owner() {
+        let before = record();
+        let mut after = before.clone();
+        after["labels"]["herdr.pi"] = json!({"version":1,"pid":42,"session":"s2"})
+            .to_string()
+            .into();
+        assert_eq!(
+            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            json!({"pending":true})
+        );
+        assert_eq!(
+            normalize_read(&before, &before, &json!({"version":0,"value":null})).unwrap(),
+            json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+        );
+    }
+
+    #[test]
+    fn pending_identity_does_not_hide_corrupt_ownership() {
+        let mut starting = record();
+        starting["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.pi");
+        for doc in [
+            json!({"version": 1, "value": null}),
+            json!({"version": 0, "value": {"owner": null}}),
+            json!({"version": 1, "value": {"version": 1, "targetSession": "s1", "owner": {"terminal": "t1"}}}),
+            json!({"version": 1, "value": {"version": 1, "owner": null}}),
+        ] {
+            assert!(normalize(&starting, &doc).is_err());
+        }
+        let stale = json!({"version": 1, "value": {"version": 1, "targetSession": "old", "owner": {"terminal": "workstation/t2", "session": "owner"}}});
+        assert_eq!(
+            normalize(&starting, &stale).unwrap(),
+            json!({"pending": true})
+        );
+    }
+
+    #[test]
+    fn ownership_read_waits_for_each_relevant_record_change() {
+        let before = record();
+        let doc = json!({"version": 1, "value": {"version": 1, "targetSession": "s1", "owner": {"terminal": "workstation/t2", "session": "owner"}}});
+        for (pointer, value) in [
+            ("/state", json!("finished")),
+            ("/pid", json!(43)),
+            ("/foreground", json!({"pid": 43})),
+            ("/labels/herdr.pi", json!("changed")),
+            ("/labels/herdr.helper-owner", json!("changed")),
+            ("/labels/herdr.relation", json!("subagent")),
+        ] {
+            let mut after = before.clone();
+            if pointer == "/foreground" {
+                after["foreground"] = value;
+            } else {
+                *after.pointer_mut(pointer).unwrap() = value;
+            }
+            assert_eq!(
+                normalize_read(&before, &after, &doc).unwrap(),
+                json!({"pending": true})
+            );
+        }
+    }
+
+    #[test]
+    fn recovered_shell_waits_when_agent_status_changes_during_ownership_read() {
+        let mut before = record();
+        before["pid"] = json!(99);
+        before["foreground"] = json!({"pid":99});
+        before["status"] = json!({"state":"working","app":"pi"});
+        let mut after = before.clone();
+        after["status"] = Value::Null;
+        assert_eq!(
+            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            json!({"pending":true})
+        );
+    }
+    #[test]
+    fn validates_addresses() {
+        assert_eq!(
+            address("workstation/t42").unwrap(),
+            (Some("workstation"), "t42")
+        );
+        assert!(address("workstation/../t42").is_err());
+    }
+}
