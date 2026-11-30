@@ -35,6 +35,9 @@ struct VirtualListScrollHandleState {
     pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
     // HERDR: `scroll_to_bottom` was asked for; the last row is known when the list is drawn.
     deferred_scroll_to_bottom: bool,
+    // Script-space offset and its current layout scale, applied during prepaint.
+    deferred_scroll_to_offset: Option<f32>,
+    scroll_offset_scale: f32,
 }
 
 /// A scroll handle for [`VirtualList`].
@@ -96,6 +99,8 @@ impl VirtualListScrollHandle {
                 last_content_size: None,
                 deferred_scroll_to_item: None,
                 deferred_scroll_to_bottom: false,
+                deferred_scroll_to_offset: None,
+                scroll_offset_scale: 1.0,
             })),
             base_handle: ScrollHandle::default(),
         }
@@ -115,6 +120,7 @@ impl VirtualListScrollHandle {
     fn scroll_to_item_with_offset(&self, ix: usize, strategy: ScrollStrategy, offset: usize) {
         let mut state = self.state.borrow_mut();
         state.deferred_scroll_to_bottom = false;
+        state.deferred_scroll_to_offset = None;
         state.deferred_scroll_to_item = Some(DeferredScrollToItem {
             item_index: ix,
             strategy,
@@ -130,7 +136,21 @@ impl VirtualListScrollHandle {
         // short by the rows the caller has just added.
         let mut state = self.state.borrow_mut();
         state.deferred_scroll_to_item = None;
+        state.deferred_scroll_to_offset = None;
         state.deferred_scroll_to_bottom = true;
+    }
+
+    /// Set a logical offset from the start on the next prepaint.
+    pub fn scroll_to_offset(&self, offset: f32) {
+        let mut state = self.state.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.deferred_scroll_to_bottom = false;
+        state.deferred_scroll_to_offset = Some(offset);
+    }
+
+    /// Set the conversion from script pixels to layout pixels for the next frame.
+    pub fn set_scroll_offset_scale(&self, scale: f32) {
+        self.state.borrow_mut().scroll_offset_scale = scale;
     }
 }
 
@@ -656,6 +676,13 @@ impl Element for VirtualList {
         }
 
         let mut scroll_offset = self.scroll_handle.offset();
+        if let Some(offset) = scroll_state.deferred_scroll_to_offset.take() {
+            let offset = -px(offset * scroll_state.scroll_offset_scale);
+            match axis {
+                Axis::Vertical => scroll_offset.y = offset,
+                Axis::Horizontal => scroll_offset.x = offset,
+            }
+        }
         if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
             scroll_offset = self.scroll_to_deferred_item(
                 scroll_offset,

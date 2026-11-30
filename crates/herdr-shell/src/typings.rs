@@ -3141,6 +3141,12 @@ const BASE: &str = r#"  /** A row. */
      */
     scroll_to_item(index: number, strategy?: "top" | "center"): void;
     /**
+     * Scrolls to a non-negative distance from the start in script pixels on the
+     * next frame, clamped to the new content extent. The last scroll request wins.
+     * To preserve an item, add its new preceding sizes to its previous intra-item offset.
+     */
+    scroll_to_offset(offset: number): void;
+    /**
      * Puts the last item on screen before the next frame: the last of the items
      * that frame draws, so it can be called in `init()` or right after adding items.
      */
