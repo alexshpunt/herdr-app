@@ -79,7 +79,12 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
         if state == "live" {
             let pid = pi.as_ref().and_then(|p| p.get("pid"));
             if record.get("pid") != pid && record.pointer("/foreground/pid") != pid {
-                return Err("target Pi identity is stale".into());
+                // A kept terminal can recover into a shell after Pi exits. Use
+                // the same exit evidence as agent summaries, while retaining
+                // the ended session's CAS ownership and rejecting ambiguity.
+                if crate::agents::summary("", record, None)["exited"] != true {
+                    return Err("target Pi identity is stale".into());
+                }
             }
         } else if state != "finished" {
             return Err("target terminal is not available".into());
@@ -131,6 +136,8 @@ fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, S
     if before.get("state") != after.get("state")
         || before.get("pid") != after.get("pid")
         || before.get("foreground") != after.get("foreground")
+        || crate::agents::summary("", before, None)["exited"]
+            != crate::agents::summary("", after, None)["exited"]
         || before.pointer("/labels/herdr.pi") != after.pointer("/labels/herdr.pi")
         || before.pointer("/labels/herdr.helper-owner")
             != after.pointer("/labels/herdr.helper-owner")
@@ -230,6 +237,28 @@ mod tests {
         assert!(normalize(&record(), &json!({"version":1,"value":{"owner":null}})).is_err());
     }
     #[test]
+    fn recovered_shell_preserves_ended_helper_ownership_without_hiding_stale_identity() {
+        let empty = json!({"version":0,"value":null});
+        let mut recovered = record();
+        recovered["pid"] = json!(99);
+        recovered["foreground"] = json!({"pid":99,"name":"bash"});
+        assert_eq!(
+            normalize(&recovered, &empty).unwrap(),
+            json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+        );
+        let released = json!({"version":1,"value":{"version":1,"targetSession":"s1","owner":null}});
+        assert_eq!(
+            normalize(&recovered, &released).unwrap()["owner"],
+            Value::Null
+        );
+        let mut ambiguous = recovered.clone();
+        ambiguous["foreground"]["pid"] = json!(100);
+        assert!(normalize(&ambiguous, &empty).is_err());
+        let mut corrupt = recovered;
+        corrupt["labels"]["herdr.pi"] = json!("invalid JSON");
+        assert!(normalize(&corrupt, &empty).is_err());
+    }
+    #[test]
     fn live_helper_waits_for_pi_identity_but_rejects_malformed_and_stale_identity() {
         let empty = json!({"version":0,"value":null});
         let mut starting = record();
@@ -317,6 +346,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn recovered_shell_waits_when_agent_status_changes_during_ownership_read() {
+        let mut before = record();
+        before["pid"] = json!(99);
+        before["foreground"] = json!({"pid":99});
+        before["status"] = json!({"state":"working","app":"pi"});
+        let mut after = before.clone();
+        after["status"] = Value::Null;
+        assert_eq!(
+            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            json!({"pending":true})
+        );
+    }
     #[test]
     fn validates_addresses() {
         assert_eq!(
