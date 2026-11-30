@@ -3982,6 +3982,21 @@ impl gpui::Render for RootedScriptView {
     }
 }
 
+struct SwitchingScriptView {
+    current: gpui::Entity<ScriptView>,
+    next: gpui::Entity<ScriptView>,
+}
+
+impl gpui::Render for SwitchingScriptView {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.current.clone()
+    }
+}
+
 impl gpui::Render for Empty {
     fn render(
         &mut self,
@@ -10679,6 +10694,60 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_does_not_reuse_another_views_rows(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+let next = 0;
+export default class Rows extends View {
+  init() { this.owner = ++next; }
+  render() {
+    return div().w(100).h(60).child(v_virtual_list(
+      "rows", 1, 40, () => "row", range => {
+        globalThis.lastOwner = this.owner;
+        return Array.from({length: range.end - range.start}, () => div().h(40));
+      }, {content_key: "same"}));
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("owner-ranges.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let first = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("first");
+        let second = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("second");
+        SwitchingScriptView {
+            current: first,
+            next: second,
+        }
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.lastOwner !== 1) throw new Error('first owner was not rendered')",
+        )
+        .expect("first owner");
+    let root = window.root(&mut context).expect("root");
+    context.update(|_, cx| {
+        root.update(cx, |root, cx| {
+            root.current = root.next.clone();
+            cx.notify();
+        })
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime.eval_for_benchmark("if (globalThis.lastOwner !== 2) throw new Error('second owner reused first owner rows')").expect("second owner");
+}
+
+#[gpui::test]
 fn virtual_list_geometry_tracks_in_place_size_changes(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -10693,7 +10762,7 @@ export default class Rows extends View {
       v_virtual_list("rows", 3, this.sizes, i => String(i), range => {
         if (range.geometry) globalThis.geometry = range.geometry;
         return Array.from({length: range.end - range.start}, () => div());
-      }).on_item_click((_, cx) => { this.sizes[0] = 40; cx.notify(); })
+      }, {content_key: "unchanged"}).on_item_click((_, cx) => { this.sizes[0] = 40; cx.notify(); })
     );
   }
 }

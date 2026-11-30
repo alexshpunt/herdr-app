@@ -100,6 +100,29 @@ struct RangeKey {
     sizes: Vec<gpui::Size<Pixels>>,
     geometry: Option<Vec<(Pixels, Pixels)>>,
 }
+#[cfg(test)]
+mod range_key_tests {
+    use super::*;
+    use gpui::{px, size};
+
+    #[test]
+    fn geometry_changes_invalidate_an_otherwise_identical_range() {
+        let key = |geometry| RangeKey {
+            content: "same".into(),
+            axis: Axis::Vertical,
+            count: 1,
+            pixel_scale: 1.,
+            range: 0..1,
+            sizes: vec![size(px(0.), px(20.))],
+            geometry,
+        };
+        let original = key(Some(vec![(px(0.), px(20.))]));
+        assert!(original == key(Some(vec![(px(0.), px(20.))])));
+        assert!(original != key(Some(vec![(px(10.), px(20.))])));
+        assert!(original != key(Some(vec![(px(0.), px(30.))])));
+        assert!(original != key(None));
+    }
+}
 
 #[derive(Default)]
 pub(in crate::materialize) struct RangeCache {
