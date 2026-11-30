@@ -329,13 +329,13 @@ fn snapshot_subscription_wakes_the_mod_only_for_selected_changes(cx: &mut TestAp
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("main.js"), r#"
 import { View, div } from 'gpui-kit';
-import { nextSnapshotChange } from 'herdr';
+import { agents, spaces, nextSnapshotChange } from 'herdr';
 export default class Panel extends View {
   init(_, cx) {
     this.count = 0;
-    cx.spawn(async cx => { for (;;) { await nextSnapshotChange(['agents']); this.count++; cx.notify(); } });
+    cx.spawn(async cx => { for (;;) { await nextSnapshotChange(['agents'], { manual: true }); this.count++; cx.notify(); } });
   }
-  render() { return div().child('changes:' + this.count); }
+  render() { agents(); spaces(); return div().child('changes:' + this.count); }
 }
 "#).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
@@ -348,9 +348,11 @@ export default class Panel extends View {
     }).unwrap();
     cx.run_until_parked();
     publish_spaces(json!([{ "id": "snapshot-watch-space" }]));
+    assert!(snapshot_changed(9089), "unwatched reads keep automatic invalidation");
     cx.run_until_parked();
     window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:0"))).unwrap();
     publish_agents(json!([{ "address": "snapshot-watch-agent", "status": "working" }]));
+    assert!(!snapshot_changed(9089), "manual reads do not invalidate the root");
     cx.run_until_parked();
     window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:1"))).unwrap();
     drop(panel);

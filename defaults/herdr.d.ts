@@ -801,9 +801,12 @@ export function setShared(key: string, value: unknown): null;
  * Waits until a selected snapshot changes. The first call subscribes this mod copy;
  * later calls replace its selected keys. Changes while no call is waiting are coalesced
  * into one wake-up, so read the current snapshot after each wake-up. Use one loop per copy.
- * This does not change automatic re-rendering of snapshot readers.
+ * By default this does not change automatic re-rendering. With `manual: true`, automatic
+ * re-rendering for these keys stops for the lifetime of the copy, including reads from child
+ * views and callbacks. Subscribe before taking the initial snapshot, then notify the affected
+ * views yourself. A manual subscription's keys cannot change until the copy reloads.
  */
-export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'focused' | 'layout' | 'window'>): Promise<null>;
+export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).

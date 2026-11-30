@@ -878,16 +878,30 @@ pub fn publish_focused(mut v: Value) -> bool {
 }
 
 #[derive(Default)]
-struct LiveReads(HashMap<&'static str, u64>);
+struct LiveReads {
+    revisions: HashMap<&'static str, u64>,
+    manual: std::collections::HashSet<String>,
+}
 
 impl LiveReads {
     fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+        if !self.manual.contains(key) {
+            self.revisions.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+        }
+    }
+
+    // Manual subscribers decide when their view needs a redraw. This applies until
+    // the copy unloads, including to reads made by callbacks and child views.
+    fn manually_track(&mut self, keys: &[String]) {
+        for key in keys {
+            self.manual.insert(key.clone());
+            self.revisions.remove(key.as_str());
+        }
     }
 
     fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
         let mut changed = false;
-        for (key, seen) in &mut self.0 {
+        for (key, seen) in &mut self.revisions {
             let revision = revisions.get(key).copied().unwrap_or(0);
             changed |= *seen != revision;
             *seen = revision;
@@ -1721,19 +1735,31 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let path = a.string(0)?.to_owned();
             Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
         })
-        .async_function("nextSnapshotChange", move |a| {
-            let values = a.get(0).and_then(HostValue::as_array).ok_or_else(|| HostError::new("nextSnapshotChange requires an array of snapshot keys"))?;
-            let keys = values.iter().map(|value| value.as_str().map(str::to_owned).ok_or_else(|| HostError::new("snapshot keys must be strings"))).collect::<Result<Vec<_>, _>>()?;
-            if keys.is_empty() || keys.iter().any(|key| !matches!(key.as_str(),
-                "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "focused" | "layout" | "window")) {
-                return Err(HostError::new("nextSnapshotChange requires known snapshot keys"));
+        .async_function("nextSnapshotChange", {
+            let reads = reads.clone();
+            move |a| {
+                let values = a.get(0).and_then(HostValue::as_array).ok_or_else(|| HostError::new("nextSnapshotChange requires an array of snapshot keys"))?;
+                let keys = values.iter().map(|value| value.as_str().map(str::to_owned).ok_or_else(|| HostError::new("snapshot keys must be strings"))).collect::<Result<Vec<_>, _>>()?;
+                if keys.is_empty() || keys.iter().any(|key| !matches!(key.as_str(),
+                    "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "focused" | "layout" | "window")) {
+                    return Err(HostError::new("nextSnapshotChange requires known snapshot keys"));
+                }
+                let requested = keys.iter().cloned().collect::<std::collections::HashSet<_>>();
+                let mut reads = reads.borrow_mut();
+                if !reads.manual.is_empty() && reads.manual != requested {
+                    return Err(HostError::new("manual snapshot keys cannot change until the mod reloads"));
+                }
+                if a.get(1).and_then(|options| options.get("manual")).and_then(HostValue::as_bool) == Some(true) {
+                    reads.manually_track(&keys);
+                }
+                drop(reads);
+                SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| {
+                    watchers.retain(|watcher| watcher.copy != copy && !watcher.sender.is_closed());
+                    watchers.push(SnapshotWatcher { copy, keys, sender: snapshot_tx.clone() });
+                });
+                let rx = snapshot_rx.clone();
+                Ok(async move { rx.recv().await.map(|()| HostValue::Null).map_err(|_| HostError::new("herdr-app is shutting down")) })
             }
-            SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| {
-                watchers.retain(|watcher| watcher.copy != copy && !watcher.sender.is_closed());
-                watchers.push(SnapshotWatcher { copy, keys, sender: snapshot_tx.clone() });
-            });
-            let rx = snapshot_rx.clone();
-            Ok(async move { rx.recv().await.map(|()| HostValue::Null).map_err(|_| HostError::new("herdr-app is shutting down")) })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
@@ -2262,6 +2288,20 @@ mod tests {
             assert!(!publish_agents(json!([{ "address": "t1", "status": "working" }])));
             assert!(rx.try_recv().is_err());
         }).join().unwrap();
+    }
+
+    #[test]
+    fn manual_snapshot_reads_leave_other_dependencies_automatic() {
+        let mut revisions = HashMap::new();
+        let mut reads = LiveReads::default();
+        reads.record("agents", &revisions);
+        reads.record("spaces", &revisions);
+        reads.manually_track(&["agents".into()]);
+        reads.record("agents", &revisions);
+        revisions.insert("agents", 1);
+        assert!(!reads.changed(&revisions));
+        revisions.insert("spaces", 1);
+        assert!(reads.changed(&revisions));
     }
 
     #[test]
