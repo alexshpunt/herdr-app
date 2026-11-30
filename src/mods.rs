@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
+mod located_folder;
 
 #[cfg(test)]
 mod render_tests;
@@ -1490,6 +1491,46 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
                 Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
+            })
+        })
+        .async_function("pickLocatedFolder", |a| {
+            let prompt = opt_str(a.get(0), "prompt").unwrap_or_else(|| "Open".into());
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
+            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            Ok(async move {
+                let paths = picked.await.map_err(|_| HostError::new("the folder picker was lost"))?
+                    .map_err(|error| HostError::new(error.to_string()))?;
+                let Some(path) = paths.and_then(|p| p.into_iter().next()) else { return Ok(HostValue::Null); };
+                let path = path.to_str().ok_or_else(|| HostError::new("the selected folder path is not valid Unicode"))?;
+                let located = match located_folder::locate(path, &[]) {
+                    Ok(local) => local,
+                    Err(_) => {
+                        let file = app_dir().join("machines.json");
+                        let text = std::fs::read_to_string(file).map_err(|e| HostError::new(format!("Cannot read machines.json: {e}")))?;
+                        let machines: Vec<Value> = serde_json::from_str(&text).map_err(|e| HostError::new(format!("Cannot parse machines.json: {e}")))?;
+                        let mappings: Vec<(&str, &str)> = machines.iter().filter_map(|m| {
+                            let name = m.get("name")?.as_str()?;
+                            let authority = m.get("editorAuthority")?.as_str()?.strip_prefix("wsl+")?;
+                            Some((name, authority))
+                        }).collect();
+                        located_folder::locate(path, &mappings).map_err(HostError::new)?
+                    }
+                };
+                Ok(to_host(&json!({ "path": located.0, "machine": located.1 })))
+            })
+        })
+        .async_function("remoteFolderExists", |a| {
+            let machine = a.string(0)?.to_owned();
+            let path = a.string(1)?.to_owned();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = located_folder::remote_exists_with(&path, |command, args| run_remote(&machine, command, args, None));
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let exists = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Bool(exists))
             })
         })
         .async_function("pickFiles", |a| {

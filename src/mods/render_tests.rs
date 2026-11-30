@@ -251,6 +251,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("helperRelations", |_| Ok(async { Ok(to_host(&json!({}))) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("pickLocatedFolder", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("remoteFolderExists", |_| Ok(async { Ok(HostValue::Bool(false)) }));
     module = module.async_function("listFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     for name in ["nextCommand", "nextLink"] {

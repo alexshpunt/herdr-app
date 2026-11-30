@@ -182,6 +182,15 @@ export function knownAgents(options?: { on?: string | null }): Promise<(Program 
  *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
 export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
 
+/** Opens the local folder picker. Returns its absolute path and machine, or null on cancel.
+ * WSL paths map to the machine with the matching `wsl+<distribution>` editor authority.
+ * Missing or ambiguous mappings reject. Other network paths remain local. */
+export function pickLocatedFolder(options?: { prompt?: string }): Promise<{ path: string; machine: string | null } | null>;
+
+/** Checks an absolute directory path on a connected Unix machine. Resolves false when the
+ * path is not a directory and rejects on invalid input or a connection or command failure. */
+export function remoteFolderExists(machine: string, path: string): Promise<boolean>;
+
 /** Opens the system's file picker (this machine). Resolves with the chosen files' absolute
  *  paths, in the order the picker gives them, or null when the person cancels.
  *  Rejects if the picker fails or a selected file path cannot be represented as a string.
