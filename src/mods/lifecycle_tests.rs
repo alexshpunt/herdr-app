@@ -372,7 +372,7 @@ export default class extends View {
   render() {
     return div().size_full().track_focus(this.focus).on_key_down((e, cx) => {
       if (e.key === "a") { this.sizes[0] = 50; this.rows.scroll_to_offset(235); }
-      if (e.key === "b") { this.rows.scroll_to_offset(9999); }
+      if (e.key === "b") { this.rows.scroll_to_offset(Number.MAX_VALUE); }
       if (e.key === "c") { this.rows.scroll_to_bottom(); this.rows.scroll_to_offset(25); }
       if (e.key === "r") note(this.rows.offset().y);
       cx.notify();

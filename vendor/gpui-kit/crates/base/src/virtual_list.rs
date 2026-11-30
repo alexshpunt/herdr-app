@@ -36,7 +36,7 @@ struct VirtualListScrollHandleState {
     // HERDR: `scroll_to_bottom` was asked for; the last row is known when the list is drawn.
     deferred_scroll_to_bottom: bool,
     // Script-space offset and its current layout scale, applied during prepaint.
-    deferred_scroll_to_offset: Option<f32>,
+    deferred_scroll_to_offset: Option<f64>,
     scroll_offset_scale: f32,
 }
 
@@ -141,7 +141,7 @@ impl VirtualListScrollHandle {
     }
 
     /// Set a logical offset from the start on the next prepaint.
-    pub fn scroll_to_offset(&self, offset: f32) {
+    pub fn scroll_to_offset(&self, offset: f64) {
         let mut state = self.state.borrow_mut();
         state.deferred_scroll_to_item = None;
         state.deferred_scroll_to_bottom = false;
@@ -677,7 +677,8 @@ impl Element for VirtualList {
 
         let mut scroll_offset = self.scroll_handle.offset();
         if let Some(offset) = scroll_state.deferred_scroll_to_offset.take() {
-            let offset = -px(offset * scroll_state.scroll_offset_scale);
+            let offset = -px((offset * f64::from(scroll_state.scroll_offset_scale))
+                .min(f64::from(f32::MAX)) as f32);
             match axis {
                 Axis::Vertical => scroll_offset.y = offset,
                 Axis::Horizontal => scroll_offset.x = offset,
