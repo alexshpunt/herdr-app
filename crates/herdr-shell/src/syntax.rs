@@ -78,6 +78,19 @@ impl SyntectHighlighter {
     }
 }
 
+/// Highlight a static code block without creating an interactive editor.
+pub(crate) fn highlight_code(language: &str, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(mut highlighter) = SyntectHighlighter::new(language) else {
+        return Vec::new();
+    };
+    highlighter.reparse(text);
+    resolve_styles(
+        &highlighter.highlights,
+        &(0..text.len()),
+        &SyntaxStyles::default(),
+    )
+}
+
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     SYNTAX_SET
         .find_syntax_by_token(language)

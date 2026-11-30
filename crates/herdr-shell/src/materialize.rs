@@ -1120,7 +1120,15 @@ fn materialize_component(
                 crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
                 crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
             }
-            .style(TextViewStyle::from_theme(&Theme::global(cx)));
+            .style(
+                TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(
+                    StyleRefinement::default().text_size(gpui::px(14.0)),
+                ),
+            )
+            .code_block_highlighter(|block| {
+                let language = block.lang().unwrap_or_default();
+                crate::syntax::highlight_code(&language, &block.code())
+            });
             if let Some(selectable) = behavior.selectable {
                 view = view.selectable(selectable);
             }
