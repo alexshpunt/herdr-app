@@ -1135,7 +1135,9 @@ fn materialize_component(
                     .style(TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(code_style))
                     .shared_code_block_highlighter(crate::syntax::code_highlighter(
                         Theme::global(cx).appearance == gpui_base::ThemeAppearance::Dark,
-                    ));
+                    ))
+                    // The opting-in caller supplies the header and copy action.
+                    .code_block_actions(|_, _, _| div().into_any_element());
             }
             if let Some(selectable) = behavior.selectable {
                 view = view.selectable(selectable);
