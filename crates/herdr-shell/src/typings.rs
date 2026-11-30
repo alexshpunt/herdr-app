@@ -3086,6 +3086,14 @@ const BASE: &str = r#"  /** A row. */
    *   pixel scale and owning view/application. Omit the option to describe rows
    *   on every frame. Retained handlers keep their original captures until the
    *   key changes; use the event's own `cx`, not a captured render context.
+   *   Alternatively pass `item_cache(range, cx)`, which runs for every layout
+   *   and prepaint (including hits), to receive fresh geometry and return one
+   *   string per index. Include item identity, all data and handler captures,
+   *   theme, selection, and the rendered coverage of tall items in each key.
+   *   Measurement has null geometry. In this mode the renderer receives one
+   *   item at a time and must not depend on the rest of the visible range.
+   *   The host also invalidates on owner, runtime, axis, item size, cross-axis
+   *   extent and pixel scale. When both are present, item_cache takes priority.
    */
   export function v_virtual_list(
     id: string | number,
@@ -3093,7 +3101,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
-    options?: { content_key: string },
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /** `v_virtual_list` along the other axis; `item_sizes` are widths. */
@@ -3103,7 +3111,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
-    options?: { content_key: string },
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /**

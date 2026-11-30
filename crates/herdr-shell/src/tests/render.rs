@@ -10694,6 +10694,65 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_item_cache_reuses_rows_and_refreshes_geometry(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.builds = [0, 0, 0];
+globalThis.keys = ["a", "b", "c"];
+globalThis.prepares = 0;
+globalThis.width = 200;
+globalThis.clicked = 0;
+export default class Rows extends View {
+  render() {
+    return div().w(globalThis.width).h(150).child(v_virtual_list("rows", 3, 40,
+      index => String(index), range => {
+        if (range.end !== range.start + 1) throw new Error("not one item");
+        const index = range.start; globalThis.builds[index]++;
+        return [div().h(40).w_full().on_click((_, cx) => { globalThis.clicked++; cx.notify(); })];
+      }, {item_cache: range => {
+        if (range.geometry) globalThis.prepares++;
+        return globalThis.keys.slice(range.start, range.end);
+      }}));
+  }
+}
+"#;
+    let view_type = runtime.load_source("item-cache.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    runtime
+        .eval_for_benchmark("globalThis.baseline = builds.slice(); globalThis.prepared = prepares")
+        .unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds.some((n,i) => n !== baseline[i]) || prepares <= prepared) throw new Error('cache or geometry refresh failed')").unwrap();
+    runtime.eval_for_benchmark("keys[1] = 'new'").unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds[0] !== baseline[0] || builds[1] <= baseline[1] || builds[2] !== baseline[2]) throw new Error('wrong item invalidation'); globalThis.beforeWidth = builds.slice(); width = 220").unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds.some((n,i) => n <= beforeWidth[i])) throw new Error('width did not invalidate rows')").unwrap();
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime
+        .eval_for_benchmark("if (clicked !== 1) throw new Error('retained handler did not fire')")
+        .unwrap();
+}
+
+#[gpui::test]
 fn virtual_list_does_not_reuse_another_views_rows(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");

@@ -3476,6 +3476,42 @@ impl ShellRuntime {
         Some((view, application))
     }
 
+    /// Computes per-item cache keys while delivering this frame's geometry.
+    pub(crate) fn virtual_item_cache_keys(
+        self: &Rc<Self>, id: CallbackId, range: std::ops::Range<usize>,
+        geometry: Option<&[(gpui::Pixels, gpui::Pixels)]>, window: &mut Window, cx: &mut App,
+    ) -> Option<Vec<String>> {
+        let entry = self.callbacks.borrow().get(id)?;
+        if entry.application.as_ref().is_some_and(|app| !app.is_active()) { return None; }
+        let view = entry.live_view()?;
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
+        scope::adopt(entry.registered_in);
+        let result = self.with_js(|ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("start", range.start)?;
+            payload.set("end", range.end)?;
+            if let Some(geometry) = geometry {
+                let positions = rquickjs::Array::new(ctx.clone())?;
+                let scale = crate::value::pixel_scale();
+                for (index, (offset, size)) in geometry.iter().enumerate() {
+                    let item = Object::new(ctx.clone())?;
+                    item.set("offset", crate::value::script_px(*offset, scale))?;
+                    item.set("size", crate::value::script_px(*size, scale))?;
+                    positions.set(index, item)?;
+                }
+                payload.set("geometry", positions)?;
+            } else { payload.set("geometry", rquickjs::Null)?; }
+            let handler = entry.value.clone().restore(ctx)?;
+            let keys: Vec<String> = handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
+            if keys.len() != range.len() {
+                return Err(Exception::throw_type(ctx, "item_cache must return one string per item in the range"));
+            }
+            Ok(keys)
+        });
+        match result { Ok(keys) => Some(keys), Err(error) => { tracing::error!("virtual list item_cache failed: {error}"); None } }
+    }
+
     /// Describes one window of a virtualized list's items.
     ///
     /// The one call into script that is *not* a snapshot build and *not* an
@@ -6136,7 +6172,9 @@ globalThis.__gpui = (() => {
     if (key != null && typeof key !== "string") {
       throw new TypeError("content_key must be a string");
     }
-    return element(build(String(id), item_count, item_sizes, get_key, render, key ?? null));
+    const itemCache = options?.item_cache;
+    if (itemCache != null && typeof itemCache !== "function") throw new TypeError("item_cache must be a function");
+    return element(build(String(id), item_count, item_sizes, get_key, render, key ?? null, itemCache ?? null));
   };
 
   // `list` and `uniform_list`: GPUI's own lazy lists. Both cross the boundary
@@ -9576,7 +9614,8 @@ fn virtual_list_constructor(
                   extents: ItemExtents,
                   get_key: ItemKeyResolver,
                   render: ItemRenderer,
-                  content_key: Option<String>|
+                  content_key: Option<String>,
+                  item_cache: Option<ItemRenderer>|
                   -> JsResult<SpecId> {
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
@@ -9634,6 +9673,12 @@ fn virtual_list_constructor(
                 };
 
                 let (get_key, callback) = register_item_callbacks(&store, get_key, render);
+                let item_cache = item_cache.map(|prepare| store.callbacks.borrow_mut().push(CallbackEntry {
+                    value: prepare.0,
+                    view: scope::current_view().map(|view| view.downgrade()),
+                    application: scope::current_application_generation(),
+                    registered_in: scope::current_generation(),
+                }));
                 Ok(store.push_node(Component::VirtualList(Rc::new(
                     crate::spec::VirtualListSpec::new(
                         id,
@@ -9642,6 +9687,7 @@ fn virtual_list_constructor(
                         get_key,
                         callback,
                         content_key,
+                        item_cache,
                     ),
                 ))))
             },

@@ -541,6 +541,7 @@ pub struct VirtualListSpec {
     get_key: CallbackId,
     render_items: CallbackId,
     content_key: Option<String>,
+    item_cache: Option<CallbackId>,
 }
 
 impl VirtualListSpec {
@@ -551,6 +552,7 @@ impl VirtualListSpec {
         get_key: CallbackId,
         render_items: CallbackId,
         content_key: Option<String>,
+        item_cache: Option<CallbackId>,
     ) -> Self {
         Self {
             id,
@@ -559,7 +561,12 @@ impl VirtualListSpec {
             get_key,
             render_items,
             content_key,
+            item_cache,
         }
+    }
+
+    pub fn item_cache(&self) -> Option<CallbackId> {
+        self.item_cache
     }
 
     pub fn content_key(&self) -> Option<&str> {
