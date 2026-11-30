@@ -65,20 +65,21 @@ function boundTimeline(value) {
 
 /** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number}} collectPending */
 export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
-  let lastError, pendingQuestion, failed = false;
+  let lastError, pendingQuestion, failed = false, aborted = false;
   const tools = new Map();
   const message = value => {
     if (value.role === 'assistant') {
       failed = value.stopReason === 'error';
+      aborted = value.stopReason === 'aborted';
       if (failed) lastError = clean(value.errorMessage) || 'Model response failed';
-    } else if (value.role === 'user') { lastError = undefined; failed = false; }
+    } else if (value.role === 'user') { lastError = undefined; failed = false; aborted = false; }
     else if (value.role === 'toolResult' && value.isError) lastError = clean(textOf(value));
   };
   for (const entry of ctx.sessionManager.getBranch()) if (entry.type === 'message') message(entry.message);
   return {
     event(event) {
       switch (event.type) {
-        case 'before_agent_start': lastError = undefined; failed = false; break;
+        case 'before_agent_start': lastError = undefined; failed = false; aborted = false; break;
         case 'message_end': message(event.message); break;
         case 'tool_execution_start': tools.set(event.toolCallId, { name: event.toolName, args: event.args }); break;
         case 'tool_execution_end':
@@ -123,7 +124,7 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         }
       }
       const { items: pending, omitted: pendingOmitted } = collectPending();
-      return boundTimeline({ busy: !ctx.isIdle(), failed, pending, pendingOmitted, ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
+      return boundTimeline({ busy: !ctx.isIdle(), failed, aborted, pending, pendingOmitted, ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
     },
     history(params = {}) {
       const { query, caseSensitive, before, limit } = validateHistoryParams(params);
