@@ -7683,6 +7683,7 @@ impl ShellRuntime {
                 "highlight_range",
                 "scrollable",
                 "raw_html",
+                "static_code",
                 "selected",
                 "checked",
                 "accessibility_label",
@@ -8710,6 +8711,7 @@ impl ShellRuntime {
             | "highlight_range"
             | "scrollable"
             | "raw_html"
+            | "static_code"
             | "selected"
             | "checked"
             | "accessibility_label"
@@ -8770,6 +8772,7 @@ impl ShellRuntime {
                     "highlight_range" => "highlight_range",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
+                    "static_code" => "static_code",
                     "selected" => "selected",
                     "checked" => "checked",
                     "tooltip" => "tooltip",
