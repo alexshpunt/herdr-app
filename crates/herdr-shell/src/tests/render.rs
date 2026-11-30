@@ -3982,6 +3982,21 @@ impl gpui::Render for RootedScriptView {
     }
 }
 
+struct SwitchingScriptView {
+    current: gpui::Entity<ScriptView>,
+    next: gpui::Entity<ScriptView>,
+}
+
+impl gpui::Render for SwitchingScriptView {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.current.clone()
+    }
+}
+
 impl gpui::Render for Empty {
     fn render(
         &mut self,
@@ -10593,6 +10608,342 @@ export default class Rows extends View {
         tree.contains("result refused"),
         "only the render that registered the renderer is adopted: {tree}"
     );
+}
+
+#[gpui::test]
+fn virtual_list_opt_in_reuses_ranges_and_retains_row_handlers(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_flex, v_virtual_list } from "gpui-base";
+export default class Rows extends View {
+  init() { this.calls = 0; this.version = 0; this.clicked = 0; }
+  render(cx) {
+    return v_flex().w(200).h(160)
+      .child(v_virtual_list("rows", 1, 40, () => "row", range => {
+        this.calls++;
+        return Array.from({length: range.end - range.start}, () =>
+          div().h(40).w(200).on_click((_, cx) => {
+            this.clicked++; this.version++; cx.notify();
+          }).child(`version ${this.version}`));
+      }, {content_key: String(this.version)}))
+      .child(`calls ${this.calls} clicked ${this.clicked}`);
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("retained-ranges.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    let first = redraw_and_read(&mut context, &view);
+    let second = redraw_and_read(&mut context, &view);
+    assert_eq!(
+        first, second,
+        "unchanged range should not enter script again"
+    );
+    context.simulate_mouse_move(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_down(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_up(
+        point(px(20.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.run_until_parked();
+    let changed = redraw_and_read(&mut context, &view);
+    assert!(
+        changed.contains("clicked 1"),
+        "retained row handler must still run: {changed}"
+    );
+    let after = redraw_and_read(&mut context, &view);
+    let calls = |tree: &str| -> usize {
+        tree.split("calls ")
+            .nth(1)
+            .expect("calls")
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!(
+        calls(&after) > calls(&first),
+        "changed key must describe rows again: {after}"
+    );
+}
+
+#[gpui::test]
+fn virtual_list_item_cache_reuses_rows_and_refreshes_geometry(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.builds = [0, 0, 0];
+globalThis.keys = ["a", "b", "c"];
+globalThis.prepares = 0;
+globalThis.width = 200;
+globalThis.clicked = 0;
+export default class Rows extends View {
+  render() {
+    return div().w(globalThis.width).h(150).child(v_virtual_list("rows", 3, 40,
+      index => String(index), range => {
+        if (range.end !== range.start + 1) throw new Error("not one item");
+        const index = range.start; globalThis.builds[index]++;
+        return [div().h(40).w_full().on_click((_, cx) => { globalThis.clicked++; cx.notify(); })];
+      }, {item_cache: range => {
+        if (range.geometry) globalThis.prepares++;
+        return globalThis.keys.slice(range.start, range.end);
+      }}));
+  }
+}
+"#;
+    let view_type = runtime.load_source("item-cache.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    runtime
+        .eval_for_benchmark("globalThis.baseline = builds.slice(); globalThis.prepared = prepares")
+        .unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds.some((n,i) => n !== baseline[i]) || prepares <= prepared) throw new Error('cache or geometry refresh failed')").unwrap();
+    runtime.eval_for_benchmark("keys[1] = 'new'").unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds[0] !== baseline[0] || builds[1] <= baseline[1] || builds[2] !== baseline[2]) throw new Error('wrong item invalidation'); globalThis.beforeWidth = builds.slice(); width = 220").unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("if (builds.some((n,i) => n <= beforeWidth[i])) throw new Error('width did not invalidate rows')").unwrap();
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime
+        .eval_for_benchmark("if (clicked !== 1) throw new Error('retained handler did not fire')")
+        .unwrap();
+}
+
+#[gpui::test]
+fn virtual_list_item_cache_rejects_duplicate_keys_across_cached_and_new_rows(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.ids = ["first", "second"];
+globalThis.versions = [0, 0];
+globalThis.clicks = 0;
+export default class Rows extends View {
+  render() {
+    return div().w(200).h(100).child(v_virtual_list("rows", 2, 40,
+      i => ids[i], range => [div().w_full().h(40).on_click(() => { clicks++; })],
+      { item_cache: range => versions.slice(range.start, range.end).map(String) }
+    ));
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("duplicate-item-cache.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime.eval_for_benchmark("if (clicks !== 1) throw new Error('valid row did not receive click'); ids[1] = ids[0]; versions[1]++").unwrap();
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime.eval_for_benchmark("if (clicks !== 1) throw new Error('duplicate key rows stayed interactive'); ids[1] = 'second'; versions[1]++").unwrap();
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime
+        .eval_for_benchmark("if (clicks !== 2) throw new Error('list did not recover')")
+        .unwrap();
+}
+
+#[gpui::test]
+fn virtual_list_item_cache_keeps_overlapping_rows_during_scroll(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.builds = Array(20).fill(0);
+globalThis.offset = null;
+export default class Rows extends View {
+  render() {
+    return div().w(200).h(160).child(v_virtual_list("rows", 20, 40, i => String(i), range => {
+      globalThis.builds[range.start]++;
+      return [div().h(40).w_full().child(String(range.start))];
+    }, { item_cache: range => {
+      if (range.geometry) globalThis.offset = range.geometry[0].offset;
+      return Array.from({length: range.end - range.start}, (_, n) => String(range.start + n));
+    }}));
+  }
+}
+"#;
+    let view_type = runtime.load_source("item-scroll.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    runtime.eval_for_benchmark("globalThis.before = builds.slice(); globalThis.oldOffset = offset; if (before[1] < 1 || before[2] < 1) throw new Error('visible rows not rendered')").unwrap();
+    scroll_by(&mut context, -10.);
+    runtime.eval_for_benchmark("if (offset === oldOffset) throw new Error('geometry did not update'); if (builds[1] !== before[1] || builds[2] !== before[2]) throw new Error('overlapping rows rebuilt')").unwrap();
+}
+
+#[gpui::test]
+fn virtual_list_does_not_reuse_another_views_rows(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+let next = 0;
+export default class Rows extends View {
+  init() { this.owner = ++next; }
+  render() {
+    return div().w(100).h(60).child(v_virtual_list(
+      "rows", 1, 40, () => "row", range => {
+        globalThis.lastOwner = this.owner;
+        return Array.from({length: range.end - range.start}, () => div().h(40));
+      }, {content_key: "same"}));
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("owner-ranges.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let first = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("first");
+        let second = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("second");
+        SwitchingScriptView {
+            current: first,
+            next: second,
+        }
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.lastOwner !== 1) throw new Error('first owner was not rendered')",
+        )
+        .expect("first owner");
+    let root = window.root(&mut context).expect("root");
+    context.update(|_, cx| {
+        root.update(cx, |root, cx| {
+            root.current = root.next.clone();
+            cx.notify();
+        })
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime.eval_for_benchmark("if (globalThis.lastOwner !== 2) throw new Error('second owner reused first owner rows')").expect("second owner");
+}
+
+#[gpui::test]
+fn virtual_list_geometry_tracks_in_place_size_changes(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+export default class Rows extends View {
+  init() { this.sizes = new Float64Array([20, 20, 20]); }
+  render(cx) {
+    return div().w(100).h(60).child(
+      v_virtual_list("rows", 3, this.sizes, i => String(i), range => {
+        if (range.geometry) globalThis.geometry = range.geometry;
+        return Array.from({length: range.end - range.start}, () => div());
+      }, {content_key: "unchanged"}).on_item_click((_, cx) => { this.sizes[0] = 40; cx.notify(); })
+    );
+  }
+}
+"#;
+    let view_type = runtime.load_source("geometry.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        ScriptView::new(runtime_for_view, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.geometry[1].offset !== 20) throw new Error('wrong initial offset')",
+        )
+        .expect("initial geometry");
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    runtime
+        .eval_for_benchmark(
+            "if (globalThis.geometry[1].offset !== 40) throw new Error('wrong updated offset')",
+        )
+        .expect("updated geometry");
 }
 
 #[gpui::test]

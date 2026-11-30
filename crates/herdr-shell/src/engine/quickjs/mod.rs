@@ -349,7 +349,7 @@ mod component_callback_value_tests {
         let mut context = VisualTestContext::from_window(*window, cx);
         for _ in 0..20 {
             let batch = context
-                .update(|window, cx| runtime.render_virtual_items(render, key, 0..1, window, cx))
+                .update(|window, cx| runtime.render_virtual_items(render, key, 0..1, None, window, cx))
                 .expect("batch");
             assert_eq!(runtime.live_callbacks(), baseline + 1);
             let lease = batch.lease();
@@ -359,7 +359,7 @@ mod component_callback_value_tests {
             assert_eq!(runtime.live_callbacks(), baseline);
             assert!(
                 context
-                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, window, cx))
+                    .update(|window, cx| runtime.render_virtual_items(bad, key, 0..1, None, window, cx))
                     .is_none()
             );
             assert_eq!(runtime.live_callbacks(), baseline);
@@ -2237,11 +2237,8 @@ impl ShellRuntime {
 
     /// Evaluates a fragment of script in this runtime's context.
     ///
-    /// Test-only, and used by one caller: `tests::benchmark` has to time a loop
-    /// of bare `__apply` calls to separate the cost of crossing the language
-    /// boundary from the cost of what happens on the far side, and a view's
-    /// `render()` cannot express that loop without the surrounding element
-    /// construction being part of the measurement.
+    /// Test-only: supports bare `__apply` benchmarks and script assertions
+    /// against runtime state after a rendered frame.
     #[cfg(test)]
     pub(crate) fn eval_for_benchmark(&self, source: &str) -> Result<()> {
         self.with_js(|ctx| ctx.eval::<(), _>(source))
@@ -3462,6 +3459,61 @@ impl ShellRuntime {
         self.callbacks.borrow().ids()
     }
 
+    /// Identity of a list renderer's owning view and application generation.
+    pub(crate) fn virtual_item_owner(
+        &self,
+        id: CallbackId,
+    ) -> Option<(Option<gpui::EntityId>, Option<usize>)> {
+        let entry = self.callbacks.borrow().get(id)?;
+        if entry.application.as_ref().is_some_and(|app| !app.is_active()) {
+            return None;
+        }
+        let view = entry.live_view()?.map(|view| view.entity_id());
+        let application = entry
+            .application
+            .as_ref()
+            .map(|app| Rc::as_ptr(app) as usize);
+        Some((view, application))
+    }
+
+    /// Computes per-item cache keys while delivering this frame's geometry.
+    pub(crate) fn virtual_item_cache_keys(
+        self: &Rc<Self>, id: CallbackId, range: std::ops::Range<usize>,
+        geometry: Option<&[(gpui::Pixels, gpui::Pixels)]>, window: &mut Window, cx: &mut App,
+    ) -> Option<Vec<String>> {
+        let entry = self.callbacks.borrow().get(id)?;
+        if entry.application.as_ref().is_some_and(|app| !app.is_active()) { return None; }
+        let view = entry.live_view()?;
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
+        scope::adopt(entry.registered_in);
+        let temporary = TemporarySpecArena::enter(self);
+        let result = self.with_js(|ctx| {
+            let payload = Object::new(ctx.clone())?;
+            payload.set("start", range.start)?;
+            payload.set("end", range.end)?;
+            if let Some(geometry) = geometry {
+                let positions = rquickjs::Array::new(ctx.clone())?;
+                let scale = crate::value::pixel_scale();
+                for (index, (offset, size)) in geometry.iter().enumerate() {
+                    let item = Object::new(ctx.clone())?;
+                    item.set("offset", crate::value::script_px(*offset, scale))?;
+                    item.set("size", crate::value::script_px(*size, scale))?;
+                    positions.set(index, item)?;
+                }
+                payload.set("geometry", positions)?;
+            } else { payload.set("geometry", rquickjs::Null)?; }
+            let handler = entry.value.clone().restore(ctx)?;
+            let keys: Vec<String> = handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
+            if keys.len() != range.len() {
+                return Err(Exception::throw_type(ctx, "item_cache must return one string per item in the range"));
+            }
+            Ok(keys)
+        });
+        drop(temporary.finish());
+        match result { Ok(keys) => Some(keys), Err(error) => { tracing::error!("virtual list item_cache failed: {error}"); None } }
+    }
+
     /// Describes one window of a virtualized list's items.
     ///
     /// The one call into script that is *not* a snapshot build and *not* an
@@ -3491,6 +3543,7 @@ impl ShellRuntime {
         id: CallbackId,
         get_key: CallbackId,
         range: std::ops::Range<usize>,
+        geometry: Option<&[(gpui::Pixels, gpui::Pixels)]>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<crate::spec::ItemSpecs> {
@@ -3556,6 +3609,19 @@ impl ShellRuntime {
             let payload = Object::new(ctx.clone())?;
             payload.set("start", range.start)?;
             payload.set("end", range.end)?;
+            if let Some(geometry) = geometry {
+                let positions = rquickjs::Array::new(ctx.clone())?;
+                let scale = crate::value::pixel_scale();
+                for (index, (offset, size)) in geometry.iter().enumerate() {
+                    let item = Object::new(ctx.clone())?;
+                    item.set("offset", crate::value::script_px(*offset, scale))?;
+                    item.set("size", crate::value::script_px(*size, scale))?;
+                    positions.set(index, item)?;
+                }
+                payload.set("geometry", positions)?;
+            } else {
+                payload.set("geometry", rquickjs::Null)?;
+            }
             let produced: Value =
                 handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
             let items = produced.into_array().ok_or_else(|| {
@@ -6090,7 +6156,7 @@ globalThis.__gpui = (() => {
 
   const RANGE_HINT = "once per visible range, not once per item";
 
-  const virtualList = (build, name) => (id, item_count, item_sizes, get_key, render) => {
+  const virtualList = (build, name) => (id, item_count, item_sizes, get_key, render, options) => {
     const shape = name + "(id, item_count, item_sizes, get_key, render)";
     checkListArgs(shape, item_count, get_key, render, RANGE_HINT);
     if (
@@ -6104,7 +6170,13 @@ globalThis.__gpui = (() => {
           " items; pass one number for a uniform extent, or one per item",
       );
     }
-    return element(build(String(id), item_count, item_sizes, get_key, render));
+    const key = options?.content_key;
+    if (key != null && typeof key !== "string") {
+      throw new TypeError("content_key must be a string");
+    }
+    const itemCache = options?.item_cache;
+    if (itemCache != null && typeof itemCache !== "function") throw new TypeError("item_cache must be a function");
+    return element(build(String(id), item_count, item_sizes, get_key, render, { content_key: key ?? null, item_cache: itemCache ?? null }));
   };
 
   // `list` and `uniform_list`: GPUI's own lazy lists. Both cross the boundary
@@ -9443,6 +9515,18 @@ impl<'js> FromJs<'js> for ItemRenderer {
     }
 }
 
+struct VirtualCacheOptions {
+    content_key: Option<String>,
+    item_cache: Option<ItemRenderer>,
+}
+
+impl<'js> FromJs<'js> for VirtualCacheOptions {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
+        let object = value.into_object().ok_or_else(|| Exception::throw_type(ctx, "virtual list cache options must be an object"))?;
+        Ok(Self { content_key: object.get("content_key")?, item_cache: object.get("item_cache")? })
+    }
+}
+
 /// A script function resolving one stable string key from a current index.
 struct ItemKeyResolver(Persistent<Function<'static>>);
 
@@ -9543,7 +9627,8 @@ fn virtual_list_constructor(
                   count: usize,
                   extents: ItemExtents,
                   get_key: ItemKeyResolver,
-                  render: ItemRenderer|
+                  render: ItemRenderer,
+                  options: VirtualCacheOptions|
                   -> JsResult<SpecId> {
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
@@ -9601,6 +9686,12 @@ fn virtual_list_constructor(
                 };
 
                 let (get_key, callback) = register_item_callbacks(&store, get_key, render);
+                let item_cache = options.item_cache.map(|prepare| store.callbacks.borrow_mut().push(CallbackEntry {
+                    value: prepare.0,
+                    view: scope::current_view().map(|view| view.downgrade()),
+                    application: scope::current_application_generation(),
+                    registered_in: scope::current_generation(),
+                }));
                 Ok(store.push_node(Component::VirtualList(Rc::new(
                     crate::spec::VirtualListSpec::new(
                         id,
@@ -9608,6 +9699,8 @@ fn virtual_list_constructor(
                         Rc::new(sizes),
                         get_key,
                         callback,
+                        options.content_key,
+                        item_cache,
                     ),
                 ))))
             },
