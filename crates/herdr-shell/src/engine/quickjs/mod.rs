@@ -3460,13 +3460,19 @@ impl ShellRuntime {
     }
 
     /// Identity of a list renderer's owning view and application generation.
-    pub(crate) fn virtual_item_owner(&self, id: CallbackId) -> Option<(Option<gpui::EntityId>, Option<usize>)> {
+    pub(crate) fn virtual_item_owner(
+        &self,
+        id: CallbackId,
+    ) -> Option<(Option<gpui::EntityId>, Option<usize>)> {
         let entry = self.callbacks.borrow().get(id)?;
         if entry.application.as_ref().is_some_and(|app| !app.is_active()) {
             return None;
         }
         let view = entry.live_view()?.map(|view| view.entity_id());
-        let application = entry.application.as_ref().map(|app| Rc::as_ptr(app) as usize);
+        let application = entry
+            .application
+            .as_ref()
+            .map(|app| Rc::as_ptr(app) as usize);
         Some((view, application))
     }
 
