@@ -389,6 +389,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn static_code_highlights_in_both_appearances_and_leaves_unknown_languages_plain() {
+        let source = "def greet(name):\n    return \"Привет\"\n";
+        let code = gpui_base::text::CodeBlock::from_code(source, Some("python"));
+        let dark = code_highlighter(true)(&code);
+        let light = code_highlighter(false)(&code);
+        for runs in [&dark, &light] {
+            assert!(!runs.is_empty());
+            assert_eq!(runs.first().unwrap().0.start, 0);
+            assert_eq!(runs.last().unwrap().0.end, source.len());
+            assert!(runs.windows(2).all(|pair| pair[0].0.end == pair[1].0.start));
+            assert!(
+                runs.iter()
+                    .all(|(range, _)| source.is_char_boundary(range.start)
+                        && source.is_char_boundary(range.end))
+            );
+        }
+        assert_ne!(dark[0].1.color, light[0].1.color);
+        let unknown =
+            gpui_base::text::CodeBlock::from_code(source, Some("unknown-language-example"));
+        assert!(code_highlighter(true)(&unknown).is_empty());
+    }
+
+    #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
         let runs = resolve_styles(
             &[(2..4, "keyword"), (6..8, "string")],
