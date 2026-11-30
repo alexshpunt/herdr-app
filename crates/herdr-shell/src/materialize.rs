@@ -1124,7 +1124,11 @@ fn materialize_component(
             }
             .style(TextViewStyle::from_theme(&Theme::global(cx)));
             if behavior.static_code == Some(true) {
-                let mut code_style = StyleRefinement::default().px(gpui::px(0.0));
+                let mut code_style = StyleRefinement::default()
+                    .px(gpui::px(0.0))
+                    .pb(gpui::px(0.0))
+                    .bg(gpui::transparent_black())
+                    .border_color(gpui::transparent_black());
                 code_style.text.font_size = refinement.text.font_size;
                 code_style.corner_radii = refinement.corner_radii.clone();
                 view = view
