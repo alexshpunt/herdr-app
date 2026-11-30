@@ -285,24 +285,26 @@ pub(in crate::materialize) fn virtual_list(
     }
     .with_geometry_and_cross_size_renderer(move |range, geometry, cross_size, window, cx| {
         if let (Some(id), Some(runtime)) = (item_cache, weak.upgrade()) {
-            let Some(keys) = runtime.virtual_item_cache_keys(id, range.clone(), geometry, window, cx) else {
+            let Some(keys) =
+                runtime.virtual_item_cache_keys(id, range.clone(), geometry, window, cx)
+            else {
                 return Vec::new();
             };
             return render_cached_items(
-                    &runtime,
-                    &cache,
-                    get_key,
-                    render_items,
-                    handlers,
-                    range,
-                    geometry,
-                    cross_size,
-                    axis,
-                    &cache_sizes,
-                    keys,
-                    window,
-                    cx,
-                );
+                &runtime,
+                &cache,
+                get_key,
+                render_items,
+                handlers,
+                range,
+                geometry,
+                cross_size,
+                axis,
+                &cache_sizes,
+                keys,
+                window,
+                cx,
+            );
         }
         render_range(
             &weak,
@@ -481,6 +483,7 @@ fn materialize_items(
             } else {
                 clickable(item, key.clone(), handlers, runtime)
             };
+            // Keep callbacks alive until GPUI replaces the frame's event table.
             let lease = described.lease();
             div()
                 .id(ElementId::Name(SharedString::from(format!(
