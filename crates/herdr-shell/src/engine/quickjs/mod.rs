@@ -6174,7 +6174,7 @@ globalThis.__gpui = (() => {
     }
     const itemCache = options?.item_cache;
     if (itemCache != null && typeof itemCache !== "function") throw new TypeError("item_cache must be a function");
-    return element(build(String(id), item_count, item_sizes, get_key, render, key ?? null, itemCache ?? null));
+    return element(build(String(id), item_count, item_sizes, get_key, render, { content_key: key ?? null, item_cache: itemCache ?? null }));
   };
 
   // `list` and `uniform_list`: GPUI's own lazy lists. Both cross the boundary
@@ -9513,6 +9513,18 @@ impl<'js> FromJs<'js> for ItemRenderer {
     }
 }
 
+struct VirtualCacheOptions {
+    content_key: Option<String>,
+    item_cache: Option<ItemRenderer>,
+}
+
+impl<'js> FromJs<'js> for VirtualCacheOptions {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
+        let object = value.into_object().ok_or_else(|| Exception::throw_type(ctx, "virtual list cache options must be an object"))?;
+        Ok(Self { content_key: object.get("content_key")?, item_cache: object.get("item_cache")? })
+    }
+}
+
 /// A script function resolving one stable string key from a current index.
 struct ItemKeyResolver(Persistent<Function<'static>>);
 
@@ -9614,8 +9626,7 @@ fn virtual_list_constructor(
                   extents: ItemExtents,
                   get_key: ItemKeyResolver,
                   render: ItemRenderer,
-                  content_key: Option<String>,
-                  item_cache: Option<ItemRenderer>|
+                  options: VirtualCacheOptions|
                   -> JsResult<SpecId> {
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
@@ -9673,7 +9684,7 @@ fn virtual_list_constructor(
                 };
 
                 let (get_key, callback) = register_item_callbacks(&store, get_key, render);
-                let item_cache = item_cache.map(|prepare| store.callbacks.borrow_mut().push(CallbackEntry {
+                let item_cache = options.item_cache.map(|prepare| store.callbacks.borrow_mut().push(CallbackEntry {
                     value: prepare.0,
                     view: scope::current_view().map(|view| view.downgrade()),
                     application: scope::current_application_generation(),
@@ -9686,7 +9697,7 @@ fn virtual_list_constructor(
                         Rc::new(sizes),
                         get_key,
                         callback,
-                        content_key,
+                        options.content_key,
                         item_cache,
                     ),
                 ))))
