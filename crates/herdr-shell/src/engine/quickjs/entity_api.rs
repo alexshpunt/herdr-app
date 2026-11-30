@@ -1344,6 +1344,18 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    let scroll_to_offset = runtime.clone();
+    globals.set(
+        "__virtual_scroll_to_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, offset: f64| -> JsResult<()> {
+            if !offset.is_finite() || offset < 0.0 {
+                return Err(Exception::throw_type(&ctx, "scroll offset must be a finite non-negative number"));
+            }
+            live_virtual_scroll(&ctx, &scroll_to_offset, handle)?.scroll_to_offset(offset);
+            Ok(())
+        }),
+    )?;
+
     let scroll_to_bottom = runtime.clone();
     globals.set(
         "__virtual_scroll_to_bottom",

@@ -6976,6 +6976,12 @@ globalThis.__gpui = (() => {
       }
       __virtual_scroll_to_item(handle, index, String(strategy ?? "top"));
     },
+    scroll_to_offset: (offset) => {
+      if (typeof offset !== "number" || !Number.isFinite(offset) || offset < 0) {
+        throw new TypeError("scroll_to_offset(offset) needs a finite, non-negative number");
+      }
+      __virtual_scroll_to_offset(handle, offset);
+    },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
     ...scrollPosition(handle),
     release: () => __virtual_scroll_release(handle),

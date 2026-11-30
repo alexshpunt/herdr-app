@@ -355,6 +355,63 @@ export default class extends View {
 }
 
 #[gpui::test]
+fn virtual_list_exact_offset_tracks_changed_sizes_and_clamps(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { note } from "fixture";
+export default class extends View {
+  init(_, cx) {
+    this.sizes = Array(50).fill(20);
+    this.rows = VirtualListScrollHandle.new();
+    this.rows.scroll_to_offset(205);
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  render() {
+    return div().size_full().track_focus(this.focus).on_key_down((e, cx) => {
+      if (e.key === "a") { this.sizes[0] = 50; this.rows.scroll_to_offset(235); }
+      if (e.key === "b") { this.rows.scroll_to_offset(Number.MAX_VALUE); }
+      if (e.key === "c") { this.rows.scroll_to_bottom(); this.rows.scroll_to_offset(25); }
+      if (e.key === "r") note(this.rows.offset().y);
+      cx.notify();
+    }).child(div().w(40).h(100).child(v_virtual_list("rows", 50, this.sizes, i => String(i),
+      range => Array.from({ length: range.end - range.start }, (_, i) => div().h(this.sizes[range.start + i])))
+      .track_scroll(this.rows)));
+  }
+}"#);
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    herdr_shell::policy::set_default(Policy::new().with_host_module(
+        HostModule::new("fixture").function("note", move |a| {
+            calls.borrow_mut().push(a.number(0)?);
+            Ok(HostValue::Null)
+        })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    let mut read = |keys: &str| {
+        visual.simulate_keystrokes(keys);
+        for _ in 0..3 {
+            visual.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            visual.run_until_parked();
+        }
+    };
+    read(""); read("r");
+    assert_eq!(notes.borrow().last(), Some(&205.));
+    read("a"); read("r");
+    assert_eq!(notes.borrow().last(), Some(&235.));
+    read("b"); read("r");
+    assert_eq!(notes.borrow().last(), Some(&930.));
+    read("c"); read("r");
+    assert_eq!(notes.borrow().last(), Some(&25.));
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
 fn external_file_drops_reach_mod_elements(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent, InputEvent};
     cx.update(herdr_shell::init);

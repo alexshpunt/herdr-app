@@ -1486,6 +1486,11 @@ element like an array (a render of 200,000 rows costs about a millisecond more t
 of 1,000). `track_scroll` works on a
 plain scroll area and the virtual-list pair; `list` and `uniform_list` keep
 their own position, so pair a `Scrollbar` of the same id instead.
+A virtual handle's `scroll_to_offset(distance)` moves to an exact non-negative
+script-pixel offset on the next frame, clamped to the new scrollable extent.
+To keep an item in place after sizes change above it, save its intra-item offset,
+then scroll to the sum of the new preceding sizes plus that offset. The last of
+`scroll_to_item`, `scroll_to_offset` and `scroll_to_bottom` wins.
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.

@@ -372,6 +372,8 @@ fn scroll_position(
             .clone()
     });
 
+    scroll.set_scroll_offset_scale(crate::value::pixel_scale());
+
     shared_scroll_position(identity, window, cx).update(cx, |shared, _| {
         *shared = SharedScroll::Handle(scroll.base_handle().clone())
     });
