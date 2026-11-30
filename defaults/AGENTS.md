@@ -1670,6 +1670,12 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
+- Snapshot changes: `nextSnapshotChange(keys)` waits for one of the named snapshot parts to
+  change; events coalesce until read. With `{manual: true}`, those keys stop automatically
+  invalidating the mod copy, including reads by child views and callbacks. Keep one loop per
+  copy, subscribe before reading the initial state, and explicitly `cx.notify()` the affected
+  view when its data changes. Manual keys remain fixed until the copy unloads. Other keys keep
+  their ordinary automatic invalidation. The exact keys and type are in `herdr.d.ts`.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all; values survive a restart), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),
