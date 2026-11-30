@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -89,6 +89,7 @@ export class Orchestrator {
       if (saved.fingerprint !== fingerprint) throw new Error(`Request ${input.requestId} already records different inputs; inspect its agent rather than reusing its key`);
       return { ...saved, reused: true };
     }
+    let unsubmittedPrimary;
     const launch = async (chosen, space) => {
       aborted(signal);
       // A new attempt has no confirmed identity until its own launch/observation.
@@ -97,7 +98,12 @@ export class Orchestrator {
       receipt.outcome = 'unknown';
       receipt.detail = 'Launch intent saved; inspect Herdr before retrying an unconfirmed launch.';
       await this.save(file, receipt);
-      const target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth });
+      let target;
+      try { target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth }); }
+      catch (error) {
+        if (receipt.attempts.length === 0 && error?.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied') unsubmittedPrimary = error;
+        throw error;
+      }
       for (const field of ['terminal', 'tab', 'space']) nonempty(target[field], `launch result ${field}`);
       receipt = { ...receipt, ...target, outcome: 'pending', detail: 'Waiting for the first successful assistant response', attempts: [...receipt.attempts, { model: chosen, thinking, ...target }] };
       await this.save(file, receipt);
@@ -157,6 +163,14 @@ export class Orchestrator {
         }
       }
     } catch (error) {
+      if (unsubmittedPrimary && error === unsubmittedPrimary) {
+        // Only this creator can remove its intent. Readers cannot launch until it is gone.
+        // If removal fails, retain the conservative unknown receipt instead.
+        try { await unlink(file); } catch {
+          throw Object.assign(new Error('The launch was not submitted but its receipt could not be cleared; inspect it before retrying.'), { code: 'HERDR_OUTCOME_UNKNOWN', effect: 'unknown' });
+        }
+        throw error;
+      }
       receipt.detail = `${error.message}. Inspect the existing agent before using another requestId.`;
       // A failed observation is not proof that the launch failed.
       if (receipt.outcome !== 'unknown') receipt.outcome = 'pending';
