@@ -73,7 +73,7 @@ impl EventLines {
         EventLines { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
     }
 
-    /// Bounded candidates for ownership reads, newest finished first.
+    /// Candidates for ownership reads, newest finished first.
     pub fn finished_helpers(&self) -> Value {
         let mut records: Vec<&Value> = self.terminals.iter().filter(|t| {
             t["state"] == "finished"
@@ -83,7 +83,7 @@ impl EventLines {
         }).collect();
         records.sort_by(|a, b| b["finished_ms"].as_u64().unwrap_or(0).cmp(&a["finished_ms"].as_u64().unwrap_or(0))
             .then_with(|| a["address"].as_str().cmp(&b["address"].as_str())));
-        Value::Array(records.into_iter().take(256).map(|t| json!({
+        Value::Array(records.into_iter().map(|t| json!({
             "address": t["address"], "name": t["name"], "state": t["state"],
             "labels": t["labels"], "finished_ms": t["finished_ms"]
         })).collect())
@@ -772,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn finished_helper_candidates_follow_events_and_remain_bounded() {
+    fn finished_helper_candidates_include_old_records_and_follow_events() {
         let mut records: Vec<Value> = (0..260).map(|i| json!({
             "address": format!("t{i}"), "state": "finished", "name": format!("helper-{i}"),
             "finished_ms": i, "labels": {"herdr.helper-owner": "owner"}
@@ -783,10 +783,10 @@ mod tests {
         let mut lines = EventLines::new(&json!({"seq":1, "terminals":records}));
         let candidates = lines.finished_helpers();
         let candidates = candidates.as_array().unwrap();
-        assert_eq!(candidates.len(), 256);
+        assert_eq!(candidates.len(), 261);
         assert_eq!(candidates[0]["address"], "ttamed");
         assert_eq!(candidates[1]["address"], "t259");
-        assert_eq!(candidates[255]["address"], "t5");
+        assert_eq!(candidates[260]["address"], "t0");
         assert_eq!(candidates[1]["labels"]["herdr.helper-owner"], "owner");
         assert_eq!(candidates[1]["name"], "helper-259");
         let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"remote/tlive","data":data}}));

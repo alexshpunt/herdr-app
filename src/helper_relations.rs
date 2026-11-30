@@ -162,46 +162,94 @@ fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
     Ok((on, id))
 }
 
+// One worker handles each machine at a time. A disconnected machine therefore
+// cannot occupy every worker with its own terminals and delay healthy machines.
+const READ_WORKERS: usize = 16;
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn read_batch<F>(terminals: &[String], budget: std::time::Duration, read_one: F) -> Value
+where
+    F: Fn(&str, std::time::Instant) -> Result<Value, String> + Sync,
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let deadline = std::time::Instant::now() + budget;
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut by_machine = std::collections::HashMap::new();
+    for terminal in terminals {
+        let machine = terminal.split_once('/').map_or("", |(machine, _)| machine);
+        let group = *by_machine.entry(machine).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[group].push(terminal);
+    }
+    // Reserve a share of the budget for each wave of machines, so a full
+    // wave of unreachable cores cannot starve the machines queued behind it.
+    let waves = groups.len().div_ceil(READ_WORKERS).max(1);
+    let group_budget = budget / waves as u32;
+    let next = AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(serde_json::Map::new());
+    std::thread::scope(|scope| {
+        for _ in 0..groups.len().min(READ_WORKERS) {
+            let read_one = &read_one;
+            let groups = &groups;
+            let next = &next;
+            let results = &results;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(group) = groups.get(index) else {
+                        break;
+                    };
+                    let group_deadline = deadline.min(std::time::Instant::now() + group_budget);
+                    for terminal in group {
+                        let result = if std::time::Instant::now() >= group_deadline {
+                            Err("ownership read deadline exceeded".to_owned())
+                        } else {
+                            read_one(terminal, group_deadline)
+                        };
+                        results.lock().unwrap().insert(
+                            (*terminal).to_owned(),
+                            match result {
+                                Ok(value) => value,
+                                Err(error) => json!({"error":error}),
+                            },
+                        );
+                    }
+                }
+            });
+        }
+    });
+    Value::Object(results.into_inner().unwrap())
+}
+
+fn read_one(
+    core: &crate::hc::Core,
+    terminal: &str,
+    deadline: std::time::Instant,
+) -> Result<Value, String> {
+    let (on, id) = address(terminal)?;
+    let name = format!("ho.{:x}", Sha256::digest(id.as_bytes()));
+    let name = &name[..31];
+    let call = |method, args| {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "ownership read deadline exceeded".to_owned())?;
+        core.call_timeout(method, args, remaining)
+            .map_err(|e| e.to_string())
+    };
+    let record = call("terminal.get", json!({"terminal":terminal}))?;
+    let doc = call("doc.get", json!({"name":name,"on":on}))?;
+    let after = call("terminal.get", json!({"terminal":terminal}))?;
+    normalize_read(&record, &after, &doc)
+}
+
 /// Every result is independent: an inaccessible core is never interpreted as released.
 pub fn read(core: &crate::hc::Core, terminals: &[String]) -> Value {
-    let mut out = serde_json::Map::new();
-    for terminal in terminals {
-        let result = (|| -> Result<Value, String> {
-            let (on, id) = address(terminal)?;
-            let name = format!("ho.{:x}", Sha256::digest(id.as_bytes()));
-            let name = &name[..31];
-            let record = core
-                .call_timeout(
-                    "terminal.get",
-                    json!({"terminal":terminal}),
-                    std::time::Duration::from_secs(5),
-                )
-                .map_err(|e| e.to_string())?;
-            let doc = core
-                .call_timeout(
-                    "doc.get",
-                    json!({"name":name,"on":on}),
-                    std::time::Duration::from_secs(5),
-                )
-                .map_err(|e| e.to_string())?;
-            let after = core
-                .call_timeout(
-                    "terminal.get",
-                    json!({"terminal":terminal}),
-                    std::time::Duration::from_secs(5),
-                )
-                .map_err(|e| e.to_string())?;
-            normalize_read(&record, &after, &doc)
-        })();
-        out.insert(
-            terminal.clone(),
-            match result {
-                Ok(value) => value,
-                Err(error) => json!({"error":error}),
-            },
-        );
-    }
-    Value::Object(out)
+    read_batch(terminals, READ_BUDGET, |terminal, deadline| {
+        read_one(core, terminal, deadline)
+    })
 }
 
 #[cfg(test)]
@@ -209,6 +257,56 @@ mod tests {
     use super::*;
     fn record() -> Value {
         json!({"state":"live","pid":42,"labels":{"herdr.pi":json!({"version":1,"pid":42,"session":"s1","helperSession":"s1"}).to_string(),"herdr.helper-owner":json!({"terminal":"workstation/t1","session":"owner"}).to_string(),"herdr.relation":"replica"}})
+    }
+    #[test]
+    fn disconnected_machine_does_not_hide_available_results() {
+        let mut terminals: Vec<String> = (0..25).map(|i| format!("offline/t{i}")).collect();
+        terminals.push("online/t1".to_owned());
+        let results = read_batch(
+            &terminals,
+            std::time::Duration::from_millis(100),
+            |terminal, deadline| {
+                if terminal.starts_with("offline/") {
+                    std::thread::sleep(
+                        deadline.saturating_duration_since(std::time::Instant::now()),
+                    );
+                    Err("unreachable".to_owned())
+                } else {
+                    Ok(json!({"owner":"online/t2", "ownerSession":"session", "kind":"tamed"}))
+                }
+            },
+        );
+        assert_eq!(results["online/t1"]["owner"], "online/t2");
+        for terminal in &terminals[..25] {
+            assert!(results[terminal]["error"].is_string());
+            assert!(results[terminal].get("owner").is_none());
+        }
+    }
+
+    #[test]
+    fn machine_waves_give_queued_machines_a_chance() {
+        let mut terminals: Vec<String> = (0..READ_WORKERS)
+            .map(|i| format!("offline{i}/t1"))
+            .collect();
+        terminals.push("online/t1".to_owned());
+        let results = read_batch(
+            &terminals,
+            std::time::Duration::from_secs(1),
+            |terminal, deadline| {
+                if terminal.starts_with("offline") {
+                    std::thread::sleep(
+                        deadline.saturating_duration_since(std::time::Instant::now()),
+                    );
+                    Err("unreachable".to_owned())
+                } else {
+                    Ok(json!({"pending":true}))
+                }
+            },
+        );
+        assert_eq!(results["online/t1"], json!({"pending":true}));
+        for terminal in &terminals[..READ_WORKERS] {
+            assert!(results[terminal]["error"].is_string());
+        }
     }
     #[test]
     fn normalizes_launch_claim_release_and_replacement() {

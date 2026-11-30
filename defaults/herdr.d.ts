@@ -114,7 +114,8 @@ export function hc(args: string[]): Promise<ExecResult>;
  * A failed or pending read is never a release. `ownerSession` identifies the owning Pi session; compare it with the
  * owner's current session before grouping. A missing launch relation yields a null kind.
  * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
- * addresses. The promise rejects if the local core cannot be reached. */
+ * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
+ * The promise rejects if the local core cannot be reached. */
 export function helperRelations(terminals: string[]): Promise<Record<string,
   { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
   { pending: true } | { error: string }
@@ -431,9 +432,9 @@ export function setAgentOrder(addresses: string[]): null;
  *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end. Live. */
 export function terminals(): (Record<string, any> & TerminalSelectionState)[];
 
-/** Up to 256 finished Pi or launched helper candidates from the current core event snapshot,
- *  newest first. Records may disappear when removed or unavailable; absence does not mean
- *  ownership was released. Use helperRelations() to check ownership and availability. Live. */
+/** Finished Pi or launched helper candidates from the current core event snapshot, newest
+ *  first. Records may disappear when removed or unavailable; absence does not mean ownership
+ *  was released. Check ownership with helperRelations(), in batches of at most 256. Live. */
 export function finishedHelpers(): { address: string; name: string | null; state: "finished"; labels: Record<string, string>; finished_ms: number | null }[];
 
 /** Reads up to 128 rows from an attached terminal view, or returns null without a view.
