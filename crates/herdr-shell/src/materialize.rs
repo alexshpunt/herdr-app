@@ -1122,7 +1122,7 @@ fn materialize_component(
             }
             .style(
                 TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(
-                    StyleRefinement::default().text_size(gpui::px(14.0)),
+                    StyleRefinement::default().text_size(gpui::px(18.0)),
                 ),
             )
             .code_block_highlighter(|block| {
