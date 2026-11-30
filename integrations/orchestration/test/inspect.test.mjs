@@ -89,6 +89,17 @@ test('live question and error tracking survives the new timeline contract', () =
   assert.equal(inspection.timeline().lastError, undefined);
 });
 
+test('inspection tracks user aborts across reloads and subsequent runs', () => {
+  const aborted = entry('assistant', [text('partial')], { stopReason: 'aborted' });
+  const inspection = setup([entry('user', 'work'), aborted]);
+  assert.equal(inspection.timeline().aborted, true);
+  inspection.event({ type: 'before_agent_start' });
+  assert.equal(inspection.timeline().aborted, false);
+  inspection.event({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
+  assert.equal(inspection.timeline().aborted, false);
+  assert.equal(setup([aborted, entry('user', 'again')]).timeline().aborted, false);
+});
+
 test('history indexes all branch parts and pages exclusively before the requested index', () => {
   const branch = [entry('user', [text('request')]), entry('assistant', [{ type: 'thinking', thinking: 'plan' }, call('one', { path: 'fixture' }), text('reply')]), entry('toolResult', [text('result')], { toolName: 'bash', toolCallId: 'one' })];
   const inspection = setup(branch);
