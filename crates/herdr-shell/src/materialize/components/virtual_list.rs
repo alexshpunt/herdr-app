@@ -103,7 +103,7 @@ struct RangeKey {
 #[cfg(test)]
 mod range_key_tests {
     use super::*;
-    use gpui::{px, size};
+    use gpui::{AppContext, px, size};
 
     #[gpui::test]
     fn owner_changes_drop_retained_ranges(cx: &mut gpui::TestAppContext) {
