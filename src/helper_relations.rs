@@ -271,6 +271,53 @@ mod tests {
     }
 
     #[test]
+    fn pending_identity_does_not_hide_corrupt_ownership() {
+        let mut starting = record();
+        starting["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.pi");
+        for doc in [
+            json!({"version": 1, "value": null}),
+            json!({"version": 0, "value": {"owner": null}}),
+            json!({"version": 1, "value": {"version": 1, "targetSession": "s1", "owner": {"terminal": "t1"}}}),
+            json!({"version": 1, "value": {"version": 1, "owner": null}}),
+        ] {
+            assert!(normalize(&starting, &doc).is_err());
+        }
+        let stale = json!({"version": 1, "value": {"version": 1, "targetSession": "old", "owner": {"terminal": "workstation/t2", "session": "owner"}}});
+        assert_eq!(
+            normalize(&starting, &stale).unwrap(),
+            json!({"pending": true})
+        );
+    }
+
+    #[test]
+    fn ownership_read_waits_for_each_relevant_record_change() {
+        let before = record();
+        let doc = json!({"version": 1, "value": {"version": 1, "targetSession": "s1", "owner": {"terminal": "workstation/t2", "session": "owner"}}});
+        for (pointer, value) in [
+            ("/state", json!("finished")),
+            ("/pid", json!(43)),
+            ("/foreground", json!({"pid": 43})),
+            ("/labels/herdr.pi", json!("changed")),
+            ("/labels/herdr.helper-owner", json!("changed")),
+            ("/labels/herdr.relation", json!("subagent")),
+        ] {
+            let mut after = before.clone();
+            if pointer == "/foreground" {
+                after["foreground"] = value;
+            } else {
+                *after.pointer_mut(pointer).unwrap() = value;
+            }
+            assert_eq!(
+                normalize_read(&before, &after, &doc).unwrap(),
+                json!({"pending": true})
+            );
+        }
+    }
+
+    #[test]
     fn validates_addresses() {
         assert_eq!(
             address("workstation/t42").unwrap(),
