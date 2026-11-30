@@ -31,7 +31,7 @@
 //! [`Scrollbar`]: gpui_base::Scrollbar
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -50,7 +50,7 @@ use crate::{
         components::scrollbar::{SharedScroll, shared_scroll_position},
         materialize_subtree, warn_ignored_key, warn_unhonoured_a11y,
     },
-    spec::{CallbackId, VirtualListSpec},
+    spec::{CallbackId, ItemSpecs, VirtualListSpec},
 };
 
 /// The entity base's constructor takes.
@@ -90,6 +90,124 @@ pub(in crate::materialize) fn warn_lazy_list_misuse(
 
 struct VirtualItems;
 
+#[derive(PartialEq)]
+struct RangeKey {
+    content: String,
+    axis: Axis,
+    count: usize,
+    pixel_scale: f32,
+    range: Range<usize>,
+    sizes: Vec<gpui::Size<Pixels>>,
+    geometry: Option<Vec<(Pixels, Pixels)>>,
+}
+#[cfg(test)]
+mod range_key_tests {
+    use super::*;
+    use gpui::{AppContext, px, size};
+
+    #[gpui::test]
+    fn owner_changes_drop_retained_ranges(cx: &mut gpui::TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let (first, second) =
+            cx.update(|cx| (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id()));
+        let owner = Some((Some(first), Some(1)));
+        let mut cache = RangeCache::default();
+        cache.prepare(&runtime, Some("same".into()), owner);
+        let snapshot = crate::snapshot::RenderSnapshot::new(
+            &runtime,
+            0,
+            0,
+            crate::spec::SpecArena::new(),
+            None,
+            None,
+        );
+        let items = Rc::new(ItemSpecs::new(snapshot, Default::default(), Vec::new()));
+        let key = || RangeKey {
+            content: "same".into(),
+            axis: Axis::Vertical,
+            count: 0,
+            pixel_scale: 1.,
+            range: 0..0,
+            sizes: Vec::new(),
+            geometry: None,
+        };
+        cache.entries.push((key(), items.clone()));
+        cache.prepare(&runtime, Some("same".into()), owner);
+        assert_eq!(cache.entries.len(), 1, "same owner retains the range");
+        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(1))));
+        assert!(
+            cache.entries.is_empty(),
+            "another view must clear retained rows"
+        );
+        cache.entries.push((key(), items));
+        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(2))));
+        assert!(
+            cache.entries.is_empty(),
+            "another application generation must clear retained rows"
+        );
+    }
+
+    #[test]
+    fn geometry_changes_invalidate_an_otherwise_identical_range() {
+        let key = |geometry| RangeKey {
+            content: "same".into(),
+            axis: Axis::Vertical,
+            count: 1,
+            pixel_scale: 1.,
+            range: 0..1,
+            sizes: vec![size(px(0.), px(20.))],
+            geometry,
+        };
+        let original = key(Some(vec![(px(0.), px(20.))]));
+        assert!(original == key(Some(vec![(px(0.), px(20.))])));
+        assert!(original != key(Some(vec![(px(10.), px(20.))])));
+        assert!(original != key(Some(vec![(px(0.), px(30.))])));
+        assert!(original != key(None));
+    }
+}
+
+#[derive(PartialEq)]
+struct ItemCacheKey {
+    index: usize,
+    content: String,
+    axis: Axis,
+    count: usize,
+    size: gpui::Size<Pixels>,
+    cross_size: Option<Pixels>,
+    pixel_scale: f32,
+    measuring: bool,
+}
+
+#[derive(Default)]
+pub(in crate::materialize) struct RangeCache {
+    runtime: Weak<ShellRuntime>,
+    content: Option<String>,
+    owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+    entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
+    items: Vec<(ItemCacheKey, Rc<ItemSpecs>)>,
+}
+
+impl RangeCache {
+    fn prepare(
+        &mut self,
+        runtime: &Rc<ShellRuntime>,
+        content: Option<String>,
+        owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+    ) {
+        if content.is_none()
+            || self.content != content
+            || self.owner != owner
+            || !Weak::ptr_eq(&self.runtime, &Rc::downgrade(runtime))
+        {
+            self.entries.clear();
+            self.items.clear();
+            self.runtime = Rc::downgrade(runtime);
+            self.content = content;
+            self.owner = owner;
+        }
+    }
+}
+
 impl Render for VirtualItems {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
@@ -121,6 +239,29 @@ pub(in crate::materialize) fn virtual_list(
     let identity = ElementId::Name(SharedString::from(spec.id().to_owned()));
     let scroll = scroll_position(runtime, &behavior, &identity, window, cx);
     let host = window.use_keyed_state((identity.clone(), "virtual-list"), cx, |_, _| VirtualItems);
+    let cache = window
+        .use_keyed_state((identity.clone(), "virtual-list-ranges"), cx, |_, _| {
+            Rc::new(RefCell::new(RangeCache::default()))
+        })
+        .read(cx)
+        .clone();
+    let owner = runtime.virtual_item_owner(spec.render_items());
+    let content_key = spec
+        .content_key()
+        .filter(|_| owner.is_some())
+        .map(str::to_owned);
+    let item_cache = spec.item_cache().filter(|_| owner.is_some());
+    let axis = spec.axis();
+    let cache_sizes = spec.sizes().clone();
+    cache.borrow_mut().prepare(
+        runtime,
+        if item_cache.is_some() {
+            Some("\u{0}per-item".into())
+        } else {
+            content_key.as_ref().map(|key| format!("range:{key}"))
+        },
+        owner,
+    );
 
     // Weak, so an element outliving its runtime renders nothing rather than
     // keeping the VM alive for the length of a frame.
@@ -131,18 +272,54 @@ pub(in crate::materialize) fn virtual_list(
         click: behavior.on_item_click,
         secondary_click: behavior.on_item_secondary_click,
     };
-    let describe = move |_: &mut VirtualItems,
-                         range: Range<usize>,
-                         window: &mut Window,
-                         cx: &mut Context<VirtualItems>| {
-        render_range(&weak, get_key, render_items, handlers, range, window, cx)
-    };
-
     let sizes = spec.sizes().clone();
+    // The constructor's renderer is replaced below so the script also receives
+    // the exact positions used by base during prepaint.
+    let empty = |_: &mut VirtualItems,
+                 _: Range<usize>,
+                 _: &mut Window,
+                 _: &mut Context<VirtualItems>| Vec::<AnyElement>::new();
     let mut list = match spec.axis() {
-        Axis::Vertical => v_virtual_list(host, identity, sizes, describe),
-        Axis::Horizontal => h_virtual_list(host, identity, sizes, describe),
+        Axis::Vertical => v_virtual_list(host, identity, sizes, empty),
+        Axis::Horizontal => h_virtual_list(host, identity, sizes, empty),
     }
+    .with_geometry_and_cross_size_renderer(move |range, geometry, cross_size, window, cx| {
+        if let (Some(id), Some(runtime)) = (item_cache, weak.upgrade()) {
+            let Some(keys) =
+                runtime.virtual_item_cache_keys(id, range.clone(), geometry, window, cx)
+            else {
+                return Vec::new();
+            };
+            return render_cached_items(
+                &runtime,
+                &cache,
+                get_key,
+                render_items,
+                handlers,
+                range,
+                geometry,
+                cross_size,
+                axis,
+                &cache_sizes,
+                keys,
+                window,
+                cx,
+            );
+        }
+        render_range(
+            &weak,
+            get_key,
+            render_items,
+            handlers,
+            range,
+            geometry,
+            content_key
+                .as_deref()
+                .map(|content| (&cache, content, axis, &cache_sizes)),
+            window,
+            cx,
+        )
+    })
     .track_scroll(&scroll);
 
     if let Some(index) = behavior.item_to_measure_index {
@@ -214,6 +391,13 @@ pub(in crate::materialize) fn render_range(
     render_items: CallbackId,
     handlers: ItemHandlers,
     range: Range<usize>,
+    geometry: Option<&[(Pixels, Pixels)]>,
+    cache: Option<(
+        &Rc<RefCell<RangeCache>>,
+        &str,
+        Axis,
+        &Rc<Vec<gpui::Size<Pixels>>>,
+    )>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
@@ -222,10 +406,47 @@ pub(in crate::materialize) fn render_range(
     };
 
     runtime.metrics().time_frame_script(|| {
-        let Some(described) =
-            runtime.render_virtual_items(render_items, get_key, range.clone(), window, cx)
-        else {
-            return Vec::new();
+        let key = cache.as_ref().map(|(_, content, axis, sizes)| RangeKey {
+            content: (*content).to_owned(),
+            axis: *axis,
+            count: sizes.len(),
+            pixel_scale: crate::value::pixel_scale(),
+            range: range.clone(),
+            sizes: sizes.get(range.clone()).unwrap_or_default().to_vec(),
+            geometry: geometry.map(<[_]>::to_vec),
+        });
+        let cached = cache.as_ref().and_then(|(cache, _, _, _)| {
+            cache
+                .borrow()
+                .entries
+                .iter()
+                .find(|(entry, _)| Some(entry) == key.as_ref())
+                .map(|(_, items)| items.clone())
+        });
+        let described = if let Some(items) = cached {
+            items
+        } else {
+            let Some(items) = runtime.render_virtual_items(
+                render_items,
+                get_key,
+                range.clone(),
+                geometry,
+                window,
+                cx,
+            ) else {
+                return Vec::new();
+            };
+            let items = Rc::new(items);
+            if let (Some((cache, _, _, _)), Some(key)) = (cache, key) {
+                let mut cache = cache.borrow_mut();
+                // Measurement and visible ranges are the two regular callers.
+                // Bound retained arenas even while scrolling through many ranges.
+                if cache.entries.len() == 2 {
+                    cache.entries.remove(0);
+                }
+                cache.entries.push((key, items.clone()));
+            }
+            items
         };
 
         // Base zips the returned elements against the range, so a short answer
@@ -242,32 +463,131 @@ pub(in crate::materialize) fn render_range(
             );
         }
 
-        described
-            .roots()
-            .iter()
-            .zip(described.keys())
-            .map(|(root, key)| {
-                let item = materialize_subtree(&runtime, described.arena(), *root, window, cx);
-                let item = if handlers.is_empty() {
-                    item
-                } else {
-                    clickable(item, key.clone(), handlers, &runtime)
-                };
-                let lease = described.lease();
-                // GPUI's frame event table retains this closure until it replaces
-                // the frame, including while events from the old frame dispatch.
-                div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "gpui-shell-virtual-batch-item:{key}"
-                    ))))
-                    .size_full()
-                    .child(item)
-                    .on_mouse_move(move |_, _, _| {
-                        let _ = &lease;
+        materialize_items(&runtime, &described, handlers, window, cx)
+    })
+}
+
+fn materialize_items(
+    runtime: &Rc<ShellRuntime>,
+    described: &ItemSpecs,
+    handlers: ItemHandlers,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    described
+        .roots()
+        .iter()
+        .zip(described.keys())
+        .map(|(root, key)| {
+            let item = materialize_subtree(runtime, described.arena(), *root, window, cx);
+            let item = if handlers.is_empty() {
+                item
+            } else {
+                clickable(item, key.clone(), handlers, runtime)
+            };
+            // Keep callbacks alive until GPUI replaces the frame's event table.
+            let lease = described.lease();
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "gpui-shell-virtual-batch-item:{key}"
+                ))))
+                .size_full()
+                .child(item)
+                .on_mouse_move(move |_, _, _| {
+                    let _ = &lease;
+                })
+                .into_any_element()
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_cached_items(
+    runtime: &Rc<ShellRuntime>,
+    cache: &Rc<RefCell<RangeCache>>,
+    get_key: CallbackId,
+    render_items: CallbackId,
+    handlers: ItemHandlers,
+    range: Range<usize>,
+    geometry: Option<&[(Pixels, Pixels)]>,
+    cross_size: Option<Pixels>,
+    axis: Axis,
+    sizes: &Rc<Vec<gpui::Size<Pixels>>>,
+    keys: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    runtime.metrics().time_frame_script(|| {
+        let mut rendered = Vec::with_capacity(range.len());
+        let mut unique_keys = std::collections::HashSet::with_capacity(range.len());
+        for (position, content) in keys.into_iter().enumerate() {
+            let index = range.start + position;
+            let key = ItemCacheKey {
+                index,
+                content,
+                axis,
+                count: sizes.len(),
+                size: sizes[index],
+                cross_size,
+                pixel_scale: crate::value::pixel_scale(),
+                measuring: geometry.is_none(),
+            };
+            let cached = {
+                let mut cache = cache.borrow_mut();
+                cache
+                    .items
+                    .iter()
+                    .position(|(old, _)| *old == key)
+                    .map(|at| {
+                        let entry = cache.items.remove(at);
+                        let items = entry.1.clone();
+                        cache.items.push(entry);
+                        items
                     })
-                    .into_any_element()
-            })
-            .collect()
+            };
+            let items = match cached {
+                Some(items) => items,
+                None => {
+                    let item_geometry = geometry.and_then(|all| all.get(position..position + 1));
+                    let Some(items) = runtime.render_virtual_items(
+                        render_items,
+                        get_key,
+                        index..index + 1,
+                        item_geometry,
+                        window,
+                        cx,
+                    ) else {
+                        rendered.push(div().into_any_element());
+                        continue;
+                    };
+                    if items.roots().len() != 1 || items.keys().len() != 1 {
+                        tracing::warn!(
+                            "per-item virtual list renderer must return exactly one item"
+                        );
+                        rendered.push(div().into_any_element());
+                        continue;
+                    }
+                    let items = Rc::new(items);
+                    let mut cache = cache.borrow_mut();
+                    if cache.items.len() >= 256 {
+                        cache.items.remove(0);
+                    }
+                    cache.items.push((key, items.clone()));
+                    items
+                }
+            };
+            // Per-item calls cannot detect duplicates across the visible range.
+            // Validate retained keys too, before returning any rows to GPUI.
+            if !unique_keys.insert(items.keys()[0].clone()) {
+                tracing::error!(
+                    "virtual list get_key returned duplicate key `{}` in one visible range",
+                    items.keys()[0]
+                );
+                return Vec::new();
+            }
+            rendered.extend(materialize_items(runtime, &items, handlers, window, cx));
+        }
+        rendered
     })
 }
 

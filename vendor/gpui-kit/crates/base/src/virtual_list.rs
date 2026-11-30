@@ -212,7 +212,11 @@ where
 {
     let id: ElementId = id.into();
     let scroll_handle = VirtualListScrollHandle::new();
-    let render_range = move |visible_range, window: &mut Window, cx: &mut App| {
+    let render_range = move |visible_range: Range<usize>,
+                             _geometry: Option<&[(Pixels, Pixels)]>,
+                             _cross_size: Option<Pixels>,
+                             window: &mut Window,
+                             cx: &mut App| {
         view.update(cx, |this, cx| {
             f(this, visible_range, window, cx)
                 .into_iter()
@@ -248,7 +252,13 @@ pub struct VirtualList {
     items_count: usize,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     render_items: Box<
-        dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
+        dyn for<'a> Fn(
+            Range<usize>,
+            Option<&[(Pixels, Pixels)]>,
+            Option<Pixels>,
+            &'a mut Window,
+            &'a mut App,
+        ) -> SmallVec<[AnyElement; 64]>,
     >,
     sizing_behavior: ListSizingBehavior,
     item_to_measure_index: usize,
@@ -261,6 +271,42 @@ impl Styled for VirtualList {
 }
 
 impl VirtualList {
+    /// Replace the renderer with one that receives viewport-relative item geometry.
+    /// Geometry is absent for the separate cross-axis measurement call.
+    pub fn with_geometry_renderer(
+        mut self,
+        render: impl 'static
+        + Fn(
+            Range<usize>,
+            Option<&[(Pixels, Pixels)]>,
+            &mut Window,
+            &mut App,
+        ) -> Vec<AnyElement>,
+    ) -> Self {
+        self.render_items = Box::new(move |range, geometry, _, window, cx| {
+            render(range, geometry, window, cx).into_iter().collect()
+        });
+        self
+    }
+    /// Like `with_geometry_renderer`, also reporting the available cross-axis extent.
+    pub fn with_geometry_and_cross_size_renderer(
+        mut self,
+        render: impl 'static
+        + Fn(
+            Range<usize>,
+            Option<&[(Pixels, Pixels)]>,
+            Option<Pixels>,
+            &mut Window,
+            &mut App,
+        ) -> Vec<AnyElement>,
+    ) -> Self {
+        self.render_items = Box::new(move |range, geometry, cross_size, window, cx| {
+            render(range, geometry, cross_size, window, cx)
+                .into_iter()
+                .collect()
+        });
+        self
+    }
     pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
         self.base = self.base.track_scroll(&scroll_handle);
         self.scroll_handle = scroll_handle.clone();
@@ -350,7 +396,7 @@ impl VirtualList {
         }
 
         let item_ix = self.item_to_measure_index.min(self.items_count - 1);
-        let mut items = (self.render_items)(item_ix..item_ix + 1, window, cx);
+        let mut items = (self.render_items)(item_ix..item_ix + 1, None, list_width, window, cx);
         let Some(mut item_to_measure) = items.pop() else {
             return Size::default();
         };
@@ -378,6 +424,8 @@ pub struct VirtualListFrameState {
 #[derive(Default, Clone)]
 pub struct ItemSizeLayout {
     items_sizes: Rc<Vec<Size<Pixels>>>,
+    gap: Pixels,
+    scale_factor: f32,
     content_size: Size<Pixels>,
     sizes: Rc<[Pixels]>,
     origins: Rc<[Pixels]>,
@@ -502,8 +550,14 @@ impl Element for VirtualList {
                             .along(self.axis)
                             .to_pixels(font_size.into(), rem_size);
 
-                        if state.items_sizes != self.item_sizes {
+                        let scale_factor = window.scale_factor();
+                        if state.items_sizes != self.item_sizes
+                            || state.gap != gap
+                            || state.scale_factor != scale_factor
+                        {
                             state.items_sizes = self.item_sizes.clone();
+                            state.gap = gap;
+                            state.scale_factor = scale_factor;
                             // Prepare each item's size by axis
                             state.sizes = self
                                 .item_sizes
@@ -745,7 +799,25 @@ impl Element for VirtualList {
                     };
                     let visible_range = visible_range(item_origins, item_sizes, viewport);
 
-                    let items = (self.render_items)(visible_range.clone(), window, cx);
+                    let geometry: Vec<_> = visible_range
+                        .clone()
+                        .map(|ix| {
+                            (
+                                item_origins[ix] + scroll_offset.along(self.axis),
+                                item_sizes[ix],
+                            )
+                        })
+                        .collect();
+                    let items = (self.render_items)(
+                        visible_range.clone(),
+                        Some(&geometry),
+                        Some(match self.axis {
+                            Axis::Vertical => content_bounds.size.width,
+                            Axis::Horizontal => content_bounds.size.height,
+                        }),
+                        window,
+                        cx,
+                    );
 
                     let content_mask = ContentMask { bounds };
                     window.with_content_mask(Some(content_mask), |window| {

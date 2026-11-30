@@ -2130,6 +2130,11 @@ const ELEMENTS: &str = r#"
   export interface ItemRange {
     start: number;
     end: number;
+    /** For virtual lists, item positions relative to the content viewport, in script pixels.
+     * Indexed from start. Null during the separate cross-axis measurement pass.
+     * The size includes the gap after the item. Other list types return null.
+     */
+    geometry: { offset: number; size: number }[] | null;
   }
 
   /**
@@ -3074,6 +3079,21 @@ const BASE: &str = r#"  /** A row. */
    *   Required.
    * @param render  Called with the visible range; returns one element per item
    *   in it.
+   * @param options Pass `content_key` to opt into retaining descriptions for
+   *   unchanged ranges. Change it whenever row content, keys, handler captures,
+   *   selection, hover, theme, width or other renderer dependencies change.
+   *   The host separately checks the range, axis, count, item sizes, geometry,
+   *   pixel scale and owning view/application. Omit the option to describe rows
+   *   on every frame. Retained handlers keep their original captures until the
+   *   key changes; use the event's own `cx`, not a captured render context.
+   *   Alternatively pass `item_cache(range, cx)`, which runs for every layout
+   *   and prepaint (including hits), to receive fresh geometry and return one
+   *   string per index. Include item identity, all data and handler captures,
+   *   theme, selection, and the rendered coverage of tall items in each key.
+   *   Measurement has null geometry. In this mode the renderer receives one
+   *   item at a time and must not depend on the rest of the visible range.
+   *   The host also invalidates on owner, runtime, axis, item size, cross-axis
+   *   extent and pixel scale. When both are present, item_cache takes priority.
    */
   export function v_virtual_list(
     id: string | number,
@@ -3081,6 +3101,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /** `v_virtual_list` along the other axis; `item_sizes` are widths. */
@@ -3090,6 +3111,7 @@ const BASE: &str = r#"  /** A row. */
     item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /**

@@ -540,6 +540,8 @@ pub struct VirtualListSpec {
     sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
     get_key: CallbackId,
     render_items: CallbackId,
+    content_key: Option<String>,
+    item_cache: Option<CallbackId>,
 }
 
 impl VirtualListSpec {
@@ -549,6 +551,8 @@ impl VirtualListSpec {
         sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
         get_key: CallbackId,
         render_items: CallbackId,
+        content_key: Option<String>,
+        item_cache: Option<CallbackId>,
     ) -> Self {
         Self {
             id,
@@ -556,7 +560,17 @@ impl VirtualListSpec {
             sizes,
             get_key,
             render_items,
+            content_key,
+            item_cache,
         }
+    }
+
+    pub fn item_cache(&self) -> Option<CallbackId> {
+        self.item_cache
+    }
+
+    pub fn content_key(&self) -> Option<&str> {
+        self.content_key.as_deref()
     }
 
     /// The name that pairs the list with a `Scrollbar`, and its GPUI identity.
