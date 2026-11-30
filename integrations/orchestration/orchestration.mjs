@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 
 export function bindOrigin(snapshot, terminal, pid, session) {
   if (terminal.state && terminal.state !== 'live') throw new Error('This Herdr terminal is not live');
@@ -87,8 +88,31 @@ export class Orchestrator {
       try { saved = JSON.parse(await readFile(file, 'utf8')); }
       catch { throw new Error(`Request ${input.requestId} is being recorded or has an unreadable receipt; inspect Herdr before retrying`); }
       if (saved.fingerprint !== fingerprint) throw new Error(`Request ${input.requestId} already records different inputs; inspect its agent rather than reusing its key`);
-      return { ...saved, reused: true };
+      // Older versions saved explicit mailbox admission refusals as unknown.
+      // Only their exact first-attempt messages prove no launch was submitted.
+      const legacyRefusal = value => value?.outcome === 'unknown' && Array.isArray(value.attempts) && value.attempts.length === 0 && !value.terminal && !value.tab && !value.space && [
+        'The Herdr App request mailbox remained busy. This request was not submitted.. Inspect the existing agent before using another requestId.',
+        'The Herdr App request queue is full. This request was not submitted.. Inspect the existing agent before using another requestId.',
+      ].includes(value.detail);
+      if (!legacyRefusal(saved)) return { ...saved, reused: true };
+      // Keep this lock file: deleting it could split contenders across inodes.
+      // SQLite releases its OS lock after a crash, unlike a stale lock marker.
+      const lock = new DatabaseSync(`${file}.legacy-lock.sqlite`);
+      let held = false;
+      try {
+        try { lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE'); held = true; }
+        catch { return { ...saved, reused: true }; }
+        const current = JSON.parse(await readFile(file, 'utf8'));
+        if (current.fingerprint !== fingerprint || !legacyRefusal(current)) return { ...current, reused: true };
+        await unlink(file);
+        const handle = await open(file, 'wx', 0o600);
+        try { await handle.writeFile(JSON.stringify(receipt)); } finally { await handle.close(); }
+      } finally {
+        if (held) lock.exec('ROLLBACK');
+        lock.close();
+      }
     }
+    let unsubmittedPrimary;
     const launch = async (chosen, space) => {
       aborted(signal);
       // A new attempt has no confirmed identity until its own launch/observation.
@@ -97,7 +121,12 @@ export class Orchestrator {
       receipt.outcome = 'unknown';
       receipt.detail = 'Launch intent saved; inspect Herdr before retrying an unconfirmed launch.';
       await this.save(file, receipt);
-      const target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth });
+      let target;
+      try { target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth }); }
+      catch (error) {
+        if (receipt.attempts.length === 0 && error?.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied') unsubmittedPrimary = error;
+        throw error;
+      }
       for (const field of ['terminal', 'tab', 'space']) nonempty(target[field], `launch result ${field}`);
       receipt = { ...receipt, ...target, outcome: 'pending', detail: 'Waiting for the first successful assistant response', attempts: [...receipt.attempts, { model: chosen, thinking, ...target }] };
       await this.save(file, receipt);
@@ -157,6 +186,14 @@ export class Orchestrator {
         }
       }
     } catch (error) {
+      if (unsubmittedPrimary && error === unsubmittedPrimary) {
+        // Only this creator can remove its intent. Readers cannot launch until it is gone.
+        // If removal fails, retain the conservative unknown receipt instead.
+        try { await unlink(file); } catch {
+          throw Object.assign(new Error('The launch was not submitted but its receipt could not be cleared; inspect it before retrying.'), { code: 'HERDR_OUTCOME_UNKNOWN', effect: 'unknown' });
+        }
+        throw error;
+      }
       receipt.detail = `${error.message}. Inspect the existing agent before using another requestId.`;
       // A failed observation is not proof that the launch failed.
       if (receipt.outcome !== 'unknown') receipt.outcome = 'pending';

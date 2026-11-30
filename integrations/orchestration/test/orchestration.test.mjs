@@ -135,6 +135,70 @@ test('an early model exit reports its terminal error with the requested selectio
   assert.ok(result.detail.includes('high'));
   assert.ok(result.detail.includes('Unknown provider p/main'));
 }));
+test('a confirmed unsubmitted primary launch can retry the same request', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async args => {
+    api.calls.push(['refused', args]);
+    throw Object.assign(new Error('not submitted'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' });
+  };
+  await assert.rejects(new Orchestrator(api, root).create(input), error => error.effect === 'not-applied');
+  api.launch = launch;
+  const again = await new Orchestrator(api, root).create(input);
+  assert.equal(again.outcome, 'started');
+  assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
+
+test('legacy confirmed mailbox refusal can retry without duplicating under concurrency', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async () => { throw new Error('The Herdr App request mailbox remained busy. This request was not submitted.'); };
+  const old = await new Orchestrator(api, root).create(input);
+  assert.equal(old.outcome, 'unknown');
+  api.launch = launch;
+  const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
+
+test('legacy refusal on fallback never retries a created primary', () => fixture(async root => {
+  const api = client([record('failed'), record('failed')]);
+  const launch = api.launch;
+  let calls = 0;
+  api.launch = async args => {
+    if (++calls === 2) throw new Error('The Herdr App request queue is full. This request was not submitted.');
+    return launch(args);
+  };
+  const first = await new Orchestrator(api, root).create(input);
+  assert.equal(first.attempts.length, 1);
+  await new Orchestrator(api, root).create(input);
+  assert.equal(calls, 2);
+}));
+
+test('concurrent retries after non-submission launch at most one agent', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async () => { throw Object.assign(new Error('not submitted'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' }); };
+  await assert.rejects(new Orchestrator(api, root).create(input));
+  api.launch = launch;
+  const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
+
+test('a refused fallback never permits a duplicate primary launch', () => fixture(async root => {
+  const api = client([record('failed'), record('failed')]);
+  const launch = api.launch;
+  let calls = 0;
+  api.launch = async args => {
+    if (++calls === 2) throw Object.assign(new Error('not submitted'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' });
+    return launch(args);
+  };
+  await new Orchestrator(api, root).create(input);
+  await new Orchestrator(api, root).create(input);
+  assert.equal(calls, 2);
+}));
+
 test('unknown launch effect is never retried after reload', () => fixture(async root => {
   const api = client();
   api.launch = async () => { api.calls.push(['launch']); throw new Error('connection lost'); };
