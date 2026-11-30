@@ -149,6 +149,32 @@ test('a confirmed unsubmitted primary launch can retry the same request', () => 
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
 }));
 
+test('legacy confirmed mailbox refusal can retry without duplicating under concurrency', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async () => { throw new Error('The Herdr App request mailbox remained busy. This request was not submitted.'); };
+  const old = await new Orchestrator(api, root).create(input);
+  assert.equal(old.outcome, 'unknown');
+  api.launch = launch;
+  const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
+
+test('legacy refusal on fallback never retries a created primary', () => fixture(async root => {
+  const api = client([record('failed'), record('failed')]);
+  const launch = api.launch;
+  let calls = 0;
+  api.launch = async args => {
+    if (++calls === 2) throw new Error('The Herdr App request queue is full. This request was not submitted.');
+    return launch(args);
+  };
+  const first = await new Orchestrator(api, root).create(input);
+  assert.equal(first.attempts.length, 1);
+  await new Orchestrator(api, root).create(input);
+  assert.equal(calls, 2);
+}));
+
 test('concurrent retries after non-submission launch at most one agent', () => fixture(async root => {
   const api = client();
   const launch = api.launch;
