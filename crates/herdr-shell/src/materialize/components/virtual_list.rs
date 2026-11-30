@@ -517,6 +517,7 @@ fn render_cached_items(
 ) -> Vec<AnyElement> {
     runtime.metrics().time_frame_script(|| {
         let mut rendered = Vec::with_capacity(range.len());
+        let mut unique_keys = std::collections::HashSet::with_capacity(range.len());
         for (position, content) in keys.into_iter().enumerate() {
             let index = range.start + position;
             let key = ItemCacheKey {
@@ -573,6 +574,15 @@ fn render_cached_items(
                     items
                 }
             };
+            // Per-item calls cannot detect duplicates across the visible range.
+            // Validate retained keys too, before returning any rows to GPUI.
+            if !unique_keys.insert(items.keys()[0].clone()) {
+                tracing::error!(
+                    "virtual list get_key returned duplicate key `{}` in one visible range",
+                    items.keys()[0]
+                );
+                return Vec::new();
+            }
             rendered.extend(materialize_items(runtime, &items, handlers, window, cx));
         }
         rendered

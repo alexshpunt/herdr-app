@@ -10753,6 +10753,60 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_item_cache_rejects_duplicate_keys_across_cached_and_new_rows(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.ids = ["first", "second"];
+globalThis.versions = [0, 0];
+globalThis.clicks = 0;
+export default class Rows extends View {
+  render() {
+    return div().w(200).h(100).child(v_virtual_list("rows", 2, 40,
+      i => ids[i], range => [div().w_full().h(40).on_click(() => { clicks++; })],
+      { item_cache: range => versions.slice(range.start, range.end).map(String) }
+    ));
+  }
+}
+"#;
+    let view_type = runtime
+        .load_source("duplicate-item-cache.js", source)
+        .expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime.eval_for_benchmark("if (clicks !== 1) throw new Error('valid row did not receive click'); ids[1] = ids[0]; versions[1]++").unwrap();
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime.eval_for_benchmark("if (clicks !== 1) throw new Error('duplicate key rows stayed interactive'); ids[1] = 'second'; versions[1]++").unwrap();
+    redraw_and_read(&mut context, &view);
+    context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    context.run_until_parked();
+    runtime
+        .eval_for_benchmark("if (clicks !== 2) throw new Error('list did not recover')")
+        .unwrap();
+}
+
+#[gpui::test]
 fn virtual_list_item_cache_keeps_overlapping_rows_during_scroll(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
