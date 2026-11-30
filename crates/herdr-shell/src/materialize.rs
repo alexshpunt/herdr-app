@@ -1126,7 +1126,7 @@ fn materialize_component(
             if behavior.static_code == Some(true) {
                 let mut code_style = StyleRefinement::default().px(gpui::px(0.0));
                 code_style.text.font_size = refinement.text.font_size;
-                code_style.corner_radii = refinement.corner_radii;
+                code_style.corner_radii = refinement.corner_radii.clone();
                 view = view
                     .style(TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(code_style))
                     .shared_code_block_highlighter(crate::syntax::code_highlighter(
