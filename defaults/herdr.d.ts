@@ -798,6 +798,14 @@ export function shared(key: string): unknown;
 export function setShared(key: string, value: unknown): null;
 
 /**
+ * Waits until a selected snapshot changes. The first call subscribes this mod copy;
+ * later calls replace its selected keys. Changes while no call is waiting are coalesced
+ * into one wake-up, so read the current snapshot after each wake-up. Use one loop per copy.
+ * This does not change automatic re-rendering of snapshot readers.
+ */
+export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'focused' | 'layout' | 'window'>): Promise<null>;
+
+/**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).
  * With "focusable": true in mod.json, pane.go can move onto this copy and send "focus".
  * Focus your own handle then (this.handle.focus()) and handle keys with on_key_down.

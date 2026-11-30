@@ -705,6 +705,8 @@ thread_local! {
     static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
     static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
+    /// A bounded wake-up per subscriber: a slow mod reads the newest snapshot once.
+    static SNAPSHOT_WATCHERS: RefCell<Vec<SnapshotWatcher>> = const { RefCell::new(Vec::new()) };
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -734,6 +736,24 @@ impl Default for Snapshot {
     }
 }
 
+struct SnapshotWatcher {
+    copy: u64,
+    keys: Vec<String>,
+    sender: async_channel::Sender<()>,
+}
+
+fn wake_snapshot_watchers(key: &str) {
+    SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| {
+        watchers.retain(|watcher| {
+            if watcher.sender.is_closed() { return false; }
+            if watcher.keys.iter().any(|watched| watched == key) {
+                let _ = watcher.sender.try_send(());
+            }
+            true
+        });
+    });
+}
+
 /// Replaces one part of the snapshot; returns whether it changed.
 fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
     let changed = SNAPSHOT.with(|s| {
@@ -742,6 +762,7 @@ fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value))
     });
     if changed {
         REVISIONS.with_borrow_mut(|r| *r.entry(key).or_default() += 1);
+        wake_snapshot_watchers(key);
     }
     changed
 }
@@ -761,6 +782,7 @@ pub fn publish_agents(v: Value) -> bool {
 }
 pub fn panes_scrolled() {
     REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+    wake_snapshot_watchers("panes");
 }
 
 pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
@@ -1332,6 +1354,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
     let (link_tx, link_rx) = async_channel::unbounded::<Value>();
+    let (snapshot_tx, snapshot_rx) = async_channel::bounded::<()>(1);
     COMMANDS.with_borrow_mut(|commands| {
         commands.retain(|(_, _, tx)| !tx.is_closed());
         commands.push((copy, inst.name.clone(), cmd_tx));
@@ -1696,6 +1719,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
             Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+        })
+        .async_function("nextSnapshotChange", move |a| {
+            let values = a.get(0).and_then(HostValue::as_array).ok_or_else(|| HostError::new("nextSnapshotChange requires an array of snapshot keys"))?;
+            let keys = values.iter().map(|value| value.as_str().map(str::to_owned).ok_or_else(|| HostError::new("snapshot keys must be strings"))).collect::<Result<Vec<_>, _>>()?;
+            if keys.is_empty() || keys.iter().any(|key| !matches!(key.as_str(),
+                "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "focused" | "layout" | "window")) {
+                return Err(HostError::new("nextSnapshotChange requires known snapshot keys"));
+            }
+            SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| {
+                watchers.retain(|watcher| watcher.copy != copy && !watcher.sender.is_closed());
+                watchers.push(SnapshotWatcher { copy, keys, sender: snapshot_tx.clone() });
+            });
+            let rx = snapshot_rx.clone();
+            Ok(async move { rx.recv().await.map(|()| HostValue::Null).map_err(|_| HostError::new("herdr-app is shutting down")) })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
@@ -2191,6 +2228,39 @@ mod tests {
         assert!(exec_future("herdr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
         let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, Duration::from_millis(30)).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
+    }
+
+    #[test]
+    fn snapshot_watches_filter_and_coalesce_changes_until_read() {
+        let (tx, rx) = async_channel::bounded(1);
+        SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| watchers.push(SnapshotWatcher {
+            copy: 9087, keys: vec!["agents".into()], sender: tx,
+        }));
+        wake_snapshot_watchers("panes");
+        assert!(rx.try_recv().is_err());
+        wake_snapshot_watchers("agents");
+        wake_snapshot_watchers("agents");
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        wake_snapshot_watchers("agents");
+        SNAPSHOT_WATCHERS.with_borrow(|watchers| assert!(!watchers.iter().any(|w| w.copy == 9087)));
+    }
+
+    #[test]
+    fn unchanged_snapshot_does_not_wake_subscribers() {
+        std::thread::spawn(|| {
+            let (tx, rx) = async_channel::bounded(1);
+            SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| watchers.push(SnapshotWatcher {
+                copy: 9088, keys: vec!["agents".into()], sender: tx,
+            }));
+            assert!(!publish_agents(json!([])));
+            assert!(rx.try_recv().is_err());
+            assert!(publish_agents(json!([{ "address": "t1", "status": "working" }])));
+            assert!(rx.try_recv().is_ok());
+            assert!(!publish_agents(json!([{ "address": "t1", "status": "working" }])));
+            assert!(rx.try_recv().is_err());
+        }).join().unwrap();
     }
 
     #[test]
