@@ -255,7 +255,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("remoteFolderExists", |_| Ok(async { Ok(HostValue::Bool(false)) }));
     module = module.async_function("listFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
-    for name in ["nextCommand", "nextLink"] {
+    for name in ["nextCommand", "nextLink", "nextSnapshotChange"] {
         module = module.async_function(name, |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     }
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -319,6 +319,45 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         Ok(std::future::ready(Err::<HostValue, _>(HostError::new("fixture: unexpected _streamNext"))))
     });
     module.declarations(DECLARATIONS)
+}
+
+#[gpui::test]
+fn snapshot_subscription_wakes_the_mod_only_for_selected_changes(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let root = staged.0.join("snapshot-watch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("main.js"), r#"
+import { View, div } from 'gpui-kit';
+import { agents, spaces, nextSnapshotChange } from 'herdr';
+export default class Panel extends View {
+  init(_, cx) {
+    this.count = 0;
+    cx.spawn(async cx => { for (;;) { await nextSnapshotChange(['agents'], { manual: true }); this.count++; cx.notify(); } });
+  }
+  render() { agents(); spaces(); return div().child('changes:' + this.count); }
+}
+"#).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let policy = Policy::new().with_host_module(super::module(Instance { name: "snapshot-watch".into(), props: Value::Null }, 9089)).unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut panel = window.update(cx, |_, window, cx| {
+        let mut panel = DescriptionSession::load(runtime, &root, policy, window, cx).unwrap();
+        assert!(panel.describe(window, cx).unwrap().contains("changes:0"));
+        panel
+    }).unwrap();
+    cx.run_until_parked();
+    publish_spaces(json!([{ "id": "snapshot-watch-space" }]));
+    assert!(snapshot_changed(9089), "unwatched reads keep automatic invalidation");
+    cx.run_until_parked();
+    window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:0"))).unwrap();
+    publish_agents(json!([{ "address": "snapshot-watch-agent", "status": "working" }]));
+    assert!(!snapshot_changed(9089), "manual reads do not invalidate the root");
+    cx.run_until_parked();
+    window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("changes:1"))).unwrap();
+    drop(panel);
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui::test]
