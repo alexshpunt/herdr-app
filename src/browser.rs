@@ -2,6 +2,10 @@
 mod policy;
 mod embed;
 #[cfg(windows)]
+mod live_link;
+#[cfg(windows)]
+pub(crate) use live_link::LiveLink;
+#[cfg(windows)]
 mod live_protocol;
 #[cfg(windows)]
 mod network;
@@ -544,7 +548,7 @@ pub fn components() -> FrozenComponentRegistry {
             }),
         ])).unwrap();
         registry.register(ComponentDescriptor::new("LivePage", Arc::new(BrowserElement))
-            .with_documentation("Render a LivePageState in a sized history row.")
+            .with_documentation("Render a LivePageState in a sized history row. To open an HTTP(S) link, use the native link context menu and confirm the address in Herdr.")
             .with_constructors(vec![ConstructorDescriptor::new("LivePage", vec![ArgumentDescriptor::new("state", ArgumentSchema::Entity("HerdrLivePageState"))], |args| Ok(ComponentPayload::new(args[0].clone())))])
             .with_methods(vec![])).unwrap();
     }

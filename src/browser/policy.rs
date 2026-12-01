@@ -1,7 +1,11 @@
 //! Browser policy shared by initial loads and every navigation.
 
 pub fn allows_navigation(input: &str) -> bool {
-    url::Url::parse(input).is_ok_and(|url| {
+    http_url(input).is_some()
+}
+
+pub(super) fn http_url(input: &str) -> Option<url::Url> {
+    url::Url::parse(input).ok().filter(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.host_str().is_some()
             && url.username().is_empty()

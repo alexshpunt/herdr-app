@@ -3605,6 +3605,38 @@ impl AppWindow {
     }
 
     // ---- links -------------------------------------------------------------
+    #[cfg(windows)]
+    pub(crate) async fn open_live_link(cx: &mut AsyncWindowContext, link: crate::browser::LiveLink) {
+        let Ok(Some((tab, answer))) = cx.update_root(|root, window, cx| {
+            if !link.is_current(true) || !window.is_window_active() { return None; }
+            let root = root.downcast::<Self>().ok()?;
+            let tab = root.read(cx).model.active_tab()?.id.clone();
+            // The first button is the Windows task dialog's default. Escape
+            // also selects Cancel; opening always requires explicit consent.
+            let answer = window.prompt(
+                PromptLevel::Info,
+                "Open link in a Herdr tab?",
+                Some(&link.display_url()),
+                &[PromptButton::cancel("Cancel"), PromptButton::ok("Open tab")],
+                cx,
+            );
+            Some((tab, answer))
+        }) else { return };
+        if !matches!(answer.await, Ok(1)) { return; }
+        let _ = cx.update_root(|root, window, cx| {
+            let Ok(root) = root.downcast::<Self>() else { return };
+            root.update(cx, |this, cx| {
+                // A modal can obscure the source. It must still be the same
+                // live view generation in the still-selected source tab.
+                if !link.is_current(false) || this.model.active_tab().is_none_or(|active| active.id != tab) {
+                    return;
+                }
+                this.run("tab.new", json!({
+                    "name": "Website", "mod": "linear-browser", "props": { "url": link.url() }
+                }), window, cx);
+            });
+        });
+    }
 
     /// The terminal a link came from: an address, or the id on its own machine
     /// with its space there (`$HC_TERMINAL_ID` and the `herdr.space` label are
