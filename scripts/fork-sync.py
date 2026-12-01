@@ -28,9 +28,13 @@ def clean():
         raise RuntimeError("Use a clean disposable checkout for fork synchronization")
 
 
-def resolve_conflicts(command):
-    """Let a command resolve the merge in progress; accept it only if nothing is left unresolved."""
-    unmerged = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+def remove_root_agent_guide():
+    """Keep the upstream contributor guide out of the fork's root."""
+    git("rm", "-f", "--ignore-unmatch", "--", ":(top,literal)AGENTS.md")
+
+
+def resolve_conflicts(command, unmerged):
+    """Let a command resolve the remaining conflicts and check the result."""
     print("Merge conflicts in: " + ", ".join(unmerged), file=sys.stderr)
     # stdout carries only this script's JSON result; the resolver's own report goes to the log.
     if subprocess.run(shlex.split(command), stdout=sys.stderr).returncode:
@@ -40,7 +44,6 @@ def resolve_conflicts(command):
     markers = git("grep", "-n", "--cached", "-E", "^(<<<<<<<|>>>>>>>) ", "--", *unmerged, check=False).stdout.strip()
     if left or markers:
         raise RuntimeError("The conflict resolver left conflicts unresolved:\n" + (markers or "\n".join(left)))
-    git("commit", "--no-edit")
 
 
 def prepare(args):
@@ -50,11 +53,18 @@ def prepare(args):
     if ancestor(upstream, "HEAD"):
         return {"changed": False}
     git("switch", "-c", args.branch)
-    merged = git("merge", "--no-edit", upstream, check=False)
-    if merged.returncode:
+    # Inspect the index before committing even when upstream merges cleanly.
+    merged = git("merge", "--no-ff", "--no-commit", "--no-edit", upstream, check=False)
+    if git("rev-parse", "--verify", "MERGE_HEAD", check=False).returncode:
+        raise RuntimeError(merged.stderr.strip() or merged.stdout.strip())
+    remove_root_agent_guide()
+    unmerged = git("diff", "--name-only", "--diff-filter=U").stdout.split()
+    if unmerged:
         if not args.resolver:
             raise RuntimeError(merged.stderr.strip() or merged.stdout.strip())
-        resolve_conflicts(args.resolver)
+        resolve_conflicts(args.resolver, unmerged)
+        remove_root_agent_guide()
+    git("commit", "--no-edit")
     sha = git("rev-parse", "HEAD").stdout.strip()
     return {"changed": True, "branch": args.branch, "sha": sha}
 
