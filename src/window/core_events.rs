@@ -80,11 +80,10 @@ enum Wake {
 
 async fn wait(
     maintenance: &mut Task<()>,
-    opening: Option<&mut Task<Opened>>,
+    mut opening: Option<Pin<&mut Task<Opened>>>,
     machines: Option<&mut Task<MachineListing>>,
     events: Option<&Receiver<Stream>>,
 ) -> Wake {
-    let mut opening = opening.map(Pin::new);
     let mut machines = machines.map(Pin::new);
     let mut event = pin!(async {
         match events {
@@ -160,7 +159,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
         this.update(cx, |this, _| (this.core.clone(), this.core_generation))
     {
         let mut subscription: Option<Subscription> = None;
-        let mut opening = Some(open(&executor, core.clone(), true));
+        let mut opening = Some(Box::pin(open(&executor, core.clone(), true)));
         let mut machines = None;
         let mut known_machines = Arc::new(Value::Null);
         let mut event_lines = EventLines::default();
@@ -169,7 +168,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
         loop {
             let wake = wait(
                 &mut maintenance,
-                opening.as_mut(),
+                opening.as_mut().map(|task| task.as_mut()),
                 machines.as_mut(),
                 subscription.as_ref().map(|s| &s.events),
             )
@@ -186,7 +185,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 Wake::Maintenance => {
                     maintenance = executor.timer(MAINTENANCE_INTERVAL);
                     if subscription.is_none() && opening.is_none() {
-                        opening = Some(open(&executor, core.clone(), false));
+                        opening = Some(Box::pin(open(&executor, core.clone(), false)));
                     }
                 }
                 Wake::Opened(result) => {
