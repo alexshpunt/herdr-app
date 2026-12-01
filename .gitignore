@@ -4,3 +4,4 @@
 /.brain
 /AGENTS.local.md
 /scripts/__pycache__/
+/node_modules
