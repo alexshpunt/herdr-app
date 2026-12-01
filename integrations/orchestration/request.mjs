@@ -32,7 +32,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']
   const route = reachable(record, pid, session);
   if (!route) throw new Error('The Pi identity or message route changed; inspect the agent and reload Pi');
   let result;
-  try { result = await requestAgentMessage(route, inspecting ? { action: 'inspect', pid, session } : history ? { ...envelope, pid, session } : { id: randomUUID(), pid, session, message: envelope.message }); }
+  try { result = await requestAgentMessage(route, inspecting ? { action: 'inspect', pid, session } : history ? { ...envelope, pid, session } : { id: randomUUID(), pid, session, message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) }); }
   catch { throw new Error('Pi message delivery was not confirmed; inspect the agent before resending'); }
   if (result?.outcome !== (inspecting ? 'inspected' : history ? 'history' : 'submitted')) throw new Error(result?.error || 'The Pi session did not confirm the request');
   process.stdout.write(`${JSON.stringify(result)}\n`);

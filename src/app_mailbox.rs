@@ -227,6 +227,9 @@ pub struct Claim {
     accepted: Value,
 }
 impl Claim {
+    pub fn deadline(&self) -> u64 {
+        self.accepted["expires"].as_u64().unwrap_or(0).saturating_sub(5_000)
+    }
     /// Extract the internal helper flag and bind ownership to the validated mailbox caller.
     pub fn helper_launch(&self, address: &str) -> anyhow::Result<Option<(Value, Value)>> {
         let mut wire = self.wire.clone();

@@ -143,10 +143,11 @@ fn drain(
     (pushed, false)
 }
 
-fn project(lines: &EventLines, core: &Core, machines: &Value) -> (Value, Value) {
+fn project(lines: &EventLines, core: &Core, machines: &Value) -> (Value, Value, Vec<Value>) {
     (
         lines.live_for(&core.hello, machines),
         lines.finished_helpers(),
+        lines.sleeping(),
     )
 }
 
@@ -276,7 +277,8 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 }
                 let changed = machine_list.is_some()
                     && this.documents_updated(machine_list, vec![], window, cx);
-                if let Some((list, finished)) = listed {
+                if let Some((list, finished, sleeping)) = listed {
+                    this.sleeping_agents = sleeping;
                     let changed = mods::publish_finished_helpers(finished);
                     this.terminals_listed(list, window, cx);
                     if changed {

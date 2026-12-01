@@ -85,6 +85,21 @@ test('an uncertain write is not retried', async () => {
   assert.equal(core.writes, 1);
 });
 
+test('sleeping and waking helpers retain ownership and reject a stale identity', async () => {
+  const core = fixture({ marker: alice });
+  for (const state of ['asleep', 'waking']) {
+    core.record.state = state;
+    core.record.pid = null;
+    assert.equal((await run(core, 'read')).owner.session, alice.session);
+    await assert.rejects(run(core, 'read', alice, { pid: 23, session: 'worker' }), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  }
+  const revision = (await run(core, 'read')).revision;
+  await run(core, 'release', alice, target, revision);
+  assert.equal((await run(core, 'claim', bob)).owner.session, bob.session);
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: 23, session: 'replacement' });
+  await assert.rejects(run(core, 'release', bob, target, 2), error => error.code === 'HERDR_OWNERSHIP_STALE');
+});
+
 test('the owner can read a finished helper for its final stop but cannot claim it', async () => {
   const core = fixture({ marker: alice });
   core.record.state = 'finished';

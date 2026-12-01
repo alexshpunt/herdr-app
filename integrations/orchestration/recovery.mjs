@@ -116,7 +116,7 @@ export class RecoveryJournal {
   }
   async complete(id, result) { await this.update(id, value => ({ ...value, state: 'result', result })); this.active.delete(id); await this.releaseOwner(id); }
   async fail(id, error) {
-    try { await this.update(id, value => value.state === 'result' ? value : ({ ...value, state: error.effect === 'not-applied' ? 'error' : 'unknown', error })); }
+    try { await this.update(id, value => value.state === 'result' ? value : ({ ...value, state: ['not-applied', 'message-not-sent'].includes(error.effect) ? 'error' : 'unknown', error })); }
     finally { this.active.delete(id); await this.releaseOwner(id); }
   }
   async snapshot(resolveReceipts, includeAcknowledged = false, selectedIds) {

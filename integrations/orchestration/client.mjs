@@ -159,6 +159,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
       if (result.result?.error) {
         const error = new Error(typeof result.result.error === 'string' ? result.result.error : JSON.stringify(result.result.error));
         if (result.result.code === 'HERDR_RECEIPT_REFUSED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'storage', refusedRequestId: id });
+        if (wire.do === 'agent.send' && result.result.code === 'HERDR_WAKE_FAILED' && result.result.effect === 'message-not-sent') Object.assign(error, { code: 'HERDR_WAKE_FAILED', effect: 'message-not-sent' });
         throw error;
       }
       return result.result;
@@ -189,11 +190,14 @@ export class AppClient {
         await this.journal.complete(id, result);
       } catch (error) {
         const safe = error?.code === 'HERDR_NOT_SUBMITTED' && !tracker.admittedMutation;
-        const failure = { code: safe ? 'HERDR_NOT_SUBMITTED' : 'HERDR_OUTCOME_UNKNOWN', effect: safe ? 'not-applied' : 'unknown', ...(safe && error.reason ? { reason: error.reason } : {}), message: error?.message ?? String(error), requestId: id };
+        // A completed direct send receipt can confirm that wake failed before
+        // delivery; it does not claim that the wake had no lifecycle effect.
+        const wakeFailed = operation === 'agent.send' && tracker.admittedMutation === 1 && error?.code === 'HERDR_WAKE_FAILED' && error.effect === 'message-not-sent';
+        const failure = { code: wakeFailed ? 'HERDR_WAKE_FAILED' : safe ? 'HERDR_NOT_SUBMITTED' : 'HERDR_OUTCOME_UNKNOWN', effect: wakeFailed ? 'message-not-sent' : safe ? 'not-applied' : 'unknown', ...(safe && error.reason ? { reason: error.reason } : {}), message: error?.message ?? String(error), requestId: id };
         try {
           await this.journal.fail(id, failure);
           const saved = (await this.journal.list()).find(item => item.id === id);
-          if (safe) failure.revision = saved?.revision;
+          if (safe || wakeFailed) failure.revision = saved?.revision;
           else if (saved?.state === 'result') this.journal.created.delete(id);
         } catch (journalError) { failure.message += `; recovery journal update failed: ${journalError.message}`; }
         finally { this.journal.active.delete(id); }
@@ -278,7 +282,8 @@ export class AppClient {
   }
   async command(name, args = {}) {
     const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open'].includes(name);
-    return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name.startsWith('agent.') ? 35000 : 15000 });
+    // Sending can include a sleeping Pi's wake and startup as well as delivery.
+    return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
   }
   async terminal() {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) throw new Error('Run this Pi in a Herdr App terminal; HC terminal identity is missing');
