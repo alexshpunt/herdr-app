@@ -1660,9 +1660,11 @@ All of it is in `herdr.d.ts`. In short:
   `run`), most picked first, each `installed` or not there (asked of the
   shell agents start in; a remote Unix machine's login/interactive shell when supported);
   rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
-  `pickFolder({ prompt })`: the system's folder picker (here only),
-  resolves with the folder or null.
-  `pickLocatedFolder({ prompt })`: the local system folder picker, returning `{ path, machine }`
+  `pickFolder({ prompt, directory })`: the system's folder picker (here only),
+  resolves with the folder or null. Both folder pickers open an optional absolute local
+  or UNC `directory` on Windows. Older builds and other platforms ignore it. Use
+  `herdr.folderPickerSupportsDirectory?.()` with a namespace import to check support.
+  `pickLocatedFolder({ prompt, directory })`: the local system folder picker, returning `{ path, machine }`
   or null on cancel. WSL paths map to the machine with a matching `wsl+<distribution>`
   editor authority in machines.json; missing or ambiguous mappings reject. Other network
   paths stay local. `remoteFolderExists(machine, path)` checks an absolute path on a

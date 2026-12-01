@@ -1510,6 +1510,15 @@ fn file_open_dialog(
     unsafe {
         folder_dialog.SetOptions(dialog_options)?;
 
+        if let Some(directory) = options.directory {
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(directory.as_os_str()), None)
+                    .with_context(|| format!("Cannot open the dialog in {}", directory.display()))?;
+            folder_dialog
+                .SetFolder(&item)
+                .with_context(|| format!("Cannot set the dialog folder to {}", directory.display()))?;
+        }
+
         if let Some(prompt) = options.prompt {
             let prompt: &str = &prompt;
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
