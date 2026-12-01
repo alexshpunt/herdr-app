@@ -77,9 +77,9 @@ fn response(request: &Request<Vec<u8>>, origin: &str, html: &[u8]) -> Response<C
         Some(Resource::Geist) => response
             .status(StatusCode::OK)
             .header("Content-Type", "font/ttf")
-            .body(Cow::Borrowed(include_bytes!(
-                "../../assets/fonts/Geist.ttf"
-            ))),
+            .body(Cow::Borrowed(
+                include_bytes!("../../assets/fonts/Geist.ttf").as_slice(),
+            )),
         None => response
             .status(StatusCode::NOT_FOUND)
             .header("Content-Security-Policy", "default-src 'none'")
