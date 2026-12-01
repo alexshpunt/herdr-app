@@ -247,6 +247,7 @@ impl EventLines {
                 }
                 for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
             }
+            "sleep_options" => set(&["sleep_after", "effective_sleep_after", "sleep_after_source", "hold"]),
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
             "labels" => set(&["labels"]),
@@ -810,6 +811,17 @@ mod tests {
             assert_eq!(records["terminals"][1]["address"], "t2");
             if kind == "wake_failed" { assert_eq!(records["terminals"][0]["wake_error"], "spawn failed"); }
         }
+    }
+
+    #[test]
+    fn sleep_override_updates_the_terminal_projection() {
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[{"address":"t1","state":"live","sleep_after":null,"sleep_after_source":"machine"}]}));
+        let event = |seq, value, source| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":"sleep_options","terminal":"t1","data":{"sleep_after":value,"effective_sleep_after":0,"sleep_after_source":source,"hold":false}}}));
+        assert!(lines.push(event(2, json!(0), "override").as_bytes()).terminals);
+        assert_eq!(lines.live()["terminals"][0]["sleep_after"], 0);
+        assert!(lines.push(event(3, Value::Null, "machine").as_bytes()).terminals);
+        assert!(lines.live()["terminals"][0]["sleep_after"].is_null());
+        assert_eq!(lines.live()["terminals"][0]["sleep_after_source"], "machine");
     }
 
     #[test]
