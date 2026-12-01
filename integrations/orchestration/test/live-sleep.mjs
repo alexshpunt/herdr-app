@@ -97,8 +97,13 @@ await step('wake failure is reported without delivering a message', async () => 
   assert.equal(error.code, 'HERDR_WAKE_FAILED');
   assert.equal(error.effect, 'message-not-sent');
   assert.match(error.error, /wake/i);
-  assert.ok(!(await trace()).some(entry => entry.model === 'success' && JSON.stringify(entry.context.messages).includes(text)));
+  if (config.verifyIdeWakeError) {
+    await invoke('read', { path: `herdr:${initial.terminal}` });
+    const reason = await invoke('write', { path: `herdr:${initial.terminal}`, content: text }, true);
+    assert.match(String(reason), /wake/i);
+  }
   assert.equal(app('agent.remove', target(initial)).outcome, 'removed');
+  assert.ok(!(await trace()).some(entry => entry.model === 'success' && JSON.stringify(entry.context.messages).includes(text)));
   return { terminal: initial.terminal, code: error.code, effect: error.effect, delivered: false, removed: true };
 });
 console.log(`Sleep verification passed: ${reports.length} scenarios`);

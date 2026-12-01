@@ -54,6 +54,21 @@ test('helper route survives a round trip and preserves its owner revision after 
   assert.equal((await own(core, 'read', root)).revision, original.revision);
 });
 
+test('a relocated helper keeps its verified lineage while asleep or waking', async () => {
+  const core = fixture();
+  const prepared = await hop(core, 'prepare', root, 'out');
+  bind(core, destination, 'out');
+  await hop(core, 'arrive', destination, 'out', prepared.token);
+  const record = core.records.get(destination);
+  for (const state of ['asleep', 'waking']) {
+    record.state = state; record.pid = null;
+    assert.deepEqual((await own(core, 'read', destination)).owner, owner);
+    bind(core, destination, 'forged');
+    await assert.rejects(own(core, 'read', destination), error => error.code === 'HERDR_OWNERSHIP_STALE');
+    bind(core, destination, 'out');
+  }
+});
+
 test('release racing arrival is not undone by a CAS retry', async () => {
   const core = fixture();
   const original = await own(core, 'read', root);
