@@ -159,6 +159,26 @@ Quit and reopen Herdr to use the new build.
 
 Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
 
+### Contributing to the fork
+
+Build and test changes on the Windows build worker before merging. The fork only ships Windows releases; do not rerun or fix macOS and Linux CI jobs. Once the Windows checks pass on the worker, merge without waiting for CI or testing with CI artifacts. The release runs after the merge, and the installed app updates itself.
+
+Run Rust checks on the worker and stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
+
+To verify a change to the Plannotator integration, install its dependencies in each checkout and run its checks:
+
+```sh
+npm ci --prefix integrations/plannotator
+npm run check --prefix integrations/plannotator
+npm test --prefix integrations/plannotator
+```
+
+Reload Pi after changing the integration and verify the loaded change in the installed, running Herdr App.
+
+Complete self-review and verification before merging; do not open intermediate Plannotator or other approval reviews. Document new or changed commands in both [the shipped agent guide](defaults/AGENTS.md) and [the command reference](docs/commands.md) in the same PR. `the_guide_names_every_command` checks the guide, and `just docs-check` checks the reference.
+
+### Benchmarks
+
 To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
 
 ```sh

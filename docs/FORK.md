@@ -125,7 +125,12 @@ this fork (`gh workflow disable release.yml`). Do not re-enable it.
 Windows CI job on the merge (`ci.yml` with `windows_only`, since the fork ships
 only Windows) and fast-forwards master; that push starts the fork release.
 
-When the merge conflicts, `scripts/fork-resolve-conflicts` has a cheap model
+`scripts/fork-sync.py` removes upstream's root `AGENTS.md` before passing any
+remaining conflicts to the resolver. The fork's contributor instructions live
+in the [README](../README.md#contributing-to-the-fork); the shipped agent guide
+at `defaults/AGENTS.md` is unaffected.
+
+For remaining conflicts, `scripts/fork-resolve-conflicts` has a cheap model
 (`opencode-go/deepseek-v4.1-flash` through pi, the `OPENCODE_API_KEY` repository
 secret) edit the conflicted files. `scripts/fork-sync.py` rejects the result if
 any conflict marker is left, and the candidate still has to pass the Windows CI
@@ -145,8 +150,9 @@ is open) and a row in the GitHub Inbox of herdr-app-plugins. It matches the
 workflow by the word "upstream" in its name, so keep that word when renaming it,
 and it reads the cause from the failed steps' `::error::` annotations, which
 `scripts/fork-sync.py` prints. The repository needs no secret for alerts.
-Resolve such a failure by merging `upstream/master` into a branch by hand and
-landing it through a PR (merge commit, not squash), then close the issue.
+Resolve such a failure by merging `upstream/master` into a branch by hand.
+Keep the root `AGENTS.md` deleted, even if it merges cleanly. Land through a PR
+(merge commit, not squash), then close the issue.
 
 ## Connect Pi and Plannotator
 
