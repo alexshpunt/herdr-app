@@ -1,0 +1,11 @@
+{
+  "name": "herdr-live-page-assets",
+  "private": true,
+  "dependencies": {
+    "beautiful-mermaid": "1.1.3",
+    "chart.js": "4.5.1"
+  },
+  "overrides": {
+    "@kurkle/color": "0.3.2"
+  }
+}

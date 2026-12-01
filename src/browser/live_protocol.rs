@@ -7,42 +7,75 @@ use wry::{
     http::{Request, Response, StatusCode},
 };
 
-// A response header is authoritative; document markup cannot relax it. The
-// fixed CDNs are allowed by product policy. DNS rebinding of those domains is
-// explicitly outside this policy's scope. `connect-src` is stricter than
-// `self`: on Windows a same-origin WebSocket can bypass Wry's HTTP handler.
+// A response header is authoritative; document markup cannot relax it.
+// Only the packaged JavaScript is loadable from this view's origin.
+// Do not permit same-origin connections: on Windows a WebSocket can bypass
+// Wry's HTTP handler.
 const CSP: &str = concat!(
     "default-src 'none'; ",
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; ",
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; ",
-    "font-src 'self' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; ",
-    "img-src 'self' data: blob: https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; ",
+    "script-src 'self' 'unsafe-inline'; ",
+    "style-src 'unsafe-inline'; ",
+    "img-src data: blob:; ",
     "connect-src 'none'; frame-src 'none'; form-action 'none'; ",
     "base-uri 'none'; object-src 'none'; worker-src 'none'"
 );
 
-fn document_response(
-    request: &Request<Vec<u8>>,
-    document_url: &str,
-    html: &[u8],
-) -> Response<Cow<'static, [u8]>> {
-    if request.method() == wry::http::Method::GET && request.uri().to_string() == document_url {
-        Response::builder()
+const DOCUMENT_PATH: &str = "/index.html";
+
+pub(super) fn webview_origin(scheme: &str) -> String {
+    format!("http://{scheme}.localhost")
+}
+
+pub(super) fn document_url(origin: &str) -> String {
+    format!("{origin}{DOCUMENT_PATH}")
+}
+
+pub(super) enum Resource {
+    Document,
+    Script(&'static [u8]),
+}
+
+/// The Wry protocol and the WebView2 request filter use the same allowlist.
+/// Match the full suffix, not a decoded path, so queries and other resource
+/// names do not qualify. `origin` is supplied by the host, never by the page.
+pub(super) fn resource(uri: &str, origin: &str) -> Option<Resource> {
+    match uri.strip_prefix(origin)? {
+        DOCUMENT_PATH => Some(Resource::Document),
+        "/assets/chart-4.5.1.umd.min.js" => Some(Resource::Script(include_bytes!(
+            "../../assets/live-page/chart-4.5.1.umd.min.js"
+        ))),
+        "/assets/beautiful-mermaid-1.1.3.mjs" => Some(Resource::Script(include_bytes!(
+            "../../assets/live-page/beautiful-mermaid-1.1.3.mjs"
+        ))),
+        _ => None,
+    }
+}
+
+fn response(request: &Request<Vec<u8>>, origin: &str, html: &[u8]) -> Response<Cow<'static, [u8]>> {
+    let resource = if request.method() == wry::http::Method::GET {
+        resource(&request.uri().to_string(), origin)
+    } else {
+        None
+    };
+    let response = Response::builder()
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff");
+    match resource {
+        Some(Resource::Document) => response
             .status(StatusCode::OK)
             .header("Content-Type", "text/html; charset=utf-8")
             .header("Content-Security-Policy", CSP)
-            .header("Cache-Control", "no-store")
-            .header("X-Content-Type-Options", "nosniff")
-            .body(Cow::Owned(html.to_vec()))
-            .expect("static response headers are valid")
-    } else {
-        Response::builder()
+            .body(Cow::Owned(html.to_vec())),
+        Some(Resource::Script(js)) => response
+            .status(StatusCode::OK)
+            .header("Content-Type", "text/javascript; charset=utf-8")
+            .body(Cow::Borrowed(js)),
+        None => response
             .status(StatusCode::NOT_FOUND)
             .header("Content-Security-Policy", "default-src 'none'")
-            .header("Cache-Control", "no-store")
-            .body(Cow::Borrowed(&[] as &[u8]))
-            .expect("static response headers are valid")
+            .body(Cow::Borrowed(&[] as &[u8])),
     }
+    .expect("static response headers are valid")
 }
 
 /// Allow exactly the first navigation, which is Wry's own initial load. A
@@ -72,14 +105,11 @@ pub(super) fn builder<'a>(
         include_str!("live_bridge.js")
     );
     let html = html.into_bytes();
-    let document_url = format!("{scheme}://localhost/index.html");
-    let response_url = document_url.clone();
-    let webview_url = format!("http://{scheme}.localhost/index.html");
+    let origin = format!("{scheme}://localhost");
+    let webview_url = document_url(&webview_origin(&scheme));
     let initial_pending = Cell::new(true);
     WebViewBuilder::new_with_web_context(context)
-        .with_custom_protocol(scheme, move |_, request| {
-            document_response(&request, &response_url, &html)
-        })
+        .with_custom_protocol(scheme, move |_, request| response(&request, &origin, &html))
         .with_initialization_script(script)
         .with_ipc_handler(move |request| ipc(request.into_body()))
         .with_navigation_handler(move |url| {
@@ -97,6 +127,7 @@ pub(super) fn builder<'a>(
 mod tests {
     use super::*;
 
+    const ORIGIN: &str = "pierdr://localhost";
     const DOCUMENT_URL: &str = "pierdr://localhost/index.html";
     const WEBVIEW_DOCUMENT_URL: &str = "http://pierdr.localhost/index.html";
 
@@ -131,20 +162,59 @@ mod tests {
     }
 
     #[test]
-    fn protocol_serves_only_get_document_with_host_policy() {
+    fn protocol_serves_get_document_with_local_only_policy() {
         let request = Request::builder()
             .uri(DOCUMENT_URL)
             .body(Vec::new())
             .unwrap();
-        let response = document_response(&request, DOCUMENT_URL, b"<p>hello</p>");
+        let response = response(&request, ORIGIN, b"<p>hello</p>");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()["content-security-policy"], CSP);
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            policy.split("; ").find(|d| d.starts_with("script-src ")),
+            Some("script-src 'self' 'unsafe-inline'")
+        );
+        assert!(policy.contains("connect-src 'none'"));
+        assert!(!policy.contains("https:"));
         assert_eq!(response.body().as_ref(), b"<p>hello</p>");
+    }
+
+    #[test]
+    fn protocol_serves_bundled_javascript_at_exact_versioned_paths() {
+        for (path, content) in [
+            ("/assets/chart-4.5.1.umd.min.js", "Chart.js v4.5.1"),
+            ("/assets/beautiful-mermaid-1.1.3.mjs", "renderMermaidSVG"),
+        ] {
+            let request = Request::builder()
+                .uri(format!("{ORIGIN}{path}"))
+                .body(Vec::new())
+                .unwrap();
+            let response = response(&request, ORIGIN, b"<p>hello</p>");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()["content-type"],
+                "text/javascript; charset=utf-8"
+            );
+            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+            assert!(
+                std::str::from_utf8(response.body())
+                    .unwrap()
+                    .contains(content),
+                "{path}"
+            );
+        }
         for (method, uri) in [
             ("POST", DOCUMENT_URL),
-            ("GET", "pierdr://localhost/other"),
-            ("GET", "pierdr://localhost/index.html?query"),
+            ("GET", "pierdr://localhost/index.html?version=1"),
             ("GET", "pierdr://other/index.html"),
+            ("GET", "pierdr://localhost/assets/other.js"),
+            (
+                "GET",
+                "pierdr://localhost/assets/chart-4.5.1.umd.min.js?version=1",
+            ),
+            ("POST", "pierdr://localhost/assets/chart-4.5.1.umd.min.js"),
         ] {
             let request = Request::builder()
                 .method(method)
@@ -152,10 +222,10 @@ mod tests {
                 .body(Vec::new())
                 .unwrap();
             assert_eq!(
-                document_response(&request, DOCUMENT_URL, b"secret").status(),
-                StatusCode::NOT_FOUND
+                response(&request, ORIGIN, b"<p>hello</p>").status(),
+                StatusCode::NOT_FOUND,
+                "{method} {uri}"
             );
         }
-        assert!(CSP.contains("connect-src 'none'"));
     }
 }
