@@ -6509,7 +6509,8 @@ impl AppWindow {
                         cx.notify();
                     })),
             );
-        Some(pill.child(crate::browser::cover()).into_any_element())
+        // The cover starts at the outer edge, not at the pill's text padding.
+        Some(div().flex().flex_none().child(pill).child(crate::browser::cover()).into_any_element())
     }
 }
 
