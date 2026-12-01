@@ -53,6 +53,18 @@ hidden. Linux
 requires X11/XWayland and WebKitGTK 4.1. Windows requires WebView2. Keep an
 external-browser fallback in mods that open pages.
 
+On Windows, `LivePageState(sessionId, entryId, pageId, html)` and
+`LivePage(state)` render untrusted HTML supplied by the mod in a sized row.
+The page can call `pierdr.saveState(value)` and `pierdr.loadState()` with JSON;
+the host persists it by the three IDs, including across restart. `height()`
+returns its last reported content height in logical pixels or null; `error()`
+reports an error. Hidden pages are suspended; call `unload()` for distant pages
+and `load()` when they are needed again. The page has no host file access or network
+connections. Scripts, styles, fonts and images may use the fixed CDNs
+`cdn.jsdelivr.net`, `unpkg.com` and `cdnjs.cloudflare.com`; inline scripts
+and styles and data/blob images are allowed. Navigation, downloads and
+popups are blocked; put external links in the surrounding text instead.
+
 On Windows, `NativeAppState(key)` and `NativeApp(state)` show a native
 program's own window inside the element. Herdr names no program: the mod
 describes the launch with `state.open({ program, args, class, title,

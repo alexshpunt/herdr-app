@@ -10,11 +10,12 @@ use wry::raw_window_handle::{
 pub(super) fn create(state: &State, window: &Window, cx: &App) {
     {
         let mut browser = state.borrow_mut();
-        if browser.native.is_some() || browser.error.is_some() || browser.creating {
+        if browser.native.is_some() || browser.error.is_some() || browser.creating || browser.live.as_ref().is_some_and(|live| !live.enabled) {
             return;
         }
         browser.creating = true;
     }
+    let generation = state.borrow().live.as_ref().map(|live| live.generation);
     let weak = Rc::downgrade(state);
     window.spawn(cx, async move |cx| {
         // Acquire the HWND from a still-open window in this poll. Release the
@@ -23,13 +24,42 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             if let Some(state) = weak.upgrade() { state.borrow_mut().creating = false; }
             return;
         };
-        let Some(url) = weak.upgrade().map(|state| state.borrow().url.clone()) else { return; };
+        let Some((url, live)) = weak.upgrade().map(|state| {
+            let state = state.borrow();
+            (state.url.clone(), state.live.as_ref().map(|live| (live.scheme.clone(), live.html.clone(), live.storage_key.clone(), live.messages.clone())))
+        }) else { return; };
         let mut context = wry::WebContext::new(Some(crate::mods::app_dir().join("browser")));
         let mut container = None;
         let built = parent.and_then(|parent| {
             let host = parent.0.hwnd.get() as windows_sys::Win32::Foundation::HWND;
             let before = super::win32::children_of_class(host, "WRY_WEBVIEW");
-            let view = Browser::builder(&url, &mut context).build_as_child(&parent)?;
+            let view = if let Some((scheme, html, key, messages)) = live {
+                let document = format!("http://{scheme}.localhost/index.html");
+                let saved = crate::mods::shared(&key).unwrap_or(serde_json::Value::Null);
+                let callback_cx = cx.clone();
+                let callback_state = weak.clone();
+                let view = super::live_protocol::builder(&mut context, scheme, html, saved, move |message| {
+                    let Some(generation) = generation else { return };
+                    if message.len() > 1024 * 1024 { return; }
+                    {
+                        let mut queue = messages.borrow_mut();
+                        if queue.len() >= 64 { return; }
+                        queue.push((generation, message));
+                    }
+                    let state = callback_state.clone();
+                    callback_cx.spawn(async move |cx| {
+                        if let Some(state) = state.upgrade() {
+                            let _ = cx.update(|window, app| super::drain_live_messages(&state, window, app));
+                        }
+                    }).detach();
+                }).build_as_child(&parent)?;
+                super::network::install(&view, document.clone())
+                    .map_err(|error| wry::Error::WebView2Error(error.into()))?;
+                view.load_url(&document)?;
+                view
+            } else {
+                Browser::builder(&url, &mut context).build_as_child(&parent)?
+            };
             // Wry's own container window: overlays are cut out of it.
             container = super::win32::children_of_class(host, "WRY_WEBVIEW").into_iter().find(|h| !before.contains(h)).map(|h| h as isize);
             Ok(view)
@@ -46,20 +76,38 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             if latest_url != url { view.load_url(&latest_url)?; }
             Ok(view)
         }));
+        let mut context = Some(context);
         let _ = cx.update(|window, _| {
             if let Some(state) = weak.upgrade() {
                 let mut browser = state.borrow_mut();
+                if generation != browser.live.as_ref().map(|live| live.generation) {
+                    browser.creating = false;
+                    window.refresh();
+                    return;
+                }
                 debug_assert!(browser.native.is_none());
                 match built.take().unwrap() {
-                    Ok(view) => { browser.context = Some(context); browser.native = Some(view); browser.hwnd = container; },
-                    Err(error) => browser.error = Some(error.to_string()),
+                    Ok(view) => { browser.context = context.take(); browser.native = Some(view); browser.hwnd = container; },
+                    Err(error) => {
+                        browser.error = Some(error.to_string());
+                        if browser.live.is_some() { crate::mods::request(crate::mods::Request::Refresh); }
+                    },
                 }
                 window.refresh();
             }
         });
-        if let Some(state) = weak.upgrade() { state.borrow_mut().creating = false; }
-        // If the window closed, `built` still owns the result. Drop it here,
-        // outside the App update, since destroying a native child can reenter.
+        let restart = weak.upgrade().filter(|state| {
+            let mut state = state.borrow_mut();
+            state.creating = false;
+            state.native.is_none() && state.error.is_none() && state.live.as_ref().is_some_and(|live| live.enabled && Some(live.generation) != generation)
+        });
+        // Teardown can reenter GPUI, so drop the view and then its context
+        // outside the App update if creation was superseded or the window closed.
+        drop(built);
+        drop(context);
+        if let Some(state) = restart {
+            let _ = cx.update(|window, app| create(&state, window, app));
+        }
     }).detach();
 }
 

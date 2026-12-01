@@ -4108,6 +4108,14 @@ impl Window {
         })
     }
 
+    /// Bounds of this window's visible tooltip in window-local logical pixels.
+    ///
+    /// During paint, this reflects the tooltip prepainted for the current frame;
+    /// it is cleared at the start of the next frame when no tooltip is shown.
+    pub fn tooltip_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.tooltip_bounds.as_ref().map(|tooltip| tooltip.bounds)
+    }
+
     /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
     /// during the paint phase of element drawing.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
