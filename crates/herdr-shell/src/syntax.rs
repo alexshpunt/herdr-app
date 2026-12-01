@@ -11,7 +11,7 @@ use gpui_base::input::{
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::ThemeSet,
+    highlighting::{Color, FontStyle, StyleModifier, ThemeItem, ThemeSet},
     parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
@@ -92,7 +92,40 @@ static DARK_CODE: LazyLock<Arc<CodeHighlighter>> =
     LazyLock::new(|| Arc::new(|block| highlight_code(block, true)));
 static LIGHT_CODE: LazyLock<Arc<CodeHighlighter>> =
     LazyLock::new(|| Arc::new(|block| highlight_code(block, false)));
-static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(|| {
+    let mut themes = ThemeSet::load_defaults();
+    // In the TS and TSX grammars declaration keywords are storage scopes.
+    // Give them a distinct, readable accent on the raised code surface.
+    let scope = concat!(
+        "source.ts storage.type.ts, source.ts storage.type.interface.ts, ",
+        "source.tsx storage.type.tsx, source.tsx storage.type.interface.tsx, ",
+        "source.ts keyword.control, source.tsx keyword.control",
+    )
+    .parse::<syntect::highlighting::ScopeSelectors>()
+    .expect("static declaration keyword scopes");
+    for (name, [r, g, b]) in [
+        ("base16-ocean.dark", [0xd9, 0xb8, 0xff]),
+        ("InspiredGitHub", [0x70, 0x2f, 0x8a]),
+    ] {
+        themes
+            .themes
+            .get_mut(name)
+            .expect("bundled code theme")
+            .scopes
+            .insert(
+                0,
+                ThemeItem {
+                    scope: scope.clone(),
+                    style: StyleModifier {
+                        foreground: Some(Color { r, g, b, a: 255 }),
+                        font_style: Some(FontStyle::BOLD),
+                        ..Default::default()
+                    },
+                },
+            );
+    }
+    themes
+});
 static REPLY_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
     // The pure-Rust bundle includes TypeScript/TSX and TOML, but not PowerShell:
     // the upstream PowerShell grammar requires Oniguruma-only regex constructs.
@@ -144,6 +177,10 @@ fn highlight_code(
                     offset..end,
                     HighlightStyle {
                         color: Some(gpui::rgba(rgba).into()),
+                        font_weight: style
+                            .font_style
+                            .contains(FontStyle::BOLD)
+                            .then_some(gpui::FontWeight::BOLD),
                         ..Default::default()
                     },
                 ));
@@ -501,6 +538,34 @@ mod tests {
         let source = "    let x = 1;\n";
         let code = gpui_base::text::CodeBlock::from_code(source, Some("unknown-reply-language"));
         assert!(code_highlighter(false)(&code).is_empty());
+    }
+
+    #[test]
+    fn typescript_declaration_keywords_stand_out_from_plain_code() {
+        let source = "interface User { name: string }\nconst user: User = { name: 'Alex' };\n";
+        for language in ["ts", "tsx"] {
+            let code = gpui_base::text::CodeBlock::from_code(source, Some(language));
+            for (dark, color) in [(true, 0xd9b8ff), (false, 0x702f8a)] {
+                let runs = code_highlighter(dark)(&code);
+                let style = |token| {
+                    let offset = source.find(token).unwrap();
+                    runs.iter()
+                        .find(|(range, _)| range.contains(&offset))
+                        .unwrap()
+                        .1
+                };
+                for token in ["interface", "const"] {
+                    assert_eq!(
+                        style(token).color,
+                        Some(gpui::rgb(color).into()),
+                        "{language} {token}, dark={dark}"
+                    );
+                    assert_eq!(style(token).font_weight, Some(gpui::FontWeight::BOLD));
+                }
+                assert_ne!(style("const").color, style("User").color);
+                assert_ne!(style("const").color, style("Alex").color);
+            }
+        }
     }
 
     #[test]

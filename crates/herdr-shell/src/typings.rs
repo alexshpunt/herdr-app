@@ -2528,8 +2528,13 @@ const BASE: &str = r#"  /** A row. */
      * the HTML stay clickable. Applies to `TextView.markdown`.
      */
     raw_html(value?: boolean): this;
-    /** Opt into theme-aware, static syntax-highlighted Markdown code blocks. The view's text size and corner radius apply to the code blocks. */
-    static_code(value?: boolean): this;
+    /**
+     * Opt into theme-aware, syntax-highlighted Markdown code without a
+     * nested scrollbar. `true` leaves the surface to the caller; `"panel"`
+     * adds a padded, rounded theme surface. The view's text size and explicit
+     * corner radius apply to the code blocks.
+     */
+    static_code(value?: boolean | "panel"): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;

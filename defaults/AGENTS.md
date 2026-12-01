@@ -1540,9 +1540,10 @@ keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown.
 `.static_code(true)` opts into static, syntax-highlighted code blocks using a
 light or dark syntax theme; the TextView's text size and corner radius apply to
-those blocks. Their background, border, language label and actions are left to
-the caller; they have no nested vertical scroll. Without the option TextView
-keeps its normal code rendering.
+those blocks. Use `.static_code("panel")` for a padded, rounded theme
+surface; `true` leaves the background to the caller. Both modes leave
+language labels and actions to the caller and have no nested vertical scroll.
+Without the option TextView keeps its normal code rendering.
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled

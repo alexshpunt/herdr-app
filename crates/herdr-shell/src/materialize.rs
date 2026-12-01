@@ -306,6 +306,16 @@ impl StateStyles {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StaticCode {
+    Bare,
+    Panel,
+}
+
+// Insets keep a long snippet compact while separating code from prose.
+const CODE_PANEL_X: gpui::Pixels = gpui::px(12.);
+const CODE_PANEL_Y: gpui::Pixels = gpui::px(8.);
+
 #[derive(Default)]
 struct Behavior {
     /// HERDR: `frames(list, ms)` and `loop(property, policy)` (see [`apply_loops`]).
@@ -319,7 +329,7 @@ struct Behavior {
     /// HERDR: `raw_html(false)` keeps a TextView's Markdown HTML as text.
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
-    static_code: Option<bool>,
+    static_code: Option<StaticCode>,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
     on_selection_change: Option<CallbackId>,
@@ -1135,20 +1145,30 @@ fn materialize_component(
                 crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
             }
             .style(TextViewStyle::from_theme(&Theme::global(cx)));
-            if behavior.static_code == Some(true) {
-                let mut code_style = StyleRefinement::default()
-                    .px(gpui::px(0.0))
-                    .pb(gpui::px(0.0))
-                    .bg(gpui::transparent_black())
-                    .border_color(gpui::transparent_black());
+            if let Some(mode) = behavior.static_code {
+                let theme = Theme::global(cx);
+                let mut code_style = match mode {
+                    StaticCode::Bare => StyleRefinement::default()
+                        .px(gpui::px(0.0))
+                        .pb(gpui::px(0.0))
+                        .bg(gpui::transparent_black())
+                        .border_color(gpui::transparent_black()),
+                    // Use the same raised surface token as the chat's native controls.
+                    StaticCode::Panel => StyleRefinement::default()
+                        .px(CODE_PANEL_X)
+                        .py(CODE_PANEL_Y)
+                        .bg(theme.tokens.colors.muted)
+                        .border_color(gpui::transparent_black())
+                        .rounded(theme.tokens.radius.md),
+                };
                 code_style.text.font_size = refinement.text.font_size;
-                code_style.corner_radii = refinement.corner_radii.clone();
+                code_style.corner_radii.refine(&refinement.corner_radii);
                 view = view
-                    .style(TextViewStyle::from_theme(&Theme::global(cx)).with_code_block(code_style))
+                    .style(TextViewStyle::from_theme(&theme).with_code_block(code_style))
                     .shared_code_block_highlighter(crate::syntax::code_highlighter(
-                        Theme::global(cx).appearance == gpui_base::ThemeAppearance::Dark,
+                        theme.appearance == gpui_base::ThemeAppearance::Dark,
                     ))
-                    // The opting-in caller supplies the header and copy action.
+                    // A header or copy action is still the caller's choice.
                     .code_block_actions(|_, _, _| div().into_any_element());
             }
             if let Some(selectable) = behavior.selectable {
@@ -3613,7 +3633,15 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
-        "static_code" => behavior.static_code = Some(flag.unwrap_or(true)),
+        "static_code" => {
+            behavior.static_code = if !flag.unwrap_or(true) {
+                None
+            } else if args.first().and_then(|value| value.as_str().ok()) == Some("panel") {
+                Some(StaticCode::Panel)
+            } else {
+                Some(StaticCode::Bare)
+            };
+        }
         "selected" => behavior.selected = flag.unwrap_or(true),
         "checked" => behavior.checked = flag.unwrap_or(true),
         "value" => behavior.value = args.first().and_then(|value| value.as_f32().ok()),
@@ -3999,6 +4027,24 @@ mod motion_identity_tests {
         // request to open before the pointer arrives.
         apply_behavior(&mut behavior, "close_delay", &[Bridged::Number(-5.0)]);
         assert_eq!(behavior.close_delay, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn static_code_panel_is_opt_in_and_disabling_restores_default() {
+        let mut behavior = Behavior::default();
+        assert!(behavior.static_code.is_none());
+
+        apply_behavior(&mut behavior, "static_code", &[]);
+        assert!(matches!(behavior.static_code, Some(StaticCode::Bare)));
+
+        apply_behavior(&mut behavior, "static_code", &[Bridged::Str("panel".into())]);
+        assert!(matches!(behavior.static_code, Some(StaticCode::Panel)));
+
+        apply_behavior(&mut behavior, "static_code", &[Bridged::Bool(true)]);
+        assert!(matches!(behavior.static_code, Some(StaticCode::Bare)));
+
+        apply_behavior(&mut behavior, "static_code", &[Bridged::Bool(false)]);
+        assert!(behavior.static_code.is_none());
     }
 
     #[test]
