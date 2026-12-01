@@ -9,6 +9,7 @@ use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_base::tooltip::Tooltip;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2748,6 +2749,43 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
+/// Core prints the requested executable with Rust debug quoting, then may repeat
+/// the path in the OS error. Show its basename in the pane and decode the path
+/// for the details without losing the underlying error.
+fn wake_error_text(reason: &str) -> (String, String) {
+    if let Some((quoted, cause)) = reason.strip_prefix("cannot start ")
+        .and_then(|message| message.split_once("\": "))
+        && let Ok(program) = serde_json::from_str::<String>(&format!("{quoted}\""))
+    {
+        let cause = cause.strip_prefix(&program).and_then(|s| s.strip_prefix(": ")).unwrap_or(cause);
+        let executable = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+        let summary = match cause {
+            "not found on PATH" | "program not found" => format!("{executable} not found"),
+            _ => format!("couldn't start {executable}"),
+        };
+        return (format!("Couldn't wake: {summary}"), format!("{program}: {cause}"));
+    }
+
+    let summary = reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("Unknown error");
+    (format!("Couldn't wake: {summary}"), reason.to_owned())
+}
+
+const WAKE_ERROR_WIDTH: f32 = 480.;
+
+struct WakeErrorDetails(SharedString);
+
+impl Render for WakeErrorDetails {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Tooltip::new("wake-error-details")
+            .m_1().px_3().py_2().rounded_md().border_1().text_sm()
+            .bg(crate::settings::color("popover"))
+            .border_color(crate::settings::color("border"))
+            .text_color(crate::settings::color("muted"))
+            .max_w(px(WAKE_ERROR_WIDTH))
+            .child(self.0.clone())
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.publish_scroll_if_changed(cx);
@@ -3112,10 +3150,17 @@ impl Render for TerminalView {
                                 .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
                                 .child("▶  Play (Enter)")
                         ))
-                        .when_some(error, |d, error| d.child(
-                            div().max_w(px(480.)).mx_4().px_4().py_2().rounded_md()
-                                .bg(crate::settings::color("raised")).child(error)
-                        )),
+                        .when_some(error, |d, error| {
+                            let (summary, details) = wake_error_text(&error);
+                            let details = SharedString::from(details);
+                            d.child(div().px_4().max_w_full().flex().justify_center().child(
+                                div().id("wake-error").min_w_0().max_w(px(WAKE_ERROR_WIDTH))
+                                    .px_4().py_2().rounded_md().bg(crate::settings::color("raised"))
+                                    .whitespace_nowrap().text_ellipsis().child(summary)
+                                    .tooltip_content_key(details.clone())
+                                    .tooltip(move |_, cx| cx.new(|_| WakeErrorDetails(details.clone())).into()),
+                            ))
+                        }),
                 )
             })
             .when_some(ended, |d, why| {
@@ -3290,6 +3335,20 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined, links::Place::default())));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn wake_error_shows_the_executable_once_and_keeps_the_cause() {
+        let reason = r#"cannot start "C:\\Agents\\missing.exe": C:\Agents\missing.exe: not found on PATH"#;
+        let (summary, details) = super::wake_error_text(reason);
+        assert!(summary.ends_with("missing.exe not found"));
+        assert!(!summary.contains(r"C:\Agents"));
+        assert_eq!(details, r"C:\Agents\missing.exe: not found on PATH");
+
+        let reason = "connection closed\nretry after reconnecting";
+        let (summary, details) = super::wake_error_text(reason);
+        assert!(summary.ends_with("connection closed"));
+        assert_eq!(details, reason);
     }
 
     #[gpui::test]

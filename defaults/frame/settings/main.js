@@ -649,7 +649,7 @@ export default class Settings extends View {
           (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
           (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60))));
     }
-    return this.row(t, "Sleep after", entry?.error ?? "Idle kept agents with a recovery command can sleep; 0 turns automatic sleep off.", control);
+    return this.row(t, "Sleep after", entry?.error ?? "Idle agents fall asleep after this time and free their memory. Off keeps them awake.", control);
   }
 
   machineAction(machine, action, cx, name) {
