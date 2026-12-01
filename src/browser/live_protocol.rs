@@ -1,6 +1,7 @@
 //! Windows live-page origin. The document is supplied by the host, never by
 //! a server. WebView2 maps `pierdr://localhost/` to `http://pierdr.localhost/`;
 //! Wry maps requests back to the custom scheme before calling the handler.
+use super::live_theme::Snapshot;
 use std::{borrow::Cow, cell::Cell};
 use wry::{
     WebContext, WebViewBuilder,
@@ -8,13 +9,14 @@ use wry::{
 };
 
 // A response header is authoritative; document markup cannot relax it.
-// Only the packaged JavaScript is loadable from this view's origin.
+// Only the packaged scripts and font are loadable from this view's origin.
 // Do not permit same-origin connections: on Windows a WebSocket can bypass
 // Wry's HTTP handler.
 const CSP: &str = concat!(
     "default-src 'none'; ",
     "script-src 'self' 'unsafe-inline'; ",
     "style-src 'unsafe-inline'; ",
+    "font-src 'self'; ",
     "img-src data: blob:; ",
     "connect-src 'none'; frame-src 'none'; form-action 'none'; ",
     "base-uri 'none'; object-src 'none'; worker-src 'none'"
@@ -33,6 +35,7 @@ pub(super) fn document_url(origin: &str) -> String {
 pub(super) enum Resource {
     Document,
     Script(&'static [u8]),
+    Geist,
 }
 
 /// The Wry protocol and the WebView2 request filter use the same allowlist.
@@ -41,6 +44,7 @@ pub(super) enum Resource {
 pub(super) fn resource(uri: &str, origin: &str) -> Option<Resource> {
     match uri.strip_prefix(origin)? {
         DOCUMENT_PATH => Some(Resource::Document),
+        "/assets/geist.ttf" => Some(Resource::Geist),
         "/assets/chart-4.5.1.umd.min.js" => Some(Resource::Script(include_bytes!(
             "../../assets/live-page/chart-4.5.1.umd.min.js"
         ))),
@@ -70,6 +74,12 @@ fn response(request: &Request<Vec<u8>>, origin: &str, html: &[u8]) -> Response<C
             .status(StatusCode::OK)
             .header("Content-Type", "text/javascript; charset=utf-8")
             .body(Cow::Borrowed(js)),
+        Some(Resource::Geist) => response
+            .status(StatusCode::OK)
+            .header("Content-Type", "font/ttf")
+            .body(Cow::Borrowed(include_bytes!(
+                "../../assets/fonts/Geist.ttf"
+            ))),
         None => response
             .status(StatusCode::NOT_FOUND)
             .header("Content-Security-Policy", "default-src 'none'")
@@ -94,6 +104,7 @@ pub(super) fn builder<'a>(
     scheme: String,
     html: String,
     initial_state: serde_json::Value,
+    theme: &Snapshot,
     ipc: impl Fn(String) + 'static,
 ) -> WebViewBuilder<'a> {
     // Parsing JSON instead of emitting an object literal preserves `__proto__`
@@ -110,7 +121,9 @@ pub(super) fn builder<'a>(
     let initial_pending = Cell::new(true);
     WebViewBuilder::new_with_web_context(context)
         .with_custom_protocol(scheme, move |_, request| response(&request, &origin, &html))
+        .with_initialization_script(theme.script())
         .with_initialization_script(script)
+        .with_background_color(theme.background())
         .with_ipc_handler(move |request| ipc(request.into_body()))
         .with_navigation_handler(move |url| {
             initial_navigation(&url, &webview_url, &initial_pending)
@@ -176,9 +189,47 @@ mod tests {
             policy.split("; ").find(|d| d.starts_with("script-src ")),
             Some("script-src 'self' 'unsafe-inline'")
         );
+        assert_eq!(
+            policy.split("; ").find(|d| d.starts_with("font-src ")),
+            Some("font-src 'self'")
+        );
         assert!(policy.contains("connect-src 'none'"));
         assert!(!policy.contains("https:"));
         assert_eq!(response.body().as_ref(), b"<p>hello</p>");
+    }
+
+    #[test]
+    fn protocol_serves_only_the_bundled_typeface_at_its_exact_path() {
+        let font = "/assets/geist.ttf";
+        for (method, origin, suffix, allowed) in [
+            ("GET", ORIGIN, font, true),
+            ("POST", ORIGIN, font, false),
+            ("GET", ORIGIN, "/assets/geist.ttf?other", false),
+            ("GET", ORIGIN, "/assets/other.ttf", false),
+            ("GET", "pierdr://other", font, false),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("{origin}{suffix}"))
+                .body(Vec::new())
+                .unwrap();
+            let response = response(&request, ORIGIN, b"");
+            if allowed {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()["content-type"], "font/ttf");
+                assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+                assert_eq!(
+                    response.body().as_ref(),
+                    include_bytes!("../../assets/fonts/Geist.ttf")
+                );
+            } else {
+                assert_eq!(
+                    response.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {origin}{suffix}"
+                );
+            }
+        }
     }
 
     #[test]

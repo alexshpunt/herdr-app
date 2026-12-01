@@ -95,6 +95,11 @@ mod tests {
             &format!("{origin}/assets/beautiful-mermaid-1.1.3.mjs"),
             origin
         ));
+        assert!(allowed_request(
+            "GET",
+            &format!("{origin}/assets/geist.ttf"),
+            origin
+        ));
         assert!(allowed_request("GET", "data:image/png;base64,AA==", origin));
         assert!(allowed_request(
             "GET",
@@ -120,6 +125,9 @@ mod tests {
                 "POST",
                 "http://pierdr123.localhost/assets/chart-4.5.1.umd.min.js",
             ),
+            ("GET", "http://pierdr456.localhost/assets/geist.ttf"),
+            ("GET", "http://pierdr123.localhost/assets/geist.ttf?other"),
+            ("POST", "http://pierdr123.localhost/assets/geist.ttf"),
             ("GET", "not a url"),
         ] {
             assert!(!allowed_request(method, uri, origin), "{method} {uri}");

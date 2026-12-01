@@ -26,20 +26,21 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
         };
         let Some((url, live)) = weak.upgrade().map(|state| {
             let state = state.borrow();
-            (state.url.clone(), state.live.as_ref().map(|live| (live.scheme.clone(), live.html.clone(), live.storage_key.clone(), live.messages.clone())))
+            (state.url.clone(), state.live.as_ref().map(|live| (live.scheme.clone(), live.html.clone(), live.storage_key.clone(), live.messages.clone(), live.theme.clone())))
         }) else { return; };
         let mut context = wry::WebContext::new(Some(crate::mods::app_dir().join("browser")));
         let mut container = None;
         let built = parent.and_then(|parent| {
             let host = parent.0.hwnd.get() as windows_sys::Win32::Foundation::HWND;
             let before = super::win32::children_of_class(host, "WRY_WEBVIEW");
-            let view = if let Some((scheme, html, key, messages)) = live {
+            let view = if let Some((scheme, html, key, messages, live_theme)) = live {
                 let origin = super::live_protocol::webview_origin(&scheme);
                 let document = super::live_protocol::document_url(&origin);
                 let saved = crate::mods::shared(&key).unwrap_or(serde_json::Value::Null);
                 let callback_cx = cx.clone();
                 let callback_state = weak.clone();
-                let view = super::live_protocol::builder(&mut context, scheme, html, saved, move |message| {
+                let theme = super::live_theme::Snapshot::current();
+                let view = super::live_protocol::builder(&mut context, scheme, html, saved, &theme, move |message| {
                     let Some(generation) = generation else { return };
                     if !super::enqueue_live_message(&mut messages.borrow_mut(), generation, message) { return; }
                     let state = callback_state.clone();
@@ -60,6 +61,9 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                         // Link opening is optional. The network filter above is not.
                         tracing::warn!(%error, "live page link menu unavailable");
                     }
+                }
+                if let Err(error) = live_theme.install(&view, theme, cx.clone()) {
+                    tracing::warn!(%error, "live page theme updates unavailable");
                 }
                 view.load_url(&document)?;
                 view

@@ -27,6 +27,10 @@ impl Suspension {
         })
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.alive.get() && self.visible.get()
+    }
+
     pub(super) fn invalidate(&self) {
         self.alive.set(false);
     }

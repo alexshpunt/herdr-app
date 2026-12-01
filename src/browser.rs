@@ -8,6 +8,8 @@ pub(crate) use live_link::LiveLink;
 #[cfg(windows)]
 mod live_protocol;
 #[cfg(windows)]
+mod live_theme;
+#[cfg(windows)]
 mod network;
 #[cfg(windows)]
 mod suspend;
@@ -56,6 +58,7 @@ struct LivePage {
     generation: u64,
     messages: Rc<RefCell<Vec<(u64, String)>>>,
     suspension: Rc<suspend::Suspension>,
+    theme: Rc<live_theme::LiveTheme>,
 }
 struct Browser {
     window: WindowId,
@@ -244,6 +247,7 @@ impl Browser {
         use wry::WebViewExtWindows;
         if let (Some(live), Some(view)) = (&self.live, &self.native) {
             suspend::visibility(&self.executor, view.webview(), live.suspension.clone(), live_page_active(self.visible, live.near));
+            live.theme.refresh(&self.executor, view, live.suspension.clone());
         }
     }
 }
@@ -493,7 +497,7 @@ pub fn components() -> FrozenComponentRegistry {
                 let (scheme, storage_key) = live_ids(session, entry, page);
                 let state = Rc::new(RefCell::new(Browser {
                     window: window.window_handle().window_id(), url: format!("{scheme}://localhost/index.html"),
-                    live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, near: false, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new() }),
+                    live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, near: false, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new(), theme: Rc::new(live_theme::LiveTheme::default()) }),
                     native: None, context: None, error: None, hitbox: None, bounds: None, visible: false,
                     creating: false, executor: cx.foreground_executor().clone(), hwnd: None, holes: Vec::new(),
                 }));
@@ -523,6 +527,7 @@ pub fn components() -> FrozenComponentRegistry {
                     live.generation = live.generation.wrapping_add(1);
                     live.suspension.invalidate();
                     live.suspension = suspend::Suspension::new();
+                    live.theme = Rc::new(live_theme::LiveTheme::default());
                 }
                 if let Some(view) = state.native.take() {
                     let context = state.context.take();
