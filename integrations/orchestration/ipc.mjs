@@ -50,6 +50,9 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
       if (typeof request.id !== 'string' || !request.id || request.id.length > 128 || typeof request.message !== 'string' || !request.message.trim()) {
         send({ error: 'A message request needs an ID and non-empty text' }); return;
       }
+      if (request.deadline !== undefined && (typeof request.deadline !== 'number' || !Number.isFinite(request.deadline))) {
+        send({ error: 'Invalid message deadline; no message was submitted' }); return;
+      }
       for (const [id, entry] of ledger) if (entry.done && entry.expires < Date.now()) ledger.delete(id);
       let entry = ledger.get(request.id);
       if (entry && entry.message !== request.message) { send({ error: 'This message ID already contains different text' }); return; }
@@ -62,6 +65,7 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
         entry.result = Promise.resolve().then(async () => {
           await validate();
           if (stopped) throw new Error('The Pi message route changed during reload; inspect the agent');
+          if (request.deadline !== undefined && Date.now() >= request.deadline) throw new Error('The message deadline expired; no message was submitted');
           // submit is synchronous: Pi queues the follow-up in its own event
           // loop. Do not wait for the next model response before acknowledging.
           submit(request.message);

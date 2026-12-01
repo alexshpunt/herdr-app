@@ -56,6 +56,10 @@ fn report(record: &Value) -> &Value {
     }
 }
 
+fn sleeping_pi(record: &Value) -> bool {
+    matches!(record["state"].as_str(), Some("asleep" | "waking")) && pi_label(record).is_some()
+}
+
 pub fn current_pi(record: &Value) -> bool {
     record["state"] == "live"
         && pi_label(record).is_some_and(|label| {
@@ -64,11 +68,12 @@ pub fn current_pi(record: &Value) -> bool {
 }
 
 pub fn is_pi(record: &Value) -> bool {
-    current_pi(record) || report(record)["app"] == "pi"
+    current_pi(record) || sleeping_pi(record) || report(record)["app"] == "pi"
 }
 
 pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Value {
     let current = current_pi(record);
+    let sleeping = sleeping_pi(record);
     let label = pi_label(record);
     let state = record["status"]
         .as_str()
@@ -76,8 +81,9 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
     let foreground = &record["foreground"];
     let exited = record["state"]
         .as_str()
-        .is_some_and(|state| state != "live")
+        .is_some_and(|state| !matches!(state, "live" | "asleep" | "waking"))
         || (!current
+            && !sleeping
             && label.is_some()
             && state.is_none()
             && foreground["pid"].is_number()
@@ -86,12 +92,13 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
     // Its command line alone cannot prove that the first model attempt exited.
     // Keep proof of a successful startup after shell recovery. Clearing that
     // boundary could incorrectly relaunch a completed task on its fallback.
-    let startup = label.as_ref().filter(|_| current || exited);
+    let startup = label.as_ref().filter(|_| current || sleeping || exited);
     let mut value = json!({
         "terminal": address, "machine": address.split_once('/').map(|(m, _)| m),
         "state": record["state"], "status": state,
-        "message": report(record)["msg"], "pid": if current { &label.as_ref().unwrap()["pid"] } else { &foreground["pid"] },
-        "session": label.as_ref().filter(|_| current).map(|p| &p["session"]),
+        "slept_at": record["slept_at"], "wake_error": record["wake_error"],
+        "message": report(record)["msg"], "pid": if current || sleeping { &label.as_ref().unwrap()["pid"] } else { &foreground["pid"] },
+        "session": label.as_ref().filter(|_| current || sleeping).map(|p| &p["session"]),
         "startup": startup.map(|p| &p["startup"]),
         "startupError": startup.map(|p| &p["error"]), "exited": exited, "identityCurrent": current,
         "name": record["name"],
@@ -129,7 +136,7 @@ pub fn validate_identity(record: &Value, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn send_params(address: &str, record: &Value, args: &Value) -> Result<Value, String> {
+fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64>) -> Result<Value, String> {
     let state = record["status"]
         .as_str()
         .or_else(|| report(record)["state"].as_str());
@@ -145,7 +152,9 @@ fn send_params(address: &str, record: &Value, args: &Value) -> Result<Value, Str
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or("agent.send needs a non-empty message")?;
-    exec_params(address, record, json!({"message":text}))
+    let mut envelope = json!({"message":text});
+    if let Some(deadline) = deadline { envelope["deadline"] = json!(deadline); }
+    exec_params(address, record, envelope)
 }
 fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
     let label = pi_label(record).ok_or("The Pi identity is unavailable")?;
@@ -169,6 +178,10 @@ fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, 
         json!({"on":machine,"argv":[route("node")?,route("request")?,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18}),
     )
 }
+fn sleeping_snapshot() -> Value {
+    json!({"busy":false,"failed":false,"events":[],"omitted":{"calls":0,"reasoning":0},"sleeping":true})
+}
+
 fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
     match args.get("screen") {
         None | Some(Value::Null) => Ok(None),
@@ -232,6 +245,8 @@ fn verify_inspected(core: &Core, address: &str, previous: &Value) -> Result<(), 
         .map_err(|_| "Cannot verify the inspected terminal")?;
     if current_pi(previous) {
         validate_identity(&current, &pi_label(previous).unwrap())?;
+    } else if sleeping_pi(previous) {
+        validate_sleeping_identity(&current, &pi_label(previous).expect("sleeping Pi has a label"))?;
     } else if current_pi(&current)
         || current["pid"] != previous["pid"]
         || current["state"] != previous["state"]
@@ -240,12 +255,71 @@ fn verify_inspected(core: &Core, address: &str, previous: &Value) -> Result<(), 
     }
     Ok(())
 }
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64
+}
+
+fn ensure_send_time(deadline: u64) -> Result<(), String> {
+    if now_ms() >= deadline { Err("The send deadline expired; no message was sent".into()) } else { Ok(()) }
+}
+
+fn validate_sleeping_identity(record: &Value, args: &Value) -> Result<Value, String> {
+    if !sleeping_pi(record) {
+        return Err("The agent is no longer asleep; inspect it again".into());
+    }
+    let label = pi_label(record).expect("sleeping Pi has a label");
+    if args["pid"].as_u64().is_none() || args["pid"] != label["pid"]
+        || args["session"].as_str().is_none() || args["session"] != label["session"]
+    {
+        return Err("The agent PID or session changed. Inspect it and use the current identity.".into());
+    }
+    Ok(label)
+}
+
+fn resumed_pi(record: &Value, old: &Value) -> Result<bool, String> {
+    let Some(label) = pi_label(record) else { return Ok(false) };
+    if label["session"] != old["session"] {
+        return Err("The agent session changed during wake; no message was sent".into());
+    }
+    Ok(current_pi(record) && label["startup"] == "started"
+        && label["token"].as_str().is_some_and(|s| !s.is_empty())
+        && label["token"] != old["token"])
+}
+
+fn wake_for_send(core: &Core, address: &str, record: &Value, args: &Value) -> Result<Value, String> {
+    let old = validate_sleeping_identity(record, args)?;
+    // Validate before waking: invalid input must not cause a lifecycle change.
+    send_params(address, record, args, None)?;
+    core.call_timeout("terminal.wake", json!({"terminal":address}), std::time::Duration::from_secs(12))
+        .map_err(|e| format!("Cannot wake {address}; no message was sent: {e:#}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let current = core.call_timeout("terminal.get", json!({"terminal":address}), std::time::Duration::from_secs(2))
+            .map_err(|e| format!("Cannot inspect {address} after wake; no message was sent: {e:#}"))?;
+        if resumed_pi(&current, &old)? {
+            if pi_label(&current).is_none_or(|label| label["deadline"] != 1) {
+                return Err("The resumed Pi does not support safe wake delivery; update its integration and inspect it again. No message was sent".into());
+            }
+            return Ok(current);
+        }
+        if !matches!(current["state"].as_str(), Some("live" | "waking")) {
+            return Err("Wake did not produce a live Pi; no message was sent".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("The resumed Pi did not become ready; no message was sent".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Runs on a worker. Re-read before mutations rather than trusting the window cache.
 pub fn request(
     core: &Core,
     action: &str,
     args: &Value,
     placement: Option<&Value>,
+    deadline: Option<u64>,
 ) -> Result<Value, String> {
     let address = args["terminal"]
         .as_str()
@@ -277,6 +351,12 @@ pub fn request(
             return Ok(result);
         }
         if mode.is_none() {
+            if sleeping_pi(&record) {
+                verify_inspected(core, address, &record)?;
+                result["source"] = json!("sleeping");
+                result["inspection"] = sleeping_snapshot();
+                return Ok(result);
+            }
             let snapshot = pi_snapshot(core, address, &record)?;
             verify_inspected(core, address, &record)?;
             result["status"] = json!(if snapshot["pendingQuestion"].is_string() { "blocked" } else if snapshot["busy"] == true { "working" } else if snapshot["failed"] == true { "error" } else { "idle" });
@@ -307,9 +387,27 @@ pub fn request(
         result[key] = confirmation[key].clone();
         return Ok(result);
     }
-    validate_identity(&record, args)?;
+    if action == "agent.send" {
+        if let Some(deadline) = deadline { ensure_send_time(deadline)?; }
+    }
+    let record = if action == "agent.send" && sleeping_pi(&record) {
+        // These checks do not attempt wake and retain their ordinary refusal semantics.
+        validate_sleeping_identity(&record, args)?;
+        send_params(address, &record, args, None)?;
+        match wake_for_send(core, address, &record, args) {
+            Ok(record) => record,
+            Err(error) => return Ok(json!({"error":error,"code":"HERDR_WAKE_FAILED","effect":"message-not-sent"})),
+        }
+    } else {
+        validate_identity(&record, args)?;
+        record
+    };
     let params = match action {
-        "agent.send" => ("machine.exec", send_params(address, &record, args)?),
+        "agent.send" => {
+            let deadline = deadline.unwrap_or_else(|| now_ms().saturating_add(55_000));
+            ensure_send_time(deadline)?;
+            ("machine.exec", send_params(address, &record, args, Some(deadline))?)
+        }
         "agent.stop" => (
             "terminal.interrupt",
             json!({"terminal":address,"timeout":10}),
@@ -338,6 +436,10 @@ pub fn request(
                 return Err(
                     "Pi did not confirm message submission; inspect before resending".into(),
                 );
+            }
+            if let Some(label) = pi_label(&record) {
+                result["pid"] = label["pid"].clone();
+                result["session"] = label["session"].clone();
             }
             result["outcome"] = json!("submitted");
         }
@@ -525,7 +627,7 @@ mod tests {
         let args = json!({"pid":7,"session":"s1","message":"follow-up"});
         for status in ["idle", "working", "done", "error"] {
             r["status"]["state"] = status.into();
-            let params = send_params("remote/t1", &r, &args).unwrap();
+            let params = send_params("remote/t1", &r, &args, None).unwrap();
             assert_eq!(params["on"], "remote");
             assert_eq!(
                 params["argv"],
@@ -542,13 +644,59 @@ mod tests {
             assert!(!params.to_string().contains("private-token"));
         }
         r["status"]["state"] = "blocked".into();
-        assert!(send_params("remote/t1", &r, &args).is_err());
+        assert!(send_params("remote/t1", &r, &args, None).is_err());
         r["status"]["state"] = "done".into();
         r["labels"]["herdr.pi"] = json!({"version":1,"pid":7,"session":"s1","startup":"started"})
             .to_string()
             .into();
-        assert!(send_params("remote/t1", &r, &args).is_err());
+        assert!(send_params("remote/t1", &r, &args, None).is_err());
     }
+    #[test]
+    fn sleeping_identity_can_resume_only_the_same_session_with_a_new_route() {
+        let mut old = record();
+        let label = json!({"version":1,"pid":7,"session":"s1","startup":"started","socket":"old","token":"old","node":"node","request":"request","hc":"hc"});
+        old["labels"]["herdr.pi"] = label.to_string().into();
+        old["state"] = "asleep".into();
+        old["slept_at"] = 123.into();
+        old["wake_error"] = "wake failed".into();
+        old["pid"] = Value::Null;
+        old["foreground"] = Value::Null;
+        let args = json!({"pid":7,"session":"s1","message":"hello"});
+        let info = summary("remote/t1", &old, None);
+        assert_eq!(info["pid"], 7);
+        assert_eq!(info["session"], "s1");
+        assert_eq!(info["exited"], false);
+        assert_eq!(info["slept_at"], 123);
+        assert_eq!(info["wake_error"], "wake failed");
+        let snapshot = sleeping_snapshot();
+        assert_eq!(snapshot["busy"], false);
+        assert_eq!(snapshot["failed"], false);
+        assert_eq!(snapshot["events"], json!([]));
+        assert_eq!(snapshot["omitted"], json!({"calls":0,"reasoning":0}));
+        old["status"] = Value::Null;
+        old["pid"] = 1.into();
+        old["foreground"] = json!({"pid":1});
+        assert_eq!(summary("remote/t1", &old, None)["exited"], false);
+        assert!(is_pi(&old));
+        assert!(validate_sleeping_identity(&old, &args).is_ok());
+        assert!(validate_sleeping_identity(&old, &json!({"pid":8,"session":"s1"})).is_err());
+        assert!(validate_sleeping_identity(&old, &json!({"pid":7,"session":"other"})).is_err());
+        let mut resumed = old.clone();
+        resumed["state"] = "live".into();
+        resumed["pid"] = 8.into();
+        assert!(!resumed_pi(&resumed, &label).unwrap());
+        let mut new_label = label.clone();
+        new_label["pid"] = 8.into();
+        new_label["token"] = "new".into();
+        resumed["labels"]["herdr.pi"] = new_label.to_string().into();
+        assert!(resumed_pi(&resumed, &label).unwrap());
+        new_label["session"] = "replacement".into();
+        resumed["labels"]["herdr.pi"] = new_label.to_string().into();
+        assert!(resumed_pi(&resumed, &label).is_err());
+        assert!(ensure_send_time(0).is_err());
+        assert!(ensure_send_time(now_ms() + 60_000).is_ok());
+    }
+
     #[test]
     fn recovered_shell_does_not_claim_a_previous_pi_session() {
         let mut r = record();

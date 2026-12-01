@@ -14,6 +14,15 @@ test('workflow startup refuses a silently substituted model or thinking level', 
   }
   assert.equal(workflowSelectionError(undefined, undefined, selected, 'off'), undefined);
 });
+test('message delivery has time for wake and Pi startup', async () => {
+  const client = new AppClient(() => {}, 1, 'session');
+  const calls = [];
+  client.app = async (args, options) => { calls.push({ args, options }); };
+  await client.command('agent.send', { message: 'hello' });
+  await client.command('agent.inspect', {});
+  assert.equal(calls[0].options.timeout, 70000);
+  assert.equal(calls[1].options.timeout, 35000);
+});
 const route = { version: 1, app: 'app-a', epoch: 'epoch-a', mailbox: 'herdr.orchestration.t1' };
 const identity = { pid: 12, session: 'session-a', terminal: 't1' };
 function fixture({ restart = false, accepted = false, conflicts = 0, unknown = false, acknowledgementConflicts = 0, concurrentEntry, initialValue = null, refusal } = {}) {
@@ -352,6 +361,46 @@ test('an App refusal before dispatch is recorded as not applied and can be ackno
     await rm(root, { recursive: true, force: true });
   }
 });
+test('a confirmed wake failure preserves the reason and message effect, but not for a composite call', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'herdr-wake-failure-'));
+  const previous = process.env.HC_TERMINAL_ID;
+  const documents = new Map();
+  const mailbox = fixture({ refusal: { error: 'Cannot wake target; no message was sent', code: 'HERDR_WAKE_FAILED', effect: 'message-not-sent' } });
+  const core = { close() {}, async call(method, args) {
+    if (args.name?.startsWith('hr.')) {
+      if (method === 'doc.set') { documents.set(args.name, { version: 1, value: args.value }); return {}; }
+      if (method === 'doc.get') return documents.get(args.name) ?? { version: 0, value: null };
+    }
+    return mailbox.call(method, args);
+  } };
+  try {
+    process.env.HC_TERMINAL_ID = 't1';
+    const app = new AppClient(() => {}, 12, 'session-a', { recoveryRoot: root, coreFactory: () => core });
+    app.owner = async () => ({ labels: { 'herdr.app': JSON.stringify({ ...route, receipts: 1 }) } });
+    let failure;
+    try { await app.tracked('agent.send', null, () => app.command('agent.send', { terminal: 'workstation/t2' })); }
+    catch (error) { failure = error; }
+    assert.equal(failure.code, 'HERDR_WAKE_FAILED');
+    assert.equal(failure.effect, 'message-not-sent');
+    assert.match(failure.message, /Cannot wake/);
+    const [entry] = await app.recoveryList();
+    assert.equal(entry.state, 'error');
+    assert.equal(entry.error.effect, 'message-not-sent');
+    assert.equal(entry.revision, failure.revision);
+    await app.recoveryAck({ items: [{ id: entry.id, revision: entry.revision }] });
+    let composite;
+    try { await app.tracked('agent.subagent', null, () => {
+      app.tracking.getStore().admittedMutation = 1;
+      return app.command('agent.send', { terminal: 'workstation/t2' });
+    }); } catch (error) { composite = error; }
+    assert.equal(composite.code, 'HERDR_OUTCOME_UNKNOWN');
+    assert.equal(composite.effect, 'unknown');
+  } finally {
+    if (previous === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('tracked refusals retain the reason for a safe recovery action', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-tracked-reasons-'));
   try {

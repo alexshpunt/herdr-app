@@ -55,6 +55,23 @@ test('native Pi IPC refuses stale identity and submits one exact followup', asyn
   } finally { await ipc.stop(); }
 });
 
+test('an expired delivery deadline cannot submit, even when validation is delayed', async () => {
+  let release, entered, submitted = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const ipc = await startAgentIpc({ pid: 7, session: 'session', validate: async () => { entered(); await gate; }, submit: () => { submitted++; } });
+  try {
+    const request = { id: 'expired', pid: 7, session: 'session', message: 'do not submit', deadline: Date.now() + 50 };
+    const pending = requestAgentMessage(ipc, request);
+    await started;
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, request.deadline - Date.now() + 10)));
+    release();
+    assert.match((await pending).error, /deadline expired/);
+    assert.match((await requestAgentMessage(ipc, { ...request, id: 'invalid', deadline: 'tomorrow' })).error, /invalid message deadline/i);
+    assert.equal(submitted, 0);
+  } finally { release(); await ipc.stop(); }
+});
+
 test('native Pi IPC refuses an exited foreground or blocked question without typing', async () => {
   let state = 'blocked', submitted = 0;
   const ipc = await startAgentIpc({ pid: 7, session: 'session', validate: async () => { throw new Error(state); }, submit: () => { submitted += 1; } });

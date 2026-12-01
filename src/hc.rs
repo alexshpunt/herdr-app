@@ -106,6 +106,10 @@ impl EventLines {
         json!({ "terminals": live })
     }
 
+    pub fn sleeping(&self) -> Vec<Value> {
+        self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("asleep" | "waking"))).cloned().collect()
+    }
+
     /// Parent references from cores may still use host names. All app
     /// consumers need the same addresses as the terminal records themselves.
     pub fn live_for(&self, hello: &Value, machines: &Value) -> Value {
@@ -227,6 +231,22 @@ impl EventLines {
                     t[AGENT_SINCE] = crate::model::now_ms().into();
                 }
                 for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
+            }
+            "slept" | "wake_failed" => {
+                t["state"] = "asleep".into();
+                t["pid"] = Value::Null;
+                t["foreground"] = Value::Null;
+                if kind == "slept" { t["slept_at"] = data["at"].clone(); }
+                else { t["wake_error"] = data["reason"].clone(); }
+            }
+            "waking" => {
+                t["state"] = "waking".into();
+                t["wake_error"] = Value::Null;
+            }
+            "woke" => {
+                t["state"] = "live".into();
+                t["pid"] = Value::Null;
+                t["foreground"] = Value::Null;
             }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
@@ -740,6 +760,25 @@ mod tests {
         }}).to_string();
         assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
         assert!(connect_error("not JSON").is_none());
+    }
+
+    #[test]
+    fn sleeping_agents_are_separate_from_live_terminals() {
+        let mut lines = EventLines::new(&json!({"terminals":[{"address":"t1","state":"live","pid":7},{"address":"t2","state":"finished"}]}));
+        assert_eq!(lines.live()["terminals"].as_array().unwrap().len(), 1);
+        assert!(lines.apply(&json!({"type":"slept","terminal":"t1","data":{"at":123}})));
+        assert!(lines.live()["terminals"].as_array().unwrap().is_empty());
+        assert_eq!(lines.sleeping()[0]["state"], "asleep");
+        assert_eq!(lines.sleeping()[0]["slept_at"], 123);
+        assert!(lines.apply(&json!({"type":"waking","terminal":"t1","data":{}})));
+        assert_eq!(lines.sleeping()[0]["state"], "waking");
+        assert!(lines.apply(&json!({"type":"wake_failed","terminal":"t1","data":{"reason":"fixture failure"}})));
+        assert_eq!(lines.sleeping()[0]["wake_error"], "fixture failure");
+        assert!(lines.apply(&json!({"type":"waking","terminal":"t1","data":{}})));
+        assert!(lines.sleeping()[0]["wake_error"].is_null());
+        assert!(lines.apply(&json!({"type":"woke","terminal":"t1","data":{}})));
+        assert!(lines.sleeping().is_empty());
+        assert_eq!(lines.live()["terminals"].as_array().unwrap().len(), 1);
     }
 
     #[test]
