@@ -64,7 +64,7 @@ pub struct Pushed {
     /// A layout document changed, or events were missed: read them again.
     pub docs: bool,
     pub terminals: bool,
-    /// A wake has no full terminal record; resubscribe for its new process facts.
+    /// Older cores omit the replacement PID on wake; refresh their snapshot.
     pub woke: bool,
 }
 
@@ -168,7 +168,7 @@ impl EventLines {
                         pushed.docs = true;
                     } else {
                         pushed.terminals |= self.apply(p);
-                        pushed.woke |= p["type"] == "woke";
+                        pushed.woke |= p["type"] == "woke" && p["data"]["pid"].as_u64().is_none();
                     }
                 }
                 _ => {}
@@ -233,7 +233,12 @@ impl EventLines {
                 t["state"] = "waking".into();
                 t.as_object_mut().map(|r| r.remove("wake_error"));
             }
-            "woke" => t["state"] = "live".into(),
+            "woke" => {
+                t["state"] = "live".into();
+                t["pid"] = data["pid"].clone();
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+                t.as_object_mut().map(|r| r.remove("slept_at"));
+            }
             "wake_failed" => {
                 t["state"] = "asleep".into();
                 t["wake_error"] = data["reason"].clone();
@@ -805,12 +810,28 @@ mod tests {
             (5, "waking", json!({}), "waking"),
             (6, "woke", json!({}), "live"),
         ] {
-            assert!(lines.push(event(seq, kind, data).as_bytes()).terminals);
+            let pushed = lines.push(event(seq, kind, data).as_bytes());
+            assert!(pushed.terminals);
+            assert_eq!(pushed.woke, kind == "woke");
             let records = lines.live();
             assert_eq!(records["terminals"][0]["state"], expected);
             assert_eq!(records["terminals"][1]["address"], "t2");
             if kind == "wake_failed" { assert_eq!(records["terminals"][0]["wake_error"], "spawn failed"); }
         }
+    }
+
+    #[test]
+    fn wake_with_a_pid_does_not_need_a_fresh_snapshot() {
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[{"address":"host/t1","state":"waking","slept_at":1}]}));
+        let event = json!({"method":"event","params":{"seq":2,"type":"woke","terminal":"host/t1","data":{"pid":42}}});
+        let pushed = lines.push(format!("{event}\n").as_bytes());
+        assert!(pushed.terminals);
+        assert!(!pushed.woke);
+        let terminals = lines.live();
+        let record = &terminals["terminals"][0];
+        assert_eq!(record["state"], "live");
+        assert_eq!(record["pid"], 42);
+        assert!(record["slept_at"].is_null());
     }
 
     #[test]

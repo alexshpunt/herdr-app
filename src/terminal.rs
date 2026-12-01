@@ -467,6 +467,7 @@ impl TerminalView {
     }
 
     fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.sleep.as_ref().is_some_and(|(state, _)| state == "asleep") { return; }
         let core = self.grid.borrow().core.clone();
         let address = self.address.clone();
         self.wake_generation = self.wake_generation.wrapping_add(1);
@@ -2824,7 +2825,14 @@ impl Render for TerminalView {
                 }
             }))
             .on_key_down(cx.listener(|this, event, window, cx| {
-                if this.sleep.is_some() { cx.stop_propagation(); } else { this.key_down(event, window, cx); }
+                if this.sleep.is_some() {
+                    if this.focus.is_focused(window) && event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() && !event.is_held {
+                        this.wake(cx);
+                    }
+                    cx.stop_propagation();
+                } else {
+                    this.key_down(event, window, cx);
+                }
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
@@ -3102,7 +3110,7 @@ impl Render for TerminalView {
                                 .bg(crate::settings::color("raised")).cursor_pointer()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
-                                .child("▶  Play")
+                                .child("▶  Play (Enter)")
                         ))
                         .when_some(error, |d, error| d.child(
                             div().max_w(px(480.)).mx_4().px_4().py_2().rounded_md()
