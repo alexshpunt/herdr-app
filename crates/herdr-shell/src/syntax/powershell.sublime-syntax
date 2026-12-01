@@ -1,0 +1,74 @@
+%YAML 1.2
+---
+name: PowerShell
+scope: source.powershell
+file_extensions: [ps1, psm1, psd1]
+
+# A lightweight grammar for static Markdown snippets. Use only patterns
+# supported by Syntect's pure-Rust regex backend.
+variables:
+  identifier: '[\p{L}_][\p{L}\p{N}_]*'
+  variable: '\$(?:\{[^}\r\n]+\}|(?:{{identifier}}:)?{{identifier}}|[?$^])'
+
+contexts:
+  main:
+    - match: '<#'
+      scope: punctuation.definition.comment.begin.powershell
+      push:
+        - meta_scope: comment.block.powershell
+        - match: '#>'
+          scope: punctuation.definition.comment.end.powershell
+          pop: true
+    - match: '#.*$'
+      scope: comment.line.number-sign.powershell
+    - match: '@"[ \t]*$'
+      scope: punctuation.definition.string.begin.powershell
+      push:
+        - meta_scope: string.quoted.double.powershell
+        - match: '^"@'
+          scope: punctuation.definition.string.end.powershell
+          pop: true
+        - include: expansion
+    - match: "@'[ \t]*$"
+      scope: punctuation.definition.string.begin.powershell
+      push:
+        - meta_scope: string.quoted.single.powershell
+        - match: "^'@"
+          scope: punctuation.definition.string.end.powershell
+          pop: true
+    - match: '"'
+      scope: punctuation.definition.string.begin.powershell
+      push:
+        - meta_scope: string.quoted.double.powershell
+        - include: expansion
+        - match: '"'
+          scope: punctuation.definition.string.end.powershell
+          pop: true
+    - match: "'"
+      scope: punctuation.definition.string.begin.powershell
+      push:
+        - meta_scope: string.quoted.single.powershell
+        - match: "''"
+          scope: constant.character.escape.powershell
+        - match: "'"
+          scope: punctuation.definition.string.end.powershell
+          pop: true
+    - include: expansion
+    - match: '(?i)\b(begin|break|catch|class|continue|data|default|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|function|if|in|param|process|return|switch|throw|trap|try|until|using|while)\b'
+      scope: keyword.control.powershell
+    - match: '(?i)(?<![\w-])-(?:[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|contains|notcontains|in|notin|split)|and|or|xor|not|band|bor|bxor|bnot|shl|shr|is|isnot|as|join|f)\b'
+      scope: keyword.operator.powershell
+    - match: '\b\d+(?:\.\d+)?\b|\b0x[0-9a-fA-F]+\b'
+      scope: constant.numeric.powershell
+    - match: '\b{{identifier}}-{{identifier}}\b'
+      scope: support.function.powershell
+    - match: '(?<![\w-])-{{identifier}}\b'
+      scope: variable.parameter.powershell
+
+  expansion:
+    - match: '`[^\r\n]'
+      scope: constant.character.escape.powershell
+    - match: '(?i)\$(?:true|false|null)\b'
+      scope: constant.language.powershell
+    - match: '{{variable}}'
+      scope: variable.other.powershell

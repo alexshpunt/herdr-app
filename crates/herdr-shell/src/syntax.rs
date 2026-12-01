@@ -11,8 +11,8 @@ use gpui_base::input::{
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::ThemeSet,
-    parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
+    highlighting::{Color, FontStyle, StyleModifier, ThemeItem, ThemeSet},
+    parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
@@ -92,7 +92,54 @@ static DARK_CODE: LazyLock<Arc<CodeHighlighter>> =
     LazyLock::new(|| Arc::new(|block| highlight_code(block, true)));
 static LIGHT_CODE: LazyLock<Arc<CodeHighlighter>> =
     LazyLock::new(|| Arc::new(|block| highlight_code(block, false)));
-static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(|| {
+    let mut themes = ThemeSet::load_defaults();
+    // In the TS and TSX grammars declaration keywords are storage scopes.
+    // Give them a distinct, readable accent on the raised code surface.
+    let scope = concat!(
+        "source.ts storage.type.ts, source.ts storage.type.interface.ts, ",
+        "source.tsx storage.type.tsx, source.tsx storage.type.interface.tsx, ",
+        "source.ts keyword.control, source.tsx keyword.control",
+    )
+    .parse::<syntect::highlighting::ScopeSelectors>()
+    .expect("static declaration keyword scopes");
+    for (name, [r, g, b]) in [
+        ("base16-ocean.dark", [0xd9, 0xb8, 0xff]),
+        ("InspiredGitHub", [0x70, 0x2f, 0x8a]),
+    ] {
+        themes
+            .themes
+            .get_mut(name)
+            .expect("bundled code theme")
+            .scopes
+            .insert(
+                0,
+                ThemeItem {
+                    scope: scope.clone(),
+                    style: StyleModifier {
+                        foreground: Some(Color { r, g, b, a: 255 }),
+                        font_style: Some(FontStyle::BOLD),
+                        ..Default::default()
+                    },
+                },
+            );
+    }
+    themes
+});
+static REPLY_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    // The pure-Rust bundle includes TypeScript/TSX and TOML, but not PowerShell:
+    // the upstream PowerShell grammar requires Oniguruma-only regex constructs.
+    let mut set = two_face::syntax::extra_newlines().into_builder();
+    set.add(
+        SyntaxDefinition::load_from_str(
+            include_str!("syntax/powershell.sublime-syntax"),
+            true,
+            Some("PowerShell"),
+        )
+        .expect("bundled PowerShell syntax is valid"),
+    );
+    set.build()
+});
 
 pub(crate) fn code_highlighter(dark: bool) -> Arc<CodeHighlighter> {
     if dark {
@@ -107,7 +154,7 @@ fn highlight_code(
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let language = block.lang().unwrap_or_default();
-    let Some(syntax) = find_syntax(&language) else {
+    let Some(syntax) = find_reply_syntax(&language) else {
         return Vec::new();
     };
     let theme_name = if dark {
@@ -121,7 +168,7 @@ fn highlight_code(
     let mut offset = 0;
     let mut result = Vec::new();
     for line in LinesWithEndings::from(&text) {
-        if let Ok(spans) = highlighter.highlight_line(line, &SYNTAX_SET) {
+        if let Ok(spans) = highlighter.highlight_line(line, &REPLY_SYNTAXES) {
             for (style, span) in spans {
                 let end = offset + span.len();
                 let color = style.foreground;
@@ -130,6 +177,10 @@ fn highlight_code(
                     offset..end,
                     HighlightStyle {
                         color: Some(gpui::rgba(rgba).into()),
+                        font_weight: style
+                            .font_style
+                            .contains(FontStyle::BOLD)
+                            .then_some(gpui::FontWeight::BOLD),
                         ..Default::default()
                     },
                 ));
@@ -140,6 +191,25 @@ fn highlight_code(
         }
     }
     result
+}
+
+fn find_reply_syntax(language: &str) -> Option<&'static SyntaxReference> {
+    let language = language
+        .split_ascii_whitespace()
+        .next()?
+        .to_ascii_lowercase();
+    let token = match language.as_str() {
+        "typescript" | "ts" | "mts" | "cts" => "ts",
+        "typescriptreact" | "tsx" => "tsx",
+        "js" | "javascript" | "mjs" | "cjs" => "js",
+        "sh" | "shell" | "bash" | "zsh" => "sh",
+        "pwsh" | "ps" | "ps1" | "psm1" | "psd1" | "powershell" => "ps1",
+        "mkd" | "md" | "markdown" => "md",
+        "yaml" | "yml" => "yaml",
+        "patch" | "diff" => "diff",
+        other => other,
+    };
+    REPLY_SYNTAXES.find_syntax_by_token(token)
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
@@ -409,6 +479,93 @@ mod tests {
         let unknown =
             gpui_base::text::CodeBlock::from_code(source, Some("unknown-language-example"));
         assert!(code_highlighter(true)(&unknown).is_empty());
+    }
+
+    #[test]
+    fn reply_code_fences_highlight_common_languages_in_both_themes() {
+        let cases = [
+            (
+                "typescript",
+                "interface User { name: string }\nconst user: User = { name: \"Alex\" };\n",
+                "interface",
+            ),
+            ("ts", "const value: number = 42;\n", "number"),
+            (
+                "tsx",
+                "const App = () => <Button label=\"Run\">{42}</Button>;\n",
+                "Button",
+            ),
+            ("js", "const value = \"example\";\n", "const"),
+            ("json", "{\"enabled\": true, \"count\": 3}\n", "true"),
+            ("yml", "enabled: true\nname: \"Example\"\n", "true"),
+            ("toml", "[appearance]\nenabled = true\n", "true"),
+            (
+                "shell",
+                "if [ -n \"$name\" ]; then\n  echo \"hello\"\nfi\n",
+                "if",
+            ),
+            (
+                "pwsh",
+                "$name = \"World\"\nWrite-Output \"Hello $name\"\n",
+                "$name",
+            ),
+            ("markdown", "# Heading\n\n**bold** and `code`\n", "Heading"),
+            ("diff", "@@ -1 +1 @@\n-old\n+new\n", "+new"),
+        ];
+
+        for (language, source, sample) in cases {
+            let code = gpui_base::text::CodeBlock::from_code(source, Some(language));
+            let offset = source.find(sample).expect("sample occurs in its fixture");
+            for dark in [false, true] {
+                let runs = code_highlighter(dark)(&code);
+                assert!(!runs.is_empty(), "missing grammar for {language}");
+                assert_eq!(runs.first().unwrap().0.start, 0, "{language}");
+                assert_eq!(runs.last().unwrap().0.end, source.len(), "{language}");
+                assert!(
+                    runs.windows(2).all(|pair| pair[0].0.end == pair[1].0.start),
+                    "{language}"
+                );
+                let styled = runs
+                    .iter()
+                    .find(|(range, _)| range.contains(&offset))
+                    .unwrap();
+                assert!(
+                    runs.iter().any(|(_, style)| style.color != styled.1.color),
+                    "{language} (dark={dark}): the sample should have a different color from other tokens"
+                );
+            }
+        }
+        let source = "    let x = 1;\n";
+        let code = gpui_base::text::CodeBlock::from_code(source, Some("unknown-reply-language"));
+        assert!(code_highlighter(false)(&code).is_empty());
+    }
+
+    #[test]
+    fn typescript_declaration_keywords_stand_out_from_plain_code() {
+        let source = "interface User { name: string }\nconst user: User = { name: 'Alex' };\n";
+        for language in ["ts", "tsx"] {
+            let code = gpui_base::text::CodeBlock::from_code(source, Some(language));
+            for (dark, color) in [(true, 0xd9b8ff), (false, 0x702f8a)] {
+                let runs = code_highlighter(dark)(&code);
+                let style = |token| {
+                    let offset = source.find(token).unwrap();
+                    runs.iter()
+                        .find(|(range, _)| range.contains(&offset))
+                        .unwrap()
+                        .1
+                };
+                for token in ["interface", "const"] {
+                    assert_eq!(
+                        style(token).color,
+                        Some(gpui::rgb(color).into()),
+                        "{language} {token}, dark={dark}"
+                    );
+                    assert_eq!(style(token).font_weight, Some(gpui::FontWeight::BOLD));
+                }
+                assert_ne!(style("const").color, style("User").color);
+                assert_ne!(style("const").color, style("Alex").color);
+            }
+        }
     }
 
     #[test]
