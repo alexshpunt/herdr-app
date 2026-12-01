@@ -3080,10 +3080,14 @@ impl Render for TerminalView {
                         .when(state == "asleep", |d| d.child(
                             div().id("wake-agent").px_4().py_2().rounded_md()
                                 .bg(crate::settings::color("raised")).cursor_pointer()
+                                .hover(|d| d.bg(crate::settings::color("hover")))
                                 .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
                                 .child("▶  Play")
                         ))
-                        .when_some(error, |d, error| d.child(error)),
+                        .when_some(error, |d, error| d.child(
+                            div().max_w(px(480.)).mx_4().px_4().py_2().rounded_md()
+                                .bg(crate::settings::color("raised")).child(error)
+                        )),
                 )
             })
             .when_some(ended, |d, why| {
