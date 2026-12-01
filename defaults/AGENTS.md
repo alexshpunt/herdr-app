@@ -65,12 +65,16 @@ within one viewport of the visible area as near and call `setNear(false)` when
 they leave that margin.
 Call `unload()` for distant pages and `load()` when they are needed again;
 `setNear` does not load an unloaded page. The page has no host file access;
-fetch, XHR and WebSocket connections are blocked. Scripts, styles, fonts and
-images may use the fixed CDNs `cdn.jsdelivr.net`, `unpkg.com` and
-`cdnjs.cloudflare.com`. These CDNs receive page-controlled URLs, which can
-carry data. Inline scripts and styles and data/blob images are allowed.
-Navigation, downloads and popups are blocked; put external links in the
-surrounding text instead.
+fetch, XHR and WebSocket connections are blocked. The page cannot load
+external resources. It can use inline scripts and styles, data/blob images
+and these scripts bundled with Herdr:
+
+- `<script src="/assets/chart-4.5.1.umd.min.js"></script>` exposes `Chart`.
+- In an inline `<script type="module">`, use
+  `import { renderMermaidSVG } from "/assets/beautiful-mermaid-1.1.3.mjs"`.
+
+Use those exact paths, without a query string. Navigation, downloads and
+popups are blocked; put external links in the surrounding text instead.
 
 On Windows, `NativeAppState(key)` and `NativeApp(state)` show a native
 program's own window inside the element. Herdr names no program: the mod

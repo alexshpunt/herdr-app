@@ -34,7 +34,8 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             let host = parent.0.hwnd.get() as windows_sys::Win32::Foundation::HWND;
             let before = super::win32::children_of_class(host, "WRY_WEBVIEW");
             let view = if let Some((scheme, html, key, messages)) = live {
-                let document = format!("http://{scheme}.localhost/index.html");
+                let origin = super::live_protocol::webview_origin(&scheme);
+                let document = super::live_protocol::document_url(&origin);
                 let saved = crate::mods::shared(&key).unwrap_or(serde_json::Value::Null);
                 let callback_cx = cx.clone();
                 let callback_state = weak.clone();
@@ -48,7 +49,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                         }
                     }).detach();
                 }).build_as_child(&parent)?;
-                super::network::install(&view, document.clone())
+                super::network::install(&view, origin)
                     .map_err(|error| wry::Error::WebView2Error(error.into()))?;
                 view.load_url(&document)?;
                 view
