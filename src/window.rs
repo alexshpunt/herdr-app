@@ -7014,9 +7014,12 @@ fn foreground_pi(record: &Value) -> bool {
     orchestration || stereo || named_pi
 }
 
+// A program can clear its report while stopping for sleep. Keep the pane in the
+// agent list so the sidebar can show its lifecycle state from the terminal record.
 fn pane_agent_status(status: Option<&'static str>, terminal: Option<&Value>) -> Option<&'static str> {
-    let _ = terminal;
-    status
+    status.or_else(|| {
+        matches!(terminal.and_then(|t| t["state"].as_str()), Some("asleep" | "waking")).then_some("idle")
+    })
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
