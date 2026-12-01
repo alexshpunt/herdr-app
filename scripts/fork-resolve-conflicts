@@ -24,6 +24,7 @@ Resolve every conflict by editing the files so no <<<<<<<, ======= or >>>>>>> li
 - Keep what upstream changed and what the fork added; combine both when they touch the same lines.
 - The fork's additions are described in docs/FORK.md (a native browser component for mods and a Plannotator integration). If upstream renamed or reshaped something the fork's code calls, update the fork's code to the new shape.
 - To understand a hunk, use git log, git show and git diff (for example: git diff MERGE_HEAD...HEAD -- FILE).
+- Keep the root AGENTS.md deleted. The shipped guide at defaults/AGENTS.md is separate.
 - Do not run cargo or a build, do not commit, do not touch files without conflicts.
 - When done, reply with one line per file saying what you kept.
 PROMPT
