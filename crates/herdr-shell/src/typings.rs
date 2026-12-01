@@ -2501,6 +2501,8 @@ const BASE: &str = r#"  /** A row. */
      * the HTML stay clickable. Applies to `TextView.markdown`.
      */
     raw_html(value?: boolean): this;
+    /** Opt into theme-aware, static syntax-highlighted Markdown code blocks. The view's text size and corner radius apply to the code blocks. */
+    static_code(value?: boolean): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;

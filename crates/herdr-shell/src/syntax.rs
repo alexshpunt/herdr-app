@@ -1,11 +1,17 @@
 // HERDR: built-in pure-Rust syntax highlighting for script editors, adapted from Base's showcase.
-use std::{collections::HashMap, ops::Range, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
 use syntect::{
+    easy::HighlightLines,
+    highlighting::ThemeSet,
     parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
@@ -76,6 +82,64 @@ impl SyntectHighlighter {
             offset += line.len();
         }
     }
+}
+
+type CodeHighlighter =
+    dyn Fn(&gpui_base::text::CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync;
+
+// Stable Arcs let TextView retain cached highlights across view re-renders.
+static DARK_CODE: LazyLock<Arc<CodeHighlighter>> =
+    LazyLock::new(|| Arc::new(|block| highlight_code(block, true)));
+static LIGHT_CODE: LazyLock<Arc<CodeHighlighter>> =
+    LazyLock::new(|| Arc::new(|block| highlight_code(block, false)));
+static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+
+pub(crate) fn code_highlighter(dark: bool) -> Arc<CodeHighlighter> {
+    if dark {
+        DARK_CODE.clone()
+    } else {
+        LIGHT_CODE.clone()
+    }
+}
+
+fn highlight_code(
+    block: &gpui_base::text::CodeBlock,
+    dark: bool,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let language = block.lang().unwrap_or_default();
+    let Some(syntax) = find_syntax(&language) else {
+        return Vec::new();
+    };
+    let theme_name = if dark {
+        "base16-ocean.dark"
+    } else {
+        "InspiredGitHub"
+    };
+    let theme = &CODE_THEMES.themes[theme_name];
+    let mut highlighter = HighlightLines::new(syntax, theme);
+    let text = block.code();
+    let mut offset = 0;
+    let mut result = Vec::new();
+    for line in LinesWithEndings::from(&text) {
+        if let Ok(spans) = highlighter.highlight_line(line, &SYNTAX_SET) {
+            for (style, span) in spans {
+                let end = offset + span.len();
+                let color = style.foreground;
+                let rgba = u32::from_be_bytes([color.r, color.g, color.b, color.a]);
+                result.push((
+                    offset..end,
+                    HighlightStyle {
+                        color: Some(gpui::rgba(rgba).into()),
+                        ..Default::default()
+                    },
+                ));
+                offset = end;
+            }
+        } else {
+            offset += line.len();
+        }
+    }
+    result
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
@@ -323,6 +387,29 @@ impl HighlightStyleResolver for SyntaxStyles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_code_highlights_in_both_appearances_and_leaves_unknown_languages_plain() {
+        let source = "def greet(name):\n    return \"Привет\"\n";
+        let code = gpui_base::text::CodeBlock::from_code(source, Some("python"));
+        let dark = code_highlighter(true)(&code);
+        let light = code_highlighter(false)(&code);
+        for runs in [&dark, &light] {
+            assert!(!runs.is_empty());
+            assert_eq!(runs.first().unwrap().0.start, 0);
+            assert_eq!(runs.last().unwrap().0.end, source.len());
+            assert!(runs.windows(2).all(|pair| pair[0].0.end == pair[1].0.start));
+            assert!(
+                runs.iter()
+                    .all(|(range, _)| source.is_char_boundary(range.start)
+                        && source.is_char_boundary(range.end))
+            );
+        }
+        assert_ne!(dark[0].1.color, light[0].1.color);
+        let unknown =
+            gpui_base::text::CodeBlock::from_code(source, Some("unknown-language-example"));
+        assert!(code_highlighter(true)(&unknown).is_empty());
+    }
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {

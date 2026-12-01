@@ -1531,6 +1531,11 @@ them. Text states (`InputState`, `TextareaState`, `EditorState`) take the
 keyboard with `focus()` and give it back with `blur()`. Herdr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown.
+`.static_code(true)` opts into static, syntax-highlighted code blocks using a
+light or dark syntax theme; the TextView's text size and corner radius apply to
+those blocks. Their background, border, language label and actions are left to
+the caller; they have no nested vertical scroll. Without the option TextView
+keeps its normal code rendering.
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled
@@ -1677,6 +1682,12 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
+- Snapshot changes: `nextSnapshotChange(keys)` waits for one of the named snapshot parts to
+  change; events coalesce until read. With `{manual: true}`, those keys stop automatically
+  invalidating the mod copy, including reads by child views and callbacks. Keep one loop per
+  copy, subscribe before reading the initial state, and explicitly `cx.notify()` the affected
+  view when its data changes. Manual keys remain fixed until the copy unloads. Other keys keep
+  their ordinary automatic invalidation. The exact keys and type are in `herdr.d.ts`.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all; values survive a restart), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),
