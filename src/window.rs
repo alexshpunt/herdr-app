@@ -6,6 +6,7 @@
 
 use crate::hc::Core;
 mod floats;
+mod core_events;
 mod movable;
 mod pane_drag;
 mod app_tabs;
@@ -813,107 +814,7 @@ impl AppWindow {
                 }
             }
         }));
-        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            // The terminals come from the core's events (a snapshot, then each
-            // change), not from listing them all every tick; machines, which
-            // send no events, are asked now and then.
-            let mut subscription = None;
-            let mut subscribed_generation = u64::MAX;
-            let mut event_lines = crate::hc::EventLines::default();
-            let mut known_machines = Value::Null;
-            let (mut tick, mut relist) = (0u64, false);
-            loop {
-                let Ok((core, generation)) = this.update(cx, |this, _| {
-                    (this.core.clone(), this.core_generation)
-                }) else { break };
-                if generation != subscribed_generation {
-                    drop(subscription.take());
-                    event_lines = crate::hc::EventLines::default();
-                    subscribed_generation = generation;
-                    let local_core = core.clone();
-                    let (sub, result) = cx.background_executor().spawn(async move {
-                        let sub = local_core.subscribe().ok();
-                        let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work {
-                            machine: String::new(), version: 0, write: None,
-                        });
-                        (sub, result)
-                    }).await;
-                    subscription = sub.map(|(channel, events, snapshot)| {
-                        event_lines = crate::hc::EventLines::new(&snapshot);
-                        (channel, events)
-                    });
-                    (tick, relist) = (0, true);
-                    if this.update_in(cx, |this, window, cx| {
-                        if generation != this.core_generation { return; }
-                        this.documents.entry(String::new()).or_default().connection(true, None, None);
-                        this.documents_updated(None, vec![result], window, cx);
-                        this.sync(window, cx);
-                    }).is_err() { break; }
-                }
-                let ask_machines = tick.is_multiple_of(5);
-                tick += 1;
-                let relisting = std::mem::take(&mut relist);
-                let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
-                    // The local stream forwards remote doc events too.
-                    let mut sub = subscription;
-                    let (mut refresh, mut terminals) = (false, relisting);
-                    if sub.is_none() && let Ok((channel, events, snapshot)) = core.subscribe() {
-                        event_lines = crate::hc::EventLines::new(&snapshot);
-                        sub = Some((channel, events));
-                        (refresh, terminals) = (true, true);
-                    }
-                    let mut closed = false;
-                    if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
-                            if let crate::hc::Stream::Data(bytes) = event {
-                                let pushed = event_lines.push(&bytes);
-                                refresh |= pushed.docs;
-                                terminals |= pushed.terminals;
-                                core.credit(*channel, bytes.len());
-                            } else { (refresh, closed) = (true, true); }
-                        }
-                    }
-                    // A stream that ended is subscribed to again, with a fresh snapshot.
-                    if closed { sub = None; }
-                    let machines = if ask_machines || terminals { core.call("machine.list", json!({})).ok() } else { None };
-                    let machines_changed = machines.as_ref().is_some_and(|m| m != &known_machines);
-                    if let Some(m) = &machines { known_machines = m.clone(); }
-                    let listed = (terminals || machines_changed).then(|| (event_lines.live_for(&core.hello, &known_machines), event_lines.finished_helpers()));
-                    (sub, machines, refresh, listed, event_lines, known_machines)
-                }).await;
-                let watching = sub.is_some();
-                subscription = sub;
-                event_lines = lines;
-                known_machines = machine_names;
-                let (seen, resynced) = event_lines.take_seen();
-                if this.update_in(cx, |this, window, cx| {
-                    if generation != this.core_generation { return; }
-                    // Our seen writes the core has applied (or, after a fresh
-                    // snapshot, can't tell): its labels decide again.
-                    if resynced {
-                        this.written_seen.clear();
-                    } else {
-                        this.written_seen.retain(|a, w| seen.get(a).is_none_or(|s| s < w));
-                    }
-                    this.documents_watching = watching;
-                    if watching { this.documents.entry(String::new()).or_default().connection(true, None, None); }
-                    let changed = this.documents_updated(machines, vec![], window, cx);
-                    match listed {
-                        Some((v, finished)) => {
-                            let changed = mods::publish_finished_helpers(finished);
-                            this.terminals_listed(v, window, cx);
-                            if changed { this.refresh_snapshot_mods(cx); }
-                        },
-                        None => this.tend_terminals(false, window, cx),
-                    }
-                    if changed { this.sync(window, cx); }
-                    this.fit_hidden_tabs(window, cx);
-                    this.flush_documents(refresh, window, cx);
-                    this.poll_app_mailboxes(window, cx);
-                }).is_err() { break; }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-            }
-        }));
+        w._tasks.push(cx.spawn_in(window, core_events::watch));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             // Cores restart (upgrades, crashes) and their programs survive: keep
             // the panes, reconnect, reattach the same terminals.
@@ -2514,8 +2415,7 @@ impl AppWindow {
     fn documents_updated(&mut self, machines: Option<Value>, results: Vec<(String, crate::mirror_sync::Outcome)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use crate::mirror_sync::Outcome;
         let mut changed = false;
-        // The listing every 500 ms brings the machines alone: redraw only when
-        // one's state moved, or the whole window draws twice a second for nothing.
+        // A periodic machine listing should redraw only if a machine's state changed.
         let shown = |d: &std::collections::BTreeMap<String, crate::mirror_sync::Slot>| {
             d.iter().map(|(m, s)| (m.clone(), s.connected, s.available, s.blocked, s.error.clone(), s.layout())).collect::<Vec<_>>()
         };
