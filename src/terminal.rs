@@ -2824,7 +2824,7 @@ impl Render for TerminalView {
                     None => cx.propagate(),
                 }
             }))
-            .on_key_down(cx.listener(|this, event, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.sleep.is_some() {
                     if this.focus.is_focused(window) && event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() && !event.is_held {
                         this.wake(cx);
