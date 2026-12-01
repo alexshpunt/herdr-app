@@ -90,11 +90,14 @@ await step('wake failure is reported without delivering a message', async () => 
   call(config.hc, ['keep', '--json', id, '--', 'C:\\herdr-lpt-2011-missing\\no-such-executable.exe']);
   hc('sleep', id);
   await waitFor(() => hc('get', id).state === 'asleep');
-  await invoke('read', { path: `herdr:${initial.terminal}` });
   const text = `Must not deliver ${Date.now()}`;
-  const error = await invoke('write', { path: `herdr:${initial.terminal}`, content: text }, true);
-  assert.match(String(error), /wake/i);
+  const sent = spawnSync(config.exe, ['do', 'agent.send', JSON.stringify({ ...target(initial), message: text })], { env, encoding: 'utf8', timeout: 105000 });
+  assert.notEqual(sent.status, 0, 'a failed wake must not report delivery');
+  const error = JSON.parse(sent.stdout);
+  assert.equal(error.code, 'HERDR_WAKE_FAILED');
+  assert.equal(error.effect, 'message-not-sent');
+  assert.match(error.error, /wake/i);
   assert.ok(!(await trace()).some(entry => entry.model === 'success' && JSON.stringify(entry.context.messages).includes(text)));
-  return { terminal: initial.terminal, failureReported: true, delivered: false };
+  return { terminal: initial.terminal, code: error.code, effect: error.effect, delivered: false };
 });
 console.log(`Sleep verification passed: ${reports.length} scenarios`);
