@@ -306,6 +306,43 @@ fn live_page_height_uses_unzoomed_logical_pixels() {
     assert_eq!(logical_live_height(360., 1.0), 360.);
 }
 #[cfg(windows)]
+fn enqueue_live_message(queue: &mut Vec<(u64, String)>, generation: u64, message: String) -> bool {
+    const MAX_MESSAGES: usize = 64;
+    const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+    if message.len() > MAX_MESSAGE_BYTES { return false; }
+    let is_save = |message: &str| {
+        serde_json::from_str::<serde_json::Value>(message).ok().is_some_and(|value| {
+            value.get("type").and_then(|v| v.as_str()) == Some("saveState") && value.get("value").is_some()
+        })
+    };
+    if is_save(&message) {
+        // Only the most recent snapshot matters, even when a page saves faster
+        // than the foreground executor can drain IPC messages.
+        queue.retain(|(queued_generation, queued)| *queued_generation != generation || !is_save(queued));
+        if queue.len() >= MAX_MESSAGES { queue.remove(0); }
+    } else if queue.len() >= MAX_MESSAGES {
+        return false;
+    }
+    queue.push((generation, message));
+    true
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn latest_page_state_survives_a_saturated_message_queue() {
+    let mut queue = Vec::new();
+    for value in 0..1000 {
+        assert!(enqueue_live_message(&mut queue, 1, format!(r#"{{"type":"saveState","value":{value}}}"#)));
+    }
+    assert_eq!(queue.len(), 1);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&queue[0].1).unwrap()["value"], 999);
+    for _ in 0..64 { enqueue_live_message(&mut queue, 1, r#"{"type":"wheel"}"#.into()); }
+    assert!(enqueue_live_message(&mut queue, 1, r#"{"type":"saveState","value":1000}"#.into()));
+    assert!(queue.iter().any(|(_, message)| message.contains("1000")));
+    assert!(queue.len() <= 64);
+}
+
+#[cfg(windows)]
 fn drain_live_messages(state: &State, window: &mut Window, cx: &mut gpui::App) {
     let (generation, queue) = {
         let state = state.borrow();

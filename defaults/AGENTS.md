@@ -56,7 +56,8 @@ external-browser fallback in mods that open pages.
 On Windows, `LivePageState(sessionId, entryId, pageId, html)` and
 `LivePage(state)` render untrusted HTML supplied by the mod in a sized row.
 The page can call `pierdr.saveState(value)` and `pierdr.loadState()` with JSON;
-the host persists it by the three IDs, including across restart. `height()`
+the host persists it by the three IDs, including across restart. `saveState`
+throws if the encoded bridge message exceeds 1 MiB. `height()`
 returns its last reported content height in logical pixels or null; `error()`
 reports an error. Hidden pages are suspended; call `unload()` for distant pages
 and `load()` when they are needed again. The page has no host file access or network

@@ -17,7 +17,7 @@ function page(initialState = null) {
     },
   };
   const context = {
-    window, document, __pierdrInitialState: initialState,
+    window, document, __pierdrInitialState: initialState, TextEncoder,
     ResizeObserver: class { observe() {} },
     MutationObserver: class { observe() {} },
   };
@@ -48,6 +48,12 @@ test('state survives recreation and is copied at the bridge boundary', () => {
   assert.equal(saved.value.count, 2);
   assert.equal(page(saved.value).window.pierdr.loadState().count, 2);
   assert.throws(() => first.window.pierdr.saveState(undefined));
+});
+
+test('oversized state is rejected instead of appearing saved', () => {
+  const { window } = page({ count: 1 });
+  assert.throws(() => window.pierdr.saveState('x'.repeat(1024 * 1024)));
+  assert.equal(window.pierdr.loadState().count, 1);
 });
 
 test('wheel stays in nested scrollable content until it reaches its boundary', () => {

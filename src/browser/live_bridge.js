@@ -17,7 +17,11 @@
   window.pierdr = Object.freeze({
     saveState(value) {
       const next = copyJson(value);
-      send({ type: 'saveState', value: next });
+      const message = JSON.stringify({ type: 'saveState', value: next });
+      if (new TextEncoder().encode(message).length > 1024 * 1024) {
+        throw new RangeError('Page state exceeds the host message limit');
+      }
+      postMessage(message);
       state = next;
     },
     loadState() {

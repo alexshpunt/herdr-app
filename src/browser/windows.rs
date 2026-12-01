@@ -40,12 +40,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                 let callback_state = weak.clone();
                 let view = super::live_protocol::builder(&mut context, scheme, html, saved, move |message| {
                     let Some(generation) = generation else { return };
-                    if message.len() > 1024 * 1024 { return; }
-                    {
-                        let mut queue = messages.borrow_mut();
-                        if queue.len() >= 64 { return; }
-                        queue.push((generation, message));
-                    }
+                    if !super::enqueue_live_message(&mut messages.borrow_mut(), generation, message) { return; }
                     let state = callback_state.clone();
                     callback_cx.spawn(async move |cx| {
                         if let Some(state) = state.upgrade() {
