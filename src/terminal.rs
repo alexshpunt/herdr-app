@@ -418,7 +418,12 @@ impl TerminalView {
     /// Update the pane from the event projection. A wake ends the frozen stream.
     pub fn sleep_state(&mut self, record: &Value, core: Arc<Core>, cx: &mut Context<Self>) {
         let next = match record["state"].as_str() {
-            Some(state @ ("asleep" | "waking")) => Some((state.to_owned(), record["wake_error"].as_str().map(str::to_owned))),
+            Some(state @ ("asleep" | "waking")) => {
+                let error = record["wake_error"].as_str().map(str::to_owned).or_else(|| {
+                    (state == "asleep").then(|| self.sleep.as_ref().filter(|(previous, _)| previous == "asleep").and_then(|(_, error)| error.clone())).flatten()
+                });
+                Some((state.to_owned(), error))
+            }
             _ => None,
         };
         if self.sleep != next {
@@ -456,12 +461,21 @@ impl TerminalView {
         self.spin_while_waking(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                core.call("terminal.wake", serde_json::json!({"terminal": address}))
+            let query_core = core.clone();
+            let (result, record) = cx.background_executor().spawn(async move {
+                let result = query_core.call_timeout("terminal.wake", json!({"terminal": address}), Duration::from_secs(15));
+                // A timeout can leave the wake running; check before reporting failure.
+                let record = result.as_ref().err().and_then(|_| query_core.call("terminal.get", json!({"terminal": address})).ok());
+                (result, record)
             }).await;
             if let Err(error) = result {
                 let _ = this.update(cx, |this, cx| {
-                    if this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
+                    if let Some(mut record) = record {
+                        if record["state"] == "asleep" && record["wake_error"].is_null() {
+                            record["wake_error"] = format!("{error:#}").into();
+                        }
+                        this.sleep_state(&record, core, cx);
+                    } else if this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
                         this.sleep = Some(("asleep".into(), Some(format!("{error:#}"))));
                         this.sleep_spinner_task = None;
                         cx.notify();
