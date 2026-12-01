@@ -51,6 +51,16 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                 }).build_as_child(&parent)?;
                 super::network::install(&view, origin)
                     .map_err(|error| wry::Error::WebView2Error(error.into()))?;
+                if let Some(generation) = generation {
+                    if let Err(error) = super::live_link::install(
+                        &view,
+                        super::live_link::Source::new(weak.clone(), generation),
+                        cx.clone(),
+                    ) {
+                        // Link opening is optional. The network filter above is not.
+                        tracing::warn!(%error, "live page link menu unavailable");
+                    }
+                }
                 view.load_url(&document)?;
                 view
             } else {
