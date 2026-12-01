@@ -691,9 +691,7 @@ impl TerminalView {
                         open = false;
                         g.channel = None;
                         let reason = why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended");
-                        if !matches!(reason, "slept" | "woke") {
-                            self.ended = Some(reason.to_owned());
-                        }
+                        self.ended = Some(reason.to_owned());
                     }
                     Stream::Lost => {
                         g.channel = None;
@@ -713,7 +711,7 @@ impl TerminalView {
             cx.emit(TerminalEvent::FolderReported(crate::folder_report::parse(&raw)));
         }
         self.selection_changed(cx);
-        if !open && self.ended.is_some() {
+        if !open && self.ended.as_deref().is_some_and(|reason| !matches!(reason, "slept" | "woke")) {
             cx.emit(TerminalEvent::Ended);
         }
         // GPUI can retain this pane's drawing while other panes paint.
@@ -2744,7 +2742,8 @@ impl Render for TerminalView {
         let grid_paint = self.grid.clone();
         let selection_view = cx.entity().downgrade();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
+        let ended = self.ended.clone().filter(|reason| !matches!(reason.as_str(), "slept" | "woke"))
+            .or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
         let search_label = if self.search_query.is_empty() {
@@ -3258,7 +3257,7 @@ mod tests {
         for reason in ["slept", "woke"] {
             view.update(cx, |view, cx| {
                 assert!(!view.ingest(std::iter::once(crate::hc::Stream::Closed(json!({"reason":reason}))), cx));
-                assert!(view.ended.is_none());
+                assert_eq!(view.ended.as_deref(), Some(reason));
             });
         }
         cx.run_until_parked();

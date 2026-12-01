@@ -2647,11 +2647,11 @@ impl AppWindow {
         self.track_folders(cx);
         self.deliver_handoffs(cx);
         for t in self.terms.values() {
-            if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
-                t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
-            }
             if let Some(record) = self.live.get(&t.address) {
                 t.view.update(cx, |v, cx| v.sleep_state(record, self.core.clone(), cx));
+                if record["pid"].as_u64().is_some() {
+                    t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
+                }
             }
             self.tell_term(&t.view, &t.address, cx);
         }
@@ -7024,7 +7024,7 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
     let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);
     let labeled_tab = record.pointer("/labels/herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-    record["state"] == "live"
+    matches!(record["state"].as_str(), Some("live" | "asleep" | "waking"))
         && label == Some(crate::mirror::local(space, machine))
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
@@ -10498,6 +10498,8 @@ export default class Probe extends View { render() { return div().child("probe")
     fn a_finished_terminal_is_not_put_back_in_its_tab() {
         let record = |state: &str| serde_json::json!({ "state": state, "labels": { "herdr.space": "sp1", "herdr.tab": "tb1" } });
         assert!(super::adoptable(&record("live"), "sp1", Some("tb1"), None));
+        assert!(super::adoptable(&record("asleep"), "sp1", Some("tb1"), None));
+        assert!(super::adoptable(&record("waking"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("finished"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("live"), "sp2", Some("tb1"), None));
         assert!(!super::adoptable(&record("live"), "sp1", Some("tb2"), None));
