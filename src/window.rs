@@ -529,7 +529,6 @@ pub struct AppWindow {
     watched: Watched,
     /// Core's terminal records by address.
     live: HashMap<String, Value>,
-    sleeping_agents: Vec<Value>,
     app_mailbox: crate::app_mailbox::State,
     listed_once: bool,
     /// Live folders by address (from the shell process).
@@ -680,7 +679,6 @@ impl AppWindow {
             looked: HashMap::new(),
             watched: Watched::default(),
             live: HashMap::new(),
-            sleeping_agents: Vec::new(),
             app_mailbox: crate::app_mailbox::State::default(),
             listed_once: false,
             cwds: HashMap::new(),
@@ -918,7 +916,6 @@ impl AppWindow {
         tracing::info!("reconnected to the core");
         crate::pi_install::start(core.clone(), None);
         self.core_generation += 1;
-        self.sleeping_agents.clear();
         self.app_mailbox.reconnected();
         for report in self.reported.values_mut().filter(|r| r.report.pid.is_some()) {
             report.verification.disconnected();
@@ -2240,7 +2237,7 @@ impl AppWindow {
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
                     }));
-                    let Some(status) = m.status(addr) else { continue };
+                    let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
                     agents.push(json!({
                         "address": addr, "pane": p.id, "space": pr.id, "space_name": m.space_name(pr, &home),
                         "tab": ctx.id, "tab_index": ci + 1, "tab_name": Model::tab_name(pr, ctx), "pane_name": p.title,
@@ -2650,8 +2647,11 @@ impl AppWindow {
         self.track_folders(cx);
         self.deliver_handoffs(cx);
         for t in self.terms.values() {
-            if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
-                t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
+            if let Some(record) = self.live.get(&t.address) {
+                t.view.update(cx, |v, cx| v.sleep_state(record, self.core.clone(), cx));
+                if record["pid"].as_u64().is_some() {
+                    t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
+                }
             }
             self.tell_term(&t.view, &t.address, cx);
         }
@@ -5140,13 +5140,12 @@ impl AppWindow {
         if space.is_some_and(|id| self.model.space(id).is_none()) { return Err("No such space; use its exact id from herdr-app ls".into()); }
         if args.get("machine").is_some_and(|m| !m.is_string() && !m.is_null()) { return Err("machine must be a string".into()); }
         let machine = Self::arg(args, "machine");
-        let sleeping = self.sleeping_agents.iter().filter_map(|record| record["address"].as_str().map(|address| (address.to_owned(), record)));
-        let mut agents: Vec<Value> = self.live.iter().map(|(address, record)| (address.clone(), record)).chain(sleeping).filter(|(address, record)| {
+        let mut agents: Vec<Value> = self.live.iter().filter(|(address, record)| {
             crate::agents::is_pi(record) && machine.is_none_or(|m| address.split_once('/').map(|(m, _)| m).unwrap_or("") == m)
         }).filter_map(|(address, record)| {
-            let placement = self.agent_placement(&address);
+            let placement = self.agent_placement(address);
             if space.is_some_and(|id| placement.as_ref().is_none_or(|p| p["space"] != id)) { return None; }
-            Some(crate::agents::summary(&address, record, placement.as_ref()))
+            Some(crate::agents::summary(address, record, placement.as_ref()))
         }).collect();
         agents.sort_by(|a, b| a["terminal"].as_str().cmp(&b["terminal"].as_str()));
         Ok(json!({"agents":agents}))
@@ -7018,6 +7017,14 @@ fn foreground_pi(record: &Value) -> bool {
     orchestration || stereo || named_pi
 }
 
+// A program can clear its report while stopping for sleep. Keep the pane in the
+// agent list so the sidebar can show its lifecycle state from the terminal record.
+fn pane_agent_status(status: Option<&'static str>, terminal: Option<&Value>) -> Option<&'static str> {
+    status.or_else(|| {
+        matches!(terminal.and_then(|t| t["state"].as_str()), Some("asleep" | "waking")).then_some("idle")
+    })
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -7028,7 +7035,7 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
     let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);
     let labeled_tab = record.pointer("/labels/herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-    record["state"] == "live"
+    matches!(record["state"].as_str(), Some("live" | "asleep" | "waking"))
         && label == Some(crate::mirror::local(space, machine))
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
@@ -10499,9 +10506,21 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn a_sleeping_pane_agent_stays_listed_after_its_program_status_clears() {
+        let status = |word, state| super::pane_agent_status(word, Some(&serde_json::json!({"state": state})));
+        assert_eq!(status(None, "asleep"), Some("idle"));
+        assert_eq!(status(None, "waking"), Some("idle"));
+        assert_eq!(status(Some("blocked"), "live"), Some("blocked"));
+        assert_eq!(status(None, "live"), None);
+        assert_eq!(status(None, "finished"), None);
+    }
+
+    #[test]
     fn a_finished_terminal_is_not_put_back_in_its_tab() {
         let record = |state: &str| serde_json::json!({ "state": state, "labels": { "herdr.space": "sp1", "herdr.tab": "tb1" } });
         assert!(super::adoptable(&record("live"), "sp1", Some("tb1"), None));
+        assert!(super::adoptable(&record("asleep"), "sp1", Some("tb1"), None));
+        assert!(super::adoptable(&record("waking"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("finished"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("live"), "sp2", Some("tb1"), None));
         assert!(!super::adoptable(&record("live"), "sp1", Some("tb2"), None));

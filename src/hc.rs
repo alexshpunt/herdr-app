@@ -64,6 +64,8 @@ pub struct Pushed {
     /// A layout document changed, or events were missed: read them again.
     pub docs: bool,
     pub terminals: bool,
+    /// Older cores omit the replacement PID on wake; refresh their snapshot.
+    pub woke: bool,
 }
 
 impl EventLines {
@@ -100,14 +102,10 @@ impl EventLines {
         *high = (*high).max(seen);
     }
 
-    /// The live terminals, as `terminal.list` puts them.
+    /// The placed or adoptable terminal states, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
-        let live: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
+        let live: Vec<&Value> = self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("live" | "asleep" | "waking"))).collect();
         json!({ "terminals": live })
-    }
-
-    pub fn sleeping(&self) -> Vec<Value> {
-        self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("asleep" | "waking"))).cloned().collect()
     }
 
     /// Parent references from cores may still use host names. All app
@@ -170,6 +168,7 @@ impl EventLines {
                         pushed.docs = true;
                     } else {
                         pushed.terminals |= self.apply(p);
+                        pushed.woke |= p["type"] == "woke" && p["data"]["pid"].as_u64().is_none();
                     }
                 }
                 _ => {}
@@ -223,6 +222,27 @@ impl EventLines {
                 }
                 t.as_object_mut().map(|r| r.remove("foreground"));
             }
+            "slept" => {
+                t["state"] = "asleep".into();
+                t["slept_at"] = data["at"].clone();
+                t["pid"] = Value::Null;
+                t.as_object_mut().map(|r| r.remove("foreground"));
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+            }
+            "waking" => {
+                t["state"] = "waking".into();
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+            }
+            "woke" => {
+                t["state"] = "live".into();
+                t["pid"] = data["pid"].clone();
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+                t.as_object_mut().map(|r| r.remove("slept_at"));
+            }
+            "wake_failed" => {
+                t["state"] = "asleep".into();
+                t["wake_error"] = data["reason"].clone();
+            }
             "status" => {
                 let changed = status_word(&t["status"]) != status_word(&data["status"]);
                 if let Some(ms) = data["status_ms"].as_u64().filter(|&ms| ms > 0) {
@@ -232,22 +252,7 @@ impl EventLines {
                 }
                 for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
             }
-            "slept" | "wake_failed" => {
-                t["state"] = "asleep".into();
-                t["pid"] = Value::Null;
-                t["foreground"] = Value::Null;
-                if kind == "slept" { t["slept_at"] = data["at"].clone(); }
-                else { t["wake_error"] = data["reason"].clone(); }
-            }
-            "waking" => {
-                t["state"] = "waking".into();
-                t["wake_error"] = Value::Null;
-            }
-            "woke" => {
-                t["state"] = "live".into();
-                t["pid"] = Value::Null;
-                t["foreground"] = Value::Null;
-            }
+            "sleep_options" => set(&["sleep_after", "effective_sleep_after", "sleep_after_source", "hold"]),
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
             "labels" => set(&["labels"]),
@@ -763,25 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn sleeping_agents_are_separate_from_live_terminals() {
-        let mut lines = EventLines::new(&json!({"terminals":[{"address":"t1","state":"live","pid":7},{"address":"t2","state":"finished"}]}));
-        assert_eq!(lines.live()["terminals"].as_array().unwrap().len(), 1);
-        assert!(lines.apply(&json!({"type":"slept","terminal":"t1","data":{"at":123}})));
-        assert!(lines.live()["terminals"].as_array().unwrap().is_empty());
-        assert_eq!(lines.sleeping()[0]["state"], "asleep");
-        assert_eq!(lines.sleeping()[0]["slept_at"], 123);
-        assert!(lines.apply(&json!({"type":"waking","terminal":"t1","data":{}})));
-        assert_eq!(lines.sleeping()[0]["state"], "waking");
-        assert!(lines.apply(&json!({"type":"wake_failed","terminal":"t1","data":{"reason":"fixture failure"}})));
-        assert_eq!(lines.sleeping()[0]["wake_error"], "fixture failure");
-        assert!(lines.apply(&json!({"type":"waking","terminal":"t1","data":{}})));
-        assert!(lines.sleeping()[0]["wake_error"].is_null());
-        assert!(lines.apply(&json!({"type":"woke","terminal":"t1","data":{}})));
-        assert!(lines.sleeping().is_empty());
-        assert_eq!(lines.live()["terminals"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
     fn the_event_stream_keeps_the_terminals_as_the_core_has_them() {
         let event = |seq: u64, kind: &str, t: &str, data: Value| {
             format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}}))
@@ -808,6 +794,61 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+    }
+
+    #[test]
+    fn sleeping_terminals_remain_in_order_and_follow_wake_events() {
+        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [
+            {"address":"t1", "state":"live", "pid":7},
+            {"address":"t2", "state":"asleep"},
+            {"address":"t3", "state":"finished"}
+        ]}));
+        let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"t1","data":data}}));
+        for (seq, kind, data, expected) in [
+            (2, "slept", json!({"at":123}), "asleep"),
+            (3, "waking", json!({}), "waking"),
+            (4, "wake_failed", json!({"reason":"spawn failed"}), "asleep"),
+            (5, "waking", json!({}), "waking"),
+            (6, "woke", json!({}), "live"),
+        ] {
+            let pushed = lines.push(event(seq, kind, data).as_bytes());
+            assert!(pushed.terminals);
+            assert_eq!(pushed.woke, kind == "woke");
+            let records = lines.live();
+            let terminals = records["terminals"].as_array().unwrap();
+            assert_eq!(terminals.len(), 2);
+            assert_eq!(terminals[0]["state"], expected);
+            assert_eq!(terminals[1]["address"], "t2");
+            if kind == "woke" { assert!(terminals[0]["slept_at"].is_null()); }
+            else { assert_eq!(terminals[0]["slept_at"], 123); }
+            if kind == "wake_failed" { assert_eq!(terminals[0]["wake_error"], "spawn failed"); }
+            else { assert!(terminals[0]["wake_error"].is_null()); }
+        }
+    }
+
+    #[test]
+    fn wake_with_a_pid_does_not_need_a_fresh_snapshot() {
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[{"address":"host/t1","state":"waking","slept_at":1}]}));
+        let event = json!({"method":"event","params":{"seq":2,"type":"woke","terminal":"host/t1","data":{"pid":42}}});
+        let pushed = lines.push(format!("{event}\n").as_bytes());
+        assert!(pushed.terminals);
+        assert!(!pushed.woke);
+        let terminals = lines.live();
+        let record = &terminals["terminals"][0];
+        assert_eq!(record["state"], "live");
+        assert_eq!(record["pid"], 42);
+        assert!(record["slept_at"].is_null());
+    }
+
+    #[test]
+    fn sleep_override_updates_the_terminal_projection() {
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[{"address":"t1","state":"live","sleep_after":null,"sleep_after_source":"machine"}]}));
+        let event = |seq, value, source| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":"sleep_options","terminal":"t1","data":{"sleep_after":value,"effective_sleep_after":0,"sleep_after_source":source,"hold":false}}}));
+        assert!(lines.push(event(2, json!(0), "override").as_bytes()).terminals);
+        assert_eq!(lines.live()["terminals"][0]["sleep_after"], 0);
+        assert!(lines.push(event(3, Value::Null, "machine").as_bytes()).terminals);
+        assert!(lines.live()["terminals"][0]["sleep_after"].is_null());
+        assert_eq!(lines.live()["terminals"][0]["sleep_after_source"], "machine");
     }
 
     #[test]

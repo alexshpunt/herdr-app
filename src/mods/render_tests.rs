@@ -249,6 +249,12 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         Ok(std::future::ready(Ok(to_host(&result))))
     });
     module = module.async_function("helperRelations", |_| Ok(async { Ok(to_host(&json!({}))) }));
+    module = module.async_function("sleepSettings", |a| {
+        let options = a.get(0).map(from_host).unwrap_or_else(|| json!({}));
+        let seconds = options["sleep_after"].as_u64().unwrap_or(900);
+        Ok(std::future::ready(Ok(to_host(&json!({"sleep_after": seconds})))))
+    });
+    module = module.async_function("terminalSleepOptions", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickLocatedFolder", |_| Ok(async { Ok(HostValue::Null) }));
@@ -1500,6 +1506,20 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
             assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
         }
         assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("machines");
+    let setup = r#"this.machineList = [{name:'remote', state:'online'}, {name:'offline', state:'offline'}];
+        this.sleep = {'': {value: 900}, remote: {value: 0}, offline: {error:'unavailable'}};"#;
+    let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(setup)).unwrap();
+    for expected in ["st-sleep-off-local", "st-sleep-local-minus", "15 min", "st-sleep-off-remote", "st-sleep-remote-plus", "Off", "st-sleep-retry-offline", "unavailable"] {
+        assert!(tree.contains(expected), "missing {expected}: {tree}");
     }
 }
 

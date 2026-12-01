@@ -9,6 +9,7 @@ use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_base::Tooltip;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -179,6 +180,12 @@ pub struct TerminalView {
     pub ended: Option<String>,
     /// The core connection dropped; waiting to reattach.
     pub lost: bool,
+    /// Core's sleep state and any wake failure for the overlay.
+    sleep: Option<(String, Option<String>)>,
+    sleep_spinner: usize,
+    sleep_spinner_task: Option<Task<()>>,
+    wake_pending: bool,
+    wake_generation: u64,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -337,6 +344,11 @@ impl TerminalView {
             title: address.clone(),
             ended: None,
             lost: false,
+            sleep: None,
+            sleep_spinner: 0,
+            sleep_spinner_task: None,
+            wake_pending: false,
+            wake_generation: 0,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -405,7 +417,91 @@ impl TerminalView {
 
     /// A kept terminal can restart without its core connection changing.
     pub fn reattach_if_needed(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
-        if self.lost || self.ended.is_some() { self.reattach(core, cx); }
+        // Sleep closes its stream before Core publishes the state change, so the
+        // projection can still contain the old PID. Wait for `woke` instead of
+        // clearing the frozen grid and attaching to that stale live record.
+        if self.lost || self.ended.as_deref().is_some_and(|reason| !matches!(reason, "slept" | "woke")) {
+            self.reattach(core, cx);
+        }
+    }
+
+    /// Update the pane from the event projection. A wake ends the frozen stream.
+    pub fn sleep_state(&mut self, record: &Value, core: Arc<Core>, cx: &mut Context<Self>) {
+        // A maintenance tick can still carry the pre-click asleep snapshot.
+        if self.wake_pending && record["state"] == "asleep" { return; }
+        self.wake_pending = false;
+        let next = match record["state"].as_str() {
+            Some(state @ ("asleep" | "waking")) => {
+                let error = record["wake_error"].as_str().map(str::to_owned).or_else(|| {
+                    (state == "asleep").then(|| self.sleep.as_ref().filter(|(previous, _)| previous == "asleep").and_then(|(_, error)| error.clone())).flatten()
+                });
+                Some((state.to_owned(), error))
+            }
+            _ => None,
+        };
+        if self.sleep != next {
+            let woke = self.sleep.is_some() && next.is_none();
+            self.sleep = next;
+            if self.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
+                self.spin_while_waking(cx);
+            } else {
+                self.sleep_spinner_task = None;
+            }
+            if woke { self.reattach(core, cx); }
+            cx.notify();
+        }
+    }
+
+    fn spin_while_waking(&mut self, cx: &mut Context<Self>) {
+        if self.sleep_spinner_task.is_some() { return; }
+        self.sleep_spinner_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if !this.update(cx, |this, cx| {
+                    if !this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") { return false; }
+                    this.sleep_spinner = (this.sleep_spinner + 1) % 8;
+                    cx.notify();
+                    true
+                }).unwrap_or(false) { break; }
+            }
+        }));
+    }
+
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.sleep.as_ref().is_some_and(|(state, _)| state == "asleep") { return; }
+        let core = self.grid.borrow().core.clone();
+        let address = self.address.clone();
+        self.wake_generation = self.wake_generation.wrapping_add(1);
+        let generation = self.wake_generation;
+        self.wake_pending = true;
+        self.sleep = Some(("waking".into(), None));
+        self.spin_while_waking(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let query_core = core.clone();
+            let (result, record) = cx.background_executor().spawn(async move {
+                let result = query_core.call_timeout("terminal.wake", json!({"terminal": address}), Duration::from_secs(15));
+                // A timeout can leave the wake running; check before reporting failure.
+                let record = result.as_ref().err().and_then(|_| query_core.call("terminal.get", json!({"terminal": address})).ok());
+                (result, record)
+            }).await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    if this.wake_generation != generation || !this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") { return; }
+                    this.wake_pending = false;
+                    if let Some(mut record) = record {
+                        if record["state"] == "asleep" && record["wake_error"].is_null() {
+                            record["wake_error"] = format!("{error:#}").into();
+                        }
+                        this.sleep_state(&record, core, cx);
+                    } else if this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
+                        this.sleep = Some(("asleep".into(), Some(format!("{error:#}"))));
+                        this.sleep_spinner_task = None;
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
     }
 
     /// Attaches off the UI thread: a terminal on a machine still dialing can
@@ -627,7 +723,8 @@ impl TerminalView {
                     Stream::Closed(why) => {
                         open = false;
                         g.channel = None;
-                        self.ended = Some(why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended").to_owned());
+                        let reason = why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended");
+                        self.ended = Some(reason.to_owned());
                     }
                     Stream::Lost => {
                         g.channel = None;
@@ -647,7 +744,7 @@ impl TerminalView {
             cx.emit(TerminalEvent::FolderReported(crate::folder_report::parse(&raw)));
         }
         self.selection_changed(cx);
-        if !open {
+        if !open && self.ended.as_deref().is_some_and(|reason| !matches!(reason, "slept" | "woke")) {
             cx.emit(TerminalEvent::Ended);
         }
         // GPUI can retain this pane's drawing while other panes paint.
@@ -737,6 +834,7 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: &[u8]) {
+        if self.sleep.is_some() { return; }
         self.typed_at.set(Some(Instant::now()));
         let mut g = self.grid.borrow_mut();
         if let Some(ch) = g.channel
@@ -758,6 +856,7 @@ impl TerminalView {
     }
 
     fn dropped_from_mod(&mut self, paths: &herdr_shell::DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         match drag_paths::same_machine(paths, &self.address) {
             Ok(same) => {
                 self.focus.focus(window, cx);
@@ -775,6 +874,7 @@ impl TerminalView {
     /// (agents read a dropped image that way). A terminal on another machine
     /// gets each file copied there first (`hc put`), and its path there.
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
             return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
@@ -850,6 +950,7 @@ impl TerminalView {
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
     /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
@@ -863,6 +964,7 @@ impl TerminalView {
 
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         if self.send_image(cx) {
             return;
         }
@@ -1075,6 +1177,7 @@ impl TerminalView {
     }
 
     pub fn send_key(&mut self, keys: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.sleep.is_some() { return Err("terminal is asleep; use Play to wake it".into()); }
         let event = synthetic_key(keys)?;
         if self.grid.borrow().channel.is_none() {
             return Err(format!("terminal {:?} has no attached input channel", self.address));
@@ -2646,11 +2749,48 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
+/// Core prints the requested executable with Rust debug quoting, then may repeat
+/// the path in the OS error. Show its basename in the pane and decode the path
+/// for the details without losing the underlying error.
+fn wake_error_text(reason: &str) -> (String, String) {
+    if let Some((quoted, cause)) = reason.strip_prefix("cannot start ")
+        .and_then(|message| message.split_once("\": "))
+        && let Ok(program) = serde_json::from_str::<String>(&format!("{quoted}\""))
+    {
+        let cause = cause.strip_prefix(&program).and_then(|s| s.strip_prefix(": ")).unwrap_or(cause);
+        let executable = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+        let summary = match cause {
+            "not found on PATH" | "program not found" => format!("{executable} not found"),
+            _ => format!("couldn't start {executable}"),
+        };
+        return (format!("Couldn't wake: {summary}"), format!("{program}: {cause}"));
+    }
+
+    let summary = reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("Unknown error");
+    (format!("Couldn't wake: {summary}"), reason.to_owned())
+}
+
+const WAKE_ERROR_WIDTH: f32 = 480.;
+
+struct WakeErrorDetails(SharedString);
+
+impl Render for WakeErrorDetails {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Tooltip::new("wake-error-details")
+            .m_1().px_3().py_2().rounded_md().border_1().text_sm()
+            .bg(crate::settings::color("popover"))
+            .border_color(crate::settings::color("border"))
+            .text_color(crate::settings::color("muted"))
+            .max_w(px(WAKE_ERROR_WIDTH))
+            .child(self.0.clone())
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
-        let terminal_focused = self.focus.is_focused(window);
+        let terminal_focused = self.sleep.is_none() && self.focus.is_focused(window);
         if terminal_focused {
             self.search_keys = false;
         }
@@ -2677,7 +2817,8 @@ impl Render for TerminalView {
         let grid_paint = self.grid.clone();
         let selection_view = cx.entity().downgrade();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
+        let ended = self.ended.clone().filter(|reason| !matches!(reason.as_str(), "slept" | "woke"))
+            .or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
         let search_label = if self.search_query.is_empty() {
@@ -2721,7 +2862,16 @@ impl Render for TerminalView {
                     None => cx.propagate(),
                 }
             }))
-            .on_key_down(cx.listener(Self::key_down))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.sleep.is_some() {
+                    if this.focus.is_focused(window) && event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() && !event.is_held {
+                        this.wake(cx);
+                    }
+                    cx.stop_propagation();
+                } else {
+                    this.key_down(event, window, cx);
+                }
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll_wheel(cx.listener(Self::scroll))
@@ -2985,6 +3135,34 @@ impl Render for TerminalView {
                         ),
                 )
             })
+            .when_some(self.sleep.clone(), |d, (state, error)| {
+                d.child(
+                    div().id("sleep-overlay").absolute().inset_0().flex().flex_col()
+                        .items_center().justify_center().gap_3()
+                        .bg(hsla(vt::theme().bg).opacity(0.7))
+                        .text_color(hsla(vt::theme().fg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(state == "waking", |d| d.child(format!("{}  Waking…", ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][self.sleep_spinner])))
+                        .when(state == "asleep", |d| d.child(
+                            div().id("wake-agent").px_4().py_2().rounded_md()
+                                .bg(crate::settings::color("raised")).cursor_pointer()
+                                .hover(|d| d.bg(crate::settings::color("hover")))
+                                .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
+                                .child("▶  Play (Enter)")
+                        ))
+                        .when_some(error, |d, error| {
+                            let (summary, details) = wake_error_text(&error);
+                            let details = SharedString::from(details);
+                            d.child(div().px_4().max_w_full().flex().justify_center().child(
+                                div().id("wake-error").min_w_0().max_w(px(WAKE_ERROR_WIDTH))
+                                    .px_4().py_2().rounded_md().bg(crate::settings::color("raised"))
+                                    .whitespace_nowrap().text_ellipsis().child(summary)
+                                    .tooltip_content_key(details.clone())
+                                    .tooltip(move |_, cx| cx.new(|_| WakeErrorDetails(details.clone())).into()),
+                            ))
+                        }),
+                )
+            })
             .when_some(ended, |d, why| {
                 d.child(
                     div()
@@ -3157,6 +3335,60 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined, links::Place::default())));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn wake_error_shows_the_executable_once_and_keeps_the_cause() {
+        let reason = r#"cannot start "C:\\Agents\\missing.exe": C:\Agents\missing.exe: not found on PATH"#;
+        let (summary, details) = super::wake_error_text(reason);
+        assert!(summary.ends_with("missing.exe not found"));
+        assert!(!summary.contains(r"C:\Agents"));
+        assert_eq!(details, r"C:\Agents\missing.exe: not found on PATH");
+
+        let reason = "connection closed\nretry after reconnecting";
+        let (summary, details) = super::wake_error_text(reason);
+        assert!(summary.ends_with("connection closed"));
+        assert_eq!(details, reason);
+    }
+
+    #[gpui::test]
+    fn waking_ignores_stale_asleep_snapshot_and_refuses_input(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        let core = crate::hc::offline();
+        let view = cx.new(|cx| super::TerminalView::attach(core.clone(), "t1".into(), (40, 5), cx));
+        view.update(cx, |view, cx| {
+            view.sleep = Some(("waking".into(), None));
+            view.wake_pending = true;
+            view.sleep_state(&json!({"state":"asleep", "wake_error":"old failure"}), core.clone(), cx);
+            assert_eq!(view.sleep.as_ref().map(|(state, _)| state.as_str()), Some("waking"));
+            assert!(view.send_key("enter", cx).is_err());
+            view.sleep_state(&json!({"state":"waking"}), core.clone(), cx);
+            view.sleep_state(&json!({"state":"asleep", "wake_error":"new failure"}), core, cx);
+            assert_eq!(view.sleep.as_ref().and_then(|(_, error)| error.as_deref()), Some("new failure"));
+        });
+    }
+
+    #[gpui::test]
+    fn sleep_and_wake_stream_closures_do_not_close_the_pane(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        let ends = cx.new(|cx| {
+            cx.subscribe(&view, |count: &mut usize, _, event: &super::TerminalEvent, _| {
+                if matches!(event, super::TerminalEvent::Ended) { *count += 1; }
+            }).detach();
+            0usize
+        });
+        for reason in ["slept", "woke"] {
+            view.update(cx, |view, cx| {
+                assert!(!view.ingest(std::iter::once(crate::hc::Stream::Closed(json!({"reason":reason}))), cx));
+                assert_eq!(view.ended.as_deref(), Some(reason));
+                // A stale live projection still carries the old PID until `slept`.
+                view.reattach_if_needed(crate::hc::offline(), cx);
+                assert_eq!(view.ended.as_deref(), Some(reason));
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(ends.read_with(cx, |count, _| *count), 0);
     }
 
     #[gpui::test]

@@ -1647,6 +1647,8 @@ All of it is in `herdr.d.ts`. In short:
   long the window's frames took to draw (milliseconds) since this mod last called it; the first
   call starts recording. Window-level (one GPUI window), `dropped` counts draws over 16.7 ms.
   `hc(args)` (`hc read <t>` gives a terminal's text),
+  `sleepSettings({ on?, sleep_after? })` reads or changes a machine's automatic sleep timeout in seconds (0 disables it); omit `on` for this computer. Settings → Machines exposes this per machine.
+  `terminalSleepOptions({ terminal, sleep_after?, hold? })` changes a terminal's sleep override or hold off the UI thread; `sleep_after: 0` prevents automatic sleep and `null` restores the machine default.
   `home()`, `appHome()`, `env(name)` (this computer's environment variable,
   null when unset), `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's

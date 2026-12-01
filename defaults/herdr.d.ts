@@ -108,6 +108,11 @@ export function frameStats(): FrameStats;
 
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
+/** Read or set a machine's automatic sleep timeout in seconds (0 disables it).
+ * Omit `on` for this computer and `sleep_after` to read without changing it. */
+export function sleepSettings(options?: { on?: string; sleep_after?: number }): Promise<{ sleep_after: number }>;
+/** Change a terminal's sleep override in seconds; null restores its machine default. */
+export function terminalSleepOptions(options: { terminal: string; sleep_after?: number | null; hold?: boolean | null }): Promise<unknown>;
 
 /** Resolve helper ownership on the target cores. Each address maps to either the current
  * owner and relation, a released/unowned result (both null), a pending identity, or an error.

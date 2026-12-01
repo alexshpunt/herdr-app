@@ -86,7 +86,7 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
                     return Err("target Pi identity is stale".into());
                 }
             }
-        } else if state != "finished" {
+        } else if !matches!(state, "finished" | "asleep" | "waking") {
             return Err("target terminal is not available".into());
         }
     }
@@ -333,6 +333,27 @@ mod tests {
             json!({"owner":null,"ownerSession":null,"kind":null})
         );
         assert!(normalize(&record(), &json!({"version":1,"value":{"owner":null}})).is_err());
+    }
+    #[test]
+    fn sleeping_helpers_keep_their_session_ownership() {
+        let empty = json!({"version":0,"value":null});
+        let claimed = json!({"version":1,"value":{"version":1,"targetSession":"s1","owner":{"terminal":"workstation/t2","session":"s2"}}});
+        let mut target = record();
+        for state in ["asleep", "waking"] {
+            target["state"] = json!(state);
+            target["pid"] = Value::Null;
+            assert_eq!(
+                normalize(&target, &empty).unwrap(),
+                json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
+            );
+            assert_eq!(
+                normalize(&target, &claimed).unwrap(),
+                json!({"owner":"workstation/t2","ownerSession":"s2","kind":"tamed"})
+            );
+            let mut replaced = claimed.clone();
+            replaced["value"]["targetSession"] = json!("old");
+            assert!(normalize(&target, &replaced).unwrap()["owner"].is_null());
+        }
     }
     #[test]
     fn recovered_shell_preserves_ended_helper_ownership_without_hiding_stale_identity() {

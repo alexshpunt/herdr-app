@@ -1432,6 +1432,38 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
             Ok(exec_future("hc".into(), strings(a.get(0)), None, None, EXEC_LIMIT))
         })
+        .async_function("sleepSettings", |a| {
+            let params = a.get(0).map(from_host).unwrap_or_else(|| json!({}));
+            if !params.is_object() { return Err(HostError::new("sleep settings must be an object")); }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = crate::hc::Core::connect()
+                    .and_then(|core| core.call("server.sleep_settings", params))
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let settings = rx.recv().await.map_err(|_| HostError::new("the sleep settings read was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&settings))
+            })
+        })
+        .async_function("terminalSleepOptions", |a| {
+            let params = a.get(0).map(from_host).unwrap_or(Value::Null);
+            if !params.is_object() || params["terminal"].as_str().is_none_or(str::is_empty) {
+                return Err(HostError::new("a terminal address is required"));
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = crate::hc::Core::connect()
+                    .and_then(|core| core.call("terminal.sleep_options", params))
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let record = rx.recv().await.map_err(|_| HostError::new("the sleep option request was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&record))
+            })
+        })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .async_function("workflow", |a| {
             let action = a.string(0)?;
