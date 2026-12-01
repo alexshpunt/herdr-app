@@ -37,6 +37,10 @@ async function invoke(name, args, expectError = false) {
       const last = entry.context.messages.findLast(message => message.role === 'toolResult' && message.toolName === name && !seen.has(message.toolCallId));
       if (!last) continue;
       assert.equal(last.isError === true, expectError, JSON.stringify(last));
+      if (name === 'write' && expectError && config.verifyIdeWakeError) {
+        assert.equal(last.details?.metadata?.semanticAction?.error?.code, 'HERDR_WAKE_FAILED');
+        assert.equal(last.details?.metadata?.semanticAction?.effect, 'not-applied');
+      }
       if (name === 'agent' && last.details?.outcome) return last.details;
       const text = last.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
       try { return JSON.parse(text); } catch { return text; }
