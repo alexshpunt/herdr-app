@@ -1102,6 +1102,16 @@ fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
+fn folder_prompt(options: Option<&HostValue>) -> gpui::PathPromptOptions {
+    gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(opt_str(options, "prompt").unwrap_or_else(|| "Open".into()).into()),
+        directory: opt_str(options, "directory").map(PathBuf::from),
+    }
+}
+
 fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
     v.and_then(|o| o.get(key)).and_then(HostValue::as_str).map(str::to_owned)
 }
@@ -1519,7 +1529,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("feedbackPickImages", move |_| {
             if !feedback_frame { return Err(HostError::new("feedback screenshots are frame-only")); }
             let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: true, directories: false, multiple: true, prompt: Some("Add".into()),
+                files: true, directories: false, multiple: true, prompt: Some("Add".into()), directory: None,
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let paths = picked.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
@@ -1553,21 +1563,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(to_host(&agents))
             })
         })
+        .function("folderPickerSupportsDirectory", |_| Ok(HostValue::Bool(cfg!(target_os = "windows"))))
         .async_function("pickFolder", |a| {
-            let prompt = a.get(0).map(from_host).and_then(|v| v.get("prompt").and_then(Value::as_str).map(str::to_owned)).unwrap_or_else(|| "Open".into());
-            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
-            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            let options = folder_prompt(a.get(0));
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(options))
+                .ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
                 Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
             })
         })
         .async_function("pickLocatedFolder", |a| {
-            let prompt = opt_str(a.get(0), "prompt").unwrap_or_else(|| "Open".into());
-            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
-            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            let options = folder_prompt(a.get(0));
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(options))
+                .ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let paths = picked.await.map_err(|_| HostError::new("the folder picker was lost"))?
                     .map_err(|error| HostError::new(error.to_string()))?;
@@ -1608,7 +1617,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let prompt = opt_str(options, "prompt").unwrap_or_else(|| "Open".into());
             let multiple = options.and_then(|o| o.get("multiple")).and_then(HostValue::as_bool).unwrap_or(false);
             let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: true, directories: false, multiple, prompt: Some(prompt.into()),
+                files: true, directories: false, multiple, prompt: Some(prompt.into()), directory: None,
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let paths = picked.await.map_err(|_| HostError::new("the file picker was lost"))?

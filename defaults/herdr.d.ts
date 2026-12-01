@@ -183,14 +183,19 @@ export function writeTextFile(path: string, text: string, expected: string | nul
  *  Rejects if the check fails; failed checks are not cached. Start one with its `run` as `argv`. */
 export function knownAgents(options?: { on?: string | null }): Promise<(Program & { run: string[]; installed: boolean })[]>;
 
-/** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
- *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
-export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
+/** Whether the system folder pickers can start in a requested directory (Windows).
+ * Use an optional namespace lookup when supporting builds without this function. */
+export function folderPickerSupportsDirectory(): boolean;
 
-/** Opens the local folder picker. Returns its absolute path and machine, or null on cancel.
+/** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
+ * when the person cancels. `prompt`: the confirm button's text (default "Open").
+ * `directory`: absolute local or UNC path to open on Windows; ignored on other platforms. */
+export function pickFolder(options?: { prompt?: string; directory?: string }): Promise<string | null>;
+
+/** Like `pickFolder`, but returns the absolute path and machine, or null on cancel.
  * WSL paths map to the machine with the matching `wsl+<distribution>` editor authority.
- * Missing or ambiguous mappings reject. Other network paths remain local. */
-export function pickLocatedFolder(options?: { prompt?: string }): Promise<{ path: string; machine: string | null } | null>;
+ * Missing or ambiguous mappings and picker failures reject. Other network paths remain local. */
+export function pickLocatedFolder(options?: { prompt?: string; directory?: string }): Promise<{ path: string; machine: string | null } | null>;
 
 /** Checks an absolute directory path on a connected Unix machine. Resolves false when the
  * path is not a directory and rejects on invalid input or a connection or command failure. */
