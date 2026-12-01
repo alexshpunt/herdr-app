@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, run, theme, themes, fonts, updates, telemetry, settings, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -55,11 +55,12 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    this.sleep = Object.create(null); // machine name (empty for local) -> loading, value, or error
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
       await this.load();
-      if (this.section === "machines") await this.loadMachines();
+      if (this.section === "machines") await this.loadMachines(cx);
       cx.notify();
     });
     // After "Check now": follow the look (the answer comes from the app), then
@@ -73,7 +74,7 @@ export default class Settings extends View {
     cx.timer.every(3000, (cx) => {
       if (this.section !== "machines") return;
       cx.spawn(async (cx) => {
-        await this.loadMachines();
+        await this.loadMachines(cx);
         cx.notify();
       });
     });
@@ -595,21 +596,60 @@ export default class Settings extends View {
 
   // Machines -------------------------------------------------------------
 
-  async loadMachines() {
+  async loadMachines(cx) {
     if (this.machineLoading) return;
     this.machineLoading = true;
+    if (!this.sleep[""]) this.readSleep("", cx);
     try {
       const r = await hc(["machine", "ls", "--json"]);
       if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
       const list = JSON.parse(r.stdout).machines;
       if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
       this.machineList = list.filter((m) => !m.temporary);
+      for (const machine of ["", ...this.machineList.map((m) => m.name)]) {
+        if (!this.sleep[machine]) this.readSleep(machine, cx);
+      }
       this.machineError = null;
     } catch (e) {
       this.machineError = String(e);
     } finally {
       this.machineLoading = false;
     }
+  }
+
+  readSleep(machine, cx, value) {
+    if (this.sleep[machine]?.busy) return;
+    this.sleep[machine] = { ...this.sleep[machine], busy: true, error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const options = machine ? { on: machine } : {};
+        if (value !== undefined) options.sleep_after = value;
+        const result = await sleepSettings(options);
+        if (!Number.isSafeInteger(result.sleep_after) || result.sleep_after < 0) throw new Error("Invalid timeout returned by core");
+        this.sleep[machine] = { value: result.sleep_after };
+      } catch (e) {
+        this.sleep[machine] = { ...this.sleep[machine], busy: false, error: String(e?.message ?? e) };
+      }
+      cx.notify();
+    });
+  }
+
+  sleepRow(t, machine) {
+    const entry = this.sleep[machine];
+    let control;
+    if (!entry || entry.busy) control = div().text_size(12.5).text_color(t.dim).child("Loading…");
+    else if (entry.error) control = this.button(t, `st-sleep-retry-${machine || "local"}`, "Retry", (_e, cx) => this.readSleep(machine, cx));
+    else {
+      const seconds = entry.value;
+      const label = seconds === 0 ? "Off" : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`;
+      control = h_flex().gap(6).items_center()
+        .when(seconds > 0, (el) => el.child(this.button(t, `st-sleep-off-${machine || "local"}`, "Off", (_e, cx) => this.readSleep(machine, cx, 0))))
+        .child(this.stepper(t, `st-sleep-${machine || "local"}`, label,
+          (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
+          (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60))));
+    }
+    return this.row(t, "Sleep after", entry?.error ?? "Idle kept agents with a recovery command can sleep; 0 turns automatic sleep off.", control);
   }
 
   machineAction(machine, action, cx, name) {
@@ -638,7 +678,7 @@ export default class Settings extends View {
       } finally {
         delete this.machineBusy[machine];
       }
-      await this.loadMachines();
+      await this.loadMachines(cx);
       cx.notify();
     });
   }
@@ -694,6 +734,7 @@ export default class Settings extends View {
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
+    row.child(this.sleepRow(t, m.name));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
       row.child(v_flex().gap(5)
@@ -728,6 +769,7 @@ export default class Settings extends View {
       .child(this.heading(t, "Machines"))
       .child(div().pb(8).text_size(12.5).line_height("18px").text_color(t.dim).child("Your computers, reached over ssh. Their terminals keep running when you disconnect."))
       .child(this.row(t, "This computer", `Connected · ${version ? `hc ${version}` : "hc version unknown"}`, div().w(7).h(7).rounded(4).bg(t.ansi2)))
+      .child(this.sleepRow(t, ""))
       .children((this.machineList ?? []).map((m) => this.machineRow(t, m, version)))
       .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().py(14).gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12.5).text_color(t.dim).child("Reading machines…"))))
       .when(this.machineList?.length === 0, (el) => el.child(div().py(14).text_size(12.5).text_color(t.dim).child("No other machines yet.")))
@@ -923,7 +965,7 @@ export default class Settings extends View {
               this.picking = null;
               this.machineEdit = null;
               this.handle.focus();
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
+              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))

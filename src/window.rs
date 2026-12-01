@@ -2650,6 +2650,9 @@ impl AppWindow {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
             }
+            if let Some(record) = self.live.get(&t.address) {
+                t.view.update(cx, |v, cx| v.sleep_state(record, self.core.clone(), cx));
+            }
             self.tell_term(&t.view, &t.address, cx);
         }
         self.listed_once = true;

@@ -64,6 +64,8 @@ pub struct Pushed {
     /// A layout document changed, or events were missed: read them again.
     pub docs: bool,
     pub terminals: bool,
+    /// A wake has no full terminal record; resubscribe for its new process facts.
+    pub woke: bool,
 }
 
 impl EventLines {
@@ -102,7 +104,7 @@ impl EventLines {
 
     /// The live terminals, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
-        let live: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
+        let live: Vec<&Value> = self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("live" | "asleep" | "waking"))).collect();
         json!({ "terminals": live })
     }
 
@@ -166,6 +168,7 @@ impl EventLines {
                         pushed.docs = true;
                     } else {
                         pushed.terminals |= self.apply(p);
+                        pushed.woke |= p["type"] == "woke";
                     }
                 }
                 _ => {}
@@ -218,6 +221,22 @@ impl EventLines {
                     t["pid"] = Value::Null;
                 }
                 t.as_object_mut().map(|r| r.remove("foreground"));
+            }
+            "slept" => {
+                t["state"] = "asleep".into();
+                t["slept_at"] = data["at"].clone();
+                t["pid"] = Value::Null;
+                t.as_object_mut().map(|r| r.remove("foreground"));
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+            }
+            "waking" => {
+                t["state"] = "waking".into();
+                t.as_object_mut().map(|r| r.remove("wake_error"));
+            }
+            "woke" => t["state"] = "live".into(),
+            "wake_failed" => {
+                t["state"] = "asleep".into();
+                t["wake_error"] = data["reason"].clone();
             }
             "status" => {
                 let changed = status_word(&t["status"]) != status_word(&data["status"]);
@@ -769,6 +788,28 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+    }
+
+    #[test]
+    fn sleeping_terminals_remain_in_order_and_follow_wake_events() {
+        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [
+            {"address":"t1", "state":"live", "pid":7},
+            {"address":"t2", "state":"asleep"}
+        ]}));
+        let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"t1","data":data}}));
+        for (seq, kind, data, expected) in [
+            (2, "slept", json!({"at":123}), "asleep"),
+            (3, "waking", json!({}), "waking"),
+            (4, "wake_failed", json!({"reason":"spawn failed"}), "asleep"),
+            (5, "waking", json!({}), "waking"),
+            (6, "woke", json!({}), "live"),
+        ] {
+            assert!(lines.push(event(seq, kind, data).as_bytes()).terminals);
+            let records = lines.live();
+            assert_eq!(records["terminals"][0]["state"], expected);
+            assert_eq!(records["terminals"][1]["address"], "t2");
+            if kind == "wake_failed" { assert_eq!(records["terminals"][0]["wake_error"], "spawn failed"); }
+        }
     }
 
     #[test]

@@ -131,6 +131,7 @@ fn drain(
                 let frame = lines.push(&bytes);
                 pushed.docs |= frame.docs;
                 pushed.terminals |= frame.terminals;
+                pushed.woke |= frame.woke;
                 credit(bytes.len());
             }
             Err(TryRecvError::Empty) => break,
@@ -199,6 +200,9 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                         refresh_documents = local_document.is_none();
                         seen = Some(lines.take_seen());
                         listed = Some(project(&lines, &core, &known_machines));
+                        if let Some(old) = subscription.take() {
+                            core.detach(old.channel);
+                        }
                         subscription = Some(stream);
                         event_lines = lines;
                         has_snapshot = true;
@@ -221,18 +225,25 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     let stream = subscription
                         .take()
                         .expect("only woke on an active subscription");
-                    let core = core.clone();
+                    let event_core = core.clone();
                     let known_machines = known_machines.clone();
-                    let (stream, lines, closed, refresh, terminal_list) = executor
+                    let (stream, lines, closed, refresh, woke, terminal_list) = executor
                         .spawn(async move {
                             let (pushed, closed) =
                                 drain(first, &stream.events, &mut event_lines, |n| {
-                                    core.credit(stream.channel, n)
+                                    event_core.credit(stream.channel, n)
                                 });
                             let listed = pushed
                                 .terminals
-                                .then(|| project(&event_lines, &core, &known_machines));
-                            (stream, event_lines, closed, pushed.docs, listed)
+                                .then(|| project(&event_lines, &event_core, &known_machines));
+                            (
+                                stream,
+                                event_lines,
+                                closed,
+                                pushed.docs,
+                                pushed.woke,
+                                listed,
+                            )
                         })
                         .await;
                     if closed {
@@ -245,6 +256,9 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     seen = Some(event_lines.take_seen());
                     listed = terminal_list;
                     refresh_documents = refresh;
+                    if woke && opening.is_none() {
+                        opening = Some(Box::pin(open(&executor, core.clone(), false)));
+                    }
                 }
             }
 

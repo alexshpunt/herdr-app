@@ -179,6 +179,10 @@ pub struct TerminalView {
     pub ended: Option<String>,
     /// The core connection dropped; waiting to reattach.
     pub lost: bool,
+    /// Core's sleep state and any wake failure for the overlay.
+    sleep: Option<(String, Option<String>)>,
+    sleep_spinner: usize,
+    sleep_spinner_task: Option<Task<()>>,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -337,6 +341,9 @@ impl TerminalView {
             title: address.clone(),
             ended: None,
             lost: false,
+            sleep: None,
+            sleep_spinner: 0,
+            sleep_spinner_task: None,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -406,6 +413,62 @@ impl TerminalView {
     /// A kept terminal can restart without its core connection changing.
     pub fn reattach_if_needed(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
         if self.lost || self.ended.is_some() { self.reattach(core, cx); }
+    }
+
+    /// Update the pane from the event projection. A wake ends the frozen stream.
+    pub fn sleep_state(&mut self, record: &Value, core: Arc<Core>, cx: &mut Context<Self>) {
+        let next = match record["state"].as_str() {
+            Some(state @ ("asleep" | "waking")) => Some((state.to_owned(), record["wake_error"].as_str().map(str::to_owned))),
+            _ => None,
+        };
+        if self.sleep != next {
+            let woke = self.sleep.is_some() && next.is_none();
+            self.sleep = next;
+            if self.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
+                self.spin_while_waking(cx);
+            } else {
+                self.sleep_spinner_task = None;
+            }
+            if woke { self.reattach(core, cx); }
+            cx.notify();
+        }
+    }
+
+    fn spin_while_waking(&mut self, cx: &mut Context<Self>) {
+        if self.sleep_spinner_task.is_some() { return; }
+        self.sleep_spinner_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if !this.update(cx, |this, cx| {
+                    if !this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") { return false; }
+                    this.sleep_spinner = (this.sleep_spinner + 1) % 8;
+                    cx.notify();
+                    true
+                }).unwrap_or(false) { break; }
+            }
+        }));
+    }
+
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        let core = self.grid.borrow().core.clone();
+        let address = self.address.clone();
+        self.sleep = Some(("waking".into(), None));
+        self.spin_while_waking(cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                core.call("terminal.wake", serde_json::json!({"terminal": address}))
+            }).await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    if this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") {
+                        this.sleep = Some(("asleep".into(), Some(format!("{error:#}"))));
+                        this.sleep_spinner_task = None;
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
     }
 
     /// Attaches off the UI thread: a terminal on a machine still dialing can
@@ -627,7 +690,10 @@ impl TerminalView {
                     Stream::Closed(why) => {
                         open = false;
                         g.channel = None;
-                        self.ended = Some(why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended").to_owned());
+                        let reason = why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended");
+                        if !matches!(reason, "slept" | "woke") {
+                            self.ended = Some(reason.to_owned());
+                        }
                     }
                     Stream::Lost => {
                         g.channel = None;
@@ -647,7 +713,7 @@ impl TerminalView {
             cx.emit(TerminalEvent::FolderReported(crate::folder_report::parse(&raw)));
         }
         self.selection_changed(cx);
-        if !open {
+        if !open && self.ended.is_some() {
             cx.emit(TerminalEvent::Ended);
         }
         // GPUI can retain this pane's drawing while other panes paint.
@@ -737,6 +803,7 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: &[u8]) {
+        if self.sleep.is_some() { return; }
         self.typed_at.set(Some(Instant::now()));
         let mut g = self.grid.borrow_mut();
         if let Some(ch) = g.channel
@@ -2650,7 +2717,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
-        let terminal_focused = self.focus.is_focused(window);
+        let terminal_focused = self.sleep.is_none() && self.focus.is_focused(window);
         if terminal_focused {
             self.search_keys = false;
         }
@@ -2721,7 +2788,9 @@ impl Render for TerminalView {
                     None => cx.propagate(),
                 }
             }))
-            .on_key_down(cx.listener(Self::key_down))
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.sleep.is_some() { cx.stop_propagation(); } else { this.key_down(event, window, cx); }
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll_wheel(cx.listener(Self::scroll))
@@ -2985,6 +3054,23 @@ impl Render for TerminalView {
                         ),
                 )
             })
+            .when_some(self.sleep.clone(), |d, (state, error)| {
+                d.child(
+                    div().id("sleep-overlay").absolute().inset_0().flex().flex_col()
+                        .items_center().justify_center().gap_3()
+                        .bg(hsla(vt::theme().bg).opacity(0.7))
+                        .text_color(hsla(vt::theme().fg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(state == "waking", |d| d.child(format!("{}  Waking…", ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][self.sleep_spinner])))
+                        .when(state == "asleep", |d| d.child(
+                            div().id("wake-agent").px_4().py_2().rounded_md()
+                                .bg(crate::settings::color("raised")).cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
+                                .child("▶  Play")
+                        ))
+                        .when_some(error, |d, error| d.child(error)),
+                )
+            })
             .when_some(ended, |d, why| {
                 d.child(
                     div()
@@ -3157,6 +3243,26 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined, links::Place::default())));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[gpui::test]
+    fn sleep_and_wake_stream_closures_do_not_close_the_pane(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        let ends = cx.new(|cx| {
+            cx.subscribe(&view, |count: &mut usize, _, event: &super::TerminalEvent, _| {
+                if matches!(event, super::TerminalEvent::Ended) { *count += 1; }
+            }).detach();
+            0usize
+        });
+        for reason in ["slept", "woke"] {
+            view.update(cx, |view, cx| {
+                assert!(!view.ingest(std::iter::once(crate::hc::Stream::Closed(json!({"reason":reason}))), cx));
+                assert!(view.ended.is_none());
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(ends.read_with(cx, |count, _| *count), 0);
     }
 
     #[gpui::test]
