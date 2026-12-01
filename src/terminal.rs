@@ -412,7 +412,12 @@ impl TerminalView {
 
     /// A kept terminal can restart without its core connection changing.
     pub fn reattach_if_needed(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
-        if self.lost || self.ended.is_some() { self.reattach(core, cx); }
+        // Sleep closes its stream before Core publishes the state change, so the
+        // projection can still contain the old PID. Wait for `woke` instead of
+        // clearing the frozen grid and attaching to that stale live record.
+        if self.lost || self.ended.as_deref().is_some_and(|reason| !matches!(reason, "slept" | "woke")) {
+            self.reattach(core, cx);
+        }
     }
 
     /// Update the pane from the event projection. A wake ends the frozen stream.
@@ -3277,6 +3282,9 @@ mod tests {
         for reason in ["slept", "woke"] {
             view.update(cx, |view, cx| {
                 assert!(!view.ingest(std::iter::once(crate::hc::Stream::Closed(json!({"reason":reason}))), cx));
+                assert_eq!(view.ended.as_deref(), Some(reason));
+                // A stale live projection still carries the old PID until `slept`.
+                view.reattach_if_needed(crate::hc::offline(), cx);
                 assert_eq!(view.ended.as_deref(), Some(reason));
             });
         }
