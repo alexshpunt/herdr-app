@@ -837,6 +837,7 @@ impl TerminalView {
     }
 
     fn dropped_from_mod(&mut self, paths: &herdr_shell::DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         match drag_paths::same_machine(paths, &self.address) {
             Ok(same) => {
                 self.focus.focus(window, cx);
@@ -854,6 +855,7 @@ impl TerminalView {
     /// (agents read a dropped image that way). A terminal on another machine
     /// gets each file copied there first (`hc put`), and its path there.
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
             return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
