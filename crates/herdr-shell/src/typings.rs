@@ -2464,6 +2464,33 @@ const BASE: &str = r#"  /** A row. */
   export const Checkbox: ComponentType;
   /** A controlled switch. No styling. */
   export const Switch: ComponentType;
+  /**
+   * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
+   * Pass a visible slice. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
+   */
+  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
+  export namespace AnsiRows {
+    /** Plain text and uniform ANSI background, if present. Does not resolve palette indices. */
+    function inspect(lines: readonly string[]): AnsiRowInfo[];
+  }
+  export interface AnsiRowsOptions {
+    /** One entry per row. Null leaves background inference to the renderer. */
+    bg?: readonly (Color | null)[];
+    foreground: Color;
+    /** ANSI colors 0 through 15 in index order. */
+    palette: readonly Color[];
+    inverseBackground: Color;
+    fontFamily: string;
+    /** Size in logical pixels, before layout zoom. */
+    fontSize: number;
+    /** Height of each row in logical pixels, before layout zoom. */
+    lineHeight: number;
+  }
+  export interface AnsiRowInfo {
+    text: string;
+    background?: Color | { ansi: number };
+  }
+
   /** HERDR: a settled selection in a TextView. */
   export interface TextViewSelection {
     /** The selected text in this view, trimmed as when copying it. */

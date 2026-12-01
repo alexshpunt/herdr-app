@@ -134,6 +134,7 @@ use gpui_base::{
     v_flex,
 };
 
+pub(crate) mod ansi_rows;
 mod components;
 mod text_view;
 
@@ -1115,6 +1116,17 @@ fn materialize_component(
                 cx,
             )
         }
+        Component::AnsiRows(spec) => flex_element(
+            runtime,
+            ansi_rows::render(spec, cx),
+            root_aware_element_id(snapshot, id, behavior.key.clone()),
+            refinement,
+            behavior,
+            states,
+            children,
+            window,
+            cx,
+        ),
         Component::TextView(spec) => {
             // HERDR: a cheap clone, for the offsets below.
             let source_text = spec.text.clone();

@@ -1228,6 +1228,7 @@ pub(crate) mod exports {
         "EditorState",
         "Textarea",
         "TextView",
+        "AnsiRows",
         "TextareaState",
         "SliderState",
         "Slider",
@@ -7532,6 +7533,9 @@ globalThis.__gpui = (() => {
       html: (id, text) => element(__text_view(String(id), String(text), "html")),
       markdown: (id, text) => element(__text_view(String(id), String(text), "markdown")),
     },
+    AnsiRows: Object.assign((lines, options) => element(__ansi_rows(lines, options)), {
+      inspect: (lines) => __ansi_rows_inspect(lines),
+    }),
     CalendarState: { new: () => calendarState(__calendar_state_new()) },
     SliderState: {
       new: (options) => {
@@ -7787,6 +7791,15 @@ impl ShellRuntime {
                     )))
                 }),
             )?;
+            let ansi_rows_runtime = runtime.clone();
+            globals.set(
+                "__ansi_rows",
+                Func::from(move |ctx: Ctx<'_>, lines: Array<'_>, options: Object<'_>| -> JsResult<SpecId> {
+                    let spec = ansi_rows_spec(&ctx, lines, options)?;
+                    Ok(upgrade(&ansi_rows_runtime, &ctx)?.push_node(Component::AnsiRows(spec)))
+                }),
+            )?;
+            globals.set("__ansi_rows_inspect", Func::from(ansi_rows_inspect))?;
             text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
             text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
             text_constructor(
@@ -9340,6 +9353,113 @@ fn constructor(
             Ok(upgrade(&runtime, &ctx)?.push_node(build()))
         }),
     )
+}
+
+fn ansi_row_strings(ctx: &Ctx<'_>, lines: Array<'_>) -> JsResult<Vec<String>> {
+    // This element is for visible rows, not a way to move scrollback into a
+    // snapshot. Bound both sparse-array work and the amount of text we retain.
+    const MAX_TEXT_BYTES: usize = 1024 * 1024;
+    let count = host_modules::bridge_array_len(ctx, &lines)?;
+    let mut rows = Vec::with_capacity(count);
+    let mut bytes = 0;
+    for index in 0..count {
+        let line = lines.get::<String>(index)?;
+        bytes += line.len().min(MAX_TEXT_BYTES + 1);
+        if bytes > MAX_TEXT_BYTES {
+            return Err(Exception::throw_range(ctx, "AnsiRows text exceeds 1 MiB"));
+        }
+        rows.push(line);
+    }
+    Ok(rows)
+}
+
+fn ansi_rows_spec(
+    ctx: &Ctx<'_>,
+    lines: Array<'_>,
+    options: Object<'_>,
+) -> JsResult<crate::spec::AnsiRowsSpec> {
+    let parse_color = |color, name| {
+        crate::value::Bridged::Str(color).as_color().map_err(|_| {
+            Exception::throw_type(ctx, &format!("AnsiRows {name} must be a hex color"))
+        })
+    };
+    let positive_pixels = |name| -> JsResult<f32> {
+        let value = options.get::<_, f64>(name)? as f32;
+        if !value.is_finite() || value <= 0.0 {
+            return Err(Exception::throw_range(
+                ctx,
+                &format!("AnsiRows {name} must be finite and positive"),
+            ));
+        }
+        Ok(value)
+    };
+
+    let palette: Array<'_> = options.get("palette")?;
+    if host_modules::array_len_within(ctx, &palette, 16)? != 16 {
+        return Err(Exception::throw_range(ctx, "AnsiRows palette must have 16 colors"));
+    }
+    let palette = (0..16)
+        .map(|index| parse_color(palette.get(index)?, "palette entry"))
+        .collect::<JsResult<_>>()?;
+
+    let lines = ansi_row_strings(ctx, lines)?;
+    let backgrounds = if let Some(bg) = options.get::<_, Option<Array<'_>>>("bg")? {
+        let count = host_modules::bridge_array_len(ctx, &bg)?;
+        if count != lines.len() {
+            return Err(Exception::throw_range(
+                ctx,
+                "AnsiRows bg must have one entry per row",
+            ));
+        }
+        (0..count)
+            .map(|index| {
+                bg.get::<Option<String>>(index)?
+                    .map(|color| parse_color(color, "bg entry"))
+                    .transpose()
+            })
+            .collect::<JsResult<_>>()?
+    } else {
+        Vec::new()
+    };
+
+    let font_family: String = options.get("fontFamily")?;
+    if font_family.trim().is_empty() {
+        return Err(Exception::throw_type(ctx, "AnsiRows fontFamily must not be empty"));
+    }
+
+    Ok(crate::spec::AnsiRowsSpec {
+        lines,
+        backgrounds,
+        foreground: parse_color(options.get("foreground")?, "foreground")?,
+        palette,
+        inverse_background: parse_color(options.get("inverseBackground")?, "inverseBackground")?,
+        font_family,
+        font_size: positive_pixels("fontSize")?,
+        line_height: positive_pixels("lineHeight")?,
+    })
+}
+
+fn ansi_rows_inspect<'js>(ctx: Ctx<'js>, lines: Array<'js>) -> JsResult<Array<'js>> {
+    use crate::materialize::ansi_rows::{self, AnsiColor};
+
+    let rows = ansi_row_strings(&ctx, lines)?;
+    let result = Array::new(ctx.clone())?;
+    for (index, line) in rows.into_iter().enumerate() {
+        let (text, background) = ansi_rows::inspect(line);
+        let info = Object::new(ctx.clone())?;
+        info.set("text", &*text)?;
+        match background {
+            Some(AnsiColor::Indexed(ansi)) => {
+                let color = Object::new(ctx.clone())?;
+                color.set("ansi", ansi)?;
+                info.set("background", color)?;
+            }
+            Some(AnsiColor::Rgb(rgb)) => info.set("background", format!("#{rgb:06x}"))?,
+            None => {}
+        }
+        result.set(index, info)?;
+    }
+    Ok(result)
 }
 
 fn text_constructor(

@@ -228,6 +228,28 @@ impl PartialEq for TextViewSpec {
     }
 }
 
+/// A visible slice of terminal output. Styling is resolved outside QuickJS.
+#[derive(Clone, PartialEq)]
+pub(crate) struct AnsiRowsSpec {
+    pub(crate) lines: Vec<String>,
+    pub(crate) backgrounds: Vec<Option<gpui::Hsla>>,
+    pub(crate) foreground: gpui::Hsla,
+    pub(crate) palette: Vec<gpui::Hsla>,
+    pub(crate) inverse_background: gpui::Hsla,
+    pub(crate) font_family: String,
+    pub(crate) font_size: f32,
+    pub(crate) line_height: f32,
+}
+
+impl std::fmt::Debug for AnsiRowsSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AnsiRowsSpec")
+            .field("row_count", &self.lines.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Which constructor produced a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Component {
@@ -236,6 +258,7 @@ pub(crate) enum Component {
     VFlex,
     Module(ModuleComponentSpec),
     TextView(TextViewSpec),
+    AnsiRows(AnsiRowsSpec),
     /// A retained nested script view. The frozen description keeps the entity
     /// itself alive, so releasing the numeric handle cannot invalidate a frame
     /// that was already published.
@@ -690,6 +713,7 @@ impl Component {
             Component::VFlex => "v_flex",
             Component::Module(_) => "module_component",
             Component::TextView(_) => "TextView",
+            Component::AnsiRows(_) => "AnsiRows",
             Component::ChildView(_) => "child_view",
             Component::Text(_) => "text",
             Component::Registered(component) => component.name(),
@@ -1347,6 +1371,7 @@ impl SpecArena {
                 " {}.{} {:?} props={:?}",
                 spec.module, spec.component, spec.id, spec.props
             )),
+            Component::AnsiRows(spec) => out.push_str(&format!(" rows={}", spec.lines.len())),
             Component::TextView(spec) => out.push_str(&format!(
                 " {} {:?} {:?}",
                 match spec.format {

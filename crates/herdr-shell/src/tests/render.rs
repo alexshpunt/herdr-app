@@ -241,6 +241,56 @@ export default class RichText extends View {
     assert!(tree.contains(":on_link_click(fn)"), "{tree}");
 }
 
+#[gpui::test]
+fn ansi_rows_bridge_inspects_rows_and_builds_a_native_element(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r##"
+import { View } from "gpui-kit";
+import { AnsiRows } from "gpui-base";
+export default class TerminalRows extends View {
+  render() {
+    const lines = ["\x1b[44mprivate text\x1b[0m", "", "\x1b[48;2;1;2;3m世"];
+    const info = AnsiRows.inspect(lines);
+    if (JSON.stringify(info) !== JSON.stringify([
+      { text: "private text", background: { ansi: 4 } },
+      { text: "" },
+      { text: "世", background: "#010203" },
+    ])) throw new Error("unexpected ANSI row info");
+    const options = {
+      foreground: "#eee", palette: Array(16).fill("#555"), inverseBackground: "#111",
+      fontFamily: "monospace", fontSize: 13, lineHeight: 16,
+    };
+    for (const [invalid, detail] of [
+      [{ bg: [] }, "one entry per row"],
+      [{ palette: [] }, "16 colors"],
+      [{ fontSize: Infinity }, "finite and positive"],
+    ]) {
+      let error;
+      try { AnsiRows(lines, { ...options, ...invalid }); }
+      catch (e) { error = e; }
+      if (!error?.message.includes(detail)) throw new Error("expected invalid ANSI rows options");
+    }
+    return AnsiRows(lines, { ...options, bg: [null, "#284027", null] });
+  }
+}
+"##;
+    let view_type = runtime
+        .load_source("terminal-rows.js", source)
+        .expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(tree.contains("AnsiRows rows=3"), "{tree}");
+    assert!(!tree.contains("private text"), "tree dump exposes ANSI text");
+}
+
 fn mount_text_view_link(
     cx: &mut TestAppContext,
     source: &str,
