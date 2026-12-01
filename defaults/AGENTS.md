@@ -60,11 +60,13 @@ the host persists it by the three IDs, including across restart. `saveState`
 throws if the encoded bridge message exceeds 1 MiB. `height()`
 returns its last reported content height in logical pixels or null; `error()`
 reports an error. Hidden pages are suspended; call `unload()` for distant pages
-and `load()` when they are needed again. The page has no host file access or network
-connections. Scripts, styles, fonts and images may use the fixed CDNs
-`cdn.jsdelivr.net`, `unpkg.com` and `cdnjs.cloudflare.com`; inline scripts
-and styles and data/blob images are allowed. Navigation, downloads and
-popups are blocked; put external links in the surrounding text instead.
+and `load()` when they are needed again. The page has no host file access;
+fetch, XHR and WebSocket connections are blocked. Scripts, styles, fonts and
+images may use the fixed CDNs `cdn.jsdelivr.net`, `unpkg.com` and
+`cdnjs.cloudflare.com`. These CDNs receive page-controlled URLs, which can
+carry data. Inline scripts and styles and data/blob images are allowed.
+Navigation, downloads and popups are blocked; put external links in the
+surrounding text instead.
 
 On Windows, `NativeAppState(key)` and `NativeApp(state)` show a native
 program's own window inside the element. Herdr names no program: the mod
