@@ -199,6 +199,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn visible_tooltip_bounds_belong_to_its_window_and_clear_when_hidden(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, context) = cx.add_window_view(|_, _| ChangingButton { changed: false });
+        let mut context = context.clone();
+        let (_, other) = cx.add_window_view(|_, _| ChangingButton { changed: false });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        other.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            context
+                .update(|window, _| window.tooltip_bounds())
+                .is_none()
+        );
+
+        context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = context
+            .update(|window, _| window.tooltip_bounds())
+            .expect("visible tooltip");
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        assert!(bounds.origin.x >= px(0.) && bounds.origin.y >= px(0.));
+        assert!(other.update(|window, _| window.tooltip_bounds()).is_none());
+
+        context.simulate_mouse_move(point(px(150.), px(20.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            context
+                .update(|window, _| window.tooltip_bounds())
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
     fn pending_tooltip_is_cancelled_when_content_changes(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let (button, context) = cx.add_window_view(|_, _| ChangingButton { changed: false });
