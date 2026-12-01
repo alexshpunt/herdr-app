@@ -87,12 +87,15 @@ class ForkSync(unittest.TestCase):
         self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
         self.assertEqual(git(self.work, "show", sha + ":defaults/AGENTS.md"), "installed guide")
 
-    def test_upstream_modification_does_not_conflict_with_root_agent_guide_deletion(self):
+    def root_agent_guide_conflict(self):
         self.commit(self.upstream, "AGENTS.md", "original contributor rules")
         git(self.work, "pull", "--no-rebase", str(self.upstream), "master")
         git(self.work, "rm", "AGENTS.md")
         git(self.work, "commit", "-m", "retire the root agent guide")
         self.commit(self.upstream, "AGENTS.md", "updated contributor rules")
+
+    def test_upstream_modification_does_not_conflict_with_root_agent_guide_deletion(self):
+        self.root_agent_guide_conflict()
         self.commit(self.upstream, "upstream.txt", "other upstream work")
 
         candidate = self.prepare()
@@ -117,6 +120,22 @@ class ForkSync(unittest.TestCase):
         script = self.root / "resolver.py"
         script.write_text("from pathlib import Path\n" + body)
         return shlex.join([sys.executable, str(script)])
+
+    def test_resolver_does_not_see_the_root_guide_and_cannot_restore_it(self):
+        self.root_agent_guide_conflict()
+        self.conflict()
+        resolver = self.resolver(
+            "import subprocess\n"
+            "assert not Path('AGENTS.md').exists()\n"
+            "Path('base.txt').write_text('both versions')\n"
+            "Path('AGENTS.md').write_text('restored by resolver')\n"
+            "subprocess.run(['git', 'add', 'AGENTS.md'], check=True)\n"
+        )
+
+        candidate = self.prepare("--resolver", resolver)
+        sha = candidate["sha"]
+        self.assertEqual(git(self.work, "show", sha + ":base.txt"), "both versions")
+        self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
 
     def test_a_resolved_conflict_becomes_a_candidate(self):
         self.conflict()
