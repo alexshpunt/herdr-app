@@ -102,7 +102,7 @@ impl EventLines {
         *high = (*high).max(seen);
     }
 
-    /// The live terminals, as `terminal.list` puts them.
+    /// The placed or adoptable terminal states, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
         let live: Vec<&Value> = self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("live" | "asleep" | "waking"))).collect();
         json!({ "terminals": live })
@@ -800,7 +800,8 @@ mod tests {
     fn sleeping_terminals_remain_in_order_and_follow_wake_events() {
         let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [
             {"address":"t1", "state":"live", "pid":7},
-            {"address":"t2", "state":"asleep"}
+            {"address":"t2", "state":"asleep"},
+            {"address":"t3", "state":"finished"}
         ]}));
         let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"t1","data":data}}));
         for (seq, kind, data, expected) in [
@@ -814,9 +815,14 @@ mod tests {
             assert!(pushed.terminals);
             assert_eq!(pushed.woke, kind == "woke");
             let records = lines.live();
-            assert_eq!(records["terminals"][0]["state"], expected);
-            assert_eq!(records["terminals"][1]["address"], "t2");
-            if kind == "wake_failed" { assert_eq!(records["terminals"][0]["wake_error"], "spawn failed"); }
+            let terminals = records["terminals"].as_array().unwrap();
+            assert_eq!(terminals.len(), 2);
+            assert_eq!(terminals[0]["state"], expected);
+            assert_eq!(terminals[1]["address"], "t2");
+            if kind == "woke" { assert!(terminals[0]["slept_at"].is_null()); }
+            else { assert_eq!(terminals[0]["slept_at"], 123); }
+            if kind == "wake_failed" { assert_eq!(terminals[0]["wake_error"], "spawn failed"); }
+            else { assert!(terminals[0]["wake_error"].is_null()); }
         }
     }
 

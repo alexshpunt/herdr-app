@@ -47,6 +47,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/pending.mjs"),
     ),
     (
+        "sleep-hold.mjs",
+        include_str!("../integrations/orchestration/sleep-hold.mjs"),
+    ),
+    (
         "request.mjs",
         include_str!("../integrations/orchestration/request.mjs"),
     ),

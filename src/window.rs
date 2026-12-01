@@ -3563,7 +3563,7 @@ impl AppWindow {
     /// name is asked for.
     fn run(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
-            self.agent_request(name.into(), args, None, window, cx);
+            self.agent_request(name.into(), args, None, None, window, cx);
             return;
         }
         if let Some((name, args, machine)) = self.pi_launch(name, &args, true) {
@@ -3866,7 +3866,7 @@ impl AppWindow {
             }
             "agent.list" => { self.answer(self.agent_list(a)); return; }
             "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove" => {
-                self.agent_request(name.into(), a.clone(), None, window, cx);
+                self.agent_request(name.into(), a.clone(), None, None, window, cx);
                 return;
             }
             // ---- spaces
@@ -5054,7 +5054,10 @@ impl AppWindow {
                         for claim in claims {
                             let (reply, receive) = std::sync::mpsc::channel();
                             let helper: anyhow::Result<Option<(Value, Value)>> = claim.helper_launch(&address);
-                            let wire = claim.wire.clone();
+                            let mut wire = claim.wire.clone();
+                            if wire["do"] == "agent.send" {
+                                wire["_agent_deadline"] = json!(claim.deadline());
+                            }
                             let dispatched = this.update_in(cx, |this, window, cx| {
                                 if generation != this.core_generation || this.agent_placement(&address).is_none() {
                                     let _ = reply.send(json!({"error":"The caller placement or core connection changed. Inspect Herdr before retrying."}));
@@ -5148,7 +5151,7 @@ impl AppWindow {
         Ok(json!({"agents":agents}))
     }
 
-    fn agent_request(&mut self, name: String, args: Value, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn agent_request(&mut self, name: String, args: Value, reply: Option<std::sync::mpsc::Sender<Value>>, deadline: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let command = crate::commands::find(&name).expect("registered agent command");
         let validation = crate::commands::validate_args(command, &args).and_then(|()| {
             crate::commands::missing(command, &args).map_or(Ok(()), |arg| Err(format!("{name} needs {arg}")))
@@ -5170,7 +5173,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let worker_name = name.clone();
             let expected = placement.clone();
-            let result = cx.background_executor().spawn(async move { crate::agents::request(&core, &worker_name, &args, expected.as_ref()) }).await;
+            let result = cx.background_executor().spawn(async move { crate::agents::request(&core, &worker_name, &args, expected.as_ref(), deadline) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let result = result.and_then(|value| {
                     if removing {
@@ -5274,7 +5277,7 @@ impl AppWindow {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
                     if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
-                        self.agent_request(name.into(), args, Some(reply), window, cx);
+                        self.agent_request(name.into(), args, Some(reply), cmd["_agent_deadline"].as_u64(), window, cx);
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {

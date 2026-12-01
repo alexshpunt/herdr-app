@@ -17,7 +17,8 @@ use uds_windows::{UnixListener, UnixStream};
 fn request_timeout(cmd: &Value) -> Duration {
     let seconds = match cmd["do"].as_str() {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open") => 90,
-        Some("agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") => 30,
+        Some("agent.send") => 60,
+        Some("agent.inspect" | "agent.history" | "agent.stop" | "agent.remove") => 30,
         _ if cmd.get("shot").is_some() => 30,
         _ => 5,
     };
@@ -32,6 +33,10 @@ mod request_timeout_tests {
         assert_eq!(
             request_timeout(&json!({"do":"space.new"})),
             Duration::from_secs(90)
+        );
+        assert_eq!(
+            request_timeout(&json!({"do":"agent.send"})),
+            Duration::from_secs(60)
         );
         assert_eq!(
             request_timeout(&json!({"do":"agent.stop"})),
@@ -82,8 +87,11 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
         return;
     }
     let reply = match serde_json::from_str::<Value>(&line) {
-        Ok(cmd) => {
+        Ok(mut cmd) => {
             let timeout = request_timeout(&cmd);
+            if cmd["do"] == "agent.send" {
+                cmd["_agent_deadline"] = json!(crate::agents::now_ms().saturating_add(timeout.as_millis() as u64).saturating_sub(5_000));
+            }
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control {
                 cmd,

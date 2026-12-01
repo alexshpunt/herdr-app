@@ -93,6 +93,31 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   // A Pi started from a shell becomes the terminal's foreground a moment after it starts.
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
   pi.on('session_shutdown', async event => { try { await resume?.shutdown(event.reason); } catch { /* The next loss then reopens it once. */ } });
+  // Pending-work publishers change independently of Pi turns, so reconcile while
+  // idle too. Hold before a turn starts, closing the gap before its first snapshot.
+  let sleepHold: ReturnType<typeof import('./sleep-hold.mjs').createSleepHold> | undefined;
+  let sleepTimer: ReturnType<typeof setInterval> | undefined;
+  let sleepWarned = false;
+  pi.on('session_start', async (_event, ctx) => {
+    if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET || !ctx.hasUI) return;
+    const url = new URL('./sleep-hold.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
+    const { createSleepHold } = await importFresh(url.href) as typeof import('./sleep-hold.mjs');
+    sleepHold = createSleepHold({ events: pi.events, terminal: process.env.HC_TERMINAL_ID, report: (error: unknown) => {
+      if (sleepWarned) return;
+      sleepWarned = true;
+      ctx.ui.notify(`Herdr sleep hold failed: ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    } });
+    await sleepHold.update();
+    sleepTimer = setInterval(() => { void sleepHold?.update(); }, 1000);
+    sleepTimer.unref();
+  });
+  pi.on('before_agent_start', async () => { await sleepHold?.working(); });
+  pi.on('agent_settled', async () => { await sleepHold?.settled(); });
+  pi.on('session_shutdown', async () => {
+    if (sleepTimer) clearInterval(sleepTimer);
+    await sleepHold?.shutdown();
+    sleepHold = undefined;
+  });
   // Read on every reload, not through a cached helper module.
   try {
     const features = JSON.parse(readFileSync(path.join(getAgentDir(), 'herdr-features.json'), 'utf8'));
@@ -164,7 +189,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const available = ctx.scopedModels.length ? ctx.scopedModels.map(item => item.model) : ctx.modelRegistry.getAvailable();
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
-      const route = ipc ? { inspect: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
+      const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
       const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
