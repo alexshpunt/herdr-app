@@ -15,9 +15,17 @@ function setup({ record = { pid: 42, keep: true }, processObject = new EventEmit
 }
 
 test('the recovery command reopens the session file with Herdr flags and never the task message', () => {
-  assert.deepEqual(resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl', flags }),
+  assert.deepEqual(resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl', flags, started: true }),
     ['/node', '/pi/cli.js', '--session', '/s/a.jsonl', '--herdr-workflow-model', 'p/m', '--herdr-workflow-thinking', 'high']);
   assert.equal(resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: undefined }), undefined, 'an unsaved, in-memory session has nothing to reopen');
+});
+
+test('a recovered workflow Pi explicitly selects its model and thinking', () => {
+  const argv = resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl', flags });
+  assert.equal(argv[argv.indexOf('--model') + 1], 'p/m');
+  assert.equal(argv[argv.indexOf('--thinking') + 1], 'high');
+  assert.ok(argv.includes('--herdr-workflow-recovery'));
+  assert.ok(!argv.includes('Do the task'));
 });
 
 test('it follows the session the Pi shows and calls the core only on a change', async () => {

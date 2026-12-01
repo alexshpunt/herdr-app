@@ -76,6 +76,18 @@ test('only explicit first-response failure starts fallback, exactly once', () =>
   assert.equal(api.calls.filter(c => c[0] === 'remove').length, 0);
   assert.equal(result.retainedPrimary.terminal, 'm/t2');
 }));
+test('a recovered workflow interrupted during startup does not launch a fallback or replay its task', () => fixture(async root => {
+  const interruption = { ...record('interrupted'), startupError: 'The first response was interrupted' };
+  const api = client([interruption]);
+  const result = await new Orchestrator(api, root, { pollMs: 0, startupMs: 50 }).create(input);
+  assert.equal(result.outcome, 'interrupted');
+  assert.equal(result.detail, interruption.startupError);
+  const retry = await new Orchestrator(api, root).create(input);
+  assert.equal(retry.reused, true);
+  assert.equal(retry.outcome, 'interrupted');
+  assert.equal(api.calls.filter(([kind]) => kind === 'launch').length, 1);
+}));
+
 test('fallback retains the primary selection failure in its launch receipt', () => fixture(async root => {
   const failed = { ...record('failed'), startupError: 'p/main high rejected' };
   const api = client([failed, failed, record('started')]);

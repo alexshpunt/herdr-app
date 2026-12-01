@@ -8,10 +8,15 @@ import { runJson, resolveHc, ownsTerminal } from './client.mjs';
 const HERDR_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
 
 /** The command that reopens this Pi's session file with Herdr's own launch flags, never a task message. */
-export function resumeArgv({ execPath, script, sessionFile, flags = {} }) {
+export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
   const herdr = HERDR_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
-  return [execPath, script, '--session', sessionFile, ...herdr];
+  const startup = !started && flags['herdr-workflow-model']
+    ? ['--model', flags['herdr-workflow-model'],
+       ...(flags['herdr-workflow-thinking'] ? ['--thinking', flags['herdr-workflow-thinking']] : []),
+       '--herdr-workflow-recovery']
+    : [];
+  return [execPath, script, '--session', sessionFile, ...startup, ...herdr];
 }
 
 // Pi ends the same way on SIGTERM/SIGHUP as on /quit (session_shutdown with
@@ -62,9 +67,9 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   };
   return {
     /** Point the recovery command at this session; a nested Pi leaves the terminal's own alone. */
-    update({ sessionFile, flags }) {
+    update({ sessionFile, flags, started }) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
-      const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags });
+      const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started });
       return enqueue(async () => {
         if (!wanted || JSON.stringify(wanted) === JSON.stringify(current)) return;
         if (!await eligible()) return;

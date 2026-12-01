@@ -24,6 +24,7 @@ export function bindOrigin(snapshot, terminal, pid, session) {
 export function startupOutcome(agent) {
   // A successful assistant response, including a tool call, ends startup forever.
   if (agent.startup === 'started') return 'started';
+  if (agent.startup === 'interrupted') return 'interrupted';
   if (agent.startup === 'failed') return 'model-failed';
   if (agent.status === 'blocked') return 'blocked';
   if (agent.state !== 'live' || agent.exited) return 'exited';
