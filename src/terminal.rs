@@ -9,7 +9,7 @@ use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
-use gpui_base::tooltip::Tooltip;
+use gpui_base::Tooltip;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
