@@ -1,7 +1,9 @@
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -41,14 +43,14 @@ class ForkSync(unittest.TestCase):
         git(repo, "commit", "-m", "fixture")
 
     def sync(self, *args, ok=True):
-        result = subprocess.run(["python3", str(SCRIPT), *args], cwd=self.work, text=True, capture_output=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.work, text=True, capture_output=True)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0)
 
-    def prepare(self, ok=True):
-        return self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", ok=ok)
+    def prepare(self, *args, ok=True):
+        return self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", *args, ok=ok)
 
     def publish(self, candidate, ok=True):
         return self.sync("publish", "--branch", candidate["branch"], "--sha", candidate["sha"], ok=ok)
@@ -76,6 +78,28 @@ class ForkSync(unittest.TestCase):
         self.assertEqual(git(self.fork, "rev-parse", "master"), self.before)
         self.assertEqual(git(self.fork, "for-each-ref", "--format=%(refname)", "refs/heads/automation/"), "")
 
+    def test_a_clean_upstream_addition_does_not_restore_root_agent_guide(self):
+        (self.upstream / "defaults").mkdir()
+        self.commit(self.upstream, "defaults/AGENTS.md", "installed guide")
+        self.commit(self.upstream, "AGENTS.md", "upstream contributor rules")
+        candidate = self.prepare()
+        sha = candidate["sha"]
+        self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
+        self.assertEqual(git(self.work, "show", sha + ":defaults/AGENTS.md"), "installed guide")
+
+    def test_upstream_modification_does_not_conflict_with_root_agent_guide_deletion(self):
+        self.commit(self.upstream, "AGENTS.md", "original contributor rules")
+        git(self.work, "pull", "--no-rebase", str(self.upstream), "master")
+        git(self.work, "rm", "AGENTS.md")
+        git(self.work, "commit", "-m", "retire the root agent guide")
+        self.commit(self.upstream, "AGENTS.md", "updated contributor rules")
+        self.commit(self.upstream, "upstream.txt", "other upstream work")
+
+        candidate = self.prepare()
+        sha = candidate["sha"]
+        self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
+        self.assertEqual(git(self.work, "show", sha + ":upstream.txt"), "other upstream work")
+
     def test_conflict_does_not_change_remote_master(self):
         self.commit(self.work, "base.txt", "fork version")
         git(self.work, "push", "origin", "master")
@@ -92,7 +116,7 @@ class ForkSync(unittest.TestCase):
     def resolver(self, body):
         script = self.root / "resolver.py"
         script.write_text("from pathlib import Path\n" + body)
-        return "python3 " + str(script)
+        return shlex.join([sys.executable, str(script)])
 
     def test_a_resolved_conflict_becomes_a_candidate(self):
         self.conflict()
@@ -138,7 +162,7 @@ class ForkSync(unittest.TestCase):
         self.conflict()
         resolver = self.resolver("raise SystemExit(3)\n")
         result = subprocess.run(
-            ["python3", str(SCRIPT), "prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", "--resolver", resolver],
+            [sys.executable, str(SCRIPT), "prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", "--resolver", resolver],
             cwd=self.work, text=True, capture_output=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "", "stdout carries only the JSON result")
