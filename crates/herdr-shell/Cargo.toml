@@ -77,7 +77,9 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "default-syntaxes",
     "default-themes",
     "regex-fancy",
+    "yaml-load",
 ] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 smol = "2"
 # Only to find the files an SVG image references; GPUI's version, which renders it.
 usvg = { version = "0.46", default-features = false }

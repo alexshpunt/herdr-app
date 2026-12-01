@@ -46,6 +46,13 @@
   ],
   "components": [
     {
+      "name": "two-face 0.5.3 (syntax definitions from bat 0.27.0)",
+      "source": "https://codeberg.org/CosmicHarper/two-face/src/tag/v0.5.3%2Bbat-0.27.0/generated/acknowledgements_full.md",
+      "files": [
+        "licenses/two-face-syntaxes.md"
+      ]
+    },
+    {
       "name": "Ghostty (libghostty-vt)",
       "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
       "files": [
