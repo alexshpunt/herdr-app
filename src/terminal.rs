@@ -183,6 +183,8 @@ pub struct TerminalView {
     sleep: Option<(String, Option<String>)>,
     sleep_spinner: usize,
     sleep_spinner_task: Option<Task<()>>,
+    wake_pending: bool,
+    wake_generation: u64,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -344,6 +346,8 @@ impl TerminalView {
             sleep: None,
             sleep_spinner: 0,
             sleep_spinner_task: None,
+            wake_pending: false,
+            wake_generation: 0,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -422,6 +426,9 @@ impl TerminalView {
 
     /// Update the pane from the event projection. A wake ends the frozen stream.
     pub fn sleep_state(&mut self, record: &Value, core: Arc<Core>, cx: &mut Context<Self>) {
+        // A maintenance tick can still carry the pre-click asleep snapshot.
+        if self.wake_pending && record["state"] == "asleep" { return; }
+        self.wake_pending = false;
         let next = match record["state"].as_str() {
             Some(state @ ("asleep" | "waking")) => {
                 let error = record["wake_error"].as_str().map(str::to_owned).or_else(|| {
@@ -462,6 +469,9 @@ impl TerminalView {
     fn wake(&mut self, cx: &mut Context<Self>) {
         let core = self.grid.borrow().core.clone();
         let address = self.address.clone();
+        self.wake_generation = self.wake_generation.wrapping_add(1);
+        let generation = self.wake_generation;
+        self.wake_pending = true;
         self.sleep = Some(("waking".into(), None));
         self.spin_while_waking(cx);
         cx.notify();
@@ -475,6 +485,8 @@ impl TerminalView {
             }).await;
             if let Err(error) = result {
                 let _ = this.update(cx, |this, cx| {
+                    if this.wake_generation != generation || !this.sleep.as_ref().is_some_and(|(state, _)| state == "waking") { return; }
+                    this.wake_pending = false;
                     if let Some(mut record) = record {
                         if record["state"] == "asleep" && record["wake_error"].is_null() {
                             record["wake_error"] = format!("{error:#}").into();
@@ -936,6 +948,7 @@ impl TerminalView {
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
     /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
@@ -949,6 +962,7 @@ impl TerminalView {
 
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
+        if self.sleep.is_some() { return; }
         if self.send_image(cx) {
             return;
         }
@@ -1161,6 +1175,7 @@ impl TerminalView {
     }
 
     pub fn send_key(&mut self, keys: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.sleep.is_some() { return Err("terminal is asleep; use Play to wake it".into()); }
         let event = synthetic_key(keys)?;
         if self.grid.borrow().channel.is_none() {
             return Err(format!("terminal {:?} has no attached input channel", self.address));
@@ -3267,6 +3282,23 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined, links::Place::default())));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[gpui::test]
+    fn waking_ignores_stale_asleep_snapshot_and_refuses_input(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        let core = crate::hc::offline();
+        let view = cx.new(|cx| super::TerminalView::attach(core.clone(), "t1".into(), (40, 5), cx));
+        view.update(cx, |view, cx| {
+            view.sleep = Some(("waking".into(), None));
+            view.wake_pending = true;
+            view.sleep_state(&json!({"state":"asleep", "wake_error":"old failure"}), core.clone(), cx);
+            assert_eq!(view.sleep.as_ref().map(|(state, _)| state.as_str()), Some("waking"));
+            assert!(view.send_key("enter", cx).is_err());
+            view.sleep_state(&json!({"state":"waking"}), core.clone(), cx);
+            view.sleep_state(&json!({"state":"asleep", "wake_error":"new failure"}), core, cx);
+            assert_eq!(view.sleep.as_ref().and_then(|(_, error)| error.as_deref()), Some("new failure"));
+        });
     }
 
     #[gpui::test]
