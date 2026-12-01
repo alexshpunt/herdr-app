@@ -2237,7 +2237,7 @@ impl AppWindow {
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
                     }));
-                    let Some(status) = m.status(addr) else { continue };
+                    let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
                     agents.push(json!({
                         "address": addr, "pane": p.id, "space": pr.id, "space_name": m.space_name(pr, &home),
                         "tab": ctx.id, "tab_index": ci + 1, "tab_name": Model::tab_name(pr, ctx), "pane_name": p.title,
@@ -7014,6 +7014,11 @@ fn foreground_pi(record: &Value) -> bool {
     orchestration || stereo || named_pi
 }
 
+fn pane_agent_status(status: Option<&'static str>, terminal: Option<&Value>) -> Option<&'static str> {
+    let _ = terminal;
+    status
+}
+
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
@@ -10492,6 +10497,16 @@ export default class Probe extends View { render() { return div().child("probe")
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+    }
+
+    #[test]
+    fn a_sleeping_pane_agent_stays_listed_after_its_program_status_clears() {
+        let status = |word, state| super::pane_agent_status(word, Some(&serde_json::json!({"state": state})));
+        assert_eq!(status(None, "asleep"), Some("idle"));
+        assert_eq!(status(None, "waking"), Some("idle"));
+        assert_eq!(status(Some("blocked"), "live"), Some("blocked"));
+        assert_eq!(status(None, "live"), None);
+        assert_eq!(status(None, "finished"), None);
     }
 
     #[test]
