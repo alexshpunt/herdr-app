@@ -59,8 +59,12 @@ The page can call `pierdr.saveState(value)` and `pierdr.loadState()` with JSON;
 the host persists it by the three IDs, including across restart. `saveState`
 throws if the encoded bridge message exceeds 1 MiB. `height()`
 returns its last reported content height in logical pixels or null; `error()`
-reports an error. Hidden pages are suspended; call `unload()` for distant pages
-and `load()` when they are needed again. The page has no host file access;
+reports an error. Hidden pages are suspended unless the mod calls
+`setNear(true)` to keep them running before they enter the viewport. Mark pages
+within one viewport of the visible area as near and call `setNear(false)` when
+they leave that margin.
+Call `unload()` for distant pages and `load()` when they are needed again;
+`setNear` does not load an unloaded page. The page has no host file access;
 fetch, XHR and WebSocket connections are blocked. Scripts, styles, fonts and
 images may use the fixed CDNs `cdn.jsdelivr.net`, `unpkg.com` and
 `cdnjs.cloudflare.com`. These CDNs receive page-controlled URLs, which can

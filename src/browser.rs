@@ -48,6 +48,7 @@ struct LivePage {
     height: Option<f64>,
     geometry: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     enabled: bool,
+    near: bool,
     generation: u64,
     messages: Rc<RefCell<Vec<(u64, String)>>>,
     suspension: Rc<suspend::Suspension>,
@@ -238,7 +239,7 @@ impl Browser {
     fn update_suspension(&self) {
         use wry::WebViewExtWindows;
         if let (Some(live), Some(view)) = (&self.live, &self.native) {
-            suspend::visibility(&self.executor, view.webview(), live.suspension.clone(), self.visible);
+            suspend::visibility(&self.executor, view.webview(), live.suspension.clone(), live_page_active(self.visible, live.near));
         }
     }
 }
@@ -294,6 +295,20 @@ fn live_pages_share_only_session_origin_and_keep_distinct_saved_states() {
     assert_ne!(a.1, c.1);
     assert_ne!(live_ids("a", "bc", "d").1, live_ids("ab", "c", "d").1);
 }
+#[cfg(windows)]
+fn live_page_active(visible: bool, near: bool) -> bool {
+    visible || near
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_near_or_visible_page_stays_active() {
+    assert!(live_page_active(true, false));
+    assert!(live_page_active(false, true));
+    assert!(live_page_active(true, true));
+    assert!(!live_page_active(false, false));
+}
+
 #[cfg(windows)]
 fn logical_live_height(css_height: f64, zoom: f32) -> f64 {
     css_height / f64::from(zoom)
@@ -474,7 +489,7 @@ pub fn components() -> FrozenComponentRegistry {
                 let (scheme, storage_key) = live_ids(session, entry, page);
                 let state = Rc::new(RefCell::new(Browser {
                     window: window.window_handle().window_id(), url: format!("{scheme}://localhost/index.html"),
-                    live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new() }),
+                    live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, near: false, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new() }),
                     native: None, context: None, error: None, hitbox: None, bounds: None, visible: false,
                     creating: false, executor: cx.foreground_executor().clone(), hwnd: None, holes: Vec::new(),
                 }));
@@ -489,6 +504,13 @@ pub fn components() -> FrozenComponentRegistry {
             StateMethodDescriptor::new::<State>("error", "(): string | null", |state, _, _, _| {
                 Ok(state.borrow().error.clone().map(ComponentDataValue::String).unwrap_or(ComponentDataValue::Null))
             }).with_readonly(true),
+            StateMethodDescriptor::new::<State>("setNear", "(near: boolean): void", |state, args, _, _| {
+                let Some(ComponentDataValue::Boolean(near)) = args.first() else { anyhow::bail!("Expected a boolean proximity value") };
+                let mut state = state.borrow_mut();
+                if let Some(live) = &mut state.live { live.near = *near; }
+                state.update_suspension();
+                Ok(ComponentDataValue::Null)
+            }),
             StateMethodDescriptor::new::<State>("unload", "(): void", |state, _, window, cx| {
                 drain_live_messages(state, window, cx);
                 let mut state = state.borrow_mut();
