@@ -98,8 +98,18 @@ export class CoreRpc {
 const validRoute = route => route?.version === 1 && typeof route.app === 'string' && route.app && typeof route.epoch === 'string' && route.epoch && /^[a-z0-9][a-z0-9_.-]{0,31}$/.test(route.mailbox);
 const document = (value, epoch) => value?.version === 1 && value.epoch === epoch && value.requests && typeof value.requests === 'object' && !Array.isArray(value.requests) ? value : { version: 1, epoch, requests: {} };
 const conflict = error => error.code === 'conflict';
-const LEGACY_MAILBOX_CAPACITY = 8;
-const MAX_MAILBOX_CAPACITY = 16;
+const ORDINARY_MAILBOX_CAPACITY = 8;
+const MAX_CLOSE_CAPACITY = 16;
+
+function hasMailboxSlot(requests, route, wire) {
+  // Older Apps preserve unrecognized route fields when rotating the epoch.
+  const slots = route.closeQueue?.epoch === route.epoch ? route.closeQueue.slots : 0;
+  const closeCapacity = Number.isSafeInteger(slots) && slots > 0 ? Math.min(slots, MAX_CLOSE_CAPACITY) : 0;
+  if (!closeCapacity) return Object.keys(requests).length < ORDINARY_MAILBOX_CAPACITY;
+  const closing = wire.do === 'agent.remove';
+  const occupied = Object.values(requests).filter(request => (request.wire?.do === 'agent.remove') === closing).length;
+  return occupied < (closing ? closeCapacity : ORDINARY_MAILBOX_CAPACITY);
+}
 
 function readOnlyRequest(wire) {
   return wire.ls === true
@@ -123,8 +133,6 @@ async function admitMutation(mailbox, submit) {
 export async function requestViaMailbox(core, route, identity, wire, { timeout = 15000, pollMs = 250, prepareReceipt, onAdmitted } = {}) {
   if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
   const id = randomUUID(), lifetime = Math.min(timeout, 120000);
-  const capacity = Number.isSafeInteger(route.capacity) && route.capacity >= LEGACY_MAILBOX_CAPACITY
-    ? Math.min(route.capacity, MAX_MAILBOX_CAPACITY) : LEGACY_MAILBOX_CAPACITY;
   const receipt = prepareReceipt ? await prepareReceipt(id) : undefined;
   const readOnly = readOnlyRequest(wire);
   let admissionDeadline = Date.now() + lifetime;
@@ -138,7 +146,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
       if (Date.now() >= admissionDeadline) break;
       const value = structuredClone(document(current.value, route.epoch));
       for (const [key, entry] of Object.entries(value.requests)) if (entry.expires < Date.now()) delete value.requests[key];
-      if (Object.keys(value.requests).length < capacity) {
+      if (hasMailboxSlot(value.requests, route, wire)) {
         reason = 'busy';
         const expires = Date.now() + lifetime;
         value.requests[id] = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire, ...(receipt ? { receipt } : {}) };

@@ -14,8 +14,10 @@ use std::{
 };
 
 const LIMIT: usize = 900 * 1024;
-// A single owner can issue an entire bulk close without exhausting its mailbox.
-const QUEUE: usize = 16;
+const ORDINARY_QUEUE: usize = 8;
+// Reads and follow-up work must not take all the slots needed for a bulk close.
+const CLOSE_QUEUE: usize = 16;
+const QUEUE: usize = ORDINARY_QUEUE + CLOSE_QUEUE;
 const TTL: u64 = 120_000;
 
 fn random_id() -> String {
@@ -44,7 +46,7 @@ fn identity() -> &'static (String, String) {
 }
 pub fn new_route() -> Value {
     let (app, epoch) = identity();
-    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1,"capacity":QUEUE})
+    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1,"closeQueue":{"epoch":epoch,"slots":CLOSE_QUEUE}})
 }
 fn route(record: &Value) -> Option<Value> {
     let value: Value = serde_json::from_str(record["labels"]["herdr.app"].as_str()?).ok()?;
@@ -117,7 +119,7 @@ impl State {
             .unwrap_or_else(new_route);
         desired["epoch"] = json!(epoch);
         desired["receipts"] = json!(1);
-        desired["capacity"] = json!(QUEUE);
+        desired["closeQueue"] = json!({"epoch":epoch,"slots":CLOSE_QUEUE});
         self.routes.insert(address.into(), desired.clone());
         if existing.as_ref() != Some(&desired) {
             if self.routing.insert(address.into()) {

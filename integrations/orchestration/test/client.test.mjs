@@ -82,17 +82,19 @@ test('concurrent mailbox mutations survive explicit admission conflicts', async 
   assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 6);
   assert.deepEqual(core.value.requests, {});
 });
-test('a caller can close fourteen helpers concurrently within the App-advertised mailbox bound', async () => {
-  const core = fixture();
+test('a caller can close fourteen helpers when other work fills the ordinary mailbox slots', async () => {
+  const ordinary = Object.fromEntries(Array.from({ length: 8 }, (_, i) =>
+    [`read-${i}`, { state: 'accepted', expires: Date.now() + 5000, wire: { do: 'agent.inspect' } }]));
+  const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: ordinary } });
   const calls = Array.from({ length: 14 }, (_, i) =>
-    requestViaMailbox(core, { ...route, capacity: 16 }, identity,
+    requestViaMailbox(core, { ...route, closeQueue: { epoch: route.epoch, slots: 16 } }, identity,
       { do: 'agent.remove', args: { terminal: `t${i + 2}` } }, { timeout: 2000, pollMs: 1 }));
   const results = await Promise.allSettled(calls);
   assert.deepEqual(results.filter(result => result.status === 'rejected').map(result => result.reason.reason), []);
   const submitted = core.calls.filter(([method]) => method === 'terminal.label');
   assert.equal(submitted.length, 14);
   assert.equal(new Set(submitted.map(([, args]) => args.labels['herdr.app.request'])).size, 14);
-  assert.deepEqual(core.value.requests, {});
+  assert.deepEqual(core.value.requests, ordinary);
 });
 
 test('mutation admission bounds conflicts and reports contention separately from a full queue', async () => {
@@ -163,7 +165,8 @@ test('a full mailbox admits a new request after another caller acknowledges its 
 test('a mailbox full past the deadline does not submit a new mutation', async () => {
   const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'accepted', expires: Date.now() + 5000 }]));
   const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error =>
+  const downgrade = { ...route, closeQueue: { epoch: 'previous-app', slots: 16 } };
+  await assert.rejects(requestViaMailbox(core, downgrade, identity, { do: 'agent.remove', args: { terminal: 't2' } }, { timeout: 30, pollMs: 5 }), error =>
     error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'queue'
       && /queue is full/.test(error.message) && /wait.*retry/i.test(error.message));
   assert.equal(core.calls.filter(([method]) => method === 'doc.set' || method === 'terminal.label').length, 0);

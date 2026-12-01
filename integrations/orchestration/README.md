@@ -60,7 +60,7 @@ For a direct `agent.send`, a confirmed failure before submission returns `HERDR_
 
 A receipt validation refusal is recorded as not applied when the caller observes it. The refused receipt is left untouched because its identity could belong to another request. If the caller stops before recording the refusal, its outcome remains unknown; recovery cannot safely infer non-dispatch from a missing or invalid receipt.
 
-The App advertises the maximum number of entries in each caller's mailbox (16 in current builds, 8 on older Apps). Parallel closes in one Pi take turns submitting to that mailbox, but their dispatches and replies can overlap. A mutation that finds the mailbox full is refused before dispatch.
+The App advertises 16 mailbox slots reserved for closes, alongside the 8 ordinary slots. Older Apps use 8 shared slots. Each Pi takes turns submitting mutations to its mailbox, but dispatches and replies can overlap. A mutation that finds its slots full is refused before dispatch.
 
 When Core recovers a workflow Pi before its first successful response, Pi explicitly selects the workflow model and thinking. If the recovered session has no successful response, the App reports interrupted startup. It does not replay the first task or start a fallback for that interruption.
 
