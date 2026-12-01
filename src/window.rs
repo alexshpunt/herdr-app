@@ -6509,7 +6509,7 @@ impl AppWindow {
                         cx.notify();
                     })),
             );
-        Some(pill.into_any_element())
+        Some(pill.child(crate::browser::cover()).into_any_element())
     }
 }
 
