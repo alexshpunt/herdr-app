@@ -1518,7 +1518,7 @@ fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppCon
     let setup = r#"this.machineList = [{name:'remote', state:'online'}, {name:'offline', state:'offline'}];
         this.sleep = {'': {value: 900}, remote: {value: 0}, offline: {error:'unavailable'}};"#;
     let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(setup)).unwrap();
-    for expected in ["st-sleep-local-minus", "15 min", "st-sleep-remote-plus", "Off", "st-sleep-retry-offline", "unavailable"] {
+    for expected in ["st-sleep-off-local", "st-sleep-local-minus", "15 min", "st-sleep-off-remote", "st-sleep-remote-plus", "Off", "st-sleep-retry-offline", "unavailable"] {
         assert!(tree.contains(expected), "missing {expected}: {tree}");
     }
 }

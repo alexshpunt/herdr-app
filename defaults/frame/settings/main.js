@@ -188,11 +188,9 @@ export default class Settings extends View {
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
-      .cursor_pointer()
       .text_size(13)
-      .text_color(t.foreground)
-      .hover((s) => s.bg(t.hover))
-      .on_click(onClick)
+      .text_color(onClick ? t.foreground : t.dim)
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
   }
 
@@ -644,12 +642,13 @@ export default class Settings extends View {
       const seconds = entry.value;
       const label = seconds === 0 ? "Off" : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`;
       control = h_flex().gap(6).items_center()
-        .when(seconds > 0, (el) => el.child(this.button(t, `st-sleep-off-${machine || "local"}`, "Off", (_e, cx) => this.readSleep(machine, cx, 0))))
+        .child(this.button(t, `st-sleep-off-${machine || "local"}`, "Turn off",
+          seconds > 0 ? (_e, cx) => this.readSleep(machine, cx, 0) : undefined))
         .child(this.stepper(t, `st-sleep-${machine || "local"}`, label,
           (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
           (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60))));
     }
-    return this.row(t, "Sleep after", entry?.error ?? "Idle agents fall asleep after this time and free their memory. Off keeps them awake.", control);
+    return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control);
   }
 
   machineAction(machine, action, cx, name) {
