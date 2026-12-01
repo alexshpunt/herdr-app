@@ -298,7 +298,7 @@ export class AppClient {
     return runJson(this.hc, ['label', process.env.HC_TERMINAL_ID, `herdr.pi=${JSON.stringify(label)}`, '--json']);
   }
   async workflow() { return this.command('workflow.get'); }
-  async ownership(input) {
+  async ownershipCall(kind, input) {
     const origin = await this.context();
     const core = { call: async (method, params) => {
       const reply = await this.app(['do', 'agent.ownership.rpc', JSON.stringify({ method, params })]);
@@ -307,9 +307,15 @@ export class AppClient {
     } };
     const url = new URL('./ownership.mjs', import.meta.url);
     url.search = new URL(import.meta.url).search;
-    const { ownership } = await importFresh(url.href);
-    return ownership(core, { action: input.action, terminal: input.terminal, expected: input.expected, revision: input.revision, caller: { terminal: origin.terminal, session: this.session } });
+    const module = await importFresh(url.href);
+    const caller = { terminal: origin.terminal, session: this.session };
+    if (kind === 'ownership') return module.ownership(core, { action: input.action, terminal: input.terminal, expected: input.expected, revision: input.revision, caller });
+    if (kind === 'locate') return module.helperLocate(core, { terminal: input.terminal, session: input.session, caller });
+    return module.teleportOwnership(core, { action: kind, operationId: input.operationId, token: input.token, caller, pid: this.pid });
   }
+  async ownership(input) { return this.ownershipCall('ownership', input); }
+  async helperLocate(input) { return this.ownershipCall('locate', input); }
+  async teleportOwnership(action, input) { return this.ownershipCall(action, input); }
   async inspect(terminal, lines = 40, screen) { return this.command('agent.inspect', { terminal, lines, screen }); }
   // Every agent gets a space of its own, named after it, so it does not crowd
   // the caller's tab bar. Only a startup fallback joins its primary's space.

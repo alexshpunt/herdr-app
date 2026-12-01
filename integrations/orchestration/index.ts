@@ -11,7 +11,7 @@ import { childDepth } from './orchestration.mjs';
 import { collectPending } from './pending.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
-const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'machine.list', 'workflow.get'];
+const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'agent.helper-locate', 'machine.list', 'workflow.get'];
 type Service = InstanceType<typeof import('./orchestration.mjs').Orchestrator>;
 /** Placement needed by agents to address their terminal and open links in their space. */
 export function formatOrigin(origin: { terminal: string; space: string }): string {
@@ -124,6 +124,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (!BRIDGE_COMMANDS.includes(name)) throw new Error('Unsupported Herdr bridge command');
       if (client !== current) throw new Error('Herdr bridge changed; reload or retry the read');
       if (name === 'agent.ownership') return () => current.ownership(args);
+      if (name === 'agent.helper-locate') return () => current.helperLocate(args);
       if (name !== 'agent.replicate' && name !== 'agent.subagent') return () => current.command(name, args);
       const child = childDepth(name, depth());
       if (name === 'agent.replicate') return () => current.replicate({ ...args, depth: child });
@@ -144,6 +145,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         ack(input: { items: { id: string; revision: string }[] }) { ensureCurrent(); return current.recoveryAck(input); },
       },
     });
+  });
+  pi.events.on('herdr:teleport-ownership', (request: unknown) => {
+    if (!client || !request || typeof request !== 'object') return;
+    const provide = (request as { provide?: unknown }).provide;
+    if (typeof provide !== 'function') return;
+    const current = client;
+    provide({ version: 1, command(action: string, args: Record<string, unknown>) {
+      if (client !== current) throw new Error('Herdr bridge changed; reacquire it for the current session');
+      if (!['prepare', 'abort', 'arrive'].includes(action)) throw new Error('Invalid helper handoff action');
+      return current.teleportOwnership(action, args);
+    } });
   });
   const report = (ctx: ExtensionContext, value: unknown) => ctx.ui.notify(`Herdr agents: ${value instanceof Error ? value.message : String(value)}`, 'warning');
   const publish = (ctx: ExtensionContext) => {
