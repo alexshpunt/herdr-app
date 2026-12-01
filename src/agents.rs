@@ -399,7 +399,11 @@ pub fn request(
             Err(error) => return Ok(json!({"error":error,"code":"HERDR_WAKE_FAILED","effect":"message-not-sent"})),
         }
     } else {
-        validate_identity(&record, args)?;
+        if action == "agent.remove" && record["state"] == "asleep" {
+            validate_sleeping_identity(&record, args)?;
+        } else {
+            validate_identity(&record, args)?;
+        }
         record
     };
     let params = match action {

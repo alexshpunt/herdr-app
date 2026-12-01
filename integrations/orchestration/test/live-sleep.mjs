@@ -98,6 +98,7 @@ await step('wake failure is reported without delivering a message', async () => 
   assert.equal(error.effect, 'message-not-sent');
   assert.match(error.error, /wake/i);
   assert.ok(!(await trace()).some(entry => entry.model === 'success' && JSON.stringify(entry.context.messages).includes(text)));
-  return { terminal: initial.terminal, code: error.code, effect: error.effect, delivered: false };
+  assert.equal(app('agent.remove', target(initial)).outcome, 'removed');
+  return { terminal: initial.terminal, code: error.code, effect: error.effect, delivered: false, removed: true };
 });
 console.log(`Sleep verification passed: ${reports.length} scenarios`);

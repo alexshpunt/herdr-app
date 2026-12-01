@@ -40,10 +40,12 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     let pi;
     try { pi = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { /* Refuse a malformed label. */ }
     const live = record?.state === 'live' && (record.pid === pi?.pid || record.foreground?.pid === pi?.pid);
+    // A sleeping terminal retains the last Pi identity in its label.
+    const sleeping = record?.state === 'asleep' || record?.state === 'waking';
     const finished = action === 'read' && record?.state === 'finished';
     const early = finished && expected === undefined && pi === null;
     const unobserved = finished && expected === undefined && pi?.version === 1 && Number.isSafeInteger(pi.pid) && pi.pid > 0 && typeof pi.session === 'string' && pi.session;
-    if (!early && !unobserved && ((!live && !finished) || pi?.version !== 1 || pi.pid !== expected?.pid || pi.session !== expected?.session))
+    if (!early && !unobserved && ((!live && !sleeping && !finished) || pi?.version !== 1 || pi.pid !== expected?.pid || pi.session !== expected?.session))
       throw error('HERDR_OWNERSHIP_STALE', 'The target Pi changed; inspect it again before changing ownership');
     let initial = null;
     const raw = record.labels?.['herdr.helper-owner'];
