@@ -918,6 +918,7 @@ impl AppWindow {
         crate::pi_install::start(core.clone(), None);
         self.core_generation += 1;
         self.app_mailbox.reconnected();
+        mods::set_relation_core(None);
         for report in self.reported.values_mut().filter(|r| r.report.pid.is_some()) {
             report.invalidate_observation();
         }

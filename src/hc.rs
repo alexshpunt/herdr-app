@@ -66,6 +66,8 @@ pub struct Pushed {
     pub docs: bool,
     /// Latest layout document event seen on each machine in this batch.
     pub layout_versions: HashMap<String, u64>,
+    /// A mailbox or ownership document changed; the relation cache filters by key.
+    pub ownership_docs: std::collections::HashSet<(String, String)>,
     pub terminals: bool,
     /// Older cores omit the replacement PID on wake; refresh their snapshot.
     pub woke: bool,
@@ -76,6 +78,7 @@ impl Pushed {
         self.docs |= other.docs;
         self.terminals |= other.terminals;
         self.woke |= other.woke;
+        self.ownership_docs.extend(other.ownership_docs);
         for (machine, version) in other.layout_versions {
             self.layout_versions.insert(machine, version);
         }
@@ -198,6 +201,10 @@ impl EventLines {
                                 } else {
                                     pushed.docs = true;
                                 }
+                            }
+                            Some(name) if name.starts_with("ho.") => {
+                                let machine = p["machine"].as_str().unwrap_or_default();
+                                pushed.ownership_docs.insert((machine.to_owned(), name.to_owned()));
                             }
                             None => pushed.docs = true,
                             Some(_) => {}

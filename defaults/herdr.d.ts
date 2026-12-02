@@ -120,11 +120,15 @@ export function terminalSleepOptions(options: { terminal: string; sleep_after?: 
  * owner's current session before grouping. A missing launch relation yields a null kind.
  * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
  * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
- * The promise rejects if the local core cannot be reached. */
+ * The promise rejects while the local event stream is unavailable. */
 export function helperRelations(terminals: string[]): Promise<Record<string,
   { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
   { pending: true } | { error: string }
 >>;
+
+/** Monotone invalidation revision for cached helper ownership. Watch the
+ * "helperRelations" snapshot key, then re-read affected relations. */
+export function helperRelationsRevision(): number;
 
 export interface WorkflowProfile {
   id: string;
@@ -816,7 +820,7 @@ export function setShared(key: string, value: unknown): null;
  * views and callbacks. Subscribe before taking the initial snapshot, then notify the affected
  * views yourself. A manual subscription's keys cannot change until the copy reloads.
  */
-export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
+export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'helperRelations' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).

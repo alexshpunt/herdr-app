@@ -178,6 +178,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut seen = None;
             let mut refresh_documents = false;
             let mut layout_versions = Default::default();
+            let mut ownership_docs = Default::default();
             let mut listed = None;
 
             match wake {
@@ -248,6 +249,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     listed = terminal_list;
                     refresh_documents = pushed.docs;
                     layout_versions = pushed.layout_versions;
+                    ownership_docs = pushed.ownership_docs;
                     if pushed.woke && opening.is_none() {
                         opening = Some(Box::pin(open(&executor, core.clone(), false)));
                     }
@@ -269,7 +271,9 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 }
                 if let Some(watching) = watching {
                     this.documents_watching = watching;
+                    mods::set_relation_core(watching.then_some(&core));
                 }
+                mods::invalidate_relations(refresh_documents, ownership_docs);
                 if watching == Some(true) || local_document.is_some() {
                     this.documents
                         .entry(String::new())
