@@ -5073,17 +5073,25 @@ impl AppWindow {
                 }
                 crate::app_mailbox::Work::Request(route) => {
                     cx.spawn_in(window, async move |this, cx| {
-                        let source = address.clone();
-                        let expected = route.clone();
-                        let reader = core.clone();
-                        let claims = cx.background_executor().spawn(async move {
-                            crate::app_mailbox::claim(&reader, &source, &expected)
-                        }).await;
-                        let claims = match claims {
-                            Ok(claims) => claims,
-                            Err(error) => { tracing::warn!("App mailbox {address}: {error:#}"); return; }
-                        };
-                        for claim in claims {
+                        use crate::app_mailbox::NextClaim;
+                        // Each caller drains independently, with at most one
+                        // dispatched request awaiting completion per source.
+                        let retry = loop {
+                            let source = address.clone();
+                            let expected = route.clone();
+                            let reader = core.clone();
+                            let claim = match cx.background_executor().spawn(async move {
+                                crate::app_mailbox::claim(&reader, &source, &expected)
+                            }).await {
+                                Ok(NextClaim::Request(claim)) => claim,
+                                Ok(NextClaim::Skipped) => continue,
+                                Ok(NextClaim::Empty) => break false,
+                                Ok(NextClaim::Contended) => break true,
+                                Err(error) => {
+                                    tracing::warn!("App mailbox {address}: {error:#}");
+                                    break false;
+                                }
+                            };
                             let (reply, receive) = std::sync::mpsc::channel();
                             let helper: anyhow::Result<Option<(Value, Value)>> = claim.helper_launch(&address);
                             let mut wire = claim.wire.clone();
@@ -5093,6 +5101,10 @@ impl AppWindow {
                             let dispatched = this.update_in(cx, |this, window, cx| {
                                 if generation != this.core_generation || this.agent_placement(&address).is_none() {
                                     let _ = reply.send(json!({"error":"The caller placement or core connection changed. Inspect Herdr before retrying."}));
+                                    return;
+                                }
+                                if claim.remaining().is_zero() {
+                                    let _ = reply.send(crate::app_mailbox::deadline_refusal());
                                     return;
                                 }
                                 if crate::app_mailbox::targets_caller(&wire, &address) {
@@ -5141,7 +5153,7 @@ impl AppWindow {
                             cx.background_executor().spawn(async move {
                                 // A blocking recv would occupy the same worker
                                 // pool needed by the command being awaited.
-                                let deadline = Instant::now() + crate::app_mailbox::REPLY_TIMEOUT;
+                                let deadline = Instant::now() + claim.remaining().min(crate::app_mailbox::REPLY_TIMEOUT);
                                 let result = loop {
                                     match receive.try_recv() {
                                         Ok(result) => break result,
@@ -5156,8 +5168,14 @@ impl AppWindow {
                                 if let Err(error) = crate::app_mailbox::finish(&writer, &source, &expected, claim, result) {
                                     tracing::warn!("App mailbox completion for {source}: {error:#}");
                                 }
-                            }).detach();
-                        }
+                            }).await;
+                            let connected = this.update(cx, |this, _| generation == this.core_generation)
+                                .unwrap_or(false);
+                            if !connected { return; }
+                        };
+                        let _ = this.update(cx, |this, _| {
+                            if generation == this.core_generation { this.app_mailbox.drained(&address, retry); }
+                        });
                     }).detach();
                 }
             }

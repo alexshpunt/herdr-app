@@ -9,15 +9,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const LIMIT: usize = 900 * 1024;
-const ORDINARY_QUEUE: usize = 8;
-// Reads and follow-up work must not take all the slots needed for a bulk close.
-const CLOSE_QUEUE: usize = 16;
-const QUEUE: usize = ORDINARY_QUEUE + CLOSE_QUEUE;
+const MIN_ENTRY_BYTES: usize = 512;
 const TTL: u64 = 120_000;
 
 fn random_id() -> String {
@@ -46,7 +43,7 @@ fn identity() -> &'static (String, String) {
 }
 pub fn new_route() -> Value {
     let (app, epoch) = identity();
-    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1,"closeQueue":{"epoch":epoch,"slots":CLOSE_QUEUE}})
+    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1})
 }
 fn route(record: &Value) -> Option<Value> {
     let value: Value = serde_json::from_str(record["labels"]["herdr.app"].as_str()?).ok()?;
@@ -87,6 +84,7 @@ pub struct State {
     routes: HashMap<String, Value>,
     routing: HashSet<String>,
     triggers: HashMap<String, String>,
+    draining: HashSet<String>,
 }
 impl State {
     pub fn retain(&mut self, live: &HashMap<String, Value>) {
@@ -98,9 +96,16 @@ impl State {
     pub fn reconnected(&mut self) {
         self.routing.clear();
         self.triggers.clear();
+        self.draining.clear();
     }
     pub fn routed(&mut self, address: &str) {
         self.routing.remove(address);
+    }
+    pub fn drained(&mut self, address: &str, retry: bool) {
+        self.draining.remove(address);
+        if retry {
+            self.triggers.remove(address);
+        }
     }
     pub fn plan(&mut self, address: &str, record: &Value) -> Option<Work> {
         let (app, epoch) = identity();
@@ -119,7 +124,6 @@ impl State {
             .unwrap_or_else(new_route);
         desired["epoch"] = json!(epoch);
         desired["receipts"] = json!(1);
-        desired["closeQueue"] = json!({"epoch":epoch,"slots":CLOSE_QUEUE});
         self.routes.insert(address.into(), desired.clone());
         if existing.as_ref() != Some(&desired) {
             if self.routing.insert(address.into()) {
@@ -128,10 +132,14 @@ impl State {
             return None;
         }
         let trigger = record["labels"]["herdr.app.request"].as_str()?;
-        if trigger.is_empty() || self.triggers.get(address).is_some_and(|old| old == trigger) {
+        if trigger.is_empty()
+            || self.draining.contains(address)
+            || self.triggers.get(address).is_some_and(|old| old == trigger)
+        {
             return None;
         }
         self.triggers.insert(address.into(), trigger.into());
+        self.draining.insert(address.into());
         Some(Work::Request(desired))
     }
 }
@@ -168,9 +176,7 @@ fn write(
 fn valid_document(value: &Value, route: &Value) -> bool {
     value["version"] == 1
         && value["epoch"] == route["epoch"]
-        && value["requests"]
-            .as_object()
-            .is_some_and(|requests| requests.len() <= QUEUE)
+        && value["requests"].is_object()
         && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= LIMIT)
 }
 fn valid_wire(wire: &Value) -> bool {
@@ -234,6 +240,9 @@ impl Claim {
     pub fn deadline(&self) -> u64 {
         self.accepted["expires"].as_u64().unwrap_or(0).saturating_sub(5_000)
     }
+    pub fn remaining(&self) -> Duration {
+        Duration::from_millis(self.accepted["expires"].as_u64().unwrap_or(0).saturating_sub(now_ms()))
+    }
     /// Extract the internal helper flag and bind ownership to the validated mailbox caller.
     pub fn helper_launch(&self, address: &str) -> anyhow::Result<Option<(Value, Value)>> {
         let mut wire = self.wire.clone();
@@ -252,6 +261,7 @@ fn claim_document(
     route: &Value,
     record: &Value,
     now: u64,
+    take: usize,
 ) -> anyhow::Result<(Vec<Claim>, bool)> {
     anyhow::ensure!(
         valid_document(value, route),
@@ -259,10 +269,12 @@ fn claim_document(
     );
     let mut claims = Vec::new();
     let mut changed = false;
-    for (id, request) in value["requests"].as_object_mut().expect("validated") {
-        if request["state"] != "ready" {
-            continue;
-        }
+    // The successful document CAS determines the order. JSON object keys
+    // are random IDs and do not reflect the caller's submission order.
+    let requests = value["requests"].as_object_mut().expect("validated");
+    let mut ready: Vec<_> = requests.iter_mut().filter(|(_, request)| request["state"] == "ready").collect();
+    ready.sort_by_key(|(_, request)| request["sequence"].as_u64().unwrap_or(0));
+    for (id, request) in ready.into_iter().take(take) {
         changed = true;
         if valid_request(id, request, record, now) {
             request["state"] = json!("accepted");
@@ -273,7 +285,11 @@ fn claim_document(
             });
         } else {
             request["state"] = json!("done");
-            request["result"] = json!({"error":"App request expired or its caller identity/command is invalid. Inspect Herdr before retrying."});
+            request["result"] = if request["expires"].as_u64().is_some_and(|expiry| expiry <= now) {
+                deadline_refusal()
+            } else {
+                json!({"error":"The App could not validate the request's caller or command. Inspect the initiating terminal before retrying."})
+            };
         }
     }
     anyhow::ensure!(
@@ -282,6 +298,14 @@ fn claim_document(
     );
     Ok((claims, changed))
 }
+pub fn deadline_refusal() -> Value {
+    json!({
+        "error":"The Herdr App could not start this request before its deadline. This request was not run. Wait for the App to respond, then retry.",
+        "code":"HERDR_DEADLINE_BEFORE_DISPATCH",
+        "effect":"not-applied"
+    })
+}
+
 fn valid_receipt(value: &Value, claim: &Claim) -> bool {
     value["version"] == 1
         && value["id"] == claim.id
@@ -319,8 +343,14 @@ fn validate_claims(
         })
         .collect()
 }
+pub enum NextClaim {
+    Request(Claim),
+    Skipped,
+    Empty,
+    Contended,
+}
 /// Only an explicit CAS conflict is retried. Unknown writes never dispatch.
-pub fn claim(core: &Arc<Core>, address: &str, expected: &Value) -> anyhow::Result<Vec<Claim>> {
+pub fn claim(core: &Core, address: &str, expected: &Value) -> anyhow::Result<NextClaim> {
     for _ in 0..16 {
         let record = core.call("terminal.get", json!({"terminal":address}))?;
         anyhow::ensure!(
@@ -329,7 +359,7 @@ pub fn claim(core: &Arc<Core>, address: &str, expected: &Value) -> anyhow::Resul
         );
         let (mut value, version) = document(core, address, expected)?;
         let before = value.clone();
-        let (claims, changed) = claim_document(&mut value, expected, &record, now_ms())?;
+        let (claims, changed) = claim_document(&mut value, expected, &record, now_ms(), 1)?;
         let claims = validate_claims(&mut value, claims, |claim| ensure_receipt(core, address, claim));
         anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIMIT, "Mailbox needs space for receipt refusals");
         // Claim refusals before writing their receipts. A concurrent claimant
@@ -351,27 +381,22 @@ pub fn claim(core: &Arc<Core>, address: &str, expected: &Value) -> anyhow::Resul
             }
         }
         if !changed {
-            return Ok(Vec::new());
+            return Ok(NextClaim::Empty);
         }
         match write(core, address, expected, &value, version) {
             Ok(_) => {
                 for (rejected, result) in rejected {
-                    let core = Arc::clone(core);
-                    let address = address.to_owned();
-                    let expected = expected.clone();
-                    std::thread::spawn(move || {
-                        if let Err(error) = finish_refusal(&core, &address, &expected, rejected, result) {
-                            tracing::warn!("Cannot publish App request refusal for {address}: {error:#}");
-                        }
-                    });
+                    if let Err(error) = finish_refusal(core, address, expected, rejected, result) {
+                        tracing::warn!("Cannot publish App request refusal for {address}: {error:#}");
+                    }
                 }
-                return Ok(claims);
+                return Ok(claims.into_iter().next().map_or(NextClaim::Skipped, NextClaim::Request));
             }
             Err(error) if hc::error_kind(&error) == Some("conflict") => continue,
             Err(error) => return Err(error),
         }
     }
-    anyhow::bail!("Mailbox changed repeatedly; no request was dispatched")
+    Ok(NextClaim::Contended)
 }
 fn finish_receipt(core: &Core, address: &str, claim: &Claim, result: &Value) -> anyhow::Result<()> {
     let Some(name) = claim.accepted["receipt"].as_str() else {
@@ -440,6 +465,14 @@ pub fn finish(core: &Core, address: &str, route: &Value, claim: Claim, result: V
     )
 }
 
+fn completion_fits(value: &Value) -> anyhow::Result<bool> {
+    let reserved = value["requests"].as_object().into_iter().flatten()
+        .filter(|(_, entry)| entry["state"] != "done")
+        .try_fold(0, |sum, (_, entry)| -> serde_json::Result<usize> {
+            Ok(sum + MIN_ENTRY_BYTES.saturating_sub(serde_json::to_vec(entry)?.len()))
+        })?;
+    Ok(serde_json::to_vec(value)?.len().saturating_add(reserved) <= LIMIT)
+}
 fn finish_mailbox(core: &Core, address: &str, route: &Value, claim: &Claim, result: &Value) -> anyhow::Result<()> {
     for _ in 0..16 {
         let (mut value, version) = document(core, address, route)?;
@@ -451,12 +484,14 @@ fn finish_mailbox(core: &Core, address: &str, route: &Value, claim: &Claim, resu
             value["requests"][&claim.id] == claim.accepted,
             "The accepted request changed before completion"
         );
-        value["requests"][&claim.id]["state"] = json!("done");
-        value["requests"][&claim.id]["result"] = result.clone();
-        if serde_json::to_vec(&value)?.len() > LIMIT {
+        let entry = value["requests"][&claim.id].as_object_mut().expect("accepted request");
+        entry.remove("wire"); // No longer needed once the result can be read.
+        entry.insert("state".into(), json!("done"));
+        entry.insert("result".into(), result.clone());
+        if !completion_fits(&value)? {
             value["requests"][&claim.id]["result"] = json!({"error":"App handled the request, but its result exceeds the mailbox limit. Inspect Herdr; do not repeat an unconfirmed mutation.","outcome":"unknown"});
         }
-        anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIMIT, "App completed the request, but its response cannot fit in the mailbox; completion is unconfirmed");
+        anyhow::ensure!(completion_fits(&value)?, "App completed the request, but its response cannot fit in the mailbox; completion is unconfirmed");
         match write(core, address, route, &value, version) {
             Ok(_) => return Ok(()),
             Err(error) if hc::error_kind(&error) == Some("conflict") => continue,
@@ -469,6 +504,9 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(105);
 
 #[cfg(test)]
 mod tests {
+    fn claim_document(value: &mut Value, route: &Value, record: &Value, now: u64) -> anyhow::Result<(Vec<Claim>, bool)> {
+        super::claim_document(value, route, record, now, usize::MAX)
+    }
     use super::*;
     fn record() -> Value {
         json!({"state":"live","foreground":{"pid":7},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string()}})
@@ -675,13 +713,27 @@ mod tests {
         assert!(receipt_completed && mailbox_completed);
     }
     #[test]
-    fn mailbox_queue_and_size_are_bounded() {
+    fn a_burst_larger_than_fifty_is_claimed_in_submission_order() {
         let route = new_route();
-        let mut value = document(&route);
-        for n in 0..QUEUE {
-            value["requests"][format!("extra-{n}")] = request();
+        let mut value = json!({"version":1,"epoch":route["epoch"],"requests":{}});
+        for n in 0..54 {
+            let id = format!("request-{}", 54 - n);
+            value["requests"][id] = request();
+            value["requests"][format!("request-{}", 54 - n)]["sequence"] = json!(n + 1);
+            value["requests"][format!("request-{}", 54 - n)]["wire"] = json!({"do":"agent.remove","args":{"terminal":format!("t{n}")}});
         }
-        assert!(!valid_document(&value, &route));
+        let record = record();
+        for n in 0..54 {
+            let (claims, changed) = super::claim_document(&mut value, &route, &record, 1000, 1).unwrap();
+            assert!(changed);
+            assert_eq!(claims.len(), 1);
+            assert_eq!(claims[0].wire["args"]["terminal"], format!("t{n}"));
+        }
+        assert!(!super::claim_document(&mut value, &route, &record, 1000, 1).unwrap().1);
+    }
+    #[test]
+    fn mailbox_document_has_a_byte_limit() {
+        let route = new_route();
         let mut value = document(&route);
         value["requests"]["request-1"]["wire"]["args"]["text"] = json!("x".repeat(LIMIT));
         assert!(!valid_document(&value, &route));
@@ -700,7 +752,16 @@ mod tests {
         assert!(matches!(state.plan("t1", &record), Some(Work::Request(_))));
         assert!(state.plan("t1", &record).is_none());
         record["labels"]["herdr.app.request"] = json!("two");
+        assert!(state.plan("t1", &record).is_none());
+        for source in ["t2", "t3", "remote/t1"] {
+            assert!(matches!(state.plan(source, &record), Some(Work::Request(_))));
+        }
+        state.drained("t1", false);
         assert!(matches!(state.plan("t1", &record), Some(Work::Request(_))));
+        state.drained("t1", true);
+        assert!(matches!(state.plan("t1", &record), Some(Work::Request(_))));
+        state.drained("t1", false);
+        assert!(state.plan("t1", &record).is_none());
         let mut stale = route.clone();
         stale["epoch"] = json!("old");
         record["labels"]["herdr.app"] = json!(stale.to_string());
