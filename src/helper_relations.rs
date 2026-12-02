@@ -234,17 +234,30 @@ pub fn observation(record: &Value) -> Value {
     let labels = &record["labels"];
     let pi = crate::agents::pi_label(record).unwrap_or_default();
     let live = record["state"] == "live";
+    // A snapshot can carry App-only crash evidence that terminal.get never
+    // returns. Compare the same core facts on both sides of the read.
+    let exited = if record.get(crate::agents::PI_CRASH).is_some() {
+        let mut core_record = record.clone();
+        core_record
+            .as_object_mut()
+            .expect("a record with a crash field is an object")
+            .remove(crate::agents::PI_CRASH);
+        crate::agents::summary("", &core_record, None)["exited"].clone()
+    } else {
+        crate::agents::summary("", record, None)["exited"].clone()
+    };
     json!([
         record["state"],
         live.then(|| &record["pid"]),
         live.then(|| &record["foreground"]["pid"]),
+        !labels["herdr.pi"].is_null(),
         pi["version"],
         pi["pid"],
         pi["session"],
         pi["helperSession"],
         labels["herdr.helper-owner"],
         labels["herdr.relation"],
-        crate::agents::summary("", record, None)["exited"],
+        exited,
     ])
 }
 
@@ -449,6 +462,27 @@ mod tests {
                 .unwrap()["owner"],
             "remote/t5"
         );
+    }
+
+    #[test]
+    fn injected_crash_information_does_not_make_core_ownership_reads_permanently_pending() {
+        let mut core = record();
+        core["foreground"]["pid"] = json!(50);
+        core["status"]["state"] = json!("working");
+        core["pid"] = json!(50);
+        let mut snapshot = core.clone();
+        snapshot[crate::agents::PI_CRASH] = json!({"pid":42,"session":"s1","signal":9});
+        assert_eq!(observation(&snapshot), observation(&core));
+    }
+
+    #[test]
+    fn invalid_pi_labels_do_not_reuse_an_answer_for_an_unlabelled_helper() {
+        let mut absent = record();
+        absent["state"] = json!("finished");
+        absent["labels"].as_object_mut().unwrap().remove("herdr.pi");
+        let mut malformed = absent.clone();
+        malformed["labels"]["herdr.pi"] = json!("malformed");
+        assert_ne!(observation(&absent), observation(&malformed));
     }
 
     #[test]
