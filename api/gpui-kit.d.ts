@@ -877,20 +877,9 @@ declare module "gpui-kit" {
      * key names the item that was pressed; the index would name whatever slid
      * into its place.
      *
-     * One handler for the list rather than one per row, and that is a limit
-     * rather than a shorthand: a handler registered inside the item renderer
-     * throws. Handlers belong to the render pass that registered them and are
-     * released with it; a row is rebuilt on every frame the list is scrolled,
-     * so a per-row handler would accumulate for as long as the view stood —
-     * twenty visible rows over a thousand frames is twenty thousand functions
-     * nothing can reach and nothing releases.
-     *
-     * The key is normally enough: the script already holds the data the row was
-     * built from. A row with several independently clickable parts needs a
-     * handler lifetime scoped to one batch of items, which this runtime does
-     * not have yet; when it does, this restriction lifts and `on_click` inside
-     * an item renderer starts working, with no change to anything written
-     * against `on_item_click`.
+     * Use a handler on a row or its children for independent controls. Their
+     * handlers live with the frame that displayed them and are released when
+     * that frame is replaced.
      */
     on_item_click<Self extends Element>(this: Self, handler: (key: string, cx: Context) => void): Self;
     /**
@@ -902,8 +891,8 @@ declare module "gpui-kit" {
      *
      * A press rather than a click, because that is when a context menu opens:
      * the row is still under the pointer, so the menu can name what it is for
-     * before it is drawn over it. And one handler for the list rather than one
-     * per row, for the reason `on_item_click` gives.
+     * before it is drawn over it. Alternatively, register handlers on the row
+     * or its children.
      *
      * It is delivered on the row, so a handler for the same button on an
      * element around the list still fires after it, in the ordinary bubble
@@ -20345,6 +20334,11 @@ declare module "gpui-kit" {
   export interface ItemRange {
     start: number;
     end: number;
+    /** For virtual lists, item positions relative to the content viewport, in script pixels.
+     * Indexed from start. Null during the separate cross-axis measurement pass.
+     * The size includes the gap after the item. Other list types return null.
+     */
+    geometry: { offset: number; size: number }[] | null;
   }
 
   /**
@@ -20758,6 +20752,33 @@ declare module "gpui-base" {
   export const Checkbox: ComponentType;
   /** A controlled switch. No styling. */
   export const Switch: ComponentType;
+  /**
+   * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
+   * Pass a visible slice. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
+   */
+  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
+  export namespace AnsiRows {
+    /** Plain text and uniform ANSI background, if present. Does not resolve palette indices. */
+    function inspect(lines: readonly string[]): AnsiRowInfo[];
+  }
+  export interface AnsiRowsOptions {
+    /** One entry per row. Null leaves background inference to the renderer. */
+    bg?: readonly (Color | null)[];
+    foreground: Color;
+    /** ANSI colors 0 through 15 in index order. */
+    palette: readonly Color[];
+    inverseBackground: Color;
+    fontFamily: string;
+    /** Size in logical pixels, before layout zoom. */
+    fontSize: number;
+    /** Height of each row in logical pixels, before layout zoom. */
+    lineHeight: number;
+  }
+  export interface AnsiRowInfo {
+    text: string;
+    background?: Color | { ansi: number };
+  }
+
   /** HERDR: a settled selection in a TextView. */
   export interface TextViewSelection {
     /** The selected text in this view, trimmed as when copying it. */
@@ -20795,6 +20816,13 @@ declare module "gpui-base" {
      * the HTML stay clickable. Applies to `TextView.markdown`.
      */
     raw_html(value?: boolean): this;
+    /**
+     * Opt into theme-aware, syntax-highlighted Markdown code without a
+     * nested scrollbar. `true` leaves the surface to the caller; `"panel"`
+     * adds a padded, rounded theme surface. The view's text size and explicit
+     * corner radius apply to the code blocks.
+     */
+    static_code(value?: boolean | "panel"): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;
@@ -21322,14 +21350,12 @@ declare module "gpui-base" {
    * out, so the call happens from inside layout, twice per frame (once to
    * measure a representative row, once to place the visible ones).
    *
-   * Two consequences follow from that, and both are enforced rather than
-   * documented away:
+   * Row elements may register handlers, hover styles and tooltips. Their
+   * handlers are released when the frame is replaced.
    *
-   * * **No handlers inside the renderer.** `on_click` and the rest throw if
-   *   called there. Use `on_item_click` on the list — see its note for why.
-   * * **No state inside the renderer.** `InputState.new()`, `cx.focus_handle()`
-   *   and the rest throw there as they do in `render()`, and `cx.notify()` is
-   *   refused: asking for a re-render from inside layout is a loop.
+   * `InputState.new()`, `cx.focus_handle()` and the rest throw inside the
+   * renderer as they do in `render()`. `cx.notify()` is also refused: asking
+   * for a re-render from inside layout is a loop.
    *
    * What the layout pass does *not* cost you is the `cx` you already had: the
    * renderer is a closure inside `render(cx)`, so the row helpers written
@@ -21356,7 +21382,18 @@ declare module "gpui-base" {
    *   deliberate difference, because mirroring it would put one number per row
    *   across the language boundary on every render, and a uniform hundred
    *   thousand rows is the case worth making cheap. An array must be exactly
-   *   `item_count` long.
+   *   `item_count` long, and at most 1,000,000 long (the most items the lists of
+   *   one render may describe together).
+   *
+   *   For many rows of different sizes, keep the sizes in a `Float64Array` (or a
+   *   `Float32Array`) and pass it: the host reads its buffer in one pass, where
+   *   a plain array costs a property lookup and a conversion per element, so a
+   *   list of 200,000 rows stays cheap to describe on every render. Change the
+   *   entries that moved in place (`sizes[index] = height`) and pass the same
+   *   array again; to add rows, make a longer array and copy the old one in
+   *   (`bigger.set(sizes)`). The host copies the numbers when the list is
+   *   described, so a later write to the array shows on the next render, not
+   *   by itself.
    * @param get_key An item's stable domain key, from its current index. It is
    *   the row's element identity, and it is what `on_item_click` reports — so a
    *   click queued before a filter or a sort reordered the list still names the
@@ -21364,22 +21401,39 @@ declare module "gpui-base" {
    *   Required.
    * @param render  Called with the visible range; returns one element per item
    *   in it.
+   * @param options Pass `content_key` to opt into retaining descriptions for
+   *   unchanged ranges. Change it whenever row content, keys, handler captures,
+   *   selection, hover, theme, width or other renderer dependencies change.
+   *   The host separately checks the range, axis, count, item sizes, geometry,
+   *   pixel scale and owning view/application. Omit the option to describe rows
+   *   on every frame. Retained handlers keep their original captures until the
+   *   key changes; use the event's own `cx`, not a captured render context.
+   *   Alternatively pass `item_cache(range, cx)`, which runs for every layout
+   *   and prepaint (including hits), to receive fresh geometry and return one
+   *   string per index. Include item identity, all data and handler captures,
+   *   theme, selection, and the rendered coverage of tall items in each key.
+   *   Measurement has null geometry. In this mode the renderer receives one
+   *   item at a time and must not depend on the rest of the visible range.
+   *   The host also invalidates on owner, runtime, axis, item size, cross-axis
+   *   extent and pixel scale. When both are present, item_cache takes priority.
    */
   export function v_virtual_list(
     id: string | number,
     item_count: number,
-    item_sizes: number | number[],
+    item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /** `v_virtual_list` along the other axis; `item_sizes` are widths. */
   export function h_virtual_list(
     id: string | number,
     item_count: number,
-    item_sizes: number | number[],
+    item_sizes: number | number[] | Float64Array | Float32Array,
     get_key: (index: number) => string,
     render: (range: ItemRange, cx: Context) => Element[],
+    options?: { content_key?: string; item_cache?: (range: ItemRange, cx: Context) => string[] },
   ): NativeElement;
 
   /**
@@ -21430,6 +21484,12 @@ declare module "gpui-base" {
      * default) brings it to the near edge, `"center"` to the middle.
      */
     scroll_to_item(index: number, strategy?: "top" | "center"): void;
+    /**
+     * Scrolls to a non-negative distance from the start in script pixels on the
+     * next frame, clamped to the new content extent. The last scroll request wins.
+     * To preserve an item, add its new preceding sizes to its previous intra-item offset.
+     */
+    scroll_to_offset(offset: number): void;
     /**
      * Puts the last item on screen before the next frame: the last of the items
      * that frame draws, so it can be called in `init()` or right after adding items.

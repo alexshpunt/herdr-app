@@ -13,13 +13,163 @@ export interface ExecResult {
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
 export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
 
+/** How a program started with `spawnStream` ended. */
+export interface StreamExit {
+  /** Its exit code; null when a signal ended it, or it never started. */
+  code: number | null;
+  /** The signal that ended it (Linux and macOS), else null. */
+  signal: string | null;
+  /** The last 16 KiB it wrote to stderr (lossy UTF-8). */
+  stderr: string;
+  /** `kill()`, the mod unloading or reloading, or the app quitting ended it. */
+  killed: boolean;
+  /** Why it could not run or was stopped: not installed, no such folder, the machine is
+   *  unreachable or its core lacks `machine.exec_stream`, the connection to the core was
+   *  lost, a line longer than 16 MiB. Absent or null when it ran and ended on its own. */
+  error?: string | null;
+}
+
+/** A long-lived program started with `spawnStream`. */
+export interface Stream {
+  /** Calls `handler(line)` for each line it prints, as it arrives (the line break is not part
+   *  of it; a `\r` before it goes too). Lines come in order, one batch per turn; a line of
+   *  about 1 MB is fine, one over 16 MiB stops the program. While the mod is slower than the
+   *  program, the program is held back (a bounded queue, 8 MiB), never buffered without end.
+   *  Register `onLine` and `onExit` in the same turn as `spawnStream`: lines are delivered
+   *  from the first registration on. Returns a function that removes the handler. */
+  onLine(handler: (line: string) => void): () => void;
+  /** Calls `handler(exit)` once, after the last line, when the program ended or was killed.
+   *  A handler added after that is called at once. Returns a function that removes it. */
+  onExit(handler: (exit: StreamExit) => void): () => void;
+  /** Writes `line` and a newline to its stdin, without waiting for it: the bytes queue (32 MiB
+   *  at most; `write` throws beyond that, or when the stream has ended). */
+  write(line: string): void;
+  /** Ends the program and everything it started. `onExit` follows with `killed: true`. */
+  kill(): void;
+}
+
+/**
+ * Starts a program that keeps running and talks line by line: a persistent channel, where `exec`
+ * costs a process per request. It runs with the user's real environment, as `exec` does.
+ * `on`: on that machine (a space's `machine`) through herdr-core; its home by default. This
+ * computer's herdr-core must be fork-18-1 or newer (`machine.exec_stream`). The machine's own
+ * core may be older when the machine was added with a transport (`hc machine add --via ...` or an
+ * ssh target): the core then runs the program through it as a POSIX `sh` line, and the machine
+ * needs `sh`. Without that the call fails with an error that says what to upgrade.
+ * `cwd`: its folder there.
+ * A program that cannot start does not throw: `onExit` gets `error`.
+ * It ends with `kill()`, when the mod unloads or reloads, and when the app quits. A mod keeps
+ * at most 8 streams open.
+ *   const stream = spawnStream("node", ["server.js"], { on: props().machine });
+ *   stream.onLine((line) => { this.rows.push(JSON.parse(line)); cx.notify(); });
+ *   stream.onExit((exit) => { this.error = exit.error ?? exit.stderr; cx.notify(); });
+ *   stream.write(JSON.stringify({ page: 3 }));
+ */
+export function spawnStream(command: string, args?: string[], options?: { cwd?: string; on?: string | null }): Stream;
+
+/** @internal The parts `spawnStream` is made of; not for mods. */
+export function _streamOpen(command: string, args: string[], options: { cwd?: string; on?: string | null }): number;
+/** @internal */
+export function _streamNext(id: number): Promise<{ lines: string[]; exit: StreamExit | null }>;
+/** @internal */
+export function _streamWrite(id: number, line: string): null;
+/** @internal */
+export function _streamKill(id: number): null;
+
+/** How long the app's frames took since this mod last called `frameStats`; times in milliseconds. */
+export interface FrameStats {
+  /** Frames drawn in the period. */
+  count: number;
+  /** Median, 95th percentile and slowest `draw` time of those frames (nearest rank: each is a frame that was drawn). */
+  p50: number;
+  p95: number;
+  max: number;
+  /** Frames whose draw took longer than a 60 Hz display's interval (16.7 ms). */
+  dropped: number;
+  /** Frames presented to the display in the period. */
+  presented: number;
+  /** The longest wait between two presented frames, also across calls. It grows while the window
+   *  is idle, so read it only while something animates or streams. */
+  gapMax: number;
+  /** The period's length in seconds: the time since the previous call. */
+  seconds: number;
+}
+
+/**
+ * Frame timing of the whole window, for checking that a view or a stream does not cost frames.
+ * The first call starts recording and returns zeros; each later call summarizes the frames since
+ * the previous one. Each mod has its own period. GPUI paints one window, so this is the cost of
+ * everything drawn in it, not of one pane.
+ *   frameStats();                 // start
+ *   // ...stream into the view for a few seconds...
+ *   const { p95, dropped } = frameStats();
+ */
+export function frameStats(): FrameStats;
+
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
+/** Read or set a machine's automatic sleep timeout in seconds (0 disables it).
+ * Omit `on` for this computer and `sleep_after` to read without changing it. */
+export function sleepSettings(options?: { on?: string; sleep_after?: number }): Promise<{ sleep_after: number }>;
+/** Change a terminal's sleep override in seconds; null restores its machine default. */
+export function terminalSleepOptions(options: { terminal: string; sleep_after?: number | null; hold?: boolean | null }): Promise<unknown>;
+
+/** Resolve helper ownership on the target cores. Each address maps to either the current
+ * owner and relation, a released/unowned result (both null), a pending identity, or an error.
+ * A failed or pending read is never a release. `ownerSession` identifies the owning Pi session; compare it with the
+ * owner's current session before grouping. A missing launch relation yields a null kind.
+ * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
+ * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
+ * The promise rejects while the local event stream is unavailable. */
+export function helperRelations(terminals: string[]): Promise<Record<string,
+  { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
+  { pending: true } | { error: string }
+>>;
+
+/** Monotone invalidation revision for cached helper ownership. Watch the
+ * "helperRelations" snapshot key, then re-read affected relations. */
+export function helperRelationsRevision(): number;
+
+export interface WorkflowProfile {
+  id: string;
+  name: string;
+  /** When to use this profile; agents read it to choose one. */
+  description?: string;
+  model: string;
+  fallbackModel?: string;
+  thinking: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+}
+export interface WorkflowConfig { version: 1; profiles: WorkflowProfile[]; }
+export interface WorkflowCatalog {
+  machine: string | null;
+  models: { id: string; name: string }[];
+  source?: string;
+  sessions?: number;
+  error?: string;
+  installation?: { state?: string; error?: string };
+}
+/** Read or update workflow profiles through the app. Writes are atomic.
+ * A models reply can contain an error and no choices when no current Pi published its picker.
+ * Omit machine for the selected space's machine; use an empty string for this computer. */
+export function workflow(action: "get"): Promise<WorkflowConfig>;
+/** Omitted fields stay; a null fallbackModel disables it; an empty or null description clears it. */
+export function workflow(action: "set", args: { profile: string; model?: string; fallbackModel?: string | null; thinking?: WorkflowProfile["thinking"]; name?: string; description?: string | null }): Promise<WorkflowConfig>;
+/** The id is unique lowercase kebab-case; thinking defaults to high. */
+export function workflow(action: "add", args: { id: string; name: string; model: string; description?: string; fallbackModel?: string | null; thinking?: WorkflowProfile["thinking"] }): Promise<WorkflowConfig>;
+export function workflow(action: "remove", args: { profile: string }): Promise<WorkflowConfig>;
+export function workflow(action: "models", args?: { machine?: string }): Promise<WorkflowCatalog>;
 
 /** The user's home directory. */
 export function home(): string;
 /** The app's folder (`~/.config/herdr-app`, or `$HERDR_APP_HOME`): settings.json, keys.json, layouts/. */
 export function appHome(): string;
+/** This computer's environment variable `name` as Herdr got it, or null when unset or empty. */
+export function env(name: string): string | null;
+
+/** A folder's entries on this computer, by name, or null when it is absent. Runs off the UI thread.
+ *  `modified`: milliseconds since 1970, null when unknown; a link counts as what it points to. */
+export function listFolder(path: string): Promise<{ name: string; folder: boolean; modified: number | null }[] | null>;
+
 /** True while `herdr-app check` loads this mod: `init()` runs for real there
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
@@ -37,9 +187,23 @@ export function writeTextFile(path: string, text: string, expected: string | nul
  *  Rejects if the check fails; failed checks are not cached. Start one with its `run` as `argv`. */
 export function knownAgents(options?: { on?: string | null }): Promise<(Program & { run: string[]; installed: boolean })[]>;
 
+/** Whether the system folder pickers can start in a requested directory (Windows).
+ * Use an optional namespace lookup when supporting builds without this function. */
+export function folderPickerSupportsDirectory(): boolean;
+
 /** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
- *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
-export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
+ * when the person cancels. `prompt`: the confirm button's text (default "Open").
+ * `directory`: absolute local or UNC path to open on Windows; ignored on other platforms. */
+export function pickFolder(options?: { prompt?: string; directory?: string }): Promise<string | null>;
+
+/** Like `pickFolder`, but returns the absolute path and machine, or null on cancel.
+ * WSL paths map to the machine with the matching `wsl+<distribution>` editor authority.
+ * Missing or ambiguous mappings and picker failures reject. Other network paths remain local. */
+export function pickLocatedFolder(options?: { prompt?: string; directory?: string }): Promise<{ path: string; machine: string | null } | null>;
+
+/** Checks an absolute directory path on a connected Unix machine. Resolves false when the
+ * path is not a directory and rejects on invalid input or a connection or command failure. */
+export function remoteFolderExists(machine: string, path: string): Promise<boolean>;
 
 /** Opens the system's file picker (this machine). Resolves with the chosen files' absolute
  *  paths, in the order the picker gives them, or null when the person cancels.
@@ -66,12 +230,19 @@ export function playSound(sound: string): null;
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
- * space, selected tab and keyboard focus; background tabs are appended in creation order.
+ * space, selected tab and keyboard focus; background tabs are appended in creation order
+ * (one opened for an agent goes after that agent's tabs).
  * With no space shown, a new space is shown even with focus: false.
  * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ *   pane.header_height {pane?, px?} (a pane header mod sets its own height, e.g. a footer that grows with its content;
+ *   px null or missing takes the request back; see "Pane frames" in the guide),
+ *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target},
+ *   pane.view {view: "gui" | "tui" | "toggle", pane?, terminal?} (default: focused pane; saved in herdr.view; unavailable GUI falls back to terminal).
  *   Pane menus get target { pane, terminal }.
+ * Apps: app.open {mod, app?, props?, title?, for?, space?, reuse?} (a tab of the agent the pane of `for`
+ *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into its
+ *   agent's tab), app.apart {pane?} (back into a tab of its own).
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
@@ -87,6 +258,8 @@ export function playSound(sound: string): null;
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
+ * Links: link.open {target, terminal?, space?, cwd?, system?} opens a URL or a path as a click on it in that
+ *   terminal does (see nextLink); system: true skips the mod and opens the system's program.
  * Layout (the shown layout's nodes by id): layout.toggle|show|hide {id}, layout.resize {id, px | weight},
  *   layout.select {stack, child}, layout.set {layout} (personal trees; shipped layouts: click/look fields only), layout.switch {name?} (no name: the next one).
  *   layout.clone {name, as?} duplicates and switches; mod.clone {name, as?} duplicates a mod.
@@ -129,6 +302,10 @@ export interface TabInfo {
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
   working_since: number | null;
+  /** The agent it was opened for: the terminal address (as AgentInfo.address) of the first mod pane
+   *  whose `origin` prop names a terminal on the space's machine (tab.new {mod, props: {origin}},
+   *  the terminal as on that machine), else null. It stays after that agent ends. */
+  origin: string | null;
 }
 
 export interface SpaceInfo {
@@ -178,6 +355,8 @@ export interface Program {
 }
 
 export interface AgentInfo {
+  /** An open Plannotator review in this agent's space belongs to this terminal. */
+  review: boolean;
   address: string;
   pane: string;
   space: string;
@@ -221,18 +400,24 @@ export interface PaneScroll {
   from_bottom: number;
 }
 
+/** A pane view registered by a mod, with its current availability for the terminal. */
+export interface PaneView { id: string; label: string; available: boolean; reason: string | null; }
+
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, props, tab, title, name, focused, zoomed, view, views and movable are set. */
   terminal: string | null;
   mod?: string;
+  /** A mod pane's props as given (`tab.new {mod, props}`, `app.open`: `AppProps`). */
+  props?: Record<string, unknown>;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
-  /** Its live folder, and the git branch there. */
+  /** Its live folder (what its program reported with OSC 7, else the folder
+   *  of the process in front), and the git branch there. */
   cwd: string | null;
   branch: string | null;
   /** Agent status if the program reports one, else null. */
@@ -241,6 +426,10 @@ export interface PaneInfo {
   program: Program;
   focused: boolean;
   zoomed: boolean;
+  /** The mode actually shown; unavailable GUI views fall back to "tui". */
+  view: "gui" | "tui";
+  /** Registered pane views and whether each is available for this terminal. */
+  views: PaneView[];
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
@@ -269,6 +458,11 @@ export function setAgentOrder(addresses: string[]): null;
  *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end. Live. */
 export function terminals(): (Record<string, any> & TerminalSelectionState)[];
 
+/** Finished Pi or launched helper candidates from the current core event snapshot, newest
+ *  first. Records may disappear when removed or unavailable; absence does not mean ownership
+ *  was released. Check ownership with helperRelations(), in batches of at most 256. Live. */
+export function finishedHelpers(): { address: string; name: string | null; state: "finished"; labels: Record<string, string>; finished_ms: number | null }[];
+
 /** Reads up to 128 rows from an attached terminal view, or returns null without a view.
  *  from and count are nonnegative whole numbers. Row numbers match TerminalCell.
  *  total includes the active screen. wrapped means the row wraps onto the next.
@@ -296,10 +490,14 @@ export interface TerminalSelectionState {
  *  the same way (`pane` and `shown` null); implicit pane commands still act on the
  *  focused pane under the window.
  *  pane.focus {terminal} prefers the first visible layout terminal block, then a model pane.
- *  `shown`: terminal.show replacement, if any. `agent`: the agent an agent block shows.
+ *  `shown`: terminal.show replacement, if any. `agent`: the agent an agent block shows;
+ *  without an agent block, with a mod pane focused, the agent the tab was opened for
+ *  (its `origin`) or null.
  *  `terminal` is null for mod panes. Selection describes the terminal that receives
- *  terminal commands (including a shown replacement or peek). Live. */
-export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
+ *  terminal commands (including a shown replacement or peek). `view` is the shown
+ *  mode; `views` lists registered pane views and their availability. For a focused
+ *  terminal block outside a pane, `view` is "tui" and `views` is empty. Live. */
+export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null; view: "gui" | "tui"; views: PaneView[] } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
  *  Its name is shared("layout").
@@ -371,12 +569,13 @@ export function placement(): {
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
- *  Light and dark themes name the same colors, so a mod that uses them follows both. */
-export function theme(): Record<string, string>;
+ *  Light and dark themes name the same colors, so a mod that uses them follows both.
+ *  Each value is `#rrggbb` or `#rrggbbaa`, so it goes straight into `text_color`, `bg` and the like. */
+export function theme(): Record<string, import("gpui-kit").Color>;
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */
-export function themes(): { name: string; light: boolean; colors: Record<string, string> }[];
+export function themes(): { name: string; light: boolean; colors: Record<string, import("gpui-kit").Color> }[];
 
 /** The font families on this machine, by name. */
 export function fonts(): string[];
@@ -415,8 +614,12 @@ export function telemetry(): {
   last_sent: { at: number; report: Record<string, unknown> } | null;
 } | null;
 
+/** A JSON value, as gpui-kit's `HostValue`. Declared here so this file type-checks where
+ *  gpui-kit.d.ts isn't beside it, as in the herdr-app source tree. */
+type HostValue = null | boolean | number | string | HostValue[] | { [key: string]: HostValue };
+
 /** The explicit feedback draft. Sending is restricted to the app-owned feedback frame. */
-export function feedbackPreview(message: string, email: string, images?: number): { body: import("gpui-kit").HostValue; available: boolean };
+export function feedbackPreview(message: string, email: string, images?: number): { body: HostValue; available: boolean };
 /** The clipboard's image, kept for the form (`path` for `image()`); null when it holds none. Frame-only. */
 export function feedbackPasteImage(): { path: string } | { error: string } | null;
 /** Picks image files (at most 3), each kept like a pasted one. Frame-only. */
@@ -425,7 +628,7 @@ export function feedbackPickImages(): Promise<({ path: string } | { error: strin
 export function feedbackAttachImages(paths: string[]): ({ path: string } | { error: string })[];
 /** Drops the form's kept screenshots. Frame-only. */
 export function feedbackClearImages(): null;
-export function sendFeedback(body: import("gpui-kit").HostValue, images?: string[]): Promise<string | null>;
+export function sendFeedback(body: HostValue, images?: string[]): Promise<string | null>;
 
 /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
@@ -450,8 +653,11 @@ export interface OverlaySpec {
    *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
    *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
-   *  when it opens (a mod may focus itself). A layout switch closes windows. */
-  kind?: "dialog" | "popup" | "window";
+   *  when it opens (a mod may focus itself). A layout switch closes windows.
+   *  dock: reserves space at the workspace's right edge, below its toolbar and above its status.
+   *  No backdrop or keyboard capture; terminals remain usable. Its height follows the workspace.
+   *  A layout switch closes docks. */
+  kind?: "dialog" | "popup" | "window" | "dock";
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
@@ -487,6 +693,80 @@ export function notify(n: {
   action?: { name: string; args?: Record<string, unknown> };
 }): string;
 
+/** A link to open: clicked in a terminal (with the link key), opened with `link.open` (an agent's
+ *  `herdr-app do link.open`) or clicked in a browser pane where the page asks for a new window.
+ *  Herdr has checked that a file or folder exists, on its machine. */
+export interface Link {
+  kind: "url" | "file" | "folder";
+  /** For "url". */
+  url?: string;
+  /** For "file" and "folder": absolute, on `machine`. */
+  path?: string;
+  /** `:42` / `:42:7` after a file's path, else null. */
+  line?: number | null;
+  column?: number | null;
+  /** The machine a path is on (a space's `machine`), null for this one. */
+  machine: string | null;
+  /** The space it came from: the terminal's, else the shown one. */
+  space: string | null;
+  /** The terminal it came from (its address), else null. */
+  terminal: string | null;
+  /** The agent it came from (its terminal's address), else null. A tab opened for it records it
+   *  as `props.origin` (`app.open`, `tab.new {mod, props: {origin}}`). */
+  origin: string | null;
+  from: "terminal" | "command" | "browser";
+}
+
+/**
+ * Waits for the next link to open. From its first call, links no registered app takes (mod.json
+ * `app` `links`) go to this mod instead of the system: queued for it while it is busy, to the
+ * newest such copy if there are several. Show it in a tab, or hand back one no tab shows:
+ * `run("link.open", { target: link.url ?? link.path, system: true })`.
+ *   cx.spawn(async (cx) => { for (;;) { const link = await nextLink(); ... } });
+ * An app (`app.open`, `props().app` set) gets only its own: the props of each later `app.open`
+ * that shows it again, such as `{ link, project }` for a link Herdr routed to it.
+ */
+export function nextLink<T = Link>(): Promise<T>;
+
+/** What an app is opened with (`app.open {props}`), plus what Herdr adds. */
+export interface AppProps {
+  /** Its mod.json `app` registration id, else its mod's name. */
+  app: string;
+  /** The agent it was opened for, as on its space's machine, if any. */
+  origin?: string;
+  /** "none": opened as a new tab each time (a link, a review the agent opens); no later open shows it. */
+  reuse?: "none";
+  /** The link it opens, when Herdr routed one to it (mod.json `app` `links`). */
+  link?: Link;
+  /** Its agent's project (else the pane's it was opened from): the Git work tree, else the folder. */
+  project?: { folder: string; machine: string | null };
+  /** Its own pane. */
+  pane: string;
+  [key: string]: unknown;
+}
+
+/** An app a mod registers in its mod.json (`"app"`: one object or a list). */
+export interface AppInfo {
+  mod: string;
+  /** Its registration id: `app.open {mod, app}`. */
+  app: string;
+  label: string;
+  /** Its icon, from the home folder (`mods/<mod>/<icon>`), or null. */
+  icon: string | null;
+  order: number;
+  /** Which open app its button shows again: per agent, per agent and project, or never. */
+  reuse: "agent" | "project" | "none";
+  /** Its `when` rules hold for the agent the pane works for (`has`, `remote`, `label`, `local`). */
+  available: boolean;
+  /** The open tab its button shows again (`reuse`), else null. */
+  tab: string | null;
+}
+
+/** Every registered app, in order, with whether it is available for the agent a pane (default:
+ *  the focused one) works for. A tab bar shows the available ones as buttons that run
+ *  `app.open {mod, app}`. Live: `has` and `remote` rules are checked off the UI thread. */
+export function apps(pane?: string): AppInfo[];
+
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
 export interface LinkClick {
   link:
@@ -514,6 +794,7 @@ export interface LinkClick {
 export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"handled" | "pass">;
 
 /** The props this copy of the mod was given in the layout (or overlay).
+ *  A tab's mod pane also gets `pane`: its own pane id. An app (`app.open`) gets `AppProps`.
  *  A layout's terminal_menu mod gets {tab: "pane", target: {pane: string, terminal: string}, overlay: string}.
  *  Target names the clicked pane/terminal, not necessarily the focused one; pass it to actions.
  *  Close the popup with closeOverlay(props().overlay). */
@@ -521,11 +802,37 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
+/**
+ * For a pane view (mod.json `pane_view`) registered with `"pendingUntilReady": true`: says its
+ * first full frame is laid out, so the pane may switch from its terminal to this view.
+ * Until then the pane keeps showing its terminal, on first entry and on every switch to the view
+ * (`pane.view`, the toggle, a saved choice), while the view is rendered beneath it at zero
+ * opacity, so what appears is the finished picture. After `readyTimeout` ms (default 1000, at
+ * most 10000) the view is shown anyway.
+ * Each time the pane starts to wait (first entry and every switch) the copy gets the command
+ * `"prepare"` through `nextCommand()`: refresh the content, let it render, then call `ready()`.
+ * A call while the pane is not waiting is ignored, so an earlier `ready()` does not carry over to
+ * the next switch, and a copy that never answers `"prepare"` waits out the timeout every time.
+ * Throws in a mod that is not a pane view. `props().view` is "gui" and `props().pane` names the pane.
+ */
+export function ready(): null;
+
 /** Reads a value every mod can see (persisted). */
 export function shared(key: string): unknown;
 
 /** Sets a shared value; every mod re-renders so it can react. */
 export function setShared(key: string, value: unknown): null;
+
+/**
+ * Waits until a selected snapshot changes. The first call subscribes this mod copy;
+ * later calls replace its selected keys. Changes while no call is waiting are coalesced
+ * into one wake-up, so read the current snapshot after each wake-up. Use one loop per copy.
+ * By default this does not change automatic re-rendering. With `manual: true`, automatic
+ * re-rendering for these keys stops for the lifetime of the copy, including reads from child
+ * views and callbacks. Subscribe before taking the initial snapshot, then notify the affected
+ * views yourself. A manual subscription's keys cannot change until the copy reloads.
+ */
+export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'helperRelations' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).
