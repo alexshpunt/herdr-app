@@ -196,6 +196,12 @@ The patch also fixes an upstream `js_array_push` fast path that appended at
 `length` when a fast array kept `count < length` after `length` grew, leaving
 uninitialized element slots (a crash in the unmodified interpreter).
 
+HERDR: `0033-suspended-coroutine-gc.patch` is Herdr's backport of quickjs-ng
+PR #1569. An open var_ref that captures a local of an async function,
+generator or async generator becomes a GC object holding a counted reference
+to its coroutine, so a suspended coroutine reachable only through such a
+closure is no longer collected while live.
+
 The build accepts only the patch names and byte digests listed in
 `build_support/patch.rs`, then verifies the complete patched source manifest.
 Keeping the baseline and patch separate makes

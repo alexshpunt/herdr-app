@@ -1,3 +1,8 @@
+# HERDR: quickjs-jit's `sys` crate at our pinned rev 96593cd with Herdr's
+# patches/0033-suspended-coroutine-gc.patch (a backport of quickjs-ng #1569)
+# added to the patch set; build_support/patch.rs pins its digest and the new
+# quickjs.c fingerprint (marked HERDR:). Only the library: upstream tests stay
+# upstream. Drop once quickjs-jit carries the upstream fix.
 [package]
 name = "quickjs-jit-sys"
 version = "0.12.11"
@@ -38,9 +43,6 @@ include = [
     "quickjs/quickjs.c",
     "quickjs/quickjs.h",
     "src/**/*.rs",
-    "tests/jit_patch.rs",
-    "tests/inline_recovery.rs",
-    "tests/typed_array_guard.rs",
 ]
 
 [lib]

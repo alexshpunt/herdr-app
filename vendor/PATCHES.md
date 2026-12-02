@@ -25,6 +25,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `gpui-pre-macos` | `vendor/gpui-pre-macos` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` (M1 dropped; M2 narrowed to macOS <= 13; M6 moved to A3; M8 added for Rust 1.95.0; M9 keeps `Selection` blur below macOS 26; M10 backports zed `#67486` `CADisplayLink`) |
 | `gpui-pre-windows` | `vendor/gpui-pre-windows` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (Win6 dropped; Win7 reshaped for depth buffer + translucent-only path) |
 | `quickjs-jit-runtime` | `vendor/quickjs-jit-runtime` | `0.12.11` | 2 | Kept untouched for Stage 2a; verified `0.14.1` still lacks both Q1 and Q2 |
+| `quickjs-jit-sys` | `vendor/quickjs-jit-sys` | `0.12.11` | 1 | Backports quickjs-ng `#1569` (suspended coroutine GC use-after-free, LPT-2092) |
 | `zed-xim` | `vendor/zed-xim` | `0.4.0-zed` | 2 | Kept untouched (`gpui-pre-linux 0.3.14` still pins `0.4.0-zed`) |
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
 | `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 26 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; tested on Linux via `just test-base`) |
@@ -140,6 +141,16 @@ Pristine import commit: `chore(vendor): import gpui-pre-windows 0.3.14`
 | Q1 | `d47cb43` (`longbridge/quickjs-jit#38`) | Avoids cloning the global call-feedback table for rejected baseline-refresh candidates. | Eliminates ~40% main-thread CPU overhead in JS mods with many small object-returning functions. | **Missing** (PR `#38` open; `0.14.1` still calls `self.feedback.snapshot(...)` before `call_ready \|\| property_ready`). | `cargo test -p quickjs-jit-runtime cold_refresh_candidates_do_not_clone_unrelated_call_feedback` (with `compiler` + `test-support` features). | `longbridge/quickjs-jit#38` merges and ships in a released version. |
 | Q2 | `0fa2b61` | Calls `self.maintenance_if_due(false)` instead of unconditional `self.maintenance()` inside `ProductionBackend::poll`. | Stops full feedback-table scans before/after every pending QuickJS promise job. | **Missing** (`0.14.1` still calls `self.maintenance()` unconditionally). | Run a mod with rapid `Promise.resolve()` / async polling loop and verify low main-thread CPU while JIT still compiles hot functions. | Upstream merges throttled maintenance in `poll()`. |
 | *(pkg)* | `d47cb43` | Strips vendored tests/benches/fuzz/examples/bins (`autobins`/`autotests = false`). | Keeps workspace clean and build fast. | N/A (vendoring packaging). | `cargo check`. | Delete when Q1 and Q2 are deleted. |
+
+---
+
+## 7a. `quickjs-jit-sys` (`vendor/quickjs-jit-sys`, base `0.12.11`)
+
+Pristine import commit: `chore(vendor): import quickjs-jit-sys 0.12.11 at quickjs-jit 96593cd` (the published `include` set without upstream tests).
+
+| ID | Commit | What | Why | Upstream status | How it is tested | Delete when |
+| --- | --- | --- | --- | --- | --- | --- |
+| QS1 | `fix(vendor): keep suspended coroutines referenced by closures alive (LPT-2092)` | Adds `patches/0033-suspended-coroutine-gc.patch`, a backport of quickjs-ng PR `#1569` (`7955cfd`): an open var_ref capturing a local of an async function or generator is a GC object holding a counted reference to its coroutine, and every var_ref holder marks it. Pins the patch digest and the new `quickjs.c` fingerprint in `build_support/patch.rs`. | The cycle collector freed a suspended async function that only a closure over its locals still referenced; the closure then read freed memory and Herdr App 136 aborted with `p->ref_count > 0` at startup (the paste-composer capability announcer). | **Missing** in quickjs-jit `96593cd` and `main` `c4d75b6` (quickjs-ng 0.16 base, no `is_coro`). Follow-up quickjs-ng PR `#1921` (generator prologue captures) is still open. | `cargo test -p herdr-shell suspended_coroutine_gc_tests` (async function, generator, mapped `arguments`). | quickjs-jit ships a release containing quickjs-ng `#1569` and Herdr moves to it. |
 
 ---
 
