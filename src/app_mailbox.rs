@@ -63,7 +63,7 @@ fn route(record: &Value) -> Option<Value> {
 /// Re-read ownership before updating a cached route. terminal.run puts routes
 /// on newly created terminals atomically; this path covers adoption/restart.
 pub fn publish(core: &Core, address: &str, expected: &Value) -> anyhow::Result<()> {
-    let record = core.call("terminal.get", json!({"terminal":address}))?;
+    let record = core.terminal_get(address, &["labels"])?;
     if let Some(raw) = record["labels"]["herdr.app"].as_str() {
         let previous: Value = serde_json::from_str(raw)?;
         anyhow::ensure!(
@@ -71,10 +71,7 @@ pub fn publish(core: &Core, address: &str, expected: &Value) -> anyhow::Result<(
             "This terminal is routed to another App"
         );
     }
-    core.call(
-        "terminal.label",
-        json!({"terminal":address,"labels":{"herdr.app":expected.to_string()}}),
-    )?;
+    core.terminal_label(json!({"terminal":address,"labels":{"herdr.app":expected.to_string()}}))?;
     Ok(())
 }
 pub enum Work {
@@ -440,12 +437,16 @@ pub enum NextClaim {
 /// Only an explicit CAS conflict is retried. Unknown writes never dispatch.
 pub fn claim(core: &Core, address: &str, expected: &Value) -> anyhow::Result<NextClaim> {
     for _ in 0..16 {
-        let record = core.call("terminal.get", json!({"terminal":address}))?;
+        let (mut value, version) = document(core, address, expected)?;
+        anyhow::ensure!(valid_document(&value, expected), "Mailbox version, epoch or bounds are invalid");
+        if !has_ready_requests(&value) {
+            return Ok(NextClaim::Empty);
+        }
+        let record = core.terminal_get(address, &["labels", "state", "pid", "foreground"])?;
         anyhow::ensure!(
             route(&record).as_ref() == Some(expected),
             "The App route changed"
         );
-        let (mut value, version) = document(core, address, expected)?;
         let before = value.clone();
         let (claims, changed) = claim_document(&mut value, expected, &record, now_ms(), 1)?;
         let claims = validate_claims(&mut value, claims, |claim| ensure_receipt(core, address, claim));
@@ -525,11 +526,11 @@ fn finish_receipt(core: &Core, address: &str, claim: &Claim, result: &Value) -> 
     }
     anyhow::bail!("App receipt completion could not be confirmed")
 }
-fn publish_completion(
+fn publish_completion<T>(
     receipt: impl FnOnce() -> anyhow::Result<()>,
-    mailbox: impl FnOnce() -> anyhow::Result<()>,
+    mailbox: impl FnOnce() -> anyhow::Result<T>,
     receipt_required: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<T> {
     if let Err(error) = receipt() {
         if receipt_required { return Err(error); }
         tracing::warn!("Cannot publish App request refusal receipt: {error:#}");
@@ -537,7 +538,7 @@ fn publish_completion(
     mailbox()
 }
 
-fn finish_refusal(core: &Core, address: &str, route: &Value, claim: Claim, result: Value) -> anyhow::Result<()> {
+fn finish_refusal(core: &Core, address: &str, route: &Value, claim: Claim, result: Value) -> anyhow::Result<bool> {
     publish_completion(
         || finish_receipt(core, address, &claim, &result),
         || finish_mailbox(core, address, route, &claim, &result),
@@ -545,7 +546,8 @@ fn finish_refusal(core: &Core, address: &str, route: &Value, claim: Claim, resul
     )
 }
 
-pub fn finish(core: &Core, address: &str, route: &Value, claim: Claim, result: Value) -> anyhow::Result<()> {
+/// Complete a claim and return whether the committed snapshot has more work.
+pub fn finish(core: &Core, address: &str, route: &Value, claim: Claim, result: Value) -> anyhow::Result<bool> {
     publish_completion(
         || finish_receipt(core, address, &claim, &result),
         || finish_mailbox(core, address, route, &claim, &result),
@@ -561,7 +563,11 @@ fn completion_fits(value: &Value) -> anyhow::Result<bool> {
         })?;
     Ok(serde_json::to_vec(value)?.len().saturating_add(reserved) <= LIMIT)
 }
-fn finish_mailbox(core: &Core, address: &str, route: &Value, claim: &Claim, result: &Value) -> anyhow::Result<()> {
+fn has_ready_requests(value: &Value) -> bool {
+    value["requests"].as_object().is_some_and(|requests| requests.values().any(|entry| entry["state"] == "ready"))
+}
+
+fn finish_mailbox(core: &Core, address: &str, route: &Value, claim: &Claim, result: &Value) -> anyhow::Result<bool> {
     for _ in 0..16 {
         let (mut value, version) = document(core, address, route)?;
         anyhow::ensure!(
@@ -581,7 +587,7 @@ fn finish_mailbox(core: &Core, address: &str, route: &Value, claim: &Claim, resu
         }
         anyhow::ensure!(completion_fits(&value)?, "App completed the request, but its response cannot fit in the mailbox; completion is unconfirmed");
         match write(core, address, route, &value, version) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(has_ready_requests(&value)),
             Err(error) if hc::error_kind(&error) == Some("conflict") => continue,
             Err(error) => return Err(error),
         }

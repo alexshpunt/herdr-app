@@ -62,11 +62,24 @@ pub struct EventLines {
 /// What a push changed.
 #[derive(Default)]
 pub struct Pushed {
-    /// A layout document changed, or events were missed: read them again.
+    /// Events were missed: read layout documents again.
     pub docs: bool,
+    /// Latest layout document event seen on each machine in this batch.
+    pub layout_versions: HashMap<String, u64>,
     pub terminals: bool,
     /// Older cores omit the replacement PID on wake; refresh their snapshot.
     pub woke: bool,
+}
+
+impl Pushed {
+    pub fn merge(&mut self, other: Self) {
+        self.docs |= other.docs;
+        self.terminals |= other.terminals;
+        self.woke |= other.woke;
+        for (machine, version) in other.layout_versions {
+            self.layout_versions.insert(machine, version);
+        }
+    }
 }
 
 impl EventLines {
@@ -177,7 +190,18 @@ impl EventLines {
                 Some("event") if p["seq"].as_u64().is_none_or(|s| s > self.seq) => {
                     self.seq = p["seq"].as_u64().unwrap_or(self.seq);
                     if p["type"] == "doc" {
-                        pushed.docs = true;
+                        match p["data"]["name"].as_str() {
+                            Some("herdr-app") => {
+                                let machine = p["machine"].as_str().unwrap_or_default();
+                                if let Some(version) = p["data"]["version"].as_u64() {
+                                    pushed.layout_versions.insert(machine.to_owned(), version);
+                                } else {
+                                    pushed.docs = true;
+                                }
+                            }
+                            None => pushed.docs = true,
+                            Some(_) => {}
+                        }
                     } else {
                         pushed.terminals |= self.apply(p);
                         pushed.woke |= p["type"] == "woke" && p["data"]["pid"].as_u64().is_none();
@@ -606,6 +630,34 @@ impl Core {
         let _ = self.writer.send(encode(channel, kind, payload));
     }
 
+    pub fn supports(&self, feature: &str) -> bool {
+        self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
+    }
+
+    pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
+        self.terminal_get_timeout(address, fields, Duration::from_secs(10))
+    }
+
+    pub fn terminal_get_timeout(&self, address: &str, fields: &[&str], timeout: Duration) -> Result<Value> {
+        let mut params = json!({"terminal":address});
+        if self.supports("terminal_get_fields") {
+            params["fields"] = json!(fields);
+        }
+        self.call_timeout("terminal.get", params, timeout)
+    }
+
+    /// Most label writers only need the mutation to be acknowledged.
+    pub fn terminal_label(&self, params: Value) -> Result<()> {
+        self.terminal_label_timeout(params, Duration::from_secs(10))
+    }
+
+    pub fn terminal_label_timeout(&self, mut params: Value, timeout: Duration) -> Result<()> {
+        if self.supports("terminal_label_return_record") {
+            params["return_record"] = json!(false);
+        }
+        self.call_timeout("terminal.label", params, timeout).map(|_| ())
+    }
+
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.call_timeout(method, params, Duration::from_secs(10))
     }
@@ -1017,6 +1069,25 @@ mod tests {
         old.push(b"{\"method\":\"mis");
         let mut replacement = EventLines::default();
         assert!(replacement.push(b"{\"method\":\"missed\"}\n").docs);
+    }
+
+    #[test]
+    fn only_layout_writes_refresh_the_machine_they_came_from() {
+        let mut lines = EventLines::default();
+        let event = |name, machine, seq, version| {
+            let mut line = json!({"method":"event","params":{
+                "seq":seq,"type":"doc","machine":machine,"data":{"name":name,"version":version}
+            }}).to_string();
+            line.push('\n');
+            line
+        };
+        let mut pushed = lines.push(event("ho.fixture", "remote", 1, 21).as_bytes());
+        assert!(pushed.layout_versions.is_empty() && !pushed.docs);
+        pushed.merge(lines.push(event("herdr-app", "remote", 2, 22).as_bytes()));
+        pushed.merge(lines.push(event("herdr-app", "", 3, 5).as_bytes()));
+        pushed.merge(lines.push(event("herdr-app", "remote", 4, 0).as_bytes()));
+        assert_eq!(pushed.layout_versions, HashMap::from([("remote".into(), 0), (String::new(), 5)]));
+        assert!(!pushed.docs && !pushed.terminals);
     }
 
     #[test]

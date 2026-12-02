@@ -91,7 +91,7 @@ pub fn label_close(core: &Core, address: &str, by: ClosedBy<'_>) {
         CLOSED_BY_TERMINAL: terminal,
     }});
     // Older cores still close the tab if recording its attribution fails.
-    if let Err(error) = core.call_timeout("terminal.label", params, std::time::Duration::from_secs(5)) {
+    if let Err(error) = core.terminal_label_timeout(params, std::time::Duration::from_secs(5)) {
         tracing::warn!("cannot record who closed {address}: {error:#}");
     }
 }
@@ -323,7 +323,7 @@ fn history_envelope(args: &Value) -> Result<Value, String> {
 }
 fn verify_inspected(core: &Core, address: &str, previous: &Value) -> Result<(), String> {
     let current = core
-        .call("terminal.get", json!({"terminal":address}))
+        .terminal_get(address, &["state", "labels", "pid", "foreground"])
         .map_err(|_| "Cannot verify the inspected terminal")?;
     if current_pi(previous) {
         validate_identity(&current, &pi_label(previous).unwrap())?;
@@ -377,7 +377,7 @@ fn wake_for_send(core: &Core, address: &str, record: &Value, args: &Value) -> Re
         .map_err(|e| format!("Cannot wake {address}; no message was sent: {e:#}"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        let current = core.call_timeout("terminal.get", json!({"terminal":address}), std::time::Duration::from_secs(2))
+        let current = core.terminal_get_timeout(address, &["state", "labels", "pid", "foreground"], std::time::Duration::from_secs(2))
             .map_err(|e| format!("Cannot inspect {address} after wake; no message was sent: {e:#}"))?;
         if resumed_pi(&current, &old)? {
             if pi_label(&current).is_none_or(|label| label["deadline"] != 1) {

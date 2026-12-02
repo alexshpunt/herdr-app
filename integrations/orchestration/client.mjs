@@ -63,8 +63,10 @@ export class CoreRpc {
       this.closed = true;
       for (const { reject, timer } of this.pending.values()) { clearTimeout(timer); reject(new Error('Core connection closed; the request effect is unknown. Inspect Herdr before retrying.')); }
       this.pending.clear();
+      this.onClosed?.();
     };
-    this.child.on('error', fail); this.child.on('exit', fail);
+    this.fail = fail;
+    this.child.on('error', fail); this.child.on('close', fail);
     this.child.stdin.on('error', fail); this.child.stderr.resume();
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => {
@@ -75,6 +77,7 @@ export class CoreRpc {
         const line = this.buffer.slice(0, newline); this.buffer = this.buffer.slice(newline + 1);
         let reply;
         try { reply = JSON.parse(line); } catch { this.close(); fail(); return; }
+        if (reply.method) this.notification?.(reply);
         const pending = this.pending.get(reply.id);
         if (!pending) continue;
         this.pending.delete(reply.id); clearTimeout(pending.timer);
@@ -83,6 +86,8 @@ export class CoreRpc {
       }
     });
     this.ready = this.rawCall('hello', {});
+    // A caller can release a failed connection without awaiting its handshake.
+    this.ready.catch(() => {});
   }
   rawCall(method, params, timeout = 15000) {
     if (this.closed) return Promise.reject(new Error('Core connection is closed; request not sent'));
@@ -94,7 +99,47 @@ export class CoreRpc {
     });
   }
   async call(method, params, timeout) { await this.ready; return this.rawCall(method, params, timeout); }
-  close() { this.child.stdin.end(); }
+  watchDocuments(name) {
+    if (this.documentWatch?.name === name && !this.documentWatch.closed()) return this.documentWatch;
+    this.documentWatch?.close();
+    const connection = new CoreRpc();
+    const waiters = new Set();
+    const state = { sequence: 0, reset: 0, version: undefined };
+    const notify = () => { for (const waiter of waiters) waiter(); };
+    connection.onClosed = notify;
+    connection.notification = ({ method, params }) => {
+      if (method === 'missed') {
+        state.reset = ++state.sequence;
+        notify();
+      }
+      if (method === 'event' && params?.type === 'doc' && !params.machine && params.data?.name === name) {
+        state.sequence++;
+        state.version = params.data.version;
+        notify();
+      }
+    };
+    let subscribed = false;
+    connection.call('events.subscribe', { docs: [name] }, 2000).then(() => { subscribed = true; }, () => connection.close());
+    return this.documentWatch = {
+      name, close: () => connection.close(), closed: () => connection.closed,
+      active: () => subscribed && !connection.closed,
+      cursor: () => state.sequence,
+      wait: (cursor, version, ms) => new Promise(resolve => {
+        const wake = () => {
+          if (state.reset > cursor || (state.sequence > cursor && state.version !== version) || connection.closed) finish();
+        };
+        const finish = () => { clearTimeout(timer); waiters.delete(wake); resolve(); };
+        const timer = setTimeout(finish, ms);
+        waiters.add(wake);
+        wake();
+      }),
+    };
+  }
+  close() {
+    this.documentWatch?.close();
+    this.fail();
+    this.child.kill();
+  }
 }
 
 const validRoute = route => route?.version === 1 && typeof route.app === 'string' && route.app && typeof route.epoch === 'string' && route.epoch && /^[a-z0-9][a-z0-9_.-]{0,31}$/.test(route.mailbox);
@@ -170,9 +215,17 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
     throw expired();
   });
   onAdmitted?.();
-  await core.call('terminal.label', { terminal: identity.terminal, labels: { 'herdr.app.request': id } });
+  const watch = core.watchDocuments?.(route.mailbox);
+  // The cursor closes the gap between fetching a version and waiting for
+  // the next document event. The request never waits for subscription setup.
+  await core.call('terminal.label', {
+    terminal: identity.terminal, labels: { 'herdr.app.request': id },
+    ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),
+  });
   let withdrawalConflicts = 0;
   while (true) {
+    const watching = watch?.active();
+    const cursor = watching ? watch.cursor() : 0;
     const current = await core.call('doc.get', { name: route.mailbox });
     if (current.value?.epoch !== route.epoch) throw new Error('The App restarted or its route changed; this request effect is unknown. Inspect it before retrying.');
     const result = current.value.requests?.[id];
@@ -216,7 +269,13 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
       }
       throw Object.assign(new Error('The Herdr App did not start this request before its deadline. This request was not run. Wait for the App to respond, then retry.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
     }
-    await delay(Math.max(1, Math.min(pollMs, expires - Date.now())));
+    if (watching) {
+      // Old peers may not forward document events. Re-read eventually even
+      // when the event stream is open and quiet.
+      await watch.wait(cursor, current.version, Math.max(1, Math.min(2000, expires - Date.now())));
+    } else {
+      await delay(Math.max(1, Math.min(pollMs, expires - Date.now())));
+    }
   }
   throw new Error('The App did not confirm this request before its deadline; its effect is unknown. Inspect Herdr before retrying.');
 }
@@ -224,10 +283,31 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
 // terminal whose root and foreground processes are someone else.
 export function ownsTerminal(terminal, pid) { return terminal?.pid === pid || terminal?.foreground?.pid === pid; }
 export class AppClient {
-  constructor(bindOrigin, pid, session, { recoveryRoot, coreFactory = () => new CoreRpc() } = {}) {
-    this.bindOrigin = bindOrigin; this.pid = pid; this.session = session; this.hc = resolveHc(); this.coreFactory = coreFactory;
+  constructor(bindOrigin, pid, session, { recoveryRoot, coreFactory } = {}) {
+    this.bindOrigin = bindOrigin; this.pid = pid; this.session = session; this.hc = resolveHc();
+    this.coreFactory = coreFactory ?? (() => new CoreRpc());
+    this.reuseCore = !coreFactory;
     this.tracking = new AsyncLocalStorage();
     this.journal = recoveryRoot ? new RecoveryJournal(recoveryRoot, session) : undefined;
+  }
+  withCore() {
+    if (!this.reuseCore) return this.coreFactory();
+    if (!this.core || this.core.closed) this.core = this.coreFactory();
+    clearTimeout(this.idleCore);
+    this.coreUsers = (this.coreUsers ?? 0) + 1;
+    return this.core;
+  }
+  releaseCore(core) {
+    if (!this.reuseCore) { core.close(); return; }
+    if (--this.coreUsers === 0) {
+      this.idleCore = setTimeout(() => this.close(), 30000);
+      this.idleCore.unref();
+    }
+  }
+  close() {
+    clearTimeout(this.idleCore);
+    this.core?.close();
+    this.core = undefined;
   }
   async tracked(operation, toolCallId, run) {
     if (!this.journal) throw new Error('Recovery is unavailable');
@@ -308,16 +388,17 @@ export class AppClient {
     } finally { core.close(); }
     return { cleanupPending };
   }
-  async app(args, options = {}) {
-    const owner = await this.owner();
-    let route;
-    try { route = JSON.parse(owner.labels?.['herdr.app'] ?? 'null'); } catch { /* Report an invalid route below. */ }
-    if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
-    const wire = args[0] === 'ls' ? { ls: true } : { do: args[1], args: JSON.parse(args[2] ?? '{}') };
-    const core = this.coreFactory(), tracker = this.tracking.getStore();
-    const readOnly = readOnlyRequest(wire);
-    const capture = tracker && (!readOnly || wire.do === tracker.operation);
+  async app(args, options = {}, verifiedOwner) {
+    const core = this.withCore();
     try {
+      const owner = verifiedOwner ?? await this.owner(core);
+      let route;
+      try { route = JSON.parse(owner.labels?.['herdr.app'] ?? 'null'); } catch { /* Report an invalid route below. */ }
+      if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
+      const wire = args[0] === 'ls' ? { ls: true } : { do: args[1], args: JSON.parse(args[2] ?? '{}') };
+      const tracker = this.tracking.getStore();
+      const readOnly = readOnlyRequest(wire);
+      const capture = tracker && (!readOnly || wire.do === tracker.operation);
       if (capture && route.receipts !== 1) throw Object.assign(new Error('Update Herdr App before using durable recovery.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'app-version' });
       const prepareReceipt = capture ? async id => {
         const receipt = receiptName(id);
@@ -333,29 +414,44 @@ export class AppClient {
         if (tracker && !readOnly && (error?.refusedRequestId || error?.notDispatched)) tracker.admittedMutation--;
         throw error;
       }
-    } finally { core.close(); }
+    } finally { this.releaseCore(core); }
   }
   async command(name, args = {}) {
     const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open'].includes(name);
     // Sending can include a sleeping Pi's wake and startup as well as delivery.
     return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
   }
-  async terminal() {
+  async terminal(existingCore) {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) throw new Error('Run this Pi in a Herdr App terminal; HC terminal identity is missing');
-    return runJson(this.hc, ['get', process.env.HC_TERMINAL_ID, '--json']);
+    const core = existingCore ?? this.withCore();
+    try {
+      const fields = ['address', 'state', 'pid', 'foreground', 'labels'];
+      return await core.call('terminal.get', {
+        terminal: process.env.HC_TERMINAL_ID, caller: process.env.HC_TERMINAL_ID,
+        ...((await core.ready)?.features?.includes('terminal_get_fields') ? { fields } : {}),
+      });
+    } finally {
+      if (!existingCore) this.releaseCore(core);
+    }
   }
-  async owner() {
-    const terminal = await this.terminal();
+  async owner(core) {
+    const terminal = await this.terminal(core);
     if (!ownsTerminal(terminal, this.pid)) throw new Error('This Pi is not the Herdr terminal foreground process');
     return terminal;
   }
   async context() {
     const terminal = await this.owner();
-    return this.bindOrigin(await this.app(['ls']), terminal, this.pid, this.session);
+    return this.bindOrigin(await this.app(['ls'], {}, terminal), terminal, this.pid, this.session);
   }
   async publish(label) {
-    await this.owner();
-    return runJson(this.hc, ['label', process.env.HC_TERMINAL_ID, `herdr.pi=${JSON.stringify(label)}`, '--json']);
+    const core = this.withCore();
+    try {
+      await this.owner(core);
+      return await core.call('terminal.label', {
+        terminal: process.env.HC_TERMINAL_ID, labels: { 'herdr.pi': JSON.stringify(label) },
+        ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),
+      });
+    } finally { this.releaseCore(core); }
   }
   async workflow() { return this.command('workflow.get'); }
   async ownershipCall(kind, input) {

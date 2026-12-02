@@ -919,8 +919,7 @@ impl AppWindow {
         self.core_generation += 1;
         self.app_mailbox.reconnected();
         for report in self.reported.values_mut().filter(|r| r.report.pid.is_some()) {
-            report.verification.disconnected();
-            report.last_check = None;
+            report.invalidate_observation();
         }
         self.documents_watching = false;
         for (machine, slot) in &mut self.documents {
@@ -1831,7 +1830,7 @@ impl AppWindow {
             let core = self.core.clone();
             cx.spawn(async move |this, cx| {
                 let params = json!({ "terminal": addr, "labels": { "herdr.seen": turn.to_string() } });
-                let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
+                let Err(e) = cx.background_executor().spawn(async move { core.terminal_label(params) }).await else { return };
                 tracing::warn!("seen label for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
                     if this.written_seen.get(&addr) == Some(&turn) {
@@ -2022,7 +2021,7 @@ impl AppWindow {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let params = json!({ "terminal": address, "labels": { "herdr.view": mode } });
-            let result = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await;
+            let result = cx.background_executor().spawn(async move { core.terminal_label(params) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.view_writes_in_flight.remove(&address);
                 if this.written_views.get(&address) != Some(&mode) {
@@ -2324,7 +2323,7 @@ impl AppWindow {
             let core = self.core.clone();
             cx.spawn(async move |this, cx| {
                 let params = json!({ "terminal": addr, "labels": { "where": place } });
-                let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
+                let Err(e) = cx.background_executor().spawn(async move { core.terminal_label(params) }).await else { return };
                 tracing::warn!("where label for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
                     if this.written_where.get(&addr) == Some(&place) {
@@ -2342,12 +2341,16 @@ impl AppWindow {
         for (machine, slot) in &mut self.documents {
             slot.dirty |= refresh;
             if !slot.ready() { continue; }
-            let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
-            let write = (self.drag.is_none() && slot.available && slot.document.as_ref() != Some(&doc)).then_some(doc);
-            if write.is_none() && slot.available && !slot.dirty { continue; }
+            let write = if slot.available && !slot.needs_read() {
+                if self.drag.is_some() { continue; }
+                let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
+                if slot.document.as_ref() == Some(&doc) { continue; }
+                Some(doc)
+            } else {
+                None
+            };
             let (tx, rx) = std::sync::mpsc::channel();
-            slot.pending = Some(rx);
-            slot.dirty = false;
+            slot.start_sync(rx);
             let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write };
             let core = self.core.clone();
             // Quit can block the foreground before the continuation gets a turn.
@@ -2444,6 +2447,7 @@ impl AppWindow {
                     let notify = slot.connected && blocked && slot.notified_error.as_ref() != Some(&error);
                     slot.available = false;
                     slot.blocked = blocked;
+                    slot.retry_later();
                     if slot.connected || slot.error.is_none() { slot.error = Some(error.clone()); }
                     if notify {
                         tracing::warn!("layout on {machine:?} unavailable: {error}");
@@ -2453,7 +2457,7 @@ impl AppWindow {
                     continue;
                 }
             };
-            slot.version = version;
+            slot.applied_version(version);
             slot.available = slot.connected;
             slot.blocked = false;
             if slot.connected { slot.error = None; slot.notified_error = None; }
@@ -2744,7 +2748,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let (address, wanted_space, wanted_tab) = (addr.clone(), space.clone(), tab.clone());
             let ready = cx.background_executor().spawn(async move {
-                let record = core.call("terminal.get", json!({"terminal":address}))?;
+                let record = core.terminal_get(&address, &["state", "labels", "keep"])?;
                 let machine = address.split_once('/').map(|(m, _)| m);
                 if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(false); }
                 if record["keep"].as_bool() != Some(true) {
@@ -2868,13 +2872,10 @@ impl AppWindow {
         self.reported.retain(|addr, r| r.still_in_front(live.get(addr)));
         let mut checks = Vec::new();
         for (addr, r) in &mut self.reported {
-            let (Some(pid), Some(token)) = (r.report.pid, r.report.token.as_ref()) else { continue };
-            if r.last_check.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) { continue; }
             self.next_report_check = self.next_report_check.wrapping_add(1);
             let id = self.next_report_check;
-            if r.verification.begin(id) {
-                r.last_check = Some(Instant::now());
-                checks.push((addr.clone(), pid, token.clone(), id));
+            if let Some((pid, token)) = r.observe(live.get(addr), Instant::now(), id) {
+                checks.push((addr.clone(), pid, token, id));
             }
         }
         for (addr, pid, token, id) in checks {
@@ -3101,7 +3102,7 @@ impl AppWindow {
         let address = address.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let failure = cx.background_executor().spawn(async move {
-                let record = core.call("terminal.get", json!({"terminal": address})).ok()?;
+                let record = core.terminal_get(&address, &["reason", "exit_code", "argv", "state"]).ok()?;
                 launch_failure(&record, "")?;
                 let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
                 launch_failure(&record, output["text"].as_str().unwrap_or_default())
@@ -3319,7 +3320,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx.background_executor().spawn(async move {
                 missing.into_iter().map(|(pane, addr)| {
-                    let result = core.call("terminal.get", json!({"terminal":addr}));
+                    let result = core.terminal_get(&addr, &["state", "reason"]);
                     (pane, addr, result)
                 }).collect::<Vec<_>>()
             }).await;
@@ -3415,7 +3416,7 @@ impl AppWindow {
         // The drain must not need the foreground continuation to start this work.
         let job = cx.background_executor().spawn(async move {
             let result = (|| {
-                core.call("terminal.label", json!({"terminal":addr,"labels":labels}))?;
+                core.terminal_label(json!({"terminal":addr,"labels":labels}))?;
                 core.call("terminal.keep", json!({"terminal":addr,"keep":keep}))?;
                 anyhow::Ok(())
             })().map_err(|e| format!("{e:#}"));
@@ -4205,7 +4206,7 @@ impl AppWindow {
                 let params = json!({ "terminal": t, "labels": { "herdr.right-click": to } });
                 cx.background_executor()
                     .spawn(async move {
-                        if let Err(e) = core.call("terminal.label", params) {
+                        if let Err(e) = core.terminal_label(params) {
                             tracing::warn!("right-click label: {e:#}");
                         }
                     })
@@ -4221,7 +4222,7 @@ impl AppWindow {
                 let params = json!({ "terminal": t, "labels": { "herdr.pinned": if pinned { "1" } else { "" } } });
                 cx.background_executor()
                     .spawn(async move {
-                        if let Err(e) = core.call("terminal.label", params) {
+                        if let Err(e) = core.terminal_label(params) {
                             tracing::warn!("pin label: {e:#}");
                         }
                     })
@@ -5054,7 +5055,7 @@ impl AppWindow {
 
     /// Core label events carry requests back from remote Pi processes. All
     /// document I/O and reply waits stay off the window thread.
-    fn poll_app_mailboxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn service_app_mailboxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.app_mailbox.retain(&self.live);
         let work: Vec<_> = self.live.iter().filter_map(|(address, record)| {
             crate::agents::placement(&self.model, address)?;
@@ -5167,7 +5168,7 @@ impl AppWindow {
                             let source = address.clone();
                             let expected = route.clone();
                             let executor = cx.background_executor().clone();
-                            cx.background_executor().spawn(async move {
+                            let more = cx.background_executor().spawn(async move {
                                 // A blocking recv would occupy the same worker
                                 // pool needed by the command being awaited.
                                 let deadline = Instant::now() + claim.remaining().min(crate::app_mailbox::REPLY_TIMEOUT);
@@ -5182,10 +5183,17 @@ impl AppWindow {
                                     }
                                     executor.timer(Duration::from_millis(50)).await;
                                 };
-                                if let Err(error) = crate::app_mailbox::finish(&writer, &source, &expected, claim, result) {
-                                    tracing::warn!("App mailbox completion for {source}: {error:#}");
+                                match crate::app_mailbox::finish(&writer, &source, &expected, claim, result) {
+                                    Ok(more) => more,
+                                    Err(error) => {
+                                        tracing::warn!("App mailbox completion for {source}: {error:#}");
+                                        true
+                                    }
                                 }
                             }).await;
+                            // Any submission after the winning CAS supplies a
+                            // new trigger, including one received while draining.
+                            if !more { break false; }
                             let connected = this.update(cx, |this, _| generation == this.core_generation)
                                 .unwrap_or(false);
                             if !connected { return; }
@@ -6634,7 +6642,8 @@ struct FolderCheck {
 #[derive(Debug, PartialEq)]
 struct Reported {
     report: crate::folder_report::Report,
-    /// For a legacy report, the first known foreground.
+    /// A legacy report binds to the first foreground; an identified report
+    /// invalidates its holder observation when the core reports a new one.
     pid: Option<u64>,
     verification: crate::folder_report::Verification,
     last_check: Option<Instant>,
@@ -6659,6 +6668,36 @@ impl Reported {
 
     fn confirmed(&self) -> bool {
         self.report.pid.is_none() || self.verification.confirmed
+    }
+
+    fn invalidate_observation(&mut self) {
+        self.verification.disconnected();
+        self.last_check = None;
+    }
+
+    fn observe(&mut self, rec: Option<&Value>, now: Instant, id: u64) -> Option<(u64, String)> {
+        const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+        // Some holders (notably ConPTY) cannot report every foreground job.
+        // Keep a slow verification fallback even without foreground changes.
+        const STABLE_INTERVAL: Duration = Duration::from_secs(15);
+        let (pid, token) = (self.report.pid?, self.report.token.as_ref()?.clone());
+        let Some(rec) = rec.filter(|r| r["state"] == "live" && r["pid"].is_u64()) else {
+            self.invalidate_observation();
+            return None;
+        };
+        let observed = front_pid(rec);
+        if self.pid != observed {
+            self.pid = observed;
+            self.invalidate_observation();
+        }
+        let interval = if self.verification.confirmed { STABLE_INTERVAL } else { RETRY_INTERVAL };
+        if self.last_check.is_some_and(|at| now.saturating_duration_since(at) < interval)
+            || !self.verification.begin(id)
+        {
+            return None;
+        }
+        self.last_check = Some(now);
+        Some((pid, token))
     }
 
     /// A missing listing or PID does not establish that a legacy reporter changed.
@@ -7503,6 +7542,28 @@ mod tests {
         // Another process instance with the same PID was never seen.
         assert!(!super::Reported::replacing(Some(&before), report("/src/feature", "u"), None).verification.ever_confirmed);
         assert!(!super::Reported::replacing(None, report("/src/feature", "t"), None).verification.ever_confirmed);
+    }
+
+    #[test]
+    fn steady_reporters_are_checked_slowly_but_foreground_changes_are_checked_immediately() {
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        let report = crate::folder_report::parse("file://box/src?herdr-pid=21&herdr-token=t").unwrap();
+        let shell = |front| json!({"state":"live","pid":14,"foreground":{"pid":front}});
+        let pi = shell(21);
+        let mut r = super::Reported::new(report, Some(&pi));
+        let now = Instant::now();
+        assert_eq!(r.observe(Some(&pi), now, 1), Some((21, "t".into())));
+        assert!(r.verification.finish(1, Some(true)));
+        assert!(r.confirmed());
+        assert!(r.observe(Some(&pi), now + Duration::from_secs(2), 2).is_none());
+        assert!(r.observe(Some(&pi), now + Duration::from_secs(15), 3).is_some());
+        assert!(r.observe(Some(&shell(25)), now + Duration::from_secs(16), 4).is_some());
+        assert!(!r.confirmed());
+        assert!(r.verification.finish(3, Some(true)));
+        assert!(!r.confirmed(), "the previous holder observation arrived late");
+        assert!(!r.verification.finish(4, Some(false)));
     }
 
     #[test]
