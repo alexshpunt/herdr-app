@@ -146,31 +146,52 @@ pub(super) fn return_focus(container: Option<isize>) {
 }
 
 pub(super) fn close(
-    executor: &gpui::ForegroundExecutor,
+    host: &gpui::AsyncWindowContext,
     container: Option<isize>,
     view: wry::WebView,
     context: Option<wry::WebContext>,
+    repaint: bool,
 ) {
     // Like creation, native teardown can dispatch messages back to GPUI.
-    executor.spawn(async move {
+    host.spawn(async move |host| {
         return_focus(container);
         drop(view);
         drop(context);
+        if repaint {
+            let _ = host.update(|window, _| request_present_after_hide(window));
+        }
     }).detach();
 }
 
-pub(super) fn request_present_after_hide(window: &Window) {
-    use std::sync::OnceLock;
+thread_local! {
+    static PENDING_REFRESHES: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> = Default::default();
+}
 
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var("HERDR_EXPERIMENT_WEBVIEW_REPRESENT").as_deref() == Ok("1")) {
+struct PendingRefresh(gpui::WindowId);
+
+impl Drop for PendingRefresh {
+    fn drop(&mut self) {
+        // A window can close before its next frame runs.
+        let _ = PENDING_REFRESHES.try_with(|pending| pending.borrow_mut().remove(&self.0));
+    }
+}
+
+pub(super) fn request_present_after_hide(window: &Window) {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *DISABLED.get_or_init(|| std::env::var("HERDR_DISABLE_WEBVIEW_REPRESENT").as_deref() == Ok("1")) {
         return;
     }
 
-    // The hide happens during paint, when refresh would be ignored. Submit
-    // one more full frame after the transition, even if the terminal is idle.
-    window.on_next_frame(|window, _| {
-        tracing::debug!("requesting an extra full frame after WebView2 hide");
+    let id = window.window_handle().window_id();
+    if !PENDING_REFRESHES.with_borrow_mut(|pending| pending.insert(id)) {
+        return;
+    }
+    let pending = PendingRefresh(id);
+    // A native child can disappear after the parent has drawn. Queue a full
+    // frame once per window, even if the terminal underneath is idle.
+    window.on_next_frame(move |window, _| {
+        drop(pending);
+        tracing::debug!(?id, "requesting an extra full frame after WebView2 hide");
         window.refresh();
     });
 }
