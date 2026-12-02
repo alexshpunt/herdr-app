@@ -255,6 +255,8 @@ pub struct TerminalView {
     was_focused: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
+    #[cfg(windows)]
+    output_notified_in: Cell<Option<u64>>,
     /// When the person last typed here: output right after is shown at once.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
@@ -286,13 +288,19 @@ struct OutputSchedule {
     // A screenshot or typed update may empty the queue before the timer fires.
     timer_armed: bool,
     pending: Vec<WeakEntity<TerminalView>>,
+    #[cfg(windows)]
+    notified_in: Option<u64>,
+    #[cfg(windows)]
+    quiet_follow_up: bool,
 }
 
-/// The window's frame number, counted where the window renders.
-static FRAME: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    // Visibility and redraw scheduling only read the UI thread's frames.
+    static FRAME: Cell<u64> = const { Cell::new(0) };
+}
 
 pub fn next_frame() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
+    FRAME.set(FRAME.get().wrapping_add(1));
 }
 
 /// Makes pending output visible for a screenshot without changing the clock.
@@ -307,6 +315,8 @@ fn notify_pending_output(cx: &mut App) -> bool {
     for view in pending {
         let Some(view) = view.upgrade() else { continue };
         if view.read(cx).on_screen_this_frame() {
+            #[cfg(windows)]
+            view.read(cx).mark_output_notified();
             cx.notify(view.entity_id());
             notified = true;
         }
@@ -320,6 +330,11 @@ fn tick_output_clock(cx: &mut App) {
     clock.timer_armed = false;
     if notified {
         clock.next_tick = Some(cx.background_executor().now() + OUTPUT_FRAME_INTERVAL);
+        #[cfg(windows)]
+        {
+            clock.notified_in = Some(FRAME.get());
+            clock.quiet_follow_up = false;
+        }
     }
 }
 
@@ -482,6 +497,8 @@ impl TerminalView {
             focus: cx.focus_handle(),
             was_focused: false,
             shown_in: Cell::new(0),
+            #[cfg(windows)]
+            output_notified_in: Cell::new(None),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
             search_open: false,
@@ -865,14 +882,26 @@ impl TerminalView {
         open
     }
 
-    /// Request the next frame after a quiet interval. During a burst, panes
-    /// share a trailing tick so continuous output stays at about 30 Hz.
+    fn recently_typed(&self) -> bool {
+        self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+    }
+
+    #[cfg(windows)]
+    fn mark_output_notified(&self) -> bool {
+        let frame = Some(self.shown_in.get());
+        self.output_notified_in.replace(frame) != frame
+    }
+
+    /// Request an early frame after quiet output and share a trailing tick
+    /// across panes so continuous output stays at about 30 Hz.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
         let id = cx.entity_id();
-        if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+        if self.recently_typed() {
             if let Some(clock) = cx.try_global::<OutputClock>() {
                 clock.0.borrow_mut().pending.retain(|view| view.entity_id() != id);
             }
+            #[cfg(windows)]
+            self.mark_output_notified();
             cx.notify();
             return;
         }
@@ -883,7 +912,30 @@ impl TerminalView {
         let now = cx.background_executor().now();
         let mut clock = cx.global::<OutputClock>().0.borrow_mut();
         let wait = clock.next_tick.map_or(Duration::ZERO, |tick| tick.saturating_duration_since(now));
-        if !clock.timer_armed && wait.is_zero() {
+        #[cfg(windows)]
+        if clock.notified_in == Some(self.shown_in.get()) {
+            // Other panes can join a frame already requested by output.
+            drop(clock);
+            if self.mark_output_notified() {
+                cx.notify();
+            }
+            return;
+        }
+
+        let ready = wait.is_zero();
+        #[cfg(windows)]
+        let ready = ready || clock.quiet_follow_up;
+        if !clock.timer_armed && ready {
+            #[cfg(windows)]
+            {
+                // After two idle intervals, one follow-up can catch the next
+                // vsync too. Spending it cannot lift the sustained rate cap.
+                clock.quiet_follow_up = clock.next_tick.is_none_or(|tick| {
+                    now.saturating_duration_since(tick) >= OUTPUT_FRAME_INTERVAL
+                });
+                clock.notified_in = Some(self.shown_in.get());
+                self.mark_output_notified();
+            }
             clock.next_tick = Some(now + OUTPUT_FRAME_INTERVAL);
             drop(clock);
             cx.notify();
@@ -927,7 +979,7 @@ impl TerminalView {
 
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
-        self.shown_in.set(FRAME.load(Ordering::Relaxed));
+        self.shown_in.set(FRAME.get());
     }
 
     /// A hidden pane cannot render its focus loss.
@@ -947,7 +999,7 @@ impl TerminalView {
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
-        self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+        self.shown_in.get() == FRAME.get()
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -1290,7 +1342,7 @@ impl TerminalView {
                 if !this.search_open {
                     return None;
                 }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                if !this.on_screen_this_frame() {
                     return Some(Duration::from_millis(250));
                 }
                 if this.search_query.is_empty() {
@@ -1626,7 +1678,7 @@ impl TerminalView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
                     if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                    if !this.on_screen_this_frame() {
                         this.finish_selection(None, cx);
                         return false;
                     }
@@ -6263,6 +6315,45 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn output_clock_coalesces_windows_bursts_without_delaying_the_first_two_frames(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+
+        let (first, first_count, _first_sub) = observe_output("t1", cx);
+        let (second, second_count, _second_sub) = observe_output("t2", cx);
+        let counts = || (first_count.get(), second_count.get());
+
+        show_output(&first, b"First pane\r\n", cx);
+        show_output(&second, b"Second pane\r\n", cx);
+        assert_eq!(counts(), (1, 1), "both panes can join the next frame before a timer elapses");
+
+        show_output(&first, b"More output\r\n", cx);
+        assert_eq!(counts(), (1, 1), "the pending frame already includes this output");
+
+        cx.executor().advance_clock(Duration::from_millis(17));
+        super::next_frame();
+        show_output(&first, b"Follow-up frame\r\n", cx);
+        assert_eq!(counts(), (2, 1), "a burst after quiet can use the next refresh");
+
+        cx.executor().advance_clock(Duration::from_millis(17));
+        super::next_frame();
+        show_output(&second, b"Continuous output\r\n", cx);
+        assert_eq!(counts(), (2, 1), "sustained output waits for the shared tick");
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        assert_eq!(counts(), (2, 2), "the last update is drawn even when no more bytes arrive");
+
+        cx.executor().advance_clock(Duration::from_millis(66));
+        super::next_frame();
+        show_output(&first, b"After quiet\r\n", cx);
+        cx.executor().advance_clock(Duration::from_millis(17));
+        super::next_frame();
+        show_output(&first, b"New follow-up frame\r\n", cx);
+        assert_eq!(counts(), (4, 2), "a later burst gets its follow-up back");
+    }
+
+    #[cfg(not(windows))]
     #[gpui::test]
     fn output_clock_draws_after_quiet_and_coalesces_the_rest_across_panes(cx: &mut gpui::TestAppContext) {
         use std::time::Duration;
@@ -6300,19 +6391,28 @@ mod tests {
 
         let (terminal, count, _sub) = observe_output("t1", cx);
         show_output(&terminal, b"First\r\n", cx);
+        #[cfg(windows)]
+        {
+            super::next_frame();
+            show_output(&terminal, b"Follow-up frame\r\n", cx);
+            super::next_frame();
+        }
+        let before = count.get();
         show_output(&terminal, b"For the screenshot\r\n", cx);
-        assert_eq!(count.get(), 1);
+        assert_eq!(count.get(), before);
         cx.update(super::flush_output_clock);
-        assert_eq!(count.get(), 2, "the screenshot can draw current output immediately");
+        assert_eq!(count.get(), before + 1, "the screenshot can draw current output immediately");
 
+        #[cfg(windows)]
+        super::next_frame();
         show_output(&terminal, b"After the screenshot\r\n", cx);
-        assert_eq!(count.get(), 2);
+        assert_eq!(count.get(), before + 1);
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
-        assert_eq!(count.get(), 3, "new output still draws at the original tick");
+        assert_eq!(count.get(), before + 2, "new output still draws at the original tick");
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
-        assert_eq!(count.get(), 3, "a manual flush does not leave a second timer behind");
+        assert_eq!(count.get(), before + 2, "a manual flush does not leave a second timer behind");
     }
 
     #[gpui::test]
@@ -6322,6 +6422,13 @@ mod tests {
         let (visible, visible_count, _visible_sub) = observe_output("t1", cx);
         let (hidden, hidden_count, _hidden_sub) = observe_output("t2", cx);
         show_output(&visible, b"First\r\n", cx);
+        #[cfg(windows)]
+        {
+            super::next_frame();
+            show_output(&visible, b"Follow-up frame\r\n", cx);
+            super::next_frame();
+        }
+        let before = visible_count.get();
         show_output(&hidden, b"Pending while visible\r\n", cx);
         hidden.update(cx, |terminal, cx| {
             terminal.shown_in.set(u64::MAX);
@@ -6334,10 +6441,10 @@ mod tests {
             terminal.send(b"x");
             terminal.ingest_test_output(b"Typed echo\r\n", cx);
         });
-        assert_eq!((visible_count.get(), hidden_count.get()), (2, 0), "typed output draws immediately");
+        assert_eq!((visible_count.get(), hidden_count.get()), (before + 1, 0), "typed output draws immediately");
 
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
-        assert_eq!((visible_count.get(), hidden_count.get()), (2, 0), "the tick skips hidden panes and already drawn output");
+        assert_eq!((visible_count.get(), hidden_count.get()), (before + 1, 0), "the tick skips hidden panes and already drawn output");
     }
 }
