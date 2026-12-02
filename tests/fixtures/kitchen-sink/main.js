@@ -535,7 +535,8 @@ export default class KitchenSink extends View {
       });
       stream.write("request");
       stream.kill();
-      this.events.push(`stream:${lines.join("|")}:${(await exit).code}`);
+      const { code } = await exit;
+      this.events.push(`stream:${lines.join("|")}:${code}`);
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

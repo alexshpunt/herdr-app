@@ -184,10 +184,10 @@ test('concurrent retries after non-submission launch at most one agent', () => f
   const api = client();
   const launch = api.launch;
   api.launch = async () => { throw Object.assign(new Error('not submitted'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' }); };
-  await assert.rejects(new Orchestrator(api, root).create(input));
+  await assert.rejects(new Orchestrator(api, root).create(input), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' });
   api.launch = launch;
   const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
-  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'), JSON.stringify(results, (_, value) => value instanceof Error ? String(value) : value));
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
 }));
 

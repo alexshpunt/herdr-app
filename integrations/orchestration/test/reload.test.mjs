@@ -13,6 +13,7 @@ const label=new URL('./label.json',import.meta.url);
 export function importFresh(url){return import(url)}
 export function ownsTerminal(terminal,pid){return terminal.pid===pid}
 export class AppClient {
+ close(){}
  async terminal(){return {pid:process.pid,labels:{'herdr.pi':await readFile(label,'utf8').catch(()=>'{}')}}}
  async owner(){return this.terminal()}
  async context(){return {pid:process.pid,session:'s',terminal:'m/t1',machine:'m',space:'m/sp1'}}
