@@ -217,7 +217,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
     const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindOrigin }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
     const candidate = new AppClient(bindOrigin, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery') });
-    const owner = await candidate.terminal();
+    const owner = await candidate.terminal().catch(error => { candidate.close(); throw error; });
     // A nested Pi, such as a replicate copy behind a wrapper shell, does not own
     // the terminal it inherited. It stays inactive instead of warning on every publication.
     if (!ownsTerminal(owner, process.pid)) { candidate.close(); return; }

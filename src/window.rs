@@ -142,6 +142,8 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
     run
 }
 
+const LAUNCH_FAILURE_FIELDS: &[&str] = &["reason", "exit_code", "created_ms", "finished_ms"];
+
 fn launch_failure(record: &Value, output: &str) -> Option<String> {
     let code = record["exit_code"].as_i64().filter(|c| *c != 0)?;
     let elapsed = record["finished_ms"].as_u64()?.checked_sub(record["created_ms"].as_u64()?)?;
@@ -3103,7 +3105,7 @@ impl AppWindow {
         let address = address.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let failure = cx.background_executor().spawn(async move {
-                let record = core.terminal_get(&address, &["reason", "exit_code", "argv", "state"]).ok()?;
+                let record = core.terminal_get(&address, LAUNCH_FAILURE_FIELDS).ok()?;
                 launch_failure(&record, "")?;
                 let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
                 launch_failure(&record, output["text"].as_str().unwrap_or_default())
@@ -8103,6 +8105,8 @@ mod tests {
     #[test]
     fn early_launch_failures_show_exit_code_and_last_output_lines() {
         let mut record = serde_json::json!({"reason":"exited", "exit_code":127, "created_ms":1000, "finished_ms":3000});
+        let fields = super::LAUNCH_FAILURE_FIELDS;
+        record.as_object_mut().unwrap().retain(|field, _| fields.contains(&field.as_str()));
         assert_eq!(super::launch_failure(&record, "old\none\ntwo\nthree\nfour\nfive\n\n").as_deref(), Some("Exit code 127\none\ntwo\nthree\nfour\nfive"));
         assert_eq!(super::launch_failure(&record, "").as_deref(), Some("Exit code 127"));
         record["exit_code"] = 0.into();

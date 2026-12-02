@@ -425,7 +425,7 @@ export class AppClient {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) throw new Error('Run this Pi in a Herdr App terminal; HC terminal identity is missing');
     const core = existingCore ?? this.withCore();
     try {
-      const fields = ['address', 'state', 'pid', 'foreground', 'labels'];
+      const fields = ['address', 'state', 'pid', 'foreground', 'labels', 'status'];
       return await core.call('terminal.get', {
         terminal: process.env.HC_TERMINAL_ID, caller: process.env.HC_TERMINAL_ID,
         ...((await core.ready)?.features?.includes('terminal_get_fields') ? { fields } : {}),
