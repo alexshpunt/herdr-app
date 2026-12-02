@@ -995,6 +995,7 @@ The main ones:
   Each profile's name and description edit in place; Add profile and each profile's Remove change the table.
   The profiles (Features and Bugs by default) choose primary and startup-only fallback models for new agents;
   an agent that produced a successful assistant response never switches models automatically.
+  Replicas and sub-agents can launch their own replicas and sub-agents at any depth.
   The app installs its bundled orchestration extension in each configured machine's Pi extension directory.
   Existing Pi processes need a reload after extension updates. Workflow launches reject a substituted model or
   clamped thinking level as a startup failure; the configured startup fallback may then run once.

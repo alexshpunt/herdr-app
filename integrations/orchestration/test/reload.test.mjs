@@ -22,7 +22,9 @@ export class AppClient {
  async recoveryList(){return [{id:'tracked-1',revision:'revision-1',state:'result'}]}
  async recoveryAck(input){return {items:input.items}}
  async replicate(args){return {replicated:args}}
- async workflow(){return {version:1,profiles:[]}}
+ async workflow(){return {version:1,profiles:[{id:'fixture',model:'p/m'}]}}
+ async launch({depth}){return {terminal:'m/t'+depth,tab:'m/tb'+depth,space:'m/sp'+depth}}
+ async inspect(){return {state:'live',startup:'started',pid:42,session:'child'}}
 }
 `;
 test('real Pi reload refreshes module code and never reopens the startup fallback boundary',{timeout:30000},async()=>{
@@ -53,16 +55,21 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   assert.equal((await bridge().command('machine.list', {})).name, 'machine.list');
   // A sub-agent is a workflow-profile launch: a profile the App does not have starts nothing.
   await assert.rejects(bridge().command('agent.subagent', { requestId: 'sub-1', name: 'research', folder: root, profile: 'missing', task: 'Look it up.' }),
-    /^Error: agent\.subagent refused: Unknown workflow profile missing\. Current profiles: none/);
+    /^Error: agent\.subagent refused: Unknown workflow profile missing\./);
   await assert.rejects(bridge().command('agent.subagent', { name: 'research' }), /agent\.subagent needs a non-empty requestId/);
   for (const name of ['agent.stop', 'space.new', 'tab.new']) assert.throws(() => bridge().command(name, {}));
   // Local refusals happen before a tracked request is recorded, so they keep their reason instead of an unknown outcome.
   assert.throws(() => bridge().commandTracked('tab.new', {}, { toolCallId: 'tool-2' }), error => error.message === 'Unsupported Herdr bridge command' && error.code === undefined);
-  session.extensionRunner.setFlagValue('herdr-depth', '3');
-  for (const name of ['agent.subagent', 'agent.replicate'])
-    assert.throws(() => bridge().commandTracked(name, { name: 'deep' }, { toolCallId: 'tool-3' }), error => /nesting stops at depth 3/.test(error.message) && error.code === undefined);
-  session.extensionRunner.setFlagValue('herdr-depth', '2');
-  assert.deepEqual((await bridge().commandTracked('agent.replicate', { name: 'r' }, { toolCallId: 'tool-4' })).result, { replicated: { name: 'r', depth: 3 } });
+  for (const depth of [3, 10]) {
+    session.extensionRunner.setFlagValue('herdr-depth', String(depth));
+    const replica = await bridge().commandTracked('agent.replicate', { name: 'r' }, { toolCallId: `replicate-${depth}` });
+    assert.deepEqual(replica.result, { replicated: { name: 'r', depth: depth + 1 } });
+    const child = await bridge().commandTracked('agent.subagent', {
+      requestId: `sub-${depth}`, name: 'deep', folder: root, profile: 'fixture', task: 'Look it up.',
+    }, { toolCallId: `subagent-${depth}` });
+    assert.equal(child.result.outcome, 'started');
+    assert.equal(child.result.terminal, `m/t${depth + 1}`);
+  }
   session.extensionRunner.setFlagValue('herdr-depth', '0');
   const label=async()=>JSON.parse(await readFile(path.join(root,'label.json'),'utf8'));
   assert.equal((await label()).startup,'pending');

@@ -7,7 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
-import { childDepth } from './orchestration.mjs';
 import { collectPending } from './pending.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
@@ -132,7 +131,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
   }
-  // Agents the user starts are depth 0; their replicas and sub-agents 1, theirs 2; agents at depth 3 start no more.
+  // Agents the user starts are depth 0. Each replica or sub-agent is one level deeper than its caller.
   const depth = () => { const value = Number(pi.getFlag('herdr-depth') ?? 0); return Number.isSafeInteger(value) && value > 0 ? value : 0; };
   let selectionError: ((ctx: ExtensionContext) => string | undefined) | undefined;
   let client: InstanceType<typeof import('./client.mjs').AppClient> | undefined;
@@ -158,7 +157,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (name === 'agent.ownership') return () => current.ownership(args);
       if (name === 'agent.helper-locate') return () => current.helperLocate(args);
       if (name !== 'agent.replicate' && name !== 'agent.subagent') return () => current.command(name, args);
-      const child = childDepth(name, depth());
+      const child = depth() + 1;
       if (name === 'agent.replicate') return () => current.replicate({ ...args, depth: child });
       return () => startSubagent(orchestrator, args, child);
     };
