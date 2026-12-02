@@ -16,6 +16,8 @@ use std::{
 const LIMIT: usize = 900 * 1024;
 const MIN_ENTRY_BYTES: usize = 512;
 const TTL: u64 = 120_000;
+const DELETE_TIMEOUT: Duration = Duration::from_secs(90);
+const IMPORT_RETRY: Duration = Duration::from_secs(15);
 
 fn random_id() -> String {
     let random = || {
@@ -209,6 +211,89 @@ fn receipt_name(id: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
     format!("hr.{}", &digest[..28])
 }
+/// Retire legacy null receipts. A non-null receipt can still be the only
+/// recovery evidence on a different machine, even if its process has exited.
+fn sweep_receipts(
+    methods: &Value,
+    machine: Option<&str>,
+    mut call: impl FnMut(&str, Value, Duration) -> anyhow::Result<Value>,
+    mut retry_import: impl FnMut(),
+) -> anyhow::Result<()> {
+    let supports = |method| methods.as_array().is_some_and(|methods| {
+        methods.iter().any(|entry| entry.as_str() == Some(method))
+    });
+    if !supports("doc.list") || !supports("doc.delete") {
+        return Ok(());
+    }
+
+    let listing = match call("doc.list", json!({"prefix":"hr.","on":machine}), Duration::from_secs(10)) {
+        Err(error) if hc::error_kind(&error) == Some("unknown_method") => return Ok(()),
+        result => result?,
+    };
+    let entries = listing["docs"].as_array().ok_or_else(|| anyhow::anyhow!("Receipt listing has no documents"))?;
+    for entry in entries {
+        let Some(name) = entry["name"].as_str() else { continue };
+        let Some(suffix) = name.strip_prefix("hr.") else { continue };
+        if suffix.len() != 28 || !suffix.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+            continue;
+        }
+        let current = call("doc.get", json!({"name":name,"on":machine}), Duration::from_secs(10))?;
+        let Some(version) = current["version"].as_u64().filter(|v| *v != 0) else { continue };
+        if !current.get("value").is_some_and(Value::is_null) || current["version"] != entry["version"] {
+            continue;
+        }
+        let params = json!({"name":name,"on":machine,"version":version});
+        let result = call("doc.delete", params.clone(), DELETE_TIMEOUT);
+        let result = match result {
+            Err(error) if hc::error_kind(&error) == Some("unavailable") => {
+                // A routed call can time out before the peer finishes importing.
+                // The same version cannot delete a replacement document.
+                retry_import();
+                call("doc.delete", params, DELETE_TIMEOUT)
+            }
+            result => result,
+        };
+        match result {
+            Ok(_) => {}
+            Err(error) if hc::error_kind(&error) == Some("conflict") => {}
+            Err(error) if hc::error_kind(&error) == Some("unknown_method") => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// At most once per core and route in an App process. The RPCs and the import
+/// wait stay off the window thread. A failed sweep may be retried on reconnect.
+pub fn sweep_legacy_receipts(core: std::sync::Arc<Core>, machine: Option<(&str, &Value)>) {
+    type CoreIdentity = (String, String);
+    type SweepKey = (CoreIdentity, Option<CoreIdentity>);
+    static SWEEPS: OnceLock<std::sync::Mutex<HashSet<SweepKey>>> = OnceLock::new();
+    let identity = |id: &Value, version: &Value| {
+        Some((id.as_str()?.to_owned(), version.as_str()?.to_owned()))
+    };
+    let Some(local) = identity(&core.hello["core"]["id"], &core.hello["version"]) else { return };
+    let remote = machine.and_then(|(_, fields)| identity(&fields["id"], &fields["version"]));
+    if machine.is_some() && remote.is_none() { return; }
+    let on = machine.map(|(name, _)| name.to_owned());
+    let key = (local, remote);
+    let sweeps = SWEEPS.get_or_init(Default::default);
+    if !sweeps.lock().expect("receipt sweep state").insert(key.clone()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(error) = sweep_receipts(
+            &core.hello["methods"],
+            on.as_deref(),
+            |method, params, timeout| core.call_timeout(method, params, timeout),
+            || std::thread::sleep(IMPORT_RETRY),
+        ) {
+            sweeps.lock().expect("receipt sweep state").remove(&key);
+            tracing::warn!("Cannot sweep legacy App receipts: {error:#}");
+        }
+    });
+}
+
 fn valid_request(id: &str, request: &Value, record: &Value, now: u64) -> bool {
     let label = crate::agents::pi_label(record);
     let Some(label) = label else { return false };
@@ -639,6 +724,55 @@ mod tests {
         let mut value = document(&route);
         value["requests"]["request-1"]["receipt"] = json!(receipt_name("another-request"));
         assert!(claim_document(&mut value, &route, &record, 1000).unwrap().0.is_empty());
+    }
+    #[test]
+    fn startup_receipt_sweep_reclaims_only_unchanged_legacy_tombstones() {
+        let retired = receipt_name("retired");
+        let live = receipt_name("live");
+        let raced = receipt_name("raced");
+        let mut docs = std::collections::BTreeMap::from([
+            (retired.clone(), json!({"value":null, "version":4})),
+            (live.clone(), json!({"value":{"state":"done"}, "version":1})),
+            (raced.clone(), json!({"value":null, "version":3})),
+            ("hr.other".to_owned(), json!({"value":null, "version":1})),
+        ]);
+        let rpc_error = |kind| hc::RpcError(json!({"data":{"kind":kind}})).into();
+        let mut delete_attempts = 0;
+        let mut retries = 0;
+        sweep_receipts(&json!(["doc.list", "doc.delete"]), Some("peer"), |method, params, timeout| {
+            assert_eq!(params["on"], "peer");
+            match method {
+                "doc.list" => {
+                    assert_eq!(params["prefix"], "hr.");
+                    Ok(json!({"docs":docs.iter().map(|(name, data)| json!({"name":name, "version":data["version"]})).collect::<Vec<_>>()}))
+                }
+                "doc.get" => Ok(docs[params["name"].as_str().unwrap()].clone()),
+                "doc.delete" => {
+                    assert!(timeout > Duration::from_secs(37));
+                    let name = params["name"].as_str().unwrap();
+                    if name == raced {
+                        docs.insert(name.to_owned(), json!({"value":{"state":"pending"}, "version":4}));
+                        return Err(rpc_error("conflict"));
+                    }
+                    assert_eq!(name, retired);
+                    assert_eq!(docs[name]["version"], params["version"]);
+                    delete_attempts += 1;
+                    if delete_attempts == 1 { return Err(rpc_error("unavailable")); }
+                    docs.remove(name);
+                    Ok(json!({"removed":name}))
+                }
+                _ => panic!("unexpected call: {method}"),
+            }
+        }, || retries += 1).unwrap();
+        assert_eq!(delete_attempts, 2);
+        assert_eq!(retries, 1);
+        assert!(!docs.contains_key(&retired));
+        assert_eq!(docs[&live]["value"]["state"], "done");
+        assert_eq!(docs[&raced]["value"]["state"], "pending");
+        assert!(docs.contains_key("hr.other"));
+
+        sweep_receipts(&json!(["doc.get", "doc.set"]), None, |_, _, _| panic!("old core"),
+            || panic!("old core")).unwrap();
     }
     #[test]
     fn durable_receipt_checks_the_calling_identity() {

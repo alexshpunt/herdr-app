@@ -903,6 +903,7 @@ impl AppWindow {
 
     /// Tells the updater which core this is and who owns it (off the UI thread).
     fn note_core(core: &Arc<Core>) {
+        crate::app_mailbox::sweep_legacy_receipts(core.clone(), None);
         let core = core.clone();
         std::thread::spawn(move || {
             if let Ok(s) = core.call("server.status", json!({})) {
@@ -2481,6 +2482,7 @@ impl AppWindow {
                 }));
                 if state == "connected" && self.documents.get(name).is_none_or(|slot| !slot.connected) {
                     crate::pi_install::start(self.core.clone(), Some(name.to_owned()));
+                    crate::app_mailbox::sweep_legacy_receipts(self.core.clone(), Some((name, machine)));
                 }
                 let slot = self.documents.entry(name.to_owned()).or_default();
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);

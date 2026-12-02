@@ -20,6 +20,8 @@ export function workflowSelectionError(requestedModel, requestedThinking, model,
   }
 }
 const execute = promisify(execFile);
+// The first delete may wait for the core to import its legacy document store.
+const DELETE_TIMEOUT_MS = 90000;
 const wsl = process.platform === 'linux' && /microsoft/i.test(release());
 // Keep imports native; Pi's TypeScript loader otherwise caches dependencies on /reload.
 export function importFresh(url) { return import(url); }
@@ -82,16 +84,16 @@ export class CoreRpc {
     });
     this.ready = this.rawCall('hello', {});
   }
-  rawCall(method, params) {
+  rawCall(method, params, timeout = 15000) {
     if (this.closed) return Promise.reject(new Error('Core connection is closed; request not sent'));
     const id = this.next++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('Core request timed out; its effect is unknown. Inspect Herdr before retrying.')); }, 15000);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('Core request timed out; its effect is unknown. Inspect Herdr before retrying.')); }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
   }
-  async call(method, params) { await this.ready; return this.rawCall(method, params); }
+  async call(method, params, timeout) { await this.ready; return this.rawCall(method, params, timeout); }
   close() { this.child.stdin.end(); }
 }
 
@@ -288,11 +290,16 @@ export class AppClient {
     if (!requests.length) return { cleanupPending: [] };
     const core = this.coreFactory(), cleanupPending = [];
     try {
+      const supportsDelete = (await core.ready)?.methods?.includes('doc.delete');
       for (const request of requests) {
         try {
           const current = await core.call('doc.get', { name: request.receipt });
-          if (current.value != null) {
-            if (current.value.id !== request.id || current.value.session !== this.session) throw new Error('Receipt identity changed');
+          if (current.value != null && (current.value.id !== request.id || current.value.session !== this.session)) {
+            throw new Error('Receipt identity changed');
+          }
+          if (supportsDelete && current.version !== 0) {
+            await core.call('doc.delete', { name: request.receipt, version: current.version }, DELETE_TIMEOUT_MS);
+          } else if (current.value != null) {
             await core.call('doc.set', { name: request.receipt, version: current.version, value: null });
           }
           await this.journal.cleanupComplete(request.id);

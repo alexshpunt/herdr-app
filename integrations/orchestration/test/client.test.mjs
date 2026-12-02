@@ -298,18 +298,29 @@ test('tracked calls preserve session, tool call, and result until the exact revi
     assert.deepEqual(await app.recoveryList(), []);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-test('a tracked App result remains durable until acknowledgement and cleanup retries', async () => {
+for (const supportsDelete of [false, true]) test(`acknowledged receipts are reclaimed with ${supportsDelete ? 'doc.delete' : 'legacy nulling'}`, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-tracked-'));
   const previous = process.env.HC_TERMINAL_ID;
   const documents = new Map();
   let failCleanup = true;
   const read = name => documents.get(name) ?? { version: 0, value: null };
-  const core = { close() {}, async call(method, args) {
+  const core = { ready: Promise.resolve({ methods: supportsDelete ? ['doc.delete'] : [] }), close() {}, async call(method, args, timeout) {
     if (method === 'doc.get') return structuredClone(read(args.name));
+    if (method === 'doc.delete') {
+      assert.equal(supportsDelete, true);
+      assert.ok(timeout > 37000, 'first delete may wait for core import');
+      assert.equal(read(args.name).version, args.version);
+      if (failCleanup) { failCleanup = false; throw Object.assign(new Error('import unavailable'), { code: 'unavailable' }); }
+      documents.delete(args.name);
+      return { removed: args.name };
+    }
     if (method === 'doc.set') {
       const current = read(args.name);
       if (args.version !== current.version) throw Object.assign(new Error('conflict'), { code: 'conflict' });
-      if (args.value === null && failCleanup) { failCleanup = false; throw new Error('offline'); }
+      if (args.value === null) {
+        assert.equal(supportsDelete, false);
+        if (failCleanup) { failCleanup = false; throw new Error('offline'); }
+      }
       documents.set(args.name, { version: current.version + 1, value: structuredClone(args.value) });
       return {};
     }
@@ -338,6 +349,7 @@ test('a tracked App result remains durable until acknowledgement and cleanup ret
     assert.equal(read(receiptName).value.state, 'done');
     assert.deepEqual(await app.recoveryAck({ items: [] }), { cleanupPending: [] });
     assert.equal(read(receiptName).value, null);
+    assert.equal(documents.has(receiptName), !supportsDelete);
   } finally {
     if (previous === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = previous;
     await rm(root, { recursive: true, force: true });
