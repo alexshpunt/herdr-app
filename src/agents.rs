@@ -171,6 +171,10 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
     });
     if let Some(exit) = exit {
         value["exit"] = exit;
+        if let Some(label) = label {
+            value["pid"] = label["pid"].clone();
+            value["session"] = label["session"].clone();
+        }
     }
     if let Some(placement) = placement {
         for key in ["space", "tab", "name"] {
@@ -250,8 +254,14 @@ fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, 
         json!({"on":machine,"argv":[route("node")?,route("request")?,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18}),
     )
 }
+fn inactive_snapshot() -> Value {
+    json!({"busy":false,"failed":false,"events":[],"omitted":{"calls":0,"reasoning":0}})
+}
+
 fn sleeping_snapshot() -> Value {
-    json!({"busy":false,"failed":false,"events":[],"omitted":{"calls":0,"reasoning":0},"sleeping":true})
+    let mut snapshot = inactive_snapshot();
+    snapshot["sleeping"] = json!(true);
+    snapshot
 }
 
 fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
@@ -430,11 +440,7 @@ pub fn request(
         if mode.is_none() {
             if result["exit"].is_object() {
                 result["source"] = json!("exit");
-                result["inspection"] = sleeping_snapshot();
-                if let Some(label) = pi_label(&record) {
-                    result["pid"] = label["pid"].clone();
-                    result["session"] = label["session"].clone();
-                }
+                result["inspection"] = inactive_snapshot();
                 return Ok(result);
             }
             if sleeping_pi(&record) {
