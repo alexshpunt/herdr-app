@@ -15,6 +15,32 @@ test('workflow startup refuses a silently substituted model or thinking level', 
   }
   assert.equal(workflowSelectionError(undefined, undefined, selected, 'off'), undefined);
 });
+test('a skinny caller record still reports when Pi is blocked on a question', async () => {
+  const keys = ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET'];
+  const previous = keys.map(key => process.env[key]);
+  try {
+    process.env.HC_TERMINAL_ID = 't1';
+    process.env.HC_TERMINAL_SOCKET = 'fixture';
+    const record = { address: 't1', pid: 12, status: { state: 'blocked' }, labels: {} };
+    for (const features of [[], ['terminal_get_fields']]) {
+      const client = new AppClient(() => {}, 12, 'fixture', { coreFactory: () => ({
+        ready: Promise.resolve({ features }),
+        async call(method, params) {
+          assert.equal(method, 'terminal.get');
+          if (!features.length) assert.ok(!('fields' in params));
+          return params.fields ? Object.fromEntries(params.fields.map(field => [field, record[field]])) : record;
+        },
+        close() {},
+      }) });
+      assert.equal((await client.owner()).status.state, 'blocked');
+    }
+  } finally {
+    for (const [i, key] of keys.entries()) {
+      if (previous[i] === undefined) delete process.env[key];
+      else process.env[key] = previous[i];
+    }
+  }
+});
 test('message delivery has time for wake and Pi startup', async () => {
   const client = new AppClient(() => {}, 1, 'session');
   const calls = [];

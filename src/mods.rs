@@ -690,6 +690,7 @@ thread_local! {
     /// Snapshots the window publishes; mods read them synchronously and
     /// re-render when they change.
     static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
+    static RELATIONS: RefCell<Option<Relations>> = const { RefCell::new(None) };
     static PANE_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
     static AGENT_ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
@@ -752,6 +753,43 @@ fn wake_snapshot_watchers(key: &str) {
             true
         });
     });
+}
+
+struct Relations {
+    core: std::sync::Weak<crate::hc::Core>,
+    cache: std::sync::Arc<crate::helper_relations::Cache>,
+}
+
+fn relations_changed() {
+    REVISIONS.with_borrow_mut(|r| *r.entry("helperRelations").or_default() += 1);
+    wake_snapshot_watchers("helperRelations");
+}
+
+pub fn set_relation_core(core: Option<&std::sync::Arc<crate::hc::Core>>) {
+    let old = RELATIONS.with_borrow_mut(|current| std::mem::replace(current, core.map(|core| Relations {
+        core: std::sync::Arc::downgrade(core), cache: Default::default(),
+    })));
+    if let Some(old) = &old { old.cache.clear(); }
+    if old.is_some() || core.is_some() { relations_changed(); }
+}
+
+pub fn invalidate_relations(reset: bool, docs: std::collections::HashSet<(String, String)>) {
+    if !reset && docs.is_empty() { return; }
+    let changed = RELATIONS.with_borrow(|slot| {
+        let Some(relations) = slot else { return false };
+        if reset {
+            relations.cache.clear();
+            true
+        } else {
+            // Do not short-circuit: each changed document has its own entry.
+            let mut changed = false;
+            for (machine, name) in docs {
+                changed |= relations.cache.invalidate(machine, name);
+            }
+            changed
+        }
+    });
+    if changed { relations_changed(); }
 }
 
 /// Replaces one part of the snapshot; returns whether it changed.
@@ -1537,16 +1575,33 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(to_host(&Value::Array(out)))
             })
         })
+        .function("helperRelationsRevision", |_| {
+            let revision = REVISIONS.with_borrow(|r| r.get("helperRelations").copied().unwrap_or_default());
+            Ok(HostValue::Number(revision as f64))
+        })
         .async_function("helperRelations", |a| {
             let terminals = strings(a.get(0));
             if terminals.len() > 256 { return Err(HostError::new("at most 256 terminals per ownership read")); }
+            let (core, cache) = RELATIONS.with_borrow(|slot| {
+                let relations = slot.as_ref()?;
+                Some((relations.core.upgrade()?, relations.cache.clone()))
+            }).ok_or_else(|| HostError::new("the core event stream is unavailable"))?;
+            let wanted = terminals.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
+            let observations = SNAPSHOT.with_borrow(|snapshot| {
+                snapshot.finished_helpers.as_array().into_iter().flatten()
+                    .chain(snapshot.terminals.as_array().into_iter().flatten())
+                    .filter_map(|record| {
+                        let address = record["address"].as_str().filter(|address| wanted.contains(address))?;
+                        Some((address.to_owned(), crate::helper_relations::observation(record)))
+                    }).collect()
+            });
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
-                let result = crate::hc::Core::connect().map(|core| crate::helper_relations::read(&core, &terminals)).map_err(|e| e.to_string());
+                let result = cache.read(&core, &terminals, &observations);
                 let _ = tx.send_blocking(result);
             });
             Ok(async move {
-                let relations = rx.recv().await.map_err(|_| HostError::new("the ownership read was lost"))?.map_err(HostError::new)?;
+                let relations = rx.recv().await.map_err(|_| HostError::new("the ownership read was lost"))?;
                 Ok(to_host(&relations))
             })
         })
@@ -1782,7 +1837,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 let values = a.get(0).and_then(HostValue::as_array).ok_or_else(|| HostError::new("nextSnapshotChange requires an array of snapshot keys"))?;
                 let keys = values.iter().map(|value| value.as_str().map(str::to_owned).ok_or_else(|| HostError::new("snapshot keys must be strings"))).collect::<Result<Vec<_>, _>>()?;
                 if keys.is_empty() || keys.iter().any(|key| !matches!(key.as_str(),
-                    "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "focused" | "layout" | "window")) {
+                    "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "helperRelations" | "focused" | "layout" | "window")) {
                     return Err(HostError::new("nextSnapshotChange requires known snapshot keys"));
                 }
                 let requested = keys.iter().cloned().collect::<std::collections::HashSet<_>>();

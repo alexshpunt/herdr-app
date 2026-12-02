@@ -223,33 +223,187 @@ where
     Value::Object(results.into_inner().unwrap())
 }
 
+fn document_key(terminal: &str) -> Result<(String, String), String> {
+    let (on, id) = address(terminal)?;
+    let name = format!("ho.{:x}", Sha256::digest(id.as_bytes()));
+    Ok((on.unwrap_or_default().to_owned(), name[..31].to_owned()))
+}
+
+/// Only facts that change which Pi session may own or be owned by this terminal.
+pub fn observation(record: &Value) -> Value {
+    let labels = &record["labels"];
+    let pi = crate::agents::pi_label(record).unwrap_or_default();
+    let live = record["state"] == "live";
+    // A snapshot can carry App-only crash evidence that terminal.get never
+    // returns. Compare the same core facts on both sides of the read.
+    let exited = if record.get(crate::agents::PI_CRASH).is_some() {
+        let mut core_record = record.clone();
+        core_record
+            .as_object_mut()
+            .expect("a record with a crash field is an object")
+            .remove(crate::agents::PI_CRASH);
+        crate::agents::summary("", &core_record, None)["exited"].clone()
+    } else {
+        crate::agents::summary("", record, None)["exited"].clone()
+    };
+    json!([
+        record["state"],
+        live.then(|| &record["pid"]),
+        live.then(|| &record["foreground"]["pid"]),
+        !labels["herdr.pi"].is_null(),
+        pi["version"],
+        pi["pid"],
+        pi["session"],
+        pi["helperSession"],
+        labels["herdr.helper-owner"],
+        labels["herdr.relation"],
+        exited,
+    ])
+}
+
+const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+type Docs = std::collections::HashMap<(String, String), Entry>;
+
+#[derive(Default)]
+pub struct Cache {
+    entries: std::sync::Mutex<Docs>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+struct Entry {
+    observation: Value,
+    started: std::time::Instant,
+    ticket: u64,
+    result: Option<Value>,
+}
+
+impl Cache {
+    pub fn invalidate(&self, machine: String, name: String) -> bool {
+        self.entries
+            .lock()
+            .unwrap()
+            .remove(&(machine, name))
+            .is_some()
+    }
+
+    pub fn clear(&self) {
+        self.entries.lock().unwrap().clear();
+    }
+
+    fn observed(
+        &self,
+        terminal: &str,
+        observation: Option<&Value>,
+        now: std::time::Instant,
+        read: impl FnOnce() -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        let Some(observation) = observation else {
+            return read();
+        };
+        let key = document_key(terminal)?;
+        let ticket = {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some(entry) = entries.get(&key)
+                && &entry.observation == observation
+                && now.saturating_duration_since(entry.started) < MAX_AGE
+                && let Some(result) = &entry.result
+            {
+                return Ok(result.clone());
+            }
+            // Bound obsolete addresses in a long-lived App. An evicted read
+            // still completes but cannot fill a replacement slot.
+            if entries.len() >= 4096 {
+                entries.retain(|_, entry| now.saturating_duration_since(entry.started) < MAX_AGE);
+                if entries.len() >= 4096 {
+                    entries.clear();
+                }
+            }
+            let ticket = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            entries.insert(
+                key.clone(),
+                Entry {
+                    observation: observation.clone(),
+                    started: now,
+                    ticket,
+                    result: None,
+                },
+            );
+            ticket
+        };
+        let result = read();
+        let mut entries = self.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(&key).filter(|entry| entry.ticket == ticket) else {
+            // A document event came in during the read; don't publish an
+            // answer that may already describe the previous owner.
+            return Ok(json!({"pending":true}));
+        };
+        if let Ok(value) = &result
+            && value["pending"] != true
+        {
+            entry.result = Some(value.clone());
+        }
+        result
+    }
+
+    pub fn read(
+        &self,
+        core: &crate::hc::Core,
+        terminals: &[String],
+        observations: &std::collections::HashMap<String, Value>,
+    ) -> Value {
+        read_batch(terminals, READ_BUDGET, |terminal, deadline| {
+            self.observed(
+                terminal,
+                observations.get(terminal),
+                std::time::Instant::now(),
+                || read_one(core, terminal, deadline, observations.get(terminal)),
+            )
+        })
+    }
+}
+
 fn read_one(
     core: &crate::hc::Core,
     terminal: &str,
     deadline: std::time::Instant,
+    expected: Option<&Value>,
 ) -> Result<Value, String> {
-    let (on, id) = address(terminal)?;
-    let name = format!("ho.{:x}", Sha256::digest(id.as_bytes()));
-    let name = &name[..31];
-    let call = |method, args| {
-        let remaining = deadline
+    let (on, name) = document_key(terminal)?;
+    let remaining = || {
+        deadline
             .checked_duration_since(std::time::Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| "ownership read deadline exceeded".to_owned())?;
-        core.call_timeout(method, args, remaining)
-            .map_err(|e| e.to_string())
+            .ok_or_else(|| "ownership read deadline exceeded".to_owned())
     };
-    let record = call("terminal.get", json!({"terminal":terminal}))?;
-    let doc = call("doc.get", json!({"name":name,"on":on}))?;
-    let after = call("terminal.get", json!({"terminal":terminal}))?;
-    normalize_read(&record, &after, &doc)
-}
-
-/// Every result is independent: an inaccessible core is never interpreted as released.
-pub fn read(core: &crate::hc::Core, terminals: &[String]) -> Value {
-    read_batch(terminals, READ_BUDGET, |terminal, deadline| {
-        read_one(core, terminal, deadline)
-    })
+    let record = || {
+        core.terminal_get_timeout(
+            terminal,
+            &[
+                "state",
+                "pid",
+                "foreground",
+                "labels",
+                "status",
+                "reason",
+                "signal",
+                "exit_code",
+            ],
+            remaining()?,
+        )
+        .map_err(|e| e.to_string())
+    };
+    let before = record()?;
+    if expected.is_some_and(|expected| &observation(&before) != expected) {
+        return Ok(json!({"pending":true}));
+    }
+    let doc = core
+        .call_timeout(
+            "doc.get",
+            json!({"name":name,"on":(!on.is_empty()).then_some(on)}),
+            remaining()?,
+        )
+        .map_err(|e| e.to_string())?;
+    normalize_read(&before, &record()?, &doc)
 }
 
 #[cfg(test)]
@@ -258,6 +412,100 @@ mod tests {
     fn record() -> Value {
         json!({"state":"live","pid":42,"labels":{"herdr.pi":json!({"version":1,"pid":42,"session":"s1","helperSession":"s1"}).to_string(),"herdr.helper-owner":json!({"terminal":"workstation/t1","session":"owner"}).to_string(),"herdr.relation":"replica"}})
     }
+    #[test]
+    fn only_a_changed_identity_or_its_own_document_refreshes_ownership() {
+        let cache = Cache::default();
+        let now = std::time::Instant::now();
+        let first = observation(&record());
+        let target = "remote/t1";
+        let fetch = |owner: &'static str| move || Ok(json!({"owner":owner}));
+        assert_eq!(
+            cache
+                .observed(target, Some(&first), now, fetch("remote/t2"))
+                .unwrap()["owner"],
+            "remote/t2"
+        );
+
+        let (machine, name) = document_key(target).unwrap();
+        assert!(!cache.invalidate("other".into(), name.clone()));
+        assert!(!cache.invalidate(machine.clone(), "ho.mailbox".into()));
+        let mut unrelated = record();
+        unrelated["labels"]["herdr.composer.state"] = json!("new draft");
+        assert_eq!(
+            cache
+                .observed(target, Some(&observation(&unrelated)), now, || panic!(
+                    "cache hit"
+                ))
+                .unwrap()["owner"],
+            "remote/t2"
+        );
+
+        assert!(cache.invalidate(machine, name));
+        assert_eq!(
+            cache
+                .observed(target, Some(&first), now, fetch("remote/t3"))
+                .unwrap()["owner"],
+            "remote/t3"
+        );
+        let mut changed = record();
+        changed["foreground"]["pid"] = json!(50);
+        let second = observation(&changed);
+        assert_eq!(
+            cache
+                .observed(target, Some(&second), now, fetch("remote/t4"))
+                .unwrap()["owner"],
+            "remote/t4"
+        );
+        assert_eq!(
+            cache
+                .observed(target, Some(&second), now + MAX_AGE, fetch("remote/t5"))
+                .unwrap()["owner"],
+            "remote/t5"
+        );
+    }
+
+    #[test]
+    fn injected_crash_information_does_not_make_core_ownership_reads_permanently_pending() {
+        let mut core = record();
+        core["foreground"]["pid"] = json!(50);
+        core["status"]["state"] = json!("working");
+        core["pid"] = json!(50);
+        let mut snapshot = core.clone();
+        snapshot[crate::agents::PI_CRASH] = json!({"pid":42,"session":"s1","signal":9});
+        assert_eq!(observation(&snapshot), observation(&core));
+    }
+
+    #[test]
+    fn invalid_pi_labels_do_not_reuse_an_answer_for_an_unlabelled_helper() {
+        let mut absent = record();
+        absent["state"] = json!("finished");
+        absent["labels"].as_object_mut().unwrap().remove("herdr.pi");
+        let mut malformed = absent.clone();
+        malformed["labels"]["herdr.pi"] = json!("malformed");
+        assert_ne!(observation(&absent), observation(&malformed));
+    }
+
+    #[test]
+    fn an_invalidated_ownership_read_cannot_repopulate_the_cache() {
+        let cache = Cache::default();
+        let key = document_key("t1").unwrap();
+        let now = std::time::Instant::now();
+        let observation = observation(&record());
+        let result = cache
+            .observed("t1", Some(&observation), now, || {
+                assert!(cache.invalidate(key.0, key.1));
+                Ok(json!({"owner":"t2"}))
+            })
+            .unwrap();
+        assert_eq!(result, json!({"pending":true}));
+        assert_eq!(
+            cache
+                .observed("t1", Some(&observation), now, || Ok(json!({"owner":"t3"})))
+                .unwrap()["owner"],
+            "t3"
+        );
+    }
+
     #[test]
     fn disconnected_machine_does_not_hide_available_results() {
         let mut terminals: Vec<String> = (0..25).map(|i| format!("offline/t{i}")).collect();

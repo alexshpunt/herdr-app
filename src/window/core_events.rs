@@ -128,10 +128,7 @@ fn drain(
     for next in frames.take(MAX_BATCH_FRAMES) {
         match next {
             Ok(Stream::Data(bytes)) => {
-                let frame = lines.push(&bytes);
-                pushed.docs |= frame.docs;
-                pushed.terminals |= frame.terminals;
-                pushed.woke |= frame.woke;
+                pushed.merge(lines.push(&bytes));
                 credit(bytes.len());
             }
             Err(TryRecvError::Empty) => break,
@@ -180,6 +177,8 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut watching = None;
             let mut seen = None;
             let mut refresh_documents = false;
+            let mut layout_versions = Default::default();
+            let mut ownership_docs = Default::default();
             let mut listed = None;
 
             match wake {
@@ -227,7 +226,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                         .expect("only woke on an active subscription");
                     let event_core = core.clone();
                     let known_machines = known_machines.clone();
-                    let (stream, lines, closed, refresh, woke, terminal_list) = executor
+                    let (stream, lines, closed, pushed, terminal_list) = executor
                         .spawn(async move {
                             let (pushed, closed) =
                                 drain(first, &stream.events, &mut event_lines, |n| {
@@ -236,14 +235,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                             let listed = pushed
                                 .terminals
                                 .then(|| project(&event_lines, &event_core, &known_machines));
-                            (
-                                stream,
-                                event_lines,
-                                closed,
-                                pushed.docs,
-                                pushed.woke,
-                                listed,
-                            )
+                            (stream, event_lines, closed, pushed, listed)
                         })
                         .await;
                     if closed {
@@ -255,8 +247,10 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     event_lines = lines;
                     seen = Some(event_lines.take_seen());
                     listed = terminal_list;
-                    refresh_documents = refresh;
-                    if woke && opening.is_none() {
+                    refresh_documents = pushed.docs;
+                    layout_versions = pushed.layout_versions;
+                    ownership_docs = pushed.ownership_docs;
+                    if pushed.woke && opening.is_none() {
                         opening = Some(Box::pin(open(&executor, core.clone(), false)));
                     }
                 }
@@ -277,7 +271,9 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 }
                 if let Some(watching) = watching {
                     this.documents_watching = watching;
+                    mods::set_relation_core(watching.then_some(&core));
                 }
+                mods::invalidate_relations(refresh_documents, ownership_docs);
                 if watching == Some(true) || local_document.is_some() {
                     this.documents
                         .entry(String::new())
@@ -290,6 +286,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 }
                 let changed = machine_list.is_some()
                     && this.documents_updated(machine_list, vec![], window, cx);
+                let terminals_changed = listed.is_some();
                 if let Some((list, finished)) = listed {
                     let changed = mods::publish_finished_helpers(finished);
                     this.terminals_listed(list, window, cx);
@@ -305,11 +302,17 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 if tick {
                     this.fit_hidden_tabs(window, cx);
                 }
-                if tick || refresh_documents {
+                let layout_changed = !layout_versions.is_empty();
+                for (machine, version) in layout_versions {
+                    if let Some(slot) = this.documents.get_mut(&machine) {
+                        slot.observe_version(version);
+                    }
+                }
+                if tick || refresh_documents || layout_changed {
                     this.flush_documents(refresh_documents, window, cx);
                 }
-                if tick {
-                    this.poll_app_mailboxes(window, cx);
+                if tick || terminals_changed {
+                    this.service_app_mailboxes(window, cx);
                 }
                 true
             }) {

@@ -207,6 +207,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   const initialize = async (ctx: ExtensionContext) => {
     await publishing.catch(() => {});
     await ipc?.stop(); ipc = undefined;
+    client?.close();
     client = undefined; service = undefined; inspection = undefined; selectionError = undefined; lastPublication = '';
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return;
     const session = ctx.sessionManager.getSessionId();
@@ -216,10 +217,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
     const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindOrigin }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
     const candidate = new AppClient(bindOrigin, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery') });
-    const owner = await candidate.terminal();
+    const owner = await candidate.terminal().catch(error => { candidate.close(); throw error; });
     // A nested Pi, such as a replicate copy behind a wrapper shell, does not own
     // the terminal it inherited. It stays inactive instead of warning on every publication.
-    if (!ownsTerminal(owner, process.pid)) return;
+    if (!ownsTerminal(owner, process.pid)) { candidate.close(); return; }
     client = candidate;
     selectionError = ctx => workflowSelectionError(pi.getFlag('herdr-workflow-model'), pi.getFlag('herdr-workflow-thinking'), ctx.model, pi.getThinkingLevel());
     // /reload must never reopen the fallback window of an already-started agent.
@@ -329,7 +330,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   });
   // Keep the last label after exit: the app rejects its stale PID for catalogs and
   // mutations, while the startup observer can distinguish success from early exit.
-  pi.on('session_shutdown', async () => { await publishing.catch(() => {}); await ipc?.stop(); ipc = undefined; client = undefined; service = undefined; });
+  pi.on('session_shutdown', async () => { await publishing.catch(() => {}); await ipc?.stop(); ipc = undefined; client?.close(); client = undefined; service = undefined; });
 
   const namespace = { name: 'Herdr', description: 'Start and wait for the user’s independent agents in Herdr App', instructions: 'Start independent agents for the user only at the user’s request or as the orchestrator of a series of tasks the user gave you. For your own work use replicate or subagent. Keep user-owned agents running after your task ends.' };
   const outputSchema = Type.Object({}, { additionalProperties: true });

@@ -1705,6 +1705,9 @@ All of it is in `herdr.d.ts`. In short:
   copy, subscribe before reading the initial state, and explicitly `cx.notify()` the affected
   view when its data changes. Manual keys remain fixed until the copy unloads. Other keys keep
   their ordinary automatic invalidation. The exact keys and type are in `herdr.d.ts`.
+  For helper ownership, include `helperRelations` in that loop. A change to
+  `helperRelationsRevision()` invalidates previous relation answers; re-read them with
+  `helperRelations(addresses)`. Track agent/session changes separately.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all; values survive a restart), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),

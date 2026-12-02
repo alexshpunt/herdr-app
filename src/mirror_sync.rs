@@ -17,6 +17,8 @@ pub struct Slot {
     connected_since: Option<u64>,
     pub pending: Option<mpsc::Receiver<Outcome>>,
     pub dirty: bool,
+    observed_version: Option<u64>,
+    retry_at: Option<std::time::Instant>,
     pub blocked: bool,
     pub error: Option<String>,
     pub notified_error: Option<String>,
@@ -30,12 +32,44 @@ impl Slot {
     }
 
     pub fn ready(&self) -> bool {
-        self.connected && self.pending.is_none() && (!self.blocked || self.dirty)
+        self.connected && self.pending.is_none()
+            && self.retry_at.is_none_or(|at| std::time::Instant::now() >= at)
+            && (!self.blocked || self.needs_read())
+    }
+
+    pub fn needs_read(&self) -> bool {
+        self.dirty || self.observed_version.is_some()
+    }
+
+    pub fn observe_version(&mut self, version: u64) {
+        // An in-flight read or write may apply a different version before the
+        // event is serviced (including a delete back to version zero).
+        self.observed_version = (self.pending.is_some() || version != self.version).then_some(version);
+    }
+
+    pub fn start_sync(&mut self, reply: mpsc::Receiver<Outcome>) {
+        self.pending = Some(reply);
+        self.dirty = false;
+        self.observed_version = None;
+    }
+
+    pub fn applied_version(&mut self, version: u64) {
+        self.version = version;
+        self.retry_at = None;
+        if self.observed_version.is_some_and(|seen| seen == version || (seen != 0 && seen < version)) {
+            self.observed_version = None;
+        }
+    }
+
+    pub fn retry_later(&mut self) {
+        self.retry_at = Some(std::time::Instant::now() + Duration::from_secs(5));
     }
 
     pub fn connection(&mut self, connected: bool, since: Option<u64>, reason: Option<String>) {
         if connected && (!self.connected || self.connected_since != since) {
             self.blocked = false;
+            self.retry_at = None;
+            self.observed_version = None;
             self.dirty = true;
             self.available = false;
             self.read_attempted = false;
@@ -146,6 +180,34 @@ mod tests {
         slot.dirty = false;
         assert!(!slot.ready());
         slot.blocked = false;
+        assert!(slot.ready());
+    }
+
+    #[test]
+    fn layout_echoes_do_not_read_but_deletion_during_a_read_does() {
+        let mut slot = Slot { connected: true, ..Default::default() };
+        slot.applied_version(10);
+        slot.observe_version(10);
+        assert!(!slot.needs_read());
+        slot.observe_version(11);
+        assert!(slot.needs_read());
+        let (_tx, rx) = mpsc::channel();
+        slot.start_sync(rx);
+        slot.observe_version(0);
+        slot.pending.take();
+        slot.applied_version(11);
+        assert!(slot.needs_read());
+        slot.applied_version(0);
+        assert!(!slot.needs_read());
+    }
+
+    #[test]
+    fn layout_refreshes_wait_out_transient_failures_but_reconnect_rearms_them() {
+        let mut slot = Slot::default();
+        slot.connection(true, Some(1), None);
+        slot.retry_later();
+        assert!(!slot.ready());
+        slot.connection(true, Some(2), None);
         assert!(slot.ready());
     }
 
