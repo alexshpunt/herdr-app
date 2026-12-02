@@ -827,6 +827,30 @@ pub fn offline() -> Arc<Core> {
     })
 }
 
+/// A request/reply transport for tests. The handler sees the actual RPCs from Core.
+#[cfg(test)]
+pub fn test_rpc(mut handle: impl FnMut(&Value) -> Result<Value, Value> + Send + 'static) -> Arc<Core> {
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let routes = Arc::new(Mutex::new(Routes::default()));
+    let replies = routes.clone();
+    std::thread::spawn(move || {
+        let _lost = lost_tx;
+        while let Ok(frame) = frames.recv() {
+            let (channel, kind, payload) = read_frame(&mut frame.as_slice()).unwrap();
+            assert_eq!((channel, kind), (0, DATA));
+            let request: Value = serde_json::from_slice(&payload).unwrap();
+            let reply = replies.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap());
+            if let Some(reply) = reply {
+                let _ = reply.send(handle(&request));
+            }
+        }
+    });
+    Arc::new(Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(child), lost })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

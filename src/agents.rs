@@ -594,6 +594,61 @@ mod tests {
     }
 
     #[test]
+    fn remove_confirms_finished_pi_with_or_without_its_tab() {
+        let mut finished = record();
+        finished["state"] = json!("finished");
+        finished["reason"] = json!("exited");
+        finished["exit_code"] = json!(0);
+        let core = crate::hc::test_rpc(move |rpc| {
+            assert_eq!(rpc["method"], "terminal.get", "a finished Pi must not be killed or relabelled");
+            assert_eq!(rpc["params"]["terminal"], "remote/t1");
+            Ok(finished.clone())
+        });
+        let dedicated = json!({"tab":"tb1","dedicated":true});
+        let remove = |args: &Value, placement: Option<&Value>| {
+            request(&core, "agent.remove", args, placement, None, ClosedBy::User, &Value::Null)
+        };
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for placement in [Some(&dedicated), None] {
+            let result = remove(&identity, placement).unwrap();
+            assert_eq!(result, json!({
+                "terminal":"remote/t1","pid":7,"session":"s1","action":"agent.remove",
+                "outcome":"removed","exit":{"kind":"code","code":0}
+            }));
+            assert_eq!(
+                removal_tab(placement, placement, placement.is_some()).unwrap().as_deref(),
+                placement.map(|_| "tb1")
+            );
+            for stale in [json!({"terminal":"remote/t1","pid":8,"session":"s1"}), json!({"terminal":"remote/t1","pid":7,"session":"s2"})] {
+                assert!(remove(&stale, placement).is_err());
+            }
+        }
+        let split = json!({"tab":"tb1","dedicated":false});
+        assert!(remove(&identity, Some(&split)).is_err());
+        assert!(removal_tab(Some(&dedicated), None, false).is_err(), "never close a newly placed tab");
+    }
+
+    #[test]
+    fn remove_does_not_kill_an_unplaced_live_or_asleep_pi() {
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for state in ["live", "asleep"] {
+            let mut pi = record();
+            pi["state"] = json!(state);
+            let (calls, seen) = std::sync::mpsc::channel();
+            let core = crate::hc::test_rpc(move |rpc| {
+                calls.send(rpc["method"].clone()).unwrap();
+                if rpc["method"] == "terminal.get" {
+                    Ok(pi.clone())
+                } else {
+                    Err(json!({"message":"unexpected mutating RPC"}))
+                }
+            });
+            assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
+        }
+    }
+
+    #[test]
     fn removal_requires_a_dedicated_tab_and_preserves_split_panes() {
         let expected = json!({"tab":"tb1","dedicated":true});
         assert_eq!(
