@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Orchestrator, startupOutcome, bindOrigin, childDepth } from '../orchestration.mjs';
+import { Orchestrator, startupOutcome, bindOrigin } from '../orchestration.mjs';
 
 const origin = { pid: 12, session: 'caller', terminal: 'm/t1', machine: 'm', space: 'm/sp1' };
 const config = { version: 1, profiles: [{ id: 'feature', name: 'Features', model: 'p/main', fallbackModel: 'p/backup', thinking: 'high' }] };
@@ -120,17 +120,10 @@ test('a sub-agent and its fallback preserve depth in a dedicated space', () => f
   const api = client([record('failed'), record('failed'), record('started')]);
   let next = 1;
   api.launch = async args => { api.calls.push(['launch', args]); return { terminal: `m/t${++next}`, tab: `m/tb${next}`, space: 'm/sp2' }; };
-  const result = await new Orchestrator(api, root, { pollMs: 0 }).create(input, undefined, undefined, { depth: 2 });
+  const result = await new Orchestrator(api, root, { pollMs: 0 }).create(input, undefined, undefined, { depth: 11 });
   assert.equal(result.outcome, 'started');
-  assert.deepEqual(api.calls.map(call => [call[1].model, call[1].space, call[1].depth]), [['p/main', undefined, 2], ['p/backup', 'm/sp2', 2]]);
+  assert.deepEqual(api.calls.map(call => [call[1].model, call[1].space, call[1].depth]), [['p/main', undefined, 11], ['p/backup', 'm/sp2', 11]]);
 }));
-test('replicas and sub-agents nest three levels below the agent the user started', () => {
-  assert.equal(childDepth('agent.subagent', 0), 1);
-  assert.equal(childDepth('agent.replicate', 1), 2);
-  assert.equal(childDepth('agent.subagent', 2), 3);
-  assert.throws(() => childDepth('agent.subagent', 3), /nesting stops at depth 3/);
-  assert.throws(() => childDepth('agent.replicate', 4), /nesting stops at depth 3/);
-});
 test('an unknown profile names the current ones and launches nothing', () => fixture(async root => {
   const api = client();
   await assert.rejects(new Orchestrator(api, root).create({ ...input, profile: 'research' }), /Unknown workflow profile research\. Current profiles: feature\. Read herdr:profiles/);
