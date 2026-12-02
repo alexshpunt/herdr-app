@@ -118,7 +118,24 @@ npm test --prefix integrations/orchestration
 
 The suite covers request receipts, fallback boundaries and identity guards, plus real-Pi deferred registration, native tool error rendering and module refresh on reload. Run integration checks on the build worker. Verify the installed App and reloaded Pi when changing the runtime contract.
 
-For installed-App verification without paid inference, copy `test/fixtures/live-provider.ts` into an isolated test project's `.pi/extensions/`. It registers `herdr-fixture/{controller,success,primary-error,fallback-error,late-error,slow}`. Use a separate `HERDR_APP_HOME`, `HC_SESSION` and `PI_CODING_AGENT_DIR`. Load `pi-agent-ide` and `pi-agent-herdr` for resource checks. The controller's first user message is JSON `{ "name": "read", "arguments": { "path": "herdr:" } }`; it calls the actual shared resource tool and prints its result. Never install the fixture in personal extension settings. Remove the test App, its own core holder and project after verification.
+### Live fixture setup
+
+Use a separate App executable, App home, Core session and scratch Pi profile. Use a private Core config directory (`XDG_CONFIG_HOME`) and leave `HC_SOCKET` unset so the fixture uses its own session endpoint. On the Windows worker, set these values in the interactive launch script, not just in the SSH or WSL shell that schedules it. Use a one-off Interactive scheduled task with `-RunLevel Limited`.
+
+Before starting the App or any fixture Pi, set `HERDR_APP_HOME`, `HC_SESSION` (a dedicated `test-*` session) and `PI_CODING_AGENT_DIR` (an absolute scratch path) in that launch environment. Start the test Core explicitly with `hc server start`. Then run the preflight from this directory:
+
+```powershell
+& $hc server start
+if ($LASTEXITCODE -ne 0) { throw 'Fixture Core did not start' }
+& node test/live-preflight.mjs fixture.json
+if ($LASTEXITCODE -ne 0) { throw 'Do not start the fixture App or Pi' }
+```
+
+Set `$hc` to the absolute path of your test `hc.exe`. The JSON must include `hc`, `appHome`, `coreSession` and `piAgentDir` with the same executable, App home, Core session and scratch directory. Keep the path spelling identical in `piAgentDir` and `PI_CODING_AGENT_DIR`; `hc`, `appHome` and `piAgentDir` must be absolute. Use the same Core config and session to start the App. The live runners (`test/live-app.mjs`, `test/live-inspect.mjs` and `test/live-sleep.mjs`) use these fields and check them again before issuing App commands.
+
+The preflight checks that the machine registry is empty and that a local `machine.exec` (`hc exec`, no `--env`) sees the exact scratch path. An empty registry does not prove that the local Core has the scratch environment: the App can write its managed extension on connect, before launching Pi. If the variable is missing or different, stop **only** the test Core with `hc server stop`, set the scratch variable in the launch environment, explicitly start the test Core again, and rerun the preflight.
+
+After it passes, copy `test/fixtures/live-provider.ts` into the isolated test project's `.pi/extensions/` to verify without paid inference. It registers `herdr-fixture/{controller,success,primary-error,fallback-error,late-error,slow}`. Load `pi-agent-ide` and `pi-agent-herdr` for resource checks. The controller's first user message is JSON `{ "name": "read", "arguments": { "path": "herdr:" } }`; it calls the actual shared resource tool and prints its result. Never install the fixture in personal extension settings. Remove the test App, its own core holder and project after verification.
 
 ### Workflow UI regression check
 
