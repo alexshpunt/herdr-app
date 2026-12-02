@@ -227,6 +227,10 @@ impl Browser {
             match view.set_visible(show) {
                 Ok(()) => {
                     self.visible = show;
+                    #[cfg(windows)]
+                    if !show && hitbox.is_none() && self.live.is_none() {
+                        windows::request_present_after_hide(window);
+                    }
                     // GTK can restore its default size when a hidden child is shown.
                     #[cfg(target_os = "linux")]
                     if show {

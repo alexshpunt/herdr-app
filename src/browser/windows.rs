@@ -159,6 +159,22 @@ pub(super) fn close(
     }).detach();
 }
 
+pub(super) fn request_present_after_hide(window: &Window) {
+    use std::sync::OnceLock;
+
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("HERDR_EXPERIMENT_WEBVIEW_REPRESENT").as_deref() == Ok("1")) {
+        return;
+    }
+
+    // The hide happens during paint, when refresh would be ignored. Submit
+    // one more full frame after the transition, even if the terminal is idle.
+    window.on_next_frame(|window, _| {
+        tracing::debug!("requesting an extra full frame after WebView2 hide");
+        window.refresh();
+    });
+}
+
 fn parent(window: &Window) -> anyhow::Result<Parent> {
     match HasWindowHandle::window_handle(window)?.as_raw() {
         RawWindowHandle::Win32(handle) => Ok(Parent(handle)),
