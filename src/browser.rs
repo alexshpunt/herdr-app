@@ -410,7 +410,7 @@ fn live_message(state: &State, message: &str, window: &mut Window, cx: &mut gpui
                 Some(2) => gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-dx * f32::from(bounds.size.width)), gpui::px(-dy * f32::from(bounds.size.height)))),
                 _ => return,
             };
-            window.dispatch_event(gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent { position, delta, ..Default::default() }), cx);
+            window.dispatch_event(gpui::PlatformInput::Scroll(gpui::ScrollEvent { position, delta, ..Default::default() }), cx);
         }
         _ => {}
     }

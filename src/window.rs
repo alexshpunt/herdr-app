@@ -1108,7 +1108,7 @@ impl AppWindow {
         }
     }
 
-    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+    fn read_config(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (bool, bool) {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
@@ -1164,7 +1164,7 @@ impl AppWindow {
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (settings_changed, programs_changed) = self.read_config(cx);
+        let (settings_changed, programs_changed) = self.read_config(window, cx);
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -1187,7 +1187,7 @@ impl AppWindow {
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
-        self.read_config(cx);
+        self.read_config(window, cx);
         self.apply_look(window, cx);
         name.filter(|_| !gone.is_empty()).map(|name| (name, gone))
     }
