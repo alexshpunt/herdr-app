@@ -143,6 +143,9 @@ fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64
     if state == Some("blocked") {
         return Err("The agent is waiting for the user. Do not bypass its question.".into());
     }
+    if pi_label(record).is_some_and(|label| label["startup"] == "interrupted") {
+        return Err("The agent was interrupted during startup. Inspect its recovered session before resuming or closing it.".into());
+    }
     if pi_label(record).is_none_or(|label| label["startup"] != "started") {
         return Err(
             "The agent is still starting. Give its first message through create, not send.".into(),

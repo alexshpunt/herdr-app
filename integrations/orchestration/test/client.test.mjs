@@ -4,6 +4,7 @@ import { AppClient, ownsTerminal, requestViaMailbox, resolveHc, workflowSelectio
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 test('workflow startup refuses a silently substituted model or thinking level', () => {
   const selected = { provider: 'p', id: 'model' };
   assert.equal(workflowSelectionError('p/model', 'high', selected, 'high'), undefined);
@@ -25,10 +26,22 @@ test('message delivery has time for wake and Pi startup', async () => {
 });
 const route = { version: 1, app: 'app-a', epoch: 'epoch-a', mailbox: 'herdr.orchestration.t1' };
 const identity = { pid: 12, session: 'session-a', terminal: 't1' };
-function fixture({ restart = false, accepted = false, conflicts = 0, unknown = false, acknowledgementConflicts = 0, concurrentEntry, initialValue = null, refusal } = {}) {
+function fixture({ restart = false, accepted = false, conflicts = 0, unknown = false, acknowledgementConflicts = 0, concurrentEntry, initialValue = null, refusal, hold = false } = {}) {
   let version = 0, value = structuredClone(initialValue), writes = 0;
   const calls = [];
-  return { calls, get writes() { return writes; }, get value() { return structuredClone(value); }, remove(id) { delete value.requests[id]; version++; }, async call(method, args) {
+  return {
+    calls, get writes() { return writes; }, get value() { return structuredClone(value); },
+    remove(id) { delete value.requests[id]; version++; },
+    completeNext() {
+      const request = Object.values(value.requests).filter(entry => entry.state === 'ready')
+        .sort((a, b) => a.sequence - b.sequence)[0];
+      assert.ok(request);
+      request.state = 'done';
+      request.result = { removed: request.wire.args.terminal };
+      version++;
+      return request.result.removed;
+    },
+    async call(method, args) {
     calls.push([method, structuredClone(args)]);
     if (method === 'doc.get') {
       if (value && restart) return { version, value: { version: 1, epoch: 'new-epoch', requests: {} } };
@@ -45,7 +58,7 @@ function fixture({ restart = false, accepted = false, conflicts = 0, unknown = f
       if (conflicts-- > 0 || args.version !== version) throw Object.assign(new Error('Concurrent edit'), { code: 'conflict' });
       writes++;
       value = structuredClone(args.value); version++;
-      for (const request of Object.values(value.requests)) if (request.state === 'ready') {
+      for (const request of Object.values(value.requests)) if (!hold && request.state === 'ready') {
         request.state = accepted ? 'accepted' : 'done';
         request.result = refusal ?? { agents: [], marker: 'origin-app' };
       }
@@ -82,22 +95,63 @@ test('concurrent mailbox mutations survive explicit admission conflicts', async 
   assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 6);
   assert.deepEqual(core.value.requests, {});
 });
-test('mutation admission bounds conflicts and reports contention separately from a full queue', async () => {
-  const core = fixture({ conflicts: 100 });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 2000 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'busy');
-  assert.equal(core.calls.filter(([method]) => method === 'doc.set').length, 8);
+test('54 parallel closes drain in FIFO while other sources complete mixed work', async () => {
+  const owner = fixture({ hold: true });
+  const targets = Array.from({ length: 54 }, (_, i) => `helper-${i}`);
+  const closes = targets.map(terminal =>
+    requestViaMailbox(owner, route, identity, { do: 'agent.remove', args: { terminal } }, { timeout: 5000, pollMs: 1 }));
+  const counts = closes.map(p => p.then(result => result.removed));
+  const pending = Promise.all(counts);
+  const mixed = await Promise.all(['t2', 't3', 't4'].map((terminal, i) => {
+    const core = fixture();
+    const source = { ...route, mailbox: `herdr.orchestration.${terminal}` };
+    const caller = { ...identity, terminal, session: `session-${terminal}` };
+    return requestViaMailbox(core, source, caller, [
+      { do: 'agent.inspect', args: { terminal: 't10' } },
+      { do: 'agent.send', args: { terminal: 't11', message: 'Fixture message' } },
+      { ls: true },
+    ][i], { timeout: 1000, pollMs: 1 });
+  }));
+  assert.ok(mixed.every(result => result.marker === 'origin-app'));
+  await until(() => owner.calls.filter(([method]) => method === 'terminal.label').length === 54);
+  assert.equal(Object.keys(owner.value.requests).length, 54, 'nothing has to finish to admit the whole burst');
+  for (const [i, target] of targets.entries()) {
+    assert.equal(owner.completeNext(), target);
+    assert.equal(await counts[i], target);
+  }
+  assert.deepEqual(await pending, targets);
+  assert.deepEqual(owner.value.requests, {});
+});
+
+async function until(predicate) {
+  const end = Date.now() + 2000;
+  while (!predicate() && Date.now() < end) await delay(1);
+  assert.ok(predicate());
+}
+test('contention waits until the request deadline and suggests a safe retry', async () => {
+  const core = fixture({ conflicts: Infinity });
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 25, pollMs: 1 }), error =>
+    error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'deadline'
+    && /before its deadline/.test(error.message) && /wait.*retry/i.test(error.message));
   assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 0);
 });
-test('a slow read after a conflict cannot submit after the retry budget', async () => {
-  const base = fixture({ conflicts: 1 });
-  let reads = 0;
-  const core = { async call(method, args) {
-    if (method === 'doc.get' && ++reads === 2) await new Promise(resolve => setTimeout(resolve, 300));
+test('a request can expire behind a stalled admission without running later', async () => {
+  const base = fixture();
+  let unblock;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  let first = true;
+  const blocked = { async call(method, args) {
+    if (method === 'doc.get' && first) { first = false; await gate; }
     return base.call(method, args);
   } };
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 2000 }), error => error.reason === 'busy');
-  assert.equal(base.calls.filter(([method]) => method === 'doc.set').length, 1);
-  assert.equal(base.calls.filter(([method]) => method === 'terminal.label').length, 0);
+  const submit = core => requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: core === blocked ? 500 : 15, pollMs: 1 });
+  const earlier = submit(blocked);
+  try {
+    await assert.rejects(submit(base), error => error.reason === 'deadline');
+    assert.equal(base.calls.length, 0);
+  } finally { unblock(); }
+  await earlier;
+  assert.equal(base.calls.filter(([method]) => method === 'terminal.label').length, 1);
 });
 test('a completed request is acknowledged after a concurrent mailbox update', async () => {
   const core = fixture({ acknowledgementConflicts: 2 });
@@ -128,43 +182,30 @@ test('an unconfirmed acknowledgement does not replay a completed mutation', asyn
   assert.equal(core.calls.filter(([method, args]) => method === 'doc.set' && Object.keys(args.value.requests).length === 0).length, 1);
   assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 1);
 });
-test('a full mailbox waits for expired entries instead of rejecting a new request', async () => {
-  const expires = Date.now() + 30;
-  const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'done', expires }]));
+test('an occupied document waits for byte space without refusing an ordinary request', async () => {
+  const entries = { prior: { state: 'done', expires: Date.now() + 5000, result: 'x'.repeat(899800) } };
   const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 200, pollMs: 5 });
-  assert.equal(result.marker, 'origin-app');
+  const request = requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 500, pollMs: 5 });
+  await until(() => core.calls.some(([method]) => method === 'doc.get'));
+  assert.equal(core.writes, 0);
+  core.remove('prior');
+  assert.equal((await request).marker, 'origin-app');
   assert.deepEqual(core.value.requests, {});
 });
-test('a full mailbox admits a new request after another caller acknowledges its result', async () => {
-  const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'done', expires: Date.now() + 5000 }]));
-  const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  const request = requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 200, pollMs: 5 });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(core.writes, 0);
-  core.remove('old-0');
-  assert.equal((await request).marker, 'origin-app');
-  delete entries['old-0'];
-  assert.deepEqual(core.value.requests, entries);
+test('an individually oversized request asks the caller to shorten it', async () => {
+  const core = fixture();
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: { text: 'x'.repeat(900000) } }), error =>
+    error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'size' && /shorten/i.test(error.message));
+  assert.equal(core.calls.length, 0);
 });
-test('a mailbox full past the deadline does not submit a new mutation', async () => {
-  const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'accepted', expires: Date.now() + 5000 }]));
-  const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 5 }), error => error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'queue');
-  assert.equal(core.calls.filter(([method]) => method === 'doc.set' || method === 'terminal.label').length, 0);
-  assert.deepEqual(core.value.requests, entries);
+test('a still-unclaimed request is withdrawn at its deadline', async () => {
+  const core = fixture({ hold: true });
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 30, pollMs: 1 }), error =>
+    error.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied' && error.reason === 'deadline' && /was not run.*retry/i.test(error.message));
+  assert.deepEqual(core.value.requests, {});
+  assert.equal(core.calls.filter(([method]) => method === 'terminal.label').length, 1);
 });
-test('a mutation is not dispatched later after it encountered a full mailbox', async () => {
-  const entries = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`old-${i}`, { state: 'done', expires: Date.now() + 5000 }]));
-  const core = fixture({ initialValue: { version: 1, epoch: route.epoch, requests: entries } });
-  const request = requestViaMailbox(core, route, identity, { do: 'tab.new', args: {} }, { timeout: 100, pollMs: 5 });
-  const result = request.then(() => 'submitted', () => 'refused');
-  await new Promise(resolve => setTimeout(resolve, 20));
-  core.remove('old-0');
-  assert.equal(await result, 'refused');
-  assert.equal(core.calls.filter(([method]) => method === 'doc.set' || method === 'terminal.label').length, 0);
-});
-test('concurrent calls above the mailbox bound complete without losing or leaving results', async () => {
+test('concurrent reads complete without losing or leaving results', async () => {
   const core = fixture();
   const calls = Array.from({ length: 12 }, (_, i) => requestViaMailbox(core, route, identity, { do: 'agent.inspect', args: { terminal: `t${i}` } }, { timeout: 2000, pollMs: 1 }));
   const results = await Promise.all(calls);

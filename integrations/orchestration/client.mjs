@@ -98,43 +98,79 @@ export class CoreRpc {
 const validRoute = route => route?.version === 1 && typeof route.app === 'string' && route.app && typeof route.epoch === 'string' && route.epoch && /^[a-z0-9][a-z0-9_.-]{0,31}$/.test(route.mailbox);
 const document = (value, epoch) => value?.version === 1 && value.epoch === epoch && value.requests && typeof value.requests === 'object' && !Array.isArray(value.requests) ? value : { version: 1, epoch, requests: {} };
 const conflict = error => error.code === 'conflict';
+// Core documents have a byte limit, not a request-count limit. Leave room
+// for App to replace each wire with a compact result/refusal.
+const MAILBOX_BYTES = 900000;
+const MIN_ENTRY_BYTES = 512;
+const RPC_GRACE_MS = 120000;
+const encodedBytes = value => Buffer.byteLength(JSON.stringify(value));
+function fitsMailbox(value) {
+  return encodedBytes(value) + Object.values(value.requests).reduce((reserve, entry) =>
+    reserve + (entry.state === 'done' ? 0 : Math.max(0, MIN_ENTRY_BYTES - encodedBytes(entry))), 0) <= MAILBOX_BYTES;
+}
+
+function readOnlyRequest(wire) {
+  return wire.ls === true
+    || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do)
+    || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'doc.get'].includes(wire.args?.method));
+}
+
+// Only admission is serialized here. One source's queue never prevents
+// another source from submitting, and acknowledgements can free byte space.
+const admissions = new Map();
+function admit(mailbox, deadline, expired, submit) {
+  const prior = admissions.get(mailbox) ?? Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(expired()), Math.max(1, deadline - Date.now()));
+    const next = prior.then(async () => {
+      clearTimeout(timer);
+      try {
+        if (Date.now() >= deadline) throw expired();
+        resolve(await submit());
+      } catch (error) { reject(error); }
+    }).finally(() => {
+      if (admissions.get(mailbox) === next) admissions.delete(mailbox);
+    });
+    admissions.set(mailbox, next);
+  });
+}
+
 export async function requestViaMailbox(core, route, identity, wire, { timeout = 15000, pollMs = 250, prepareReceipt, onAdmitted } = {}) {
   if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
-  const id = randomUUID(), lifetime = Math.min(timeout, 120000);
-  const receipt = prepareReceipt ? await prepareReceipt(id) : undefined;
-  // Mutations cannot wait for queue space: cancellation is not propagated by
-  // the bridge. Retry only confirmed conflicts, immediately and within a small
-  // budget; never retry an unconfirmed write.
-  const readOnly = wire.ls === true || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
-  let admissionDeadline = Date.now() + lifetime;
-  let expires, admitted = false, reason = 'busy', conflicts = 0;
-  do {
-    const current = await core.call('doc.get', { name: route.mailbox });
-    if (Date.now() >= admissionDeadline) break;
-    const value = structuredClone(document(current.value, route.epoch));
-    for (const [key, entry] of Object.entries(value.requests)) if (entry.expires < Date.now()) delete value.requests[key];
-    if (Object.keys(value.requests).length < 8) {
-      reason = 'busy';
-      expires = Date.now() + lifetime;
-      value.requests[id] = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire, ...(receipt ? { receipt } : {}) };
-      if (Buffer.byteLength(JSON.stringify(value)) > 900000) throw new Error('The App request exceeds the bounded mailbox size');
-      try { await core.call('doc.set', { name: route.mailbox, version: current.version, value }); admitted = true; break; }
-      catch (error) {
-        if (!conflict(error)) throw error;
-        if (!readOnly && ++conflicts === 1) admissionDeadline = Math.min(admissionDeadline, Date.now() + 250);
-        if (!readOnly && conflicts >= 8) break;
-        if (!readOnly) continue;
-      }
-    } else {
-      reason = 'queue';
-      if (!readOnly) break;
+  const id = randomUUID(), expires = Date.now() + Math.min(timeout, 120000);
+  const expired = () => Object.assign(new Error('The Herdr App could not submit this request before its deadline. This request was not submitted. Wait for the App to respond, then retry.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline' });
+  await admit(route.mailbox, expires, expired, async () => {
+    const request = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire };
+    const largestRequest = { ...request, sequence: Number.MAX_SAFE_INTEGER, ...(prepareReceipt ? { receipt: receiptName(id) } : {}) };
+    if (!fitsMailbox({ version: 1, epoch: route.epoch, requests: { [id]: largestRequest } })) {
+      throw Object.assign(new Error('This Herdr request exceeds the single-document size limit. Shorten its input before retrying.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'size' });
     }
-    if (Date.now() < admissionDeadline) await delay(Math.max(1, Math.min(pollMs, admissionDeadline - Date.now())));
-  } while (Date.now() < admissionDeadline);
-  if (!admitted) throw Object.assign(new Error(reason === 'queue' ? 'The Herdr App request queue is full. This request was not submitted.' : 'The Herdr App request mailbox remained busy. This request was not submitted.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason });
+    const receipt = prepareReceipt ? await prepareReceipt(id) : undefined;
+    if (receipt) request.receipt = receipt;
+    while (Date.now() < expires) {
+      const current = await core.call('doc.get', { name: route.mailbox });
+      const value = structuredClone(document(current.value, route.epoch));
+      for (const [key, entry] of Object.entries(value.requests)) {
+        if (entry.expires + RPC_GRACE_MS < Date.now()) delete value.requests[key];
+      }
+      value.requests[id] = { ...request, sequence: current.version + 1 };
+      if (Date.now() >= expires) break;
+      if (fitsMailbox(value)) {
+        try {
+          await core.call('doc.set', { name: route.mailbox, version: current.version, value });
+          return;
+        } catch (error) {
+          if (!conflict(error)) throw error;
+        }
+      }
+      await delay(Math.max(1, Math.min(pollMs, expires - Date.now())));
+    }
+    throw expired();
+  });
   onAdmitted?.();
   await core.call('terminal.label', { terminal: identity.terminal, labels: { 'herdr.app.request': id } });
-  do {
+  let withdrawalConflicts = 0;
+  while (true) {
     const current = await core.call('doc.get', { name: route.mailbox });
     if (current.value?.epoch !== route.epoch) throw new Error('The App restarted or its route changed; this request effect is unknown. Inspect it before retrying.');
     const result = current.value.requests?.[id];
@@ -159,13 +195,27 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
       if (result.result?.error) {
         const error = new Error(typeof result.result.error === 'string' ? result.result.error : JSON.stringify(result.result.error));
         if (result.result.code === 'HERDR_RECEIPT_REFUSED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'storage', refusedRequestId: id });
+        if (result.result.code === 'HERDR_DEADLINE_BEFORE_DISPATCH' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
         if (wire.do === 'agent.send' && result.result.code === 'HERDR_WAKE_FAILED' && result.result.effect === 'message-not-sent') Object.assign(error, { code: 'HERDR_WAKE_FAILED', effect: 'message-not-sent' });
         throw error;
       }
       return result.result;
     }
-    await delay(pollMs);
-  } while (Date.now() < expires);
+    if (Date.now() >= expires) {
+      // Only a confirmed CAS can prove the App did not claim a ready request.
+      if (result.state !== 'ready' || withdrawalConflicts >= 8) break;
+      const value = structuredClone(current.value);
+      delete value.requests[id];
+      try { await core.call('doc.set', { name: route.mailbox, version: current.version, value }); }
+      catch (error) {
+        if (!conflict(error)) throw error;
+        withdrawalConflicts++;
+        continue;
+      }
+      throw Object.assign(new Error('The Herdr App did not start this request before its deadline. This request was not run. Wait for the App to respond, then retry.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
+    }
+    await delay(Math.max(1, Math.min(pollMs, expires - Date.now())));
+  }
   throw new Error('The App did not confirm this request before its deadline; its effect is unknown. Inspect Herdr before retrying.');
 }
 // A nested Pi, such as one behind a wrapper shell, inherits the HC identity of a
@@ -258,7 +308,7 @@ export class AppClient {
     if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
     const wire = args[0] === 'ls' ? { ls: true } : { do: args[1], args: JSON.parse(args[2] ?? '{}') };
     const core = this.coreFactory(), tracker = this.tracking.getStore();
-    const readOnly = wire.ls === true || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do);
+    const readOnly = readOnlyRequest(wire);
     const capture = tracker && (!readOnly || wire.do === tracker.operation);
     try {
       if (capture && route.receipts !== 1) throw Object.assign(new Error('Update Herdr App before using durable recovery.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'app-version' });
@@ -272,10 +322,8 @@ export class AppClient {
       try {
         return await requestViaMailbox(core, route, { pid: this.pid, session: this.session, terminal: process.env.HC_TERMINAL_ID }, wire, { ...options, prepareReceipt, onAdmitted: () => { if (tracker && !readOnly) tracker.admittedMutation++; } });
       } catch (error) {
-        if (tracker && error?.refusedRequestId) {
-          await this.journal.preserveReceipt(tracker.id, error.refusedRequestId);
-          if (!readOnly) tracker.admittedMutation--;
-        }
+        if (tracker && error?.refusedRequestId) await this.journal.preserveReceipt(tracker.id, error.refusedRequestId);
+        if (tracker && !readOnly && (error?.refusedRequestId || error?.notDispatched)) tracker.admittedMutation--;
         throw error;
       }
     } finally { core.close(); }

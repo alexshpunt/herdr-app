@@ -35,6 +35,7 @@ export function formatAgentOutcome(value: unknown): string {
   switch (data.outcome) {
     case 'started': return terminal ? `${existing} started in ${target}.${fallback}${retainedText}` : `${existing} started. Inspect herdr: for its location.${fallback}${retainedText}`;
     case 'blocked': return `${agent} in ${target} is waiting for the user. Read ${target} and tell the user what it needs.${retainedText}`;
+    case 'interrupted': return `${agent} in ${target} was interrupted during startup. Inspect its recovered session before resuming or closing it.${retainedText}`;
     case 'model-failed': return `${agent} in ${target} failed during startup. Read ${target} for the cause before deciding what to do.${retainedText}`;
     case 'exited': return `${agent} in ${target} exited during startup. Read ${target} for the cause; inspect herdr: if the terminal is no longer available.${retainedText}`;
     case 'pending': case 'still_working': return `${agent} in ${target} may still be starting. Read ${target} before retrying.${retainedText}`;
@@ -61,11 +62,17 @@ export async function startSubagent(service: Service | undefined, args: Record<s
   }
 }
 
+function hasStarted(ctx: ExtensionContext): boolean {
+  return ctx.sessionManager.getBranch().some(entry => entry.type === 'message'
+    && entry.message.role === 'assistant' && entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted');
+}
+
 export default function herdrOrchestration(pi: ExtensionAPI): void {
   // Pi exits on a long option no extension registered. Herdr's launch flags stay known even
   // while Workflow is turned off, so a replica or agent started just before still runs.
   pi.registerFlag('herdr-workflow-model', { type: 'string', description: 'Exact model requested by a Herdr workflow launch' });
   pi.registerFlag('herdr-workflow-thinking', { type: 'string', description: 'Exact thinking level requested by a Herdr workflow launch' });
+  pi.registerFlag('herdr-workflow-recovery', { type: 'boolean', description: 'Herdr recovered a workflow Pi that had not completed startup' });
   pi.registerFlag('herdr-depth', { type: 'string', description: 'Nesting depth of a Herdr replica or sub-agent; set by the launch' });
   // After a reboot or a lost holder, the core reopens this session in the terminal
   // instead of a bare shell. This works whether or not Workflow is turned on.
@@ -81,7 +88,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         resume = createResume();
       }
       const flags = Object.fromEntries(['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'].map(name => [name, pi.getFlag(name)]));
-      await resume.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags });
+      await resume.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx) });
     } catch (value) {
       if (resumeWarned) return;
       resumeWarned = true;
@@ -132,7 +139,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let service: InstanceType<typeof import('./orchestration.mjs').Orchestrator> | undefined;
   let ipc: Awaited<ReturnType<typeof import('./ipc.mjs').startAgentIpc>> | undefined;
   let inspection: ReturnType<typeof import('./inspect.mjs').createInspection> | undefined;
-  let startup: 'pending' | 'started' | 'failed' = 'pending';
+  let startup: 'pending' | 'started' | 'failed' | 'interrupted' = 'pending';
   let error: string | undefined;
   let ownerSession: string | undefined;
   let helperSession: string | undefined;
@@ -218,7 +225,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     selectionError = ctx => workflowSelectionError(pi.getFlag('herdr-workflow-model'), pi.getFlag('herdr-workflow-thinking'), ctx.model, pi.getThinkingLevel());
     // /reload must never reopen the fallback window of an already-started agent.
     // Session history also proves success when publishing the label was interrupted.
-    if (ctx.sessionManager.getBranch().some(entry => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted')) startup = 'started';
+    if (hasStarted(ctx)) startup = 'started';
     helperSession = owner.labels?.['herdr.helper-owner'] ? session : undefined;
     try {
       const previous = JSON.parse(owner.labels?.['herdr.pi'] ?? '{}');
@@ -257,7 +264,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       report: (value: unknown) => report(ctx, value),
     });
     service = new Orchestrator(client, path.join(getAgentDir(), 'herdr-orchestration', 'requests'));
-    if (startup !== 'started' && selectionError(ctx)) {
+    if (startup !== 'started' && pi.getFlag('herdr-workflow-recovery')) {
+      // The first task may not have been saved. Do not silently replay it or
+      // launch a fallback after the original process was lost.
+      startup = 'interrupted';
+      error = selectionError(ctx) ?? 'Pi was recovered before its first successful response. Inspect the recovered session before resuming the task or closing this agent.';
+      ctx.ui.notify(error, 'warning');
+    } else if (startup !== 'started' && selectionError(ctx)) {
       startup = 'failed'; error = selectionError(ctx);
       ctx.ui.notify(error!, 'error');
     }
@@ -311,7 +324,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     try { await publish(ctx); } catch (value) { report(ctx, value); }
   });
   pi.on('agent_settled', async (event, ctx) => {
-    if (!client || startup === 'started' || event.aborted || !error) return;
+    if (!client || startup === 'started' || startup === 'interrupted' || event.aborted || !error) return;
     startup = 'failed';
     try { await publish(ctx); } catch (value) { report(ctx, value); }
   });
@@ -348,7 +361,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (!client || !service) throw new Error('Herdr agent context is unavailable. Run this Pi as the foreground process of a Herdr App terminal and reload Pi.');
         const data = await execute(args, signal, value => onUpdate?.({ content: [{ type: 'text', text: formatAgentOutcome(value) }], details: value }));
         const outcome = data && typeof data === 'object' && 'outcome' in data ? data.outcome : undefined;
-        const isError = ['unknown', 'model-failed', 'exited', 'still_working', 'unconfirmed'].includes(String(outcome));
+        const isError = ['unknown', 'interrupted', 'model-failed', 'exited', 'still_working', 'unconfirmed'].includes(String(outcome));
         return { content: [{ type: 'text', text: formatAgentOutcome(data) }], details: data, structuredContent: JSON.parse(JSON.stringify(data)), isError };
       },
     });
