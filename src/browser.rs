@@ -75,7 +75,7 @@ struct Browser {
     #[cfg(windows)]
     creating: bool,
     #[cfg(windows)]
-    executor: gpui::ForegroundExecutor,
+    host: gpui::AsyncWindowContext,
     /// Wry's container window, which holds the WebView2 windows.
     #[cfg(windows)]
     hwnd: Option<isize>,
@@ -90,7 +90,8 @@ impl Drop for Browser {
         if let Some(live) = &self.live { live.suspension.invalidate(); }
         #[cfg(windows)]
         if let Some(view) = self.native.take() {
-            windows::close(&self.executor, self.hwnd, view, self.context.take());
+            let repaint = self.visible && self.live.is_none();
+            windows::close(&self.host, self.hwnd, view, self.context.take(), repaint);
         }
         #[cfg(not(windows))]
         if let Some(view) = &self.native {
@@ -227,6 +228,10 @@ impl Browser {
             match view.set_visible(show) {
                 Ok(()) => {
                     self.visible = show;
+                    #[cfg(windows)]
+                    if !show && hitbox.is_none() && self.live.is_none() {
+                        windows::request_present_after_hide(window);
+                    }
                     // GTK can restore its default size when a hidden child is shown.
                     #[cfg(target_os = "linux")]
                     if show {
@@ -246,8 +251,8 @@ impl Browser {
     fn update_suspension(&self) {
         use wry::WebViewExtWindows;
         if let (Some(live), Some(view)) = (&self.live, &self.native) {
-            suspend::visibility(&self.executor, view.webview(), live.suspension.clone(), live_page_active(self.visible, live.near));
-            live.theme.refresh(&self.executor, view, live.suspension.clone());
+            suspend::visibility(self.host.foreground_executor(), view.webview(), live.suspension.clone(), live_page_active(self.visible, live.near));
+            live.theme.refresh(self.host.foreground_executor(), view, live.suspension.clone());
         }
     }
 }
@@ -446,7 +451,7 @@ pub fn components() -> FrozenComponentRegistry {
             let ComponentArgument::String(url) = &args[0] else { unreachable!() };
             if !policy::allows_navigation(url) { return Err("Expected an HTTP(S) URL without credentials".into()); }
             let state = Rc::new(RefCell::new(Browser { window: window.window_handle().window_id(), url: url.clone(), #[cfg(windows)] live: None, native: None, #[cfg(not(target_os = "linux"))] context: None, error: None, hitbox: None, bounds: None, visible: false,
-                #[cfg(windows)] creating: false, #[cfg(windows)] executor: _cx.foreground_executor().clone(), #[cfg(windows)] hwnd: None, #[cfg(windows)] holes: Vec::new() }));
+                #[cfg(windows)] creating: false, #[cfg(windows)] host: window.to_async(_cx), #[cfg(windows)] hwnd: None, #[cfg(windows)] holes: Vec::new() }));
             VIEWS.with_borrow_mut(|views| views.push(Rc::downgrade(&state)));
             Ok(Box::new(state))
         },
@@ -499,7 +504,7 @@ pub fn components() -> FrozenComponentRegistry {
                     window: window.window_handle().window_id(), url: format!("{scheme}://localhost/index.html"),
                     live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, near: false, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new(), theme: Rc::new(live_theme::LiveTheme::default()) }),
                     native: None, context: None, error: None, hitbox: None, bounds: None, visible: false,
-                    creating: false, executor: cx.foreground_executor().clone(), hwnd: None, holes: Vec::new(),
+                    creating: false, host: window.to_async(cx), hwnd: None, holes: Vec::new(),
                 }));
                 VIEWS.with_borrow_mut(|views| views.push(Rc::downgrade(&state)));
                 Ok(Box::new(state))
@@ -532,7 +537,7 @@ pub fn components() -> FrozenComponentRegistry {
                 if let Some(view) = state.native.take() {
                     let context = state.context.take();
                     let hwnd = state.hwnd.take();
-                    windows::close(&state.executor, hwnd, view, context);
+                    windows::close(&state.host, hwnd, view, context, false);
                 }
                 state.visible = false;
                 state.holes.clear();
