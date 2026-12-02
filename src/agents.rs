@@ -20,8 +20,8 @@ pub fn require_dedicated(placement: Option<&Value>) -> Result<(), String> {
     }
 }
 
-/// Core lifecycle events can remove the tab before the kill reply reaches the
-/// window. Treat that completed removal as success, but never close a replacement.
+/// A lifecycle event can remove the tab before the request or while a kill is
+/// in flight. Accept an absent tab, but never close a replacement.
 pub fn removal_tab(
     current: Option<&Value>,
     expected: Option<&Value>,
@@ -196,7 +196,10 @@ pub fn validate_identity(record: &Value, args: &Value) -> Result<(), String> {
     if !current_pi(record) {
         return Err("No current Pi identity in this terminal. Inspect it before acting.".into());
     }
-    let label = pi_label(record).expect("checked current Pi");
+    validate_pi_label(&pi_label(record).expect("checked current Pi"), args)
+}
+
+fn validate_pi_label(label: &Value, args: &Value) -> Result<(), String> {
     if args["pid"].as_u64().is_none()
         || args["pid"] != label["pid"]
         || args["session"].as_str().is_none()
@@ -395,6 +398,48 @@ fn wake_for_send(core: &Core, address: &str, record: &Value, args: &Value) -> Re
     }
 }
 
+fn remove(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    args: &Value,
+    placement: Option<&Value>,
+    closed_by: ClosedBy<'_>,
+) -> Result<Value, String> {
+    let finished = record["state"] == "finished";
+    // A vanished placement is confirmation only for the matching finished Pi.
+    // Never end a live or sleeping terminal without a dedicated tab.
+    if !finished || placement.is_some() {
+        require_dedicated(placement)?;
+    }
+    let exit = if finished {
+        let label = pi_label(record).ok_or("No current Pi identity in this terminal. Inspect it before acting.")?;
+        validate_pi_label(&label, args)?;
+        exit_details(record)
+    } else {
+        if record["state"] == "asleep" {
+            validate_sleeping_identity(record, args)?;
+        } else {
+            validate_identity(record, args)?;
+        }
+        label_close(core, address, closed_by);
+        let killed = core
+            .call_timeout("terminal.kill", json!({"terminal":address}), std::time::Duration::from_secs(20))
+            .map_err(|e| format!("agent.remove: {e:#}"))?;
+        if killed["state"] == "live" {
+            return Err("The terminal is still live; its tab was retained.".into());
+        }
+        exit_details(&killed)
+    };
+    let mut result = json!({
+        "terminal":address,"pid":args["pid"],"session":args["session"],"action":"agent.remove","outcome":"removed"
+    });
+    if let Some(exit) = exit {
+        result["exit"] = exit;
+    }
+    Ok(result)
+}
+
 /// Runs on a worker. Re-read before mutations rather than trusting the window cache.
 pub fn request(
     core: &Core,
@@ -479,6 +524,9 @@ pub fn request(
         result[key] = confirmation[key].clone();
         return Ok(result);
     }
+    if action == "agent.remove" {
+        return remove(core, address, &record, args, placement, closed_by);
+    }
     if action == "agent.send" {
         if let Some(deadline) = deadline { ensure_send_time(deadline)?; }
     }
@@ -491,11 +539,7 @@ pub fn request(
             Err(error) => return Ok(json!({"error":error,"code":"HERDR_WAKE_FAILED","effect":"message-not-sent"})),
         }
     } else {
-        if action == "agent.remove" && record["state"] == "asleep" {
-            validate_sleeping_identity(&record, args)?;
-        } else {
-            validate_identity(&record, args)?;
-        }
+        validate_identity(&record, args)?;
         record
     };
     let params = match action {
@@ -508,10 +552,6 @@ pub fn request(
             "terminal.interrupt",
             json!({"terminal":address,"timeout":10}),
         ),
-        "agent.remove" => {
-            label_close(core, address, closed_by);
-            ("terminal.kill", json!({"terminal":address}))
-        }
         _ => return Err(format!("Unknown agent action {action}")),
     };
     let observed = core
@@ -545,15 +585,6 @@ pub fn request(
         "agent.stop" => {
             for key in ["outcome", "key"] {
                 result[key] = observed[key].clone();
-            }
-        }
-        "agent.remove" => {
-            if observed["state"] == "live" {
-                return Err("The terminal is still live; its tab was retained.".into());
-            }
-            result["outcome"] = json!("removed");
-            if let Some(exit) = exit_details(&observed) {
-                result["exit"] = exit;
             }
         }
         _ => unreachable!(),
@@ -591,6 +622,80 @@ mod tests {
         r["reason"] = json!("killed");
         r["labels"][CLOSED_BY] = Value::Null;
         assert!(summary("remote/t1", &r, None).get("exit").is_none());
+    }
+
+    #[test]
+    fn remove_confirms_finished_pi_with_or_without_its_tab() {
+        let mut finished = record();
+        finished["state"] = json!("finished");
+        finished["reason"] = json!("exited");
+        finished["exit_code"] = json!(0);
+        let core = crate::hc::test_rpc(move |rpc| {
+            assert_eq!(rpc["method"], "terminal.get", "a finished Pi must not be killed or relabelled");
+            assert_eq!(rpc["params"]["terminal"], "remote/t1");
+            Ok(finished.clone())
+        });
+        let dedicated = json!({"tab":"tb1","dedicated":true});
+        let remove = |args: &Value, placement: Option<&Value>| {
+            request(&core, "agent.remove", args, placement, None, ClosedBy::User, &Value::Null)
+        };
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for placement in [Some(&dedicated), None] {
+            let result = remove(&identity, placement).unwrap();
+            assert_eq!(result, json!({
+                "terminal":"remote/t1","pid":7,"session":"s1","action":"agent.remove",
+                "outcome":"removed","exit":{"kind":"code","code":0}
+            }));
+            assert_eq!(
+                removal_tab(placement, placement, placement.is_some()).unwrap().as_deref(),
+                placement.map(|_| "tb1")
+            );
+            for stale in [json!({"terminal":"remote/t1","pid":8,"session":"s1"}), json!({"terminal":"remote/t1","pid":7,"session":"s2"})] {
+                assert!(remove(&stale, placement).is_err());
+            }
+        }
+        let split = json!({"tab":"tb1","dedicated":false});
+        assert!(remove(&identity, Some(&split)).is_err());
+        assert!(removal_tab(Some(&dedicated), None, false).is_err(), "never close a newly placed tab");
+    }
+
+    #[test]
+    fn remove_does_not_kill_an_unplaced_live_or_asleep_pi() {
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for state in ["live", "asleep"] {
+            let mut pi = record();
+            pi["state"] = json!(state);
+            let (calls, seen) = std::sync::mpsc::channel();
+            let core = crate::hc::test_rpc(move |rpc| {
+                calls.send(rpc["method"].clone()).unwrap();
+                if rpc["method"] == "terminal.get" {
+                    Ok(pi.clone())
+                } else {
+                    Err(json!({"message":"unexpected mutating RPC"}))
+                }
+            });
+            assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
+        }
+    }
+
+    #[test]
+    fn remove_does_not_confirm_or_repeat_an_unconfirmed_kill() {
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let dedicated = json!({"tab":"tb1","dedicated":true});
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(record()),
+                "terminal.label" => Ok(Value::Null),
+                "terminal.kill" => Err(json!({"message":"result unavailable"})),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        assert!(request(&core, "agent.remove", &identity, Some(&dedicated), None, ClosedBy::User, &Value::Null).is_err());
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.label", "terminal.kill"]);
     }
 
     #[test]

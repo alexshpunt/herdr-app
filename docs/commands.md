@@ -635,7 +635,7 @@ Interrupt the inspected Pi agent with its stop key. Does not kill it or escalate
 
 ## `agent.remove`
 
-End the inspected Pi agent and remove its dedicated single-pane tab. Rejects changed identities and tabs with sibling panes.
+Close the inspected Pi agent's dedicated single-pane tab, ending the agent if needed. If the matching Pi has finished and its tab is already gone, removal succeeds. Rejects changed identities and tabs with sibling panes.
 
 | Argument | Required |
 |---|---|
