@@ -143,6 +143,23 @@ import {
   setShared,
   nextCommand,
   watchFolder,
+  spawnStream,
+  frameStats,
+  sleepSettings,
+  terminalSleepOptions,
+  helperRelations,
+  helperRelationsRevision,
+  workflow,
+  env,
+  listFolder,
+  folderPickerSupportsDirectory,
+  pickLocatedFolder,
+  remoteFolderExists,
+  finishedHelpers,
+  nextLink,
+  apps,
+  ready,
+  nextSnapshotChange,
 } from "herdr";
 
 class ChildCard extends View {
@@ -467,6 +484,13 @@ export default class KitchenSink extends View {
     void herdrProps();
     setShared("ks-key", { ok: true });
     void shared("ks-key");
+    void env("HOME");
+    void frameStats();
+    void folderPickerSupportsDirectory();
+    void finishedHelpers();
+    void helperRelationsRevision();
+    void apps();
+    ready();
 
     // Tasks, timers & async `herdr` module functions
     const onceTimer = cx.timer.after(1, (tcx) => {
@@ -492,6 +516,26 @@ export default class KitchenSink extends View {
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
+      await sleepSettings();
+      await terminalSleepOptions({ terminal: "t1", sleep_after: null });
+      await helperRelations(["t1"]);
+      await workflow("get");
+      await listFolder("/fixture/project");
+      await pickLocatedFolder({ directory: "/fixture/project" });
+      await remoteFolderExists("remote", "/fixture/project");
+      await nextLink();
+      await nextSnapshotChange(["agents"]);
+      const stream = spawnStream("fixture");
+      /** @type {string[]} */
+      const lines = [];
+      /** @type {Promise<import("herdr").StreamExit>} */
+      const exit = new Promise((resolve) => {
+        stream.onLine((line) => lines.push(line));
+        stream.onExit(resolve);
+      });
+      stream.write("request");
+      stream.kill();
+      this.events.push(`stream:${lines.join("|")}:${(await exit).code}`);
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

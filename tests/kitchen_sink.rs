@@ -293,9 +293,32 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPasteImage", Value::Null),
         ("feedbackAttachImages", json!([])),
         ("feedbackClearImages", Value::Null),
+        ("env", Value::Null),
+        ("frameStats", json!({
+            "count": 0, "p50": 0, "p95": 0, "max": 0, "dropped": 0,
+            "presented": 0, "gapMax": 0, "seconds": 0
+        })),
+        ("folderPickerSupportsDirectory", json!(false)),
+        ("finishedHelpers", json!([])),
+        ("helperRelationsRevision", json!(0)),
+        ("apps", json!([])),
+        ("ready", Value::Null),
+        ("_streamWrite", Value::Null),
+        ("_streamKill", Value::Null),
     ];
 
     let mut module = HostModule::new("herdr").declarations(declarations);
+    module = module.script(include_str!("../src/mod_stream.js"), ["spawnStream"]);
+    {
+        let state = state.clone();
+        module = module.function("_streamOpen", move |_| {
+            let mut state = state.borrow_mut();
+            // The public JS shim is the only caller of this binding in the fixture.
+            state.called.insert("spawnStream".into());
+            state.called.insert("_streamOpen".into());
+            Ok(HostValue::Number(1.0))
+        });
+    }
 
     for (name, value) in sync_values {
         let state = state.clone();
@@ -372,6 +395,18 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
+        ("_streamNext", json!({
+            "lines": ["fixture"], "exit": { "code": 0, "signal": null, "stderr": "", "killed": false }
+        })),
+        ("sleepSettings", json!({"sleep_after": 900})),
+        ("terminalSleepOptions", Value::Null),
+        ("helperRelations", json!({})),
+        ("workflow", json!({"version": 1, "profiles": []})),
+        ("listFolder", json!([])),
+        ("pickLocatedFolder", Value::Null),
+        ("remoteFolderExists", json!(false)),
+        ("nextLink", json!({"target": "https://example.com/"})),
+        ("nextSnapshotChange", Value::Null),
     ];
     for (name, reply) in async_replies {
         let state = state.clone();
@@ -675,6 +710,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         "input-change:seedxyz",
         "input-blur",
         "scroll:-24",
+        "stream:fixture:0",
     ] {
         assert!(
             events.contains(expected),
