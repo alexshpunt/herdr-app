@@ -163,6 +163,7 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
         "terminal": address, "machine": address.split_once('/').map(|(m, _)| m),
         "state": record["state"], "status": state,
         "slept_at": record["slept_at"], "wake_error": record["wake_error"],
+        "wake_attempt_id": record["wake_attempt_id"],
         "message": report(record)["msg"], "pid": if current || sleeping { &label.as_ref().unwrap()["pid"] } else { &foreground["pid"] },
         "session": label.as_ref().filter(|_| current || sleeping).map(|p| &p["session"]),
         "startup": startup.map(|p| &p["startup"]),
@@ -901,6 +902,9 @@ mod tests {
         assert_eq!(info["exited"], false);
         assert_eq!(info["slept_at"], 123);
         assert_eq!(info["wake_error"], "wake failed");
+        assert!(info["wake_attempt_id"].is_null());
+        old["wake_attempt_id"] = "attempt-a".into();
+        assert_eq!(summary("remote/t1", &old, None)["wake_attempt_id"], "attempt-a");
         let snapshot = sleeping_snapshot();
         assert_eq!(snapshot["busy"], false);
         assert_eq!(snapshot["failed"], false);
