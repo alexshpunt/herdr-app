@@ -71,6 +71,31 @@ pub fn is_pi(record: &Value) -> bool {
     current_pi(record) || sleeping_pi(record) || report(record)["app"] == "pi"
 }
 
+const CLOSED_BY: &str = "herdr.closed_by";
+const CLOSED_AT: &str = "herdr.closed_at";
+const CLOSED_BY_TERMINAL: &str = "herdr.closed_by_terminal";
+
+pub enum ClosedBy<'a> {
+    User,
+    Agent { terminal: &'a str, session: &'a str },
+}
+
+pub fn label_close(core: &Core, address: &str, by: ClosedBy<'_>) {
+    let (by, terminal) = match by {
+        ClosedBy::User => ("user".into(), ""),
+        ClosedBy::Agent { terminal, session } => (format!("agent:{session}"), terminal),
+    };
+    let params = json!({"terminal":address,"labels":{
+        CLOSED_BY: by,
+        CLOSED_AT: now_ms().to_string(),
+        CLOSED_BY_TERMINAL: terminal,
+    }});
+    // An older or unreachable core must not turn a close into a no-op.
+    if let Err(error) = core.call("terminal.label", params) {
+        tracing::warn!("cannot record who closed {address}: {error:#}");
+    }
+}
+
 pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Value {
     let current = current_pi(record);
     let sleeping = sleeping_pi(record);
@@ -323,6 +348,7 @@ pub fn request(
     args: &Value,
     placement: Option<&Value>,
     deadline: Option<u64>,
+    closed_by: ClosedBy<'_>,
 ) -> Result<Value, String> {
     let address = args["terminal"]
         .as_str()
@@ -419,7 +445,10 @@ pub fn request(
             "terminal.interrupt",
             json!({"terminal":address,"timeout":10}),
         ),
-        "agent.remove" => ("terminal.kill", json!({"terminal":address})),
+        "agent.remove" => {
+            label_close(core, address, closed_by);
+            ("terminal.kill", json!({"terminal":address}))
+        }
         _ => return Err(format!("Unknown agent action {action}")),
     };
     let observed = core
