@@ -284,22 +284,26 @@ impl EventLines {
                 t["state"] = "asleep".into();
                 t["slept_at"] = data["at"].clone();
                 t["pid"] = Value::Null;
+                t.as_object_mut().map(|r| r.remove("wake_attempt_id"));
                 t.as_object_mut().map(|r| r.remove("foreground"));
                 t.as_object_mut().map(|r| r.remove("wake_error"));
             }
             "waking" => {
                 t["state"] = "waking".into();
                 t.as_object_mut().map(|r| r.remove("wake_error"));
+                t["wake_attempt_id"] = data["wake_attempt_id"].clone();
             }
             "woke" => {
                 t["state"] = "live".into();
                 t["pid"] = data["pid"].clone();
                 t.as_object_mut().map(|r| r.remove("wake_error"));
+                t.as_object_mut().map(|r| r.remove("wake_attempt_id"));
                 t.as_object_mut().map(|r| r.remove("slept_at"));
             }
             "wake_failed" => {
                 t["state"] = "asleep".into();
                 t["wake_error"] = data["reason"].clone();
+                t["wake_attempt_id"] = data["wake_attempt_id"].clone();
             }
             "status" => {
                 let changed = status_word(&t["status"]) != status_word(&data["status"]);
@@ -931,12 +935,14 @@ mod tests {
             {"address":"t3", "state":"finished"}
         ]}));
         let event = |seq, kind, data| format!("{}\n", json!({"method":"event","params":{"seq":seq,"type":kind,"terminal":"t1","data":data}}));
-        for (seq, kind, data, expected) in [
-            (2, "slept", json!({"at":123}), "asleep"),
-            (3, "waking", json!({}), "waking"),
-            (4, "wake_failed", json!({"reason":"spawn failed"}), "asleep"),
-            (5, "waking", json!({}), "waking"),
-            (6, "woke", json!({}), "live"),
+        for (seq, kind, data, expected, attempt) in [
+            (2, "slept", json!({"at":123}), "asleep", None),
+            (3, "waking", json!({"wake_attempt_id":"attempt-a"}), "waking", Some("attempt-a")),
+            (4, "wake_failed", json!({"reason":"spawn failed","wake_attempt_id":"attempt-a"}), "asleep", Some("attempt-a")),
+            (5, "waking", json!({"wake_attempt_id":"attempt-b"}), "waking", Some("attempt-b")),
+            (6, "wake_failed", json!({"reason":"spawn failed","wake_attempt_id":"attempt-b"}), "asleep", Some("attempt-b")),
+            (7, "waking", json!({"wake_attempt_id":"attempt-c"}), "waking", Some("attempt-c")),
+            (8, "woke", json!({"wake_attempt_id":"attempt-c"}), "live", None),
         ] {
             let pushed = lines.push(event(seq, kind, data).as_bytes());
             assert!(pushed.terminals);
@@ -945,6 +951,7 @@ mod tests {
             let terminals = records["terminals"].as_array().unwrap();
             assert_eq!(terminals.len(), 2);
             assert_eq!(terminals[0]["state"], expected);
+            assert_eq!(terminals[0]["wake_attempt_id"].as_str(), attempt);
             assert_eq!(terminals[1]["address"], "t2");
             if kind == "woke" { assert!(terminals[0]["slept_at"].is_null()); }
             else { assert_eq!(terminals[0]["slept_at"], 123); }
