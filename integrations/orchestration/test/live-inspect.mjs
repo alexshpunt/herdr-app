@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyLiveFixture } from './live-preflight.mjs';
+
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
-assert.match(config.coreSession, /^test-/);
-assert.ok(config.exe && config.appHome && config.trace && config.controller);
-const env = { ...process.env, HC_SESSION: config.coreSession, HERDR_APP_HOME: config.appHome };
+assert.ok(config.exe && config.trace && config.controller);
+const env = verifyLiveFixture(config);
 function app(command, args = {}) {
   const result = spawnSync(config.exe, ['do', command, JSON.stringify(args)], { env, encoding: 'utf8', timeout: 105000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
