@@ -6238,7 +6238,13 @@ mod tests {
     fn observe_output(terminal: &str, cx: &mut gpui::TestAppContext) -> OutputTerminal {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), terminal.into(), (40, 5), cx));
+        let terminal = cx.new(|cx| {
+            let terminal = super::TerminalView::attach(crate::hc::offline(), terminal.into(), (40, 5), cx);
+            // Settle the offline attach before counting output notifications.
+            terminal.grid.borrow_mut().ready_to_attach();
+            terminal
+        });
+        cx.run_until_parked();
         let count = std::rc::Rc::new(std::cell::Cell::new(0));
         let subscription = cx.update(|cx| {
             cx.observe(&terminal, {
@@ -6246,8 +6252,6 @@ mod tests {
                 move |_, _| count.set(count.get() + 1)
             })
         });
-        cx.run_until_parked();
-        count.set(0);
         (terminal, count, subscription)
     }
 
