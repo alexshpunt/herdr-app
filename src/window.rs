@@ -5239,7 +5239,9 @@ impl AppWindow {
         let cached_crash = self.live.get(&address).map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
         let removing = name == "agent.remove";
         let validation = validation.and_then(|()| {
-            if removing { crate::agents::require_dedicated(placement.as_ref())?; }
+            if removing && placement.is_some() {
+                crate::agents::require_dedicated(placement.as_ref())?;
+            }
             if !matches!(name.as_str(), "agent.inspect" | "agent.history") { self.require_document(address.split_once('/').map(|(m, _)| m)) }
             else { Ok(()) }
         });
@@ -5261,6 +5263,7 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| {
                 let result = result.and_then(|value| {
                     if removing {
+                        this.require_document(address.split_once('/').map(|(m, _)| m))?;
                         let current = this.agent_placement(&address);
                         let expected_tab_exists = placement.as_ref().and_then(|p| p["tab"].as_str()).is_some_and(|id| this.model.tab(id).is_some());
                         if let Some(tab) = crate::agents::removal_tab(current.as_ref(), placement.as_ref(), expected_tab_exists)? {

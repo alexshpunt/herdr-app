@@ -977,8 +977,9 @@ The main ones:
   `agent.send {terminal, pid, session, message}` sends to the inspected Pi, rejecting startup,
   changed identities and blocked user questions. Never force a response to a user's question.
   `agent.stop {terminal, pid, session}` interrupts with the stop key, without killing or escalating.
-  `agent.remove {terminal, pid, session}` ends that agent and removes its dedicated single-pane tab;
-  tabs with sibling panes are rejected. Inspect again after an unknown outcome before retrying.
+  `agent.remove {terminal, pid, session}` closes that agent's dedicated single-pane tab, ending the agent if needed.
+  If the matching Pi has finished and its tab is already gone, removal succeeds. Changed identities and tabs with
+  sibling panes are rejected. Inspect again after an unknown outcome before retrying.
 - Workflow: `workflow.get` reads the persisted profile table (id, name, description of when to use it, models,
   thinking); `workflow.set {profile, model?, fallbackModel?, thinking?, name?, description?}` changes one profile
   atomically, keeping omitted fields. Use `provider/model` ids; pass fallbackModel null to disable it; description
