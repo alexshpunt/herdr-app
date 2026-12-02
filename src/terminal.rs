@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
+const OUTPUT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 fn output_turn(
     first: Stream,
@@ -274,9 +275,17 @@ pub struct TerminalView {
     _reader: Option<Task<()>>,
 }
 
-thread_local! {
-    /// Terminals with output waiting for the next tick of the output clock.
-    static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
+#[derive(Default)]
+struct OutputClock(RefCell<OutputSchedule>);
+
+impl Global for OutputClock {}
+
+#[derive(Default)]
+struct OutputSchedule {
+    next_tick: Option<Instant>,
+    // A screenshot or typed update may empty the queue before the timer fires.
+    timer_armed: bool,
+    pending: Vec<WeakEntity<TerminalView>>,
 }
 
 /// The window's frame number, counted where the window renders.
@@ -286,9 +295,31 @@ pub fn next_frame() {
     FRAME.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn flush_output_clock(cx: &mut gpui::App) {
-    for view in OUTPUT_CLOCK.with(|c| std::mem::take(&mut *c.borrow_mut())) {
-        let _ = view.update(cx, |_, cx| cx.notify());
+/// Makes pending output visible for a screenshot without changing the clock.
+pub fn flush_output_clock(cx: &mut App) {
+    notify_pending_output(cx);
+}
+
+fn notify_pending_output(cx: &mut App) -> bool {
+    let Some(clock) = cx.try_global::<OutputClock>() else { return false };
+    let pending = std::mem::take(&mut clock.0.borrow_mut().pending);
+    let mut notified = false;
+    for view in pending {
+        let Some(view) = view.upgrade() else { continue };
+        if view.read(cx).on_screen_this_frame() {
+            cx.notify(view.entity_id());
+            notified = true;
+        }
+    }
+    notified
+}
+
+fn tick_output_clock(cx: &mut App) {
+    let notified = notify_pending_output(cx);
+    let mut clock = cx.global::<OutputClock>().0.borrow_mut();
+    clock.timer_armed = false;
+    if notified {
+        clock.next_tick = Some(cx.background_executor().now() + OUTPUT_FRAME_INTERVAL);
     }
 }
 
@@ -834,27 +865,41 @@ impl TerminalView {
         open
     }
 
-    /// Output is drawn on a shared clock (~30 a second), so panes printing
-    /// out of step share window frames; right after typing, at once.
+    /// Request the next frame after a quiet interval. During a burst, panes
+    /// share a trailing tick so continuous output stays at about 30 Hz.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
         if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+            if let Some(clock) = cx.try_global::<OutputClock>() {
+                clock.0.borrow_mut().pending.retain(|view| view.entity_id() != id);
+            }
             cx.notify();
             return;
         }
-        let me = cx.entity().downgrade();
-        let start = OUTPUT_CLOCK.with(|c| {
-            let mut c = c.borrow_mut();
-            if !c.iter().any(|w| w.entity_id() == me.entity_id()) {
-                c.push(me);
-            }
-            c.len() == 1
-        });
-        if start {
-            cx.spawn(async |_, cx| {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                cx.update(flush_output_clock);
-            })
-            .detach();
+
+        if !cx.has_global::<OutputClock>() {
+            cx.set_global(OutputClock::default());
+        }
+        let now = cx.background_executor().now();
+        let mut clock = cx.global::<OutputClock>().0.borrow_mut();
+        let wait = clock.next_tick.map_or(Duration::ZERO, |tick| tick.saturating_duration_since(now));
+        if !clock.timer_armed && wait.is_zero() {
+            clock.next_tick = Some(now + OUTPUT_FRAME_INTERVAL);
+            drop(clock);
+            cx.notify();
+            return;
+        }
+        if !clock.pending.iter().any(|view| view.entity_id() == id) {
+            clock.pending.push(cx.weak_entity());
+        }
+        if !clock.timer_armed {
+            clock.timer_armed = true;
+            drop(clock);
+            let timer = cx.background_executor().timer(wait);
+            cx.spawn(async move |_, cx| {
+                timer.await;
+                cx.update(tick_output_clock);
+            }).detach();
         }
     }
 
@@ -6188,38 +6233,107 @@ mod tests {
         assert_eq!(pages_to_lines(0.02, 24), 0);
     }
 
-    #[gpui::test]
-    fn flush_output_clock_notifies_pending_terminals_before_the_33ms_timer(cx: &mut gpui::TestAppContext) {
-        use gpui::*;
-        use std::cell::Cell;
-        use std::rc::Rc;
-        use std::time::Duration;
+    type OutputTerminal = (gpui::Entity<super::TerminalView>, std::rc::Rc<std::cell::Cell<usize>>, gpui::Subscription);
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
-        let notifies = Rc::new(Cell::new(0usize));
-        let _sub = cx.update(|cx| {
+    fn observe_output(terminal: &str, cx: &mut gpui::TestAppContext) -> OutputTerminal {
+        use gpui::*;
+
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), terminal.into(), (40, 5), cx));
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let subscription = cx.update(|cx| {
             cx.observe(&terminal, {
-                let notifies = notifies.clone();
-                move |_, _| {
-                    notifies.set(notifies.get() + 1);
-                }
+                let count = count.clone();
+                move |_, _| count.set(count.get() + 1)
             })
         });
         cx.run_until_parked();
-        notifies.set(0);
+        count.set(0);
+        (terminal, count, subscription)
+    }
 
+    fn show_output(terminal: &gpui::Entity<super::TerminalView>, bytes: &[u8], cx: &mut gpui::TestAppContext) {
         terminal.update(cx, |terminal, cx| {
             terminal.mark_shown();
-            assert!(terminal.ingest([crate::hc::Stream::Data(b"hello output\r\n".to_vec())], cx));
+            terminal.ingest_test_output(bytes, cx);
         });
-        assert_eq!(notifies.get(), 0, "output clock batches notifications until 33ms elapses");
-
-        cx.update(super::flush_output_clock);
         cx.run_until_parked();
-        assert_eq!(notifies.get(), 1, "flushing output clock must notify immediately before 33ms");
+    }
+
+    #[gpui::test]
+    fn output_clock_draws_after_quiet_and_coalesces_the_rest_across_panes(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+
+        let (first, first_count, _first_sub) = observe_output("t1", cx);
+        let (second, second_count, _second_sub) = observe_output("t2", cx);
+        let counts = || (first_count.get(), second_count.get());
+
+        show_output(&first, b"First\r\n", cx);
+        assert_eq!(counts(), (1, 0), "first visible output after quiet does not wait for a tick");
+
+        cx.executor().advance_clock(Duration::from_millis(20));
+        show_output(&second, b"One\r\n", cx);
+        show_output(&first, b"Two\r\n", cx);
+        show_output(&second, b"Three\r\n", cx);
+        assert_eq!(counts(), (1, 0), "writes in the same interval share a tick");
+
+        cx.executor().advance_clock(Duration::from_millis(12));
+        cx.run_until_parked();
+        assert_eq!(counts(), (1, 0));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(counts(), (2, 1), "the tail draws after the remaining 13ms, once per pane");
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(counts(), (2, 1), "there is no extra notification without output");
+        show_output(&second, b"After quiet\r\n", cx);
+        assert_eq!(counts(), (2, 2));
+    }
+
+    #[gpui::test]
+    fn output_clock_screenshot_flush_leaves_the_tick_for_new_output(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+
+        let (terminal, count, _sub) = observe_output("t1", cx);
+        show_output(&terminal, b"First\r\n", cx);
+        show_output(&terminal, b"For the screenshot\r\n", cx);
+        assert_eq!(count.get(), 1);
+        cx.update(super::flush_output_clock);
+        assert_eq!(count.get(), 2, "the screenshot can draw current output immediately");
+
+        show_output(&terminal, b"After the screenshot\r\n", cx);
+        assert_eq!(count.get(), 2);
+        cx.executor().advance_clock(Duration::from_millis(33));
+        cx.run_until_parked();
+        assert_eq!(count.get(), 3, "new output still draws at the original tick");
+        cx.executor().advance_clock(Duration::from_millis(33));
+        cx.run_until_parked();
+        assert_eq!(count.get(), 3, "a manual flush does not leave a second timer behind");
+    }
+
+    #[gpui::test]
+    fn output_clock_skips_hidden_panes_and_still_bypasses_after_typing(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+
+        let (visible, visible_count, _visible_sub) = observe_output("t1", cx);
+        let (hidden, hidden_count, _hidden_sub) = observe_output("t2", cx);
+        show_output(&visible, b"First\r\n", cx);
+        show_output(&hidden, b"Pending while visible\r\n", cx);
+        hidden.update(cx, |terminal, cx| {
+            terminal.shown_in.set(u64::MAX);
+            terminal.ingest_test_output(b"Written while hidden\r\n", cx);
+        });
+
+        show_output(&visible, b"Pending before typing\r\n", cx);
+        visible.update(cx, |terminal, cx| {
+            terminal.mark_shown();
+            terminal.send(b"x");
+            terminal.ingest_test_output(b"Typed echo\r\n", cx);
+        });
+        assert_eq!((visible_count.get(), hidden_count.get()), (2, 0), "typed output draws immediately");
 
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
-        assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
+        assert_eq!((visible_count.get(), hidden_count.get()), (2, 0), "the tick skips hidden panes and already drawn output");
     }
 }
