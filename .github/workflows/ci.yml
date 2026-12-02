@@ -113,6 +113,9 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --no-run
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash scripts/test-base --no-opt --no-run
+          fi
       # Debug GPUI builds load shaders from the compiler's absolute source path.
       # The executable used outside the runner must embed its release shaders.
       - name: Build portable Windows browser executable
@@ -168,6 +171,9 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test shot_pixels
+      - name: Test vendored gpui-base
+        if: matrix.platform == 'linux-x86_64'
+        run: bash scripts/test-base --no-opt -- --test-threads 4
       - name: Check release packaging
         if: matrix.platform == 'linux-x86_64'
         run: python3 -m unittest discover -s scripts -p test_distribution.py
@@ -183,6 +189,11 @@ jobs:
       - name: Check browser targets
         if: matrix.platform == 'linux-x86_64'
         run: ~/.bun/bin/bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs
+      - name: Check mod API lock
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          ~/.bun/bin/bun install --frozen-lockfile
+          ~/.bun/bin/bun test scripts/api-lock.test.ts
       - name: Install Node for Pi integration checks
         if: runner.os == 'Linux' || runner.os == 'Windows'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

@@ -47,8 +47,22 @@ export class Orchestrator {
   }
   async save(file, data) {
     const temp = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
-    await rename(temp, file);
+    try {
+      await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
+      for (let retries = 0; ; retries++) {
+        try {
+          await rename(temp, file);
+          return;
+        } catch (error) {
+          // A concurrent receipt reader can briefly block replacement on Windows.
+          if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || retries >= 10) throw error;
+          await delay(50);
+        }
+      }
+    } catch (error) {
+      await unlink(temp).catch(() => {});
+      throw error;
+    }
   }
   /**
    * Launch a workflow agent in a space of its own and observe its startup.

@@ -138,45 +138,57 @@ fn place_of(numbers: &[u32]) -> Place {
     }
 }
 
-/// A spelling selected by the native detector or supplied by OSC 8.
-pub struct Resolved<'a> {
-    raw: &'a str,
-    spelling: &'a str,
+/// A spelling selected by the native detector or supplied by OSC 8. Owned so
+/// WSL can resolve it in the background before matching the current mod rules.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    raw: String,
+    spelling_end: usize,
     remote: bool,
     pub native: Option<Target>,
+    guest: bool,
+    guest_file: Option<PathBuf>,
 }
 
 /// What a link opens. File paths count only when they exist here; relative
 /// ones need the terminal's folder.
-pub fn resolve<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Resolved<'a> {
-    let (native, spelling) = if has_scheme(link) {
+pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
+    let guest = !remote && crate::wsl::active().is_some();
+    if guest && has_scheme(link) {
+        return resolve_guest_url(link, |path| crate::wsl::host_path_if_active(path));
+    }
+    let (native, spelling, guest_file) = if has_scheme(link) {
         let native = existing_file_url(link, remote)
             .map_or_else(|| Target::Url(link.to_owned()), |path| Target::File(path, Place::default()));
-        (Some(native), link)
-    } else if let Some((path, place, spelling)) = local_file(link, cwd, remote) {
-        (Some(Target::File(path, place)), spelling)
+        (Some(native), link, None)
+    } else if let Some((host, path, place, spelling)) = local_file(link, cwd, guest, remote) {
+        (Some(Target::File(host, place)), spelling, guest.then_some(path))
     } else {
-        (None, without_suffix(link, true))
+        (None, without_suffix(link, true), None)
     };
-    Resolved { raw: link, spelling, remote, native }
+    Resolved { raw: link.to_owned(), spelling_end: spelling.len(), remote, native, guest, guest_file }
 }
 
 /// The first spelling of a path link (see `spellings`) that exists here,
-/// with the place in the file it names. A line range or `#L` anchor in a
-/// terminal on another machine cannot be resolved against a desktop file.
-fn local_file<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Option<(PathBuf, Place, &'a str)> {
+/// with the place in the file it names and, in WSL, the path there. A line
+/// range or `#L` anchor in a terminal on another machine cannot be resolved
+/// against a desktop file.
+fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) -> Option<(PathBuf, PathBuf, Place, &'a str)> {
     for (i, (spelling, place)) in spellings(link).into_iter().enumerate() {
         let rest = &link[spelling.len()..];
         if remote && (rest.starts_with("#L") || rest.strip_prefix(':').is_some_and(|r| r.contains('-'))) {
             continue;
         }
-        let full = expand_file(&spelling, cwd)?;
+        let full = expand_file(&spelling, cwd, guest)?;
+        let to_host = |path: &Path| {
+            if guest { crate::wsl::host_path_if_active(path) } else { Ok(path.to_path_buf()) }
+        };
         // Windows ignores a trailing period when checking whether a path exists.
         if i == 0 && cfg!(windows) && full.extension().is_some_and(|ext| ext.is_empty()) {
             continue;
         }
-        if full.exists() {
-            return Some((full, place, &link[..spelling.len()]));
+        if let Ok(host) = to_host(&full) && host.exists() {
+            return Some((host, full, place, &link[..spelling.len()]));
         }
     }
     None
@@ -184,22 +196,19 @@ fn local_file<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Option<(Pa
 
 /// A path link with `~/`, `$HOME`, `$PWD` or another variable at its start
 /// expanded, absolute: relative ones need the terminal's folder.
-fn expand_file(link: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    let home = std::env::home_dir();
+fn expand_file(link: &str, cwd: Option<&Path>, guest: bool) -> Option<PathBuf> {
+    let home = if guest { crate::wsl::home() } else { std::env::home_dir() };
     let expanded = if let Some(rest) = link.strip_prefix("~/") {
-        home?.join(rest)
+        join_file_path(&home?, rest, guest)
     } else if let Some(var) = link.strip_prefix('$') {
         let (name, rest) = var.split_once('/').unwrap_or((var, ""));
-        let base = match name {
-            "PWD" => cwd?.to_path_buf(),
-            "HOME" => home?,
-            _ => PathBuf::from(std::env::var_os(name)?),
-        };
-        base.join(rest)
+        let base = link_variable(name, cwd, home.as_deref(), guest)?;
+        join_file_path(&base, rest, guest)
     } else {
         PathBuf::from(link)
     };
-    Some(if expanded.is_absolute() { expanded } else { cwd?.join(expanded) })
+    let abs = expanded.is_absolute() || (guest && expanded.to_string_lossy().starts_with('/'));
+    Some(if abs { expanded } else if guest { join_file_path(cwd?, expanded.to_str()?, true) } else { cwd?.join(expanded) })
 }
 
 // Plain paths may end in a period, diagnostic coordinates or a line range.
@@ -260,6 +269,43 @@ fn place(raw: &str, bare: &str) -> Option<(u32, Option<u32>)> {
     let line = line.parse::<NonZeroU32>().ok()?.get();
     let column = column.parse::<NonZeroU32>().ok().map(NonZeroU32::get);
     Some((line, column))
+}
+
+fn resolve_guest_url(link: &str, host_path: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Resolved {
+    let mut resolved = Resolved {
+        raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None,
+    };
+    if let Some((_, spelling)) = handler_file_uri(link).filter(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+        // Decode before converting. Keep the guest path for mods and use the
+        // translated path for Windows. Never let Windows reinterpret a missing guest file.
+        if let Some(path) = decode_file_url_path(spelling).filter(|p| p.starts_with('/') && !p.starts_with("//")).map(PathBuf::from)
+            && let Ok(host) = host_path(&path)
+            && host.exists()
+        {
+            resolved.native = Some(Target::File(host, Place::default()));
+            resolved.guest_file = Some(path);
+        }
+    } else {
+        resolved.native = Some(Target::Url(link.to_owned()));
+    }
+    resolved
+}
+
+fn link_variable(name: &str, cwd: Option<&Path>, home: Option<&Path>, guest: bool) -> Option<PathBuf> {
+    match name {
+        "PWD" => cwd.map(Path::to_path_buf),
+        "HOME" => home.map(Path::to_path_buf),
+        _ if guest => None,
+        _ => std::env::var_os(name).map(PathBuf::from),
+    }
+}
+
+fn join_file_path(base: &Path, rest: &str, guest: bool) -> PathBuf {
+    if guest && base.to_string_lossy().starts_with('/') {
+        PathBuf::from(format!("{}/{}", base.to_string_lossy().trim_end_matches('/'), rest))
+    } else {
+        base.join(rest)
+    }
 }
 
 fn is_number(text: &str) -> bool {
@@ -381,9 +427,11 @@ pub struct Click {
     pub native: Option<Target>,
 }
 
-impl Resolved<'_> {
+impl Resolved {
     pub fn click(self, active: &Handlers) -> Option<Click> {
-        let Self { raw, spelling, remote, native } = self;
+        let Self { raw, spelling_end, remote, native, guest, guest_file } = self;
+        let raw = raw.as_str();
+        let spelling = &raw[..spelling_end];
         if active.is_empty() {
             return native.map(native_click);
         }
@@ -417,6 +465,9 @@ impl Resolved<'_> {
                     let url_file;
                     let path = if remote {
                         None
+                    } else if guest {
+                        // Guest filesystem checks already ran off the UI thread.
+                        guest_file.as_deref()
                     } else {
                         match &native {
                             Some(Target::File(path, _)) => Some(path.as_path()),
@@ -485,13 +536,14 @@ pub fn unchecked(link: &str) -> Target {
 
 /// A link in a terminal on another machine: its paths are checked there
 /// when the link is opened (`resolve_on`), never on this computer.
-pub fn resolve_remote(link: &str) -> Resolved<'_> {
-    Resolved { raw: link, spelling: without_suffix(link, true), remote: true, native: Some(unchecked(link)) }
+pub fn resolve_remote(link: &str) -> Resolved {
+    let spelling = without_suffix(link, true);
+    Resolved { raw: link.to_owned(), spelling_end: spelling.len(), remote: true, native: Some(unchecked(link)), guest: false, guest_file: None }
 }
 
 /// A link in a terminal: checked on the terminal's machine when that is
 /// another one (`remote`), else here in the terminal's folder.
-pub fn resolve_in<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Resolved<'a> {
+pub fn resolve_in(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
     if remote { resolve_remote(link) } else { resolve(link, cwd, false) }
 }
 
@@ -608,6 +660,51 @@ fn open_system(arg: &std::ffi::OsStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_file_urls_convert_decoded_paths_before_opening() {
+        let file = std::env::temp_dir().join(format!("herdr-guest-url-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let active = vec![("viewer".into(), rules(json!([{"kind":"file", "pattern":r"\.txt$"}])))];
+        let raw = "FiLe://LOCALHOST/home/test/a%20b%23.txt";
+        let resolve = |raw| resolve_guest_url(raw, |path| {
+            assert_eq!(path, Path::new("/home/test/a b#.txt"));
+            Ok(file.clone())
+        });
+        let hit = resolve(raw).click(&active).unwrap();
+        assert_eq!(hit.native, Some(Target::File(file.clone(), Place::default())));
+        assert_eq!(hit.handlers[0].1, json!({"kind":"file", "raw":raw, "path":"/home/test/a b#.txt"}));
+        std::fs::remove_file(&file).unwrap();
+        let hit = resolve(raw).click(&active).unwrap();
+        assert_eq!(hit.native, None);
+        assert_eq!(hit.handlers[0].1, json!({"kind":"file", "raw":raw, "path":null}));
+        let missing = resolve_guest_url("file:///C:/notes.txt", |path| {
+            assert_eq!(path.as_os_str(), "/C:/notes.txt");
+            Err("not in the guest".into())
+        });
+        assert_eq!(missing.native, None);
+        assert_eq!(resolve_guest_url("file:///home/test/missing", |_| Err("unavailable".into())).native, None);
+        assert_eq!(resolve_guest_url("https://example.com", |_| panic!("not a file")).native, Some(Target::Url("https://example.com".into())));
+    }
+
+    #[test]
+    fn guest_link_variables_never_read_host_environment() {
+        let home = Path::new("/home/guest");
+        let cwd = Path::new("/work");
+        assert_eq!(link_variable("HOME", Some(cwd), Some(home), true), Some(home.to_path_buf()));
+        assert_eq!(link_variable("PWD", Some(cwd), Some(home), true), Some(cwd.to_path_buf()));
+        assert_eq!(link_variable("HOME", Some(cwd), None, true), None);
+        assert_eq!(link_variable("PATH", Some(cwd), Some(home), true), None);
+        assert_eq!(link_variable("PATH", None, None, false), std::env::var_os("PATH").map(PathBuf::from));
+    }
+
+    #[test]
+    fn guest_file_joins_keep_posix_separators_on_every_host() {
+        assert_eq!(join_file_path(Path::new("/home/alice"), "src/main.rs", true), PathBuf::from("/home/alice/src/main.rs"));
+        assert_eq!(join_file_path(Path::new("/"), "src/main.rs", true), PathBuf::from("/src/main.rs"));
+        assert_eq!(join_file_path(Path::new(r"C:\Users\alice"), "src/main.rs", true), Path::new(r"C:\Users\alice").join("src/main.rs"));
+        assert_eq!(join_file_path(Path::new("/home/alice"), "src/main.rs", false), Path::new("/home/alice").join("src/main.rs"));
+    }
 
     fn rules(value: Value) -> std::rc::Rc<[Rule]> {
         serde_json::from_value::<Vec<Rule>>(value).unwrap().into()

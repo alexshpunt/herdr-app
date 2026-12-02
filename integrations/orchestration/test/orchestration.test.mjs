@@ -57,11 +57,14 @@ test('a caller cannot put an agent into an existing space', () => fixture(async 
   await new Orchestrator(api, root, { pollMs: 0 }).create({ ...input, space: 'm/sp1', newSpace: { name: 'shared' } });
   assert.equal(api.calls[0][1].space, undefined);
 }));
-test('concurrent same-key calls do not duplicate a task', () => fixture(async root => {
+test('concurrent same-key calls start one agent while other callers read its receipt', () => fixture(async root => {
   const api = client();
-  const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
+  const results = await Promise.allSettled(Array.from({ length: 4 }, () => new Orchestrator(api, root).create(input)));
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'), JSON.stringify(results, (_, value) => value instanceof Error ? String(value) : value));
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
-  assert.ok(results.some(r => r.status === 'fulfilled'));
+  const retry = await new Orchestrator(api, root).create(input);
+  assert.equal(retry.outcome, 'started');
+  assert.equal(retry.reused, true);
 }));
 test('only explicit first-response failure starts fallback, exactly once', () => fixture(async root => {
   const api = client([record('failed'), record('failed'), record('started')]);
@@ -184,10 +187,10 @@ test('concurrent retries after non-submission launch at most one agent', () => f
   const api = client();
   const launch = api.launch;
   api.launch = async () => { throw Object.assign(new Error('not submitted'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' }); };
-  await assert.rejects(new Orchestrator(api, root).create(input));
+  await assert.rejects(new Orchestrator(api, root).create(input), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied' });
   api.launch = launch;
   const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
-  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'), JSON.stringify(results, (_, value) => value instanceof Error ? String(value) : value));
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
 }));
 
