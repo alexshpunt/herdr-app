@@ -265,6 +265,103 @@ mod jit_suspension_tests {
     }
 }
 
+/// LPT-2092: the cycle collector freed a suspended coroutine that only a
+/// closure over its locals still referenced, and the App aborted with
+/// `p->ref_count > 0` (fixed by vendor/quickjs-jit-sys 0033, a backport of
+/// quickjs-ng #1569). Runs on the interpreter runtime the App uses.
+#[cfg(test)]
+mod suspended_coroutine_gc_tests {
+    use super::*;
+
+    fn eval_after_gc(setup: &str, check: &str) -> String {
+        let js_runtime = JitRuntime::builder()
+            .build_interpreter()
+            .expect("interpreter runtime");
+        let context = JsContext::full(&js_runtime).expect("context");
+        context.with(|ctx| {
+            ctx.eval::<(), _>(setup).expect("setup");
+        });
+        js_runtime.run_gc();
+        let result = context.with(|ctx| ctx.eval::<String, _>(check).expect("check"));
+        while js_runtime.execute_pending_job().expect("pending job") {}
+        let resumed = context.with(|ctx| {
+            ctx.eval::<String, _>("String(globalThis.resumed)")
+                .expect("resumed")
+        });
+        format!("{result} {resumed}")
+    }
+
+    #[test]
+    fn a_suspended_async_function_held_only_by_a_closure_survives_gc() {
+        // The paste-composer capability announcer did this: an async renew()
+        // awaits, and only the stream handlers capture its locals.
+        let setup = r#"
+            globalThis.resumed = false;
+            (function () {
+                async function step() {
+                    let resolve;
+                    const promise = new Promise((r) => { resolve = r; });
+                    const d = { resolve, promise };
+                    globalThis.leaked = () => d;
+                    await d.promise;
+                    globalThis.resumed = true;
+                }
+                step();
+            })();
+        "#;
+        let check = r#"
+            const d = leaked();
+            const kind = typeof d.resolve;
+            d.resolve();
+            kind;
+        "#;
+        assert_eq!(eval_after_gc(setup, check), "function true");
+    }
+
+    #[test]
+    fn a_suspended_generator_held_only_by_a_closure_survives_gc() {
+        let setup = r#"
+            globalThis.resumed = false;
+            (function () {
+                let g;
+                function* gen() {
+                    const o = {};
+                    o.g = g;
+                    globalThis.leaked = () => o;
+                    yield;
+                    globalThis.resumed = true;
+                }
+                g = gen();
+                g.next();
+                g = null;
+            })();
+        "#;
+        let check = r#"
+            const o = leaked();
+            const kind = typeof o.g;
+            o.g.next();
+            kind;
+        "#;
+        assert_eq!(eval_after_gc(setup, check), "object true");
+    }
+
+    #[test]
+    fn a_suspended_async_function_held_only_by_its_arguments_survives_gc() {
+        let setup = r#"
+            globalThis.resumed = false;
+            const AsyncFunction = (async function () {}).constructor;
+            const step = AsyncFunction("a", `
+                globalThis.leaked = () => arguments;
+                await new Promise(() => {});
+                globalThis.resumed = true;
+            `);
+            step(123);
+        "#;
+        let check = "String(leaked()[0])";
+        assert_eq!(eval_after_gc(setup, check), "123 false");
+    }
+}
+
 #[cfg(test)]
 mod component_callback_value_tests {
     use super::*;
