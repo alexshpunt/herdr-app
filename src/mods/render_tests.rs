@@ -844,13 +844,6 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
     }
 }
 
-fn node_mut<'a>(node: &'a mut Value, id: &str) -> Option<&'a mut Value> {
-    if node["id"] == id {
-        return Some(node);
-    }
-    node.get_mut("children")?.as_array_mut()?.iter_mut().find_map(|child| node_mut(child, id))
-}
-
 #[gpui::test]
 fn the_open_side_panel_takes_the_toggle_and_window_buttons_from_the_tabs(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
@@ -858,11 +851,12 @@ fn the_open_side_panel_takes_the_toggle_and_window_buttons_from_the_tabs(cx: &mu
     for state in ["closed", "open", "absent"] {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("window".into(), json!({"platform":"windows","titlebar":"none","buttons":true,"maximized":false}));
-        let layout = values.get_mut("layout").unwrap();
+        let children = values.get_mut("layout").unwrap()["children"].as_array_mut().unwrap();
+        let side = children.iter().position(|node| node["id"] == "side-panel").expect("shipped side panel");
         match state {
-            "open" => node_mut(layout, "side-panel").unwrap()["hidden"] = json!(false),
-            "absent" => node_mut(layout, "work-top").unwrap()["children"].as_array_mut().unwrap().retain(|c| c["id"] != "side-panel"),
-            _ => assert_eq!(node_mut(layout, "side-panel").unwrap()["hidden"], true, "the shipped panel starts closed"),
+            "open" => children[side]["hidden"] = json!(false),
+            "absent" => { children.remove(side); }
+            _ => assert_eq!(children[side]["hidden"], true, "the shipped panel starts closed"),
         }
         let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
         assert_eq!(tree.contains("side-panel-toggle"), state == "closed", "{state}: {tree}");
@@ -1953,7 +1947,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
     let root = staged.wrapper(
         "frame/settings",
-        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadMachines(); this.selectWsl('Debian', cx); });",
+        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadMachines(cx); this.selectWsl('Debian', cx); });",
     );
     let window = cx.add_window(|_, _| Empty);
     let mut session = window
