@@ -250,6 +250,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         };
         Ok(std::future::ready(Ok(to_host(&result))))
     });
+    module = module.function("helperRelationsRevision", |_| Ok(HostValue::Number(0.0)));
     module = module.async_function("helperRelations", |_| Ok(async { Ok(to_host(&json!({}))) }));
     module = module.async_function("sleepSettings", |a| {
         let options = a.get(0).map(from_host).unwrap_or_else(|| json!({}));
