@@ -5125,9 +5125,16 @@ impl AppWindow {
                                     if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
                                     let core = this.core.clone();
                                     let method = method.to_owned();
+                                    let crash = params["terminal"].as_str().and_then(|terminal| this.live.get(terminal))
+                                        .map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
                                     cx.background_executor().spawn(async move {
                                         let response = match core.call(&method, params) {
-                                            Ok(value) => json!({"value":value}),
+                                            Ok(mut value) => {
+                                                if method == "terminal.get" && crate::agents::crash_signal(&value, &crash).is_some() {
+                                                    value[crate::agents::PI_CRASH] = crash;
+                                                }
+                                                json!({"value":value})
+                                            }
                                             Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
                                         };
                                         let _ = reply.send(response);
@@ -5199,7 +5206,7 @@ impl AppWindow {
         if args.get("machine").is_some_and(|m| !m.is_string() && !m.is_null()) { return Err("machine must be a string".into()); }
         let machine = Self::arg(args, "machine");
         let mut agents: Vec<Value> = self.live.iter().filter(|(address, record)| {
-            crate::agents::is_pi(record) && machine.is_none_or(|m| address.split_once('/').map(|(m, _)| m).unwrap_or("") == m)
+            (crate::agents::is_pi(record) || crate::agents::crash_signal(record, &record[crate::agents::PI_CRASH]).is_some()) && machine.is_none_or(|m| address.split_once('/').map(|(m, _)| m).unwrap_or("") == m)
         }).filter_map(|(address, record)| {
             let placement = self.agent_placement(address);
             if space.is_some_and(|id| placement.as_ref().is_none_or(|p| p["space"] != id)) { return None; }
@@ -5216,6 +5223,7 @@ impl AppWindow {
         });
         let address = Self::arg(&args, "terminal").unwrap_or_default().to_owned();
         let placement = self.agent_placement(&address);
+        let cached_crash = self.live.get(&address).map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
         let removing = name == "agent.remove";
         let validation = validation.and_then(|()| {
             if removing { crate::agents::require_dedicated(placement.as_ref())?; }
@@ -5231,10 +5239,11 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let worker_name = name.clone();
             let expected = placement.clone();
+            let crash = cached_crash;
             let result = cx.background_executor().spawn(async move {
                 use crate::agents::ClosedBy;
                 let by = caller.as_ref().map_or(ClosedBy::User, |(terminal, session)| ClosedBy::Agent { terminal, session });
-                crate::agents::request(&core, &worker_name, &args, expected.as_ref(), deadline, by)
+                crate::agents::request(&core, &worker_name, &args, expected.as_ref(), deadline, by, &crash)
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let result = result.and_then(|value| {

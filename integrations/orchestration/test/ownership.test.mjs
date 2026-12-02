@@ -107,6 +107,16 @@ test('the owner can read a finished helper for its final stop but cannot claim i
   assert.equal((await run(core, 'read')).owner.session, alice.session);
   await assert.rejects(run(core, 'claim', bob));
 });
+test('shell recovery after a signal allows the owner to read the old Pi but not claim it', async () => {
+  const core = fixture({ marker: alice });
+  core.record.pid = 50;
+  core.record.foreground = { pid: 50 };
+  core.record._herdr_pi_crash = { ...target, signal: 9 };
+  assert.equal((await run(core, 'read')).owner.session, alice.session);
+  await assert.rejects(run(core, 'claim', bob), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  core.record._herdr_pi_crash.session = 'another-session';
+  await assert.rejects(run(core, 'read'), error => error.code === 'HERDR_OWNERSHIP_STALE');
+});
 test('a finished helper can be checked before its Pi identity was observed', async () => {
   const core = fixture({ marker: alice });
   core.record.state = 'finished';

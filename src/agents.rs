@@ -90,9 +90,49 @@ pub fn label_close(core: &Core, address: &str, by: ClosedBy<'_>) {
         CLOSED_AT: now_ms().to_string(),
         CLOSED_BY_TERMINAL: terminal,
     }});
-    // An older or unreachable core must not turn a close into a no-op.
-    if let Err(error) = core.call("terminal.label", params) {
+    // Older cores still close the tab if recording its attribution fails.
+    if let Err(error) = core.call_timeout("terminal.label", params, std::time::Duration::from_secs(5)) {
         tracing::warn!("cannot record who closed {address}: {error:#}");
+    }
+}
+
+/// Internal event projection, never a core label. Held only for the Pi that died.
+pub const PI_CRASH: &str = "_herdr_pi_crash";
+
+pub fn crash_signal(record: &Value, evidence: &Value) -> Option<i64> {
+    let pi = pi_label(record)?;
+    if !current_pi(record) && record["state"] == "live"
+        && evidence["pid"] == pi["pid"] && evidence["session"] == pi["session"]
+    {
+        return evidence["signal"].as_i64();
+    }
+    None
+}
+
+fn exit_details(record: &Value) -> Option<Value> {
+    if let Some(signal) = crash_signal(record, &record[PI_CRASH]) {
+        return Some(json!({"kind":"signal","signal":signal}));
+    }
+    if record["state"] != "finished" {
+        return None;
+    }
+    // A natural exit may race the close request. A label alone is not proof of a kill.
+    match record["reason"].as_str()? {
+        "killed" => {
+            let at = record["labels"][CLOSED_AT].as_str()?.parse::<u64>().ok()?;
+            let by = record["labels"][CLOSED_BY].as_str()?;
+            if by == "user" {
+                Some(json!({"kind":"user","at":at}))
+            } else {
+                let session = by.strip_prefix("agent:").filter(|s| !s.is_empty())?;
+                let terminal = record["labels"][CLOSED_BY_TERMINAL].as_str().filter(|s| exact_address(s))?;
+                Some(json!({"kind":"agent","at":at,"session":session,"terminal":terminal}))
+            }
+        }
+        "exited" | "signaled" | "exit" => record["signal"].as_i64()
+            .map(|signal| json!({"kind":"signal","signal":signal}))
+            .or_else(|| record["exit_code"].as_i64().map(|code| json!({"kind":"code","code":code}))),
+        _ => None,
     }
 }
 
@@ -104,7 +144,8 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
         .as_str()
         .or_else(|| report(record)["state"].as_str());
     let foreground = &record["foreground"];
-    let exited = record["state"]
+    let exit = exit_details(record);
+    let exited = exit.is_some() || record["state"]
         .as_str()
         .is_some_and(|state| !matches!(state, "live" | "asleep" | "waking"))
         || (!current
@@ -128,6 +169,9 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
         "startupError": startup.map(|p| &p["error"]), "exited": exited, "identityCurrent": current,
         "name": record["name"],
     });
+    if let Some(exit) = exit {
+        value["exit"] = exit;
+    }
     if let Some(placement) = placement {
         for key in ["space", "tab", "name"] {
             value[key] = placement[key].clone();
@@ -349,14 +393,18 @@ pub fn request(
     placement: Option<&Value>,
     deadline: Option<u64>,
     closed_by: ClosedBy<'_>,
+    cached_crash: &Value,
 ) -> Result<Value, String> {
     let address = args["terminal"]
         .as_str()
         .filter(|s| exact_address(s))
         .ok_or("Use an exact terminal id such as t7 or machine/t7, not a display name")?;
-    let record = core
+    let mut record = core
         .call("terminal.get", json!({"terminal":address}))
         .map_err(|e| format!("Cannot inspect {address}: {e:#}"))?;
+    if crash_signal(&record, cached_crash).is_some() {
+        record[PI_CRASH] = cached_crash.clone();
+    }
     let id = address.rsplit('/').next().unwrap_or(address);
     if record["address"]
         .as_str()
@@ -380,6 +428,15 @@ pub fn request(
             return Ok(result);
         }
         if mode.is_none() {
+            if result["exit"].is_object() {
+                result["source"] = json!("exit");
+                result["inspection"] = sleeping_snapshot();
+                if let Some(label) = pi_label(&record) {
+                    result["pid"] = label["pid"].clone();
+                    result["session"] = label["session"].clone();
+                }
+                return Ok(result);
+            }
             if sleeping_pi(&record) {
                 verify_inspected(core, address, &record)?;
                 result["source"] = json!("sleeping");
@@ -489,6 +546,9 @@ pub fn request(
                 return Err("The terminal is still live; its tab was retained.".into());
             }
             result["outcome"] = json!("removed");
+            if let Some(exit) = exit_details(&observed) {
+                result["exit"] = exit;
+            }
         }
         _ => unreachable!(),
     }
@@ -501,6 +561,32 @@ mod tests {
     fn record() -> Value {
         json!({"address":"remote/t1","state":"live","pid":1,"foreground":{"pid":7,"argv":["pi"]},"status":{"state":"working","app":"pi","msg":"Task"},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string(),"private":"secret"}})
     }
+    #[test]
+    fn exit_metadata_requires_the_core_to_confirm_how_the_terminal_ended() {
+        let mut r = record();
+        r["labels"][CLOSED_BY] = json!("user");
+        r["labels"][CLOSED_AT] = json!("1234");
+        assert!(summary("remote/t1", &r, None).get("exit").is_none());
+
+        r["state"] = json!("finished");
+        r["reason"] = json!("killed");
+        assert_eq!(summary("remote/t1", &r, None)["exit"], json!({"kind":"user","at":1234}));
+        r["labels"][CLOSED_BY] = json!("agent:parent-session");
+        r["labels"][CLOSED_BY_TERMINAL] = json!("remote/t2");
+        assert_eq!(summary("remote/t1", &r, None)["exit"], json!({
+            "kind":"agent","at":1234,"session":"parent-session","terminal":"remote/t2",
+        }));
+
+        r["reason"] = json!("exited");
+        r["exit_code"] = json!(0);
+        assert_eq!(summary("remote/t1", &r, None)["exit"], json!({"kind":"code","code":0}));
+        r["signal"] = json!(9);
+        assert_eq!(summary("remote/t1", &r, None)["exit"], json!({"kind":"signal","signal":9}));
+        r["reason"] = json!("killed");
+        r["labels"][CLOSED_BY] = Value::Null;
+        assert!(summary("remote/t1", &r, None).get("exit").is_none());
+    }
+
     #[test]
     fn removal_requires_a_dedicated_tab_and_preserves_split_panes() {
         let expected = json!({"tab":"tb1","dedicated":true});
