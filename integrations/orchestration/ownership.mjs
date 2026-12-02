@@ -42,7 +42,9 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     const live = record?.state === 'live' && (record.pid === pi?.pid || record.foreground?.pid === pi?.pid);
     // A sleeping terminal retains the last Pi identity in its label.
     const sleeping = record?.state === 'asleep' || record?.state === 'waking';
-    const finished = action === 'read' && record?.state === 'finished';
+    const crash = record?._herdr_pi_crash;
+    const finished = action === 'read' && (record?.state === 'finished'
+      || (!live && Number.isInteger(crash?.signal) && crash.pid === pi?.pid && crash.session === pi?.session));
     const early = finished && expected === undefined && pi === null;
     const unobserved = finished && expected === undefined && pi?.version === 1 && Number.isSafeInteger(pi.pid) && pi.pid > 0 && typeof pi.session === 'string' && pi.session;
     if (!early && !unobserved && ((!live && !sleeping && !finished) || pi?.version !== 1 || pi.pid !== expected?.pid || pi.session !== expected?.session))

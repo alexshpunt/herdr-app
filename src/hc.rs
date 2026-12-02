@@ -54,6 +54,7 @@ pub struct EventLines {
     /// last `take_seen`: `terminals` keeps only the last, which may hide a
     /// write of ours under a later, lower one (docs/labels.md).
     seen: HashMap<String, u64>,
+    pi_crashes: HashMap<String, Value>,
     /// A fresh snapshot replaced the terminals since the last `take_seen`.
     resynced: bool,
 }
@@ -104,7 +105,18 @@ impl EventLines {
 
     /// The placed or adoptable terminal states, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
-        let live: Vec<&Value> = self.terminals.iter().filter(|t| matches!(t["state"].as_str(), Some("live" | "asleep" | "waking"))).collect();
+        let live: Vec<Value> = self.terminals.iter()
+            .filter(|t| matches!(t["state"].as_str(), Some("live" | "asleep" | "waking")))
+            .cloned()
+            .map(|mut record| {
+                use crate::agents::{PI_CRASH, crash_signal};
+                if let Some(crash) = record["address"].as_str().and_then(|address| self.pi_crashes.get(address))
+                    && crash_signal(&record, crash).is_some()
+                {
+                    record[PI_CRASH] = crash.clone();
+                }
+                record
+            }).collect();
         json!({ "terminals": live })
     }
 
@@ -207,11 +219,26 @@ impl EventLines {
             return true;
         }
         let Some(i) = at else { return false };
+        if matches!(kind, "removed" | "finished")
+            && let Some(address) = address.as_str()
+        {
+            self.pi_crashes.remove(address);
+        }
         if kind == "removed" {
             self.terminals.remove(i);
             return true;
         }
         let t = &mut self.terminals[i];
+        if kind == "lost" && data["reason"] == "signaled"
+            && let (Some(address), Some(signal), Some(pi)) =
+                (address.as_str(), data["signal"].as_i64(), crate::agents::pi_label(t))
+            && crate::agents::current_pi(t)
+        {
+            // The next "restarted" event replaces the live record and clears its signal.
+            self.pi_crashes.insert(address.into(), json!({
+                "pid":pi["pid"],"session":pi["session"],"signal":signal,
+            }));
+        }
         let mut set = |keys: &[&str]| keys.iter().for_each(|k| t[*k] = data[*k].clone());
         match kind {
             "finished" | "lost" => {
@@ -794,6 +821,23 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+    }
+
+    #[test]
+    fn shell_recovery_keeps_signal_for_the_pi_that_died_but_not_its_replacement() {
+        let rec = |pid, pi_pid| json!({"address":"t1","state":"live","pid":pid,"labels":{
+            "herdr.pi":json!({"version":1,"pid":pi_pid,"session":"helper-session"}).to_string(),
+        }});
+        let event = |seq, kind, data| format!("{}\n", json!({
+            "method":"event","params":{"seq":seq,"type":kind,"terminal":"t1","data":data},
+        }));
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[rec(7, 7)]}));
+        lines.push(event(2, "lost", json!({"reason":"signaled","signal":9})).as_bytes());
+        lines.push(event(3, "restarted", rec(8, 7)).as_bytes());
+        let current = lines.live()["terminals"][0].clone();
+        assert_eq!(crate::agents::summary("t1", &current, None)["exit"], json!({"kind":"signal","signal":9}));
+        lines.push(event(4, "labels", json!({"record":rec(9, 9)})).as_bytes());
+        assert!(lines.live()["terminals"][0].get(crate::agents::PI_CRASH).is_none());
     }
 
     #[test]

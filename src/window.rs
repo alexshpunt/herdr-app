@@ -3470,16 +3470,16 @@ impl AppWindow {
     /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
     fn kill_tree(&mut self, address: &str, cx: &mut Context<Self>) {
         let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
-        self.kill(doomed, cx);
+        self.kill(doomed, false, cx);
     }
 
     fn close_terminals(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
         let legacy = |address: &str| legacy_terminal_core(address, &self.core.hello, &self.documents);
         let doomed = kill_targets(addresses, &self.model, &self.live, legacy);
-        self.kill(doomed, cx);
+        self.kill(doomed, true, cx);
     }
 
-    fn kill(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    fn kill(&mut self, addresses: Vec<String>, user_close: bool, cx: &mut Context<Self>) {
         self.closing_terminals.extend(addresses.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
@@ -3488,6 +3488,9 @@ impl AppWindow {
                 let core = core.clone();
                 let addr = address.clone();
                 let result = cx.background_executor().spawn(async move {
+                    if user_close {
+                        crate::agents::label_close(&core, &addr, crate::agents::ClosedBy::User);
+                    }
                     core.call("terminal.kill", json!({ "terminal": addr }))
                 }).await;
                 let _ = this.update(cx, |this, _| {
@@ -3563,7 +3566,7 @@ impl AppWindow {
     /// name is asked for.
     fn run(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
-            self.agent_request(name.into(), args, None, None, window, cx);
+            self.agent_request(name.into(), args, None, None, None, window, cx);
             return;
         }
         if let Some((name, args, machine)) = self.pi_launch(name, &args, true) {
@@ -3898,7 +3901,7 @@ impl AppWindow {
             }
             "agent.list" => { self.answer(self.agent_list(a)); return; }
             "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove" => {
-                self.agent_request(name.into(), a.clone(), None, None, window, cx);
+                self.agent_request(name.into(), a.clone(), None, None, None, window, cx);
                 return;
             }
             // ---- spaces
@@ -5122,9 +5125,16 @@ impl AppWindow {
                                     if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
                                     let core = this.core.clone();
                                     let method = method.to_owned();
+                                    let crash = params["terminal"].as_str().and_then(|terminal| this.live.get(terminal))
+                                        .map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
                                     cx.background_executor().spawn(async move {
                                         let response = match core.call(&method, params) {
-                                            Ok(value) => json!({"value":value}),
+                                            Ok(mut value) => {
+                                                if method == "terminal.get" && crate::agents::crash_signal(&value, &crash).is_some() {
+                                                    value[crate::agents::PI_CRASH] = crash;
+                                                }
+                                                json!({"value":value})
+                                            }
                                             Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
                                         };
                                         let _ = reply.send(response);
@@ -5141,6 +5151,11 @@ impl AppWindow {
                                             let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
                                         }
                                     }
+                                    Ok(None) if wire["do"] == "agent.remove" => this.agent_request(
+                                        "agent.remove".into(), wire["args"].clone(), Some(reply),
+                                        Some((address.clone(), claim.session().to_owned())),
+                                        None, window, cx,
+                                    ),
                                     Ok(None) => this.handle(Request::Control { cmd: wire, reply }, window, cx),
                                     Err(error) => { let _ = reply.send(json!({"error":error.to_string()})); }
                                 }
@@ -5191,7 +5206,7 @@ impl AppWindow {
         if args.get("machine").is_some_and(|m| !m.is_string() && !m.is_null()) { return Err("machine must be a string".into()); }
         let machine = Self::arg(args, "machine");
         let mut agents: Vec<Value> = self.live.iter().filter(|(address, record)| {
-            crate::agents::is_pi(record) && machine.is_none_or(|m| address.split_once('/').map(|(m, _)| m).unwrap_or("") == m)
+            (crate::agents::is_pi(record) || crate::agents::crash_signal(record, &record[crate::agents::PI_CRASH]).is_some()) && machine.is_none_or(|m| address.split_once('/').map(|(m, _)| m).unwrap_or("") == m)
         }).filter_map(|(address, record)| {
             let placement = self.agent_placement(address);
             if space.is_some_and(|id| placement.as_ref().is_none_or(|p| p["space"] != id)) { return None; }
@@ -5201,13 +5216,14 @@ impl AppWindow {
         Ok(json!({"agents":agents}))
     }
 
-    fn agent_request(&mut self, name: String, args: Value, reply: Option<std::sync::mpsc::Sender<Value>>, deadline: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn agent_request(&mut self, name: String, args: Value, reply: Option<std::sync::mpsc::Sender<Value>>, caller: Option<(String, String)>, deadline: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let command = crate::commands::find(&name).expect("registered agent command");
         let validation = crate::commands::validate_args(command, &args).and_then(|()| {
             crate::commands::missing(command, &args).map_or(Ok(()), |arg| Err(format!("{name} needs {arg}")))
         });
         let address = Self::arg(&args, "terminal").unwrap_or_default().to_owned();
         let placement = self.agent_placement(&address);
+        let cached_crash = self.live.get(&address).map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
         let removing = name == "agent.remove";
         let validation = validation.and_then(|()| {
             if removing { crate::agents::require_dedicated(placement.as_ref())?; }
@@ -5223,7 +5239,12 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let worker_name = name.clone();
             let expected = placement.clone();
-            let result = cx.background_executor().spawn(async move { crate::agents::request(&core, &worker_name, &args, expected.as_ref(), deadline) }).await;
+            let crash = cached_crash;
+            let result = cx.background_executor().spawn(async move {
+                use crate::agents::ClosedBy;
+                let by = caller.as_ref().map_or(ClosedBy::User, |(terminal, session)| ClosedBy::Agent { terminal, session });
+                crate::agents::request(&core, &worker_name, &args, expected.as_ref(), deadline, by, &crash)
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let result = result.and_then(|value| {
                     if removing {
@@ -5327,7 +5348,7 @@ impl AppWindow {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
                     if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
-                        self.agent_request(name.into(), args, Some(reply), cmd["_agent_deadline"].as_u64(), window, cx);
+                        self.agent_request(name.into(), args, Some(reply), None, cmd["_agent_deadline"].as_u64(), window, cx);
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {

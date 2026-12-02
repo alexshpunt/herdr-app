@@ -237,6 +237,9 @@ pub struct Claim {
     accepted: Value,
 }
 impl Claim {
+    pub fn session(&self) -> &str {
+        self.accepted["session"].as_str().expect("validated mailbox caller")
+    }
     pub fn deadline(&self) -> u64 {
         self.accepted["expires"].as_u64().unwrap_or(0).saturating_sub(5_000)
     }

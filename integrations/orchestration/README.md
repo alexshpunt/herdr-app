@@ -50,6 +50,8 @@ Replies preserve newlines and both ends when cut (12,000 characters maximum). Re
 
 Set `screen: true` for the unmodified terminal screen and optional history (`lines`: 0–400; command default 80). Set `screen: false` for identity/status metadata only. These explicit modes remain available to the CLI and startup observation.
 
+When the core confirms a Pi exit, `agent.inspect` may return `exit` with `kind: "user" | "agent" | "code" | "signal"`. A close includes the time (`at` in Unix milliseconds) and, for mailbox deletes, the closing agent's terminal and session. A natural exit includes `code` or `signal`. The default inspection no longer queries a dead Pi for a snapshot when the exit cause is known. A successful `agent.remove` also returns this metadata when available. Older or unattributed records may omit it.
+
 ## Resource bridge
 
 The `pi-agent-herdr` IDE extension uses the synchronous `herdr:bridge` event. Its request supplies a `provide(api)` callback; an active integration provides `{version: 1, command(name, args)}` during emit. The bridge accepts only `agent.list`, `agent.inspect`, `agent.history`, `agent.send`, `agent.remove`, `agent.replicate`, `agent.subagent`, `agent.ownership`, `agent.helper-locate`, `machine.list` and `workflow.get`, using the same authenticated AppClient and origin checks. The App refuses `agent.send` and `agent.remove` for the calling Pi's own terminal, and `agent.remove` for a tab with other panes. It provides nothing outside an owned Herdr terminal. Reload Pi after updating the integration.
