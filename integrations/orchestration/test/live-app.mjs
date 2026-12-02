@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyLiveFixture } from './live-preflight.mjs';
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
-assert.match(config.coreSession, /^test-/);
-assert.ok(config.appHome && config.exe && config.folder && config.trace && config.controller);
-const env = { ...process.env, HC_SESSION: config.coreSession, HERDR_APP_HOME: config.appHome };
+assert.ok(config.exe && config.folder && config.trace && config.controller);
+const env = verifyLiveFixture(config);
 const stamp = Date.now().toString(36), reports = [];
 function app(command, args, expectError = false) {
   const argv = command === 'ls' ? ['ls'] : ['do', command, JSON.stringify(args ?? {})];
