@@ -186,14 +186,15 @@ jobs:
             mkdir -p ~/.bun/bin
             ln -sf ~/.bun-npm/node_modules/.bin/bun ~/.bun/bin/bun
           }
-      - name: Check browser targets
-        if: matrix.platform == 'linux-x86_64'
-        run: ~/.bun/bin/bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs
-      - name: Check mod API lock
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Test Bun scripts
         if: matrix.platform == 'linux-x86_64'
         run: |
-          ~/.bun/bin/bun install --frozen-lockfile
-          ~/.bun/bin/bun test scripts/api-lock.test.ts
+          bun install --frozen-lockfile
+          bun run test:scripts
+      - name: Check browser targets
+        if: matrix.platform == 'linux-x86_64'
+        run: bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs
       - name: Install Node for Pi integration checks
         if: runner.os == 'Linux' || runner.os == 'Windows'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -221,8 +222,8 @@ jobs:
       - name: Check documentation
         if: matrix.platform == 'linux-x86_64'
         run: |
-          ~/.bun/bin/bun test scripts/docs.test.ts
-          ~/.bun/bin/bun scripts/docs.ts check
+          bun test scripts/docs.test.ts
+          bun scripts/docs.ts check
 
   # Keep the required check name stable while requiring every platform.
   test:

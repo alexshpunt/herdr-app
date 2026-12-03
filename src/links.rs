@@ -155,7 +155,7 @@ pub struct Resolved {
 pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
     let guest = !remote && crate::wsl::active().is_some();
     if guest && has_scheme(link) {
-        return resolve_guest_url(link, |path| crate::wsl::host_path_if_active(path));
+        return resolve_guest_url(link, crate::wsl::file_link_paths);
     }
     let (native, spelling, guest_file) = if has_scheme(link) {
         let native = existing_file_url(link, remote)
@@ -180,15 +180,17 @@ fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) 
             continue;
         }
         let full = expand_file(&spelling, cwd, guest)?;
-        let to_host = |path: &Path| {
-            if guest { crate::wsl::host_path_if_active(path) } else { Ok(path.to_path_buf()) }
+        let paths = |path: &Path| {
+            if guest { crate::wsl::file_link_paths(path) } else { Ok((path.to_path_buf(), path.to_path_buf())) }
         };
-        // Windows ignores a trailing period when checking whether a path exists.
-        if i == 0 && cfg!(windows) && full.extension().is_some_and(|ext| ext.is_empty()) {
-            continue;
-        }
-        if let Ok(host) = to_host(&full) && host.exists() {
-            return Some((host, full, place, &link[..spelling.len()]));
+        if let Ok((host, path)) = paths(&full) {
+            // Windows ignores a trailing period when checking whether a path exists.
+            if i == 0 && cfg!(windows) && host.extension().is_some_and(|ext| ext.is_empty()) {
+                continue;
+            }
+            if host.exists() {
+                return Some((host, path, place, &link[..spelling.len()]));
+            }
         }
     }
     None
@@ -271,7 +273,7 @@ fn place(raw: &str, bare: &str) -> Option<(u32, Option<u32>)> {
     Some((line, column))
 }
 
-fn resolve_guest_url(link: &str, host_path: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Resolved {
+fn resolve_guest_url(link: &str, paths: impl FnOnce(&Path) -> Result<(PathBuf, PathBuf), String>) -> Resolved {
     let mut resolved = Resolved {
         raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None,
     };
@@ -279,11 +281,11 @@ fn resolve_guest_url(link: &str, host_path: impl FnOnce(&Path) -> Result<PathBuf
         // Decode before converting. Keep the guest path for mods and use the
         // translated path for Windows. Never let Windows reinterpret a missing guest file.
         if let Some(path) = decode_file_url_path(spelling).filter(|p| p.starts_with('/') && !p.starts_with("//")).map(PathBuf::from)
-            && let Ok(host) = host_path(&path)
+            && let Ok((host, guest)) = paths(&path)
             && host.exists()
         {
             resolved.native = Some(Target::File(host, Place::default()));
-            resolved.guest_file = Some(path);
+            resolved.guest_file = Some(guest);
         }
     } else {
         resolved.native = Some(Target::Url(link.to_owned()));
@@ -666,10 +668,10 @@ mod tests {
         let file = std::env::temp_dir().join(format!("herdr-guest-url-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
         let active = vec![("viewer".into(), rules(json!([{"kind":"file", "pattern":r"\.txt$"}])))];
-        let raw = "FiLe://LOCALHOST/home/test/a%20b%23.txt";
+        let raw = "FiLe://LOCALHOST/home/test/sub/../a%20b%23.txt";
         let resolve = |raw| resolve_guest_url(raw, |path| {
-            assert_eq!(path, Path::new("/home/test/a b#.txt"));
-            Ok(file.clone())
+            assert_eq!(path, Path::new("/home/test/sub/../a b#.txt"));
+            Ok((file.clone(), PathBuf::from("/home/test/a b#.txt")))
         });
         let hit = resolve(raw).click(&active).unwrap();
         assert_eq!(hit.native, Some(Target::File(file.clone(), Place::default())));
