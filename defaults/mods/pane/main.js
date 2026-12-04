@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout, uiText, uiSize } from "herdr";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -26,7 +26,7 @@ function paneFrame(node) {
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
-  return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+  return p.tint ? svg(p.icon).size(uiSize(size)).flex_none().text_color(color) : image(p.icon).w(uiSize(size)).h(uiSize(size)).flex_none();
 }
 
 function folder(cwd) {
@@ -45,15 +45,15 @@ export default class Pane extends View {
   button(t, id, icon, command, args) {
     return div()
       .id(id)
-      .p(3)
-      .rounded(4)
+      .p(uiSize(3))
+      .rounded(uiSize(4))
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
         run(command, args);
       })
-      .child(svg(`mods/pane/${icon}.svg`).size(14));
+      .child(svg(`mods/pane/${icon}.svg`).size(uiSize(14)));
   }
 
   render(cx) {
@@ -70,22 +70,22 @@ export default class Pane extends View {
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
-      .px(10)
-      .gap(8)
+      .px(uiSize(10))
+      .gap(uiSize(8))
       .items_center()
       .bg(t.background)
       .when(bottom, el => el.border_t(1))
       .when(!bottom, el => el.border_b(1))
       .border_color(t.border)
-      .text_size(12)
+      .text_size(uiText.body)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
+      .child(div().flex_none().truncate().max_w(uiSize(260)).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).flex_none().text_color(t.working).spin(900)))
+      .when(st === "blocked", el => el.child(div().flex_none().px(uiSize(6)).h(uiSize(18)).flex().items_center().rounded(uiSize(5)).bg(t.blocked + "26").text_size(uiText.caption).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(st === "done", el => el.child(div().size(uiSize(7)).flex_none().rounded(uiSize(4)).bg(t.done)))
       .when(this.hovered, el => el
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))

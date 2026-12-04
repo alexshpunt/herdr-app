@@ -84,7 +84,7 @@ impl AppWindow {
                 div()
                     .flex_none()
                     .w_full()
-                    .h(settings::z(GROUP_STRIP_HEIGHT))
+                    .h(crate::ui_scale::length(GROUP_STRIP_HEIGHT))
                     .child(strip),
             )
             .child(
@@ -140,17 +140,17 @@ impl AppWindow {
                 None,
                 selected_label.clone(),
             ));
-        div().relative().size_full().flex().items_center().px(settings::z(5.)).gap(settings::z(4.))
+        div().relative().size_full().flex().items_center().px(crate::ui_scale::length(5.)).gap(crate::ui_scale::length(4.))
             .bg(c("chrome")).border_b_1().border_color(c("border"))
-            .child(div().relative().flex_none().w(settings::z(15.)).h(settings::z(24.)).flex().items_center().justify_center()
+            .child(div().relative().flex_none().w(crate::ui_scale::length(15.)).h(crate::ui_scale::length(24.)).flex().items_center().justify_center()
                 .text_color(c("dim")).child("⠿").child(pane_drag::region_handle(space.id.clone(), group.into(), selected_label)))
             .child(row.children(space.group_tabs(group).filter(|tab| tab.settled.is_none() || tab.id == selected.id).map(|tab| {
                 let selected = tab.id == selected.id;
                 let name = Model::tab_name(space, tab);
                 let (tab_id, close_id, menu_id, space_id) = (tab.id.clone(), tab.id.clone(), tab.id.clone(), space.id.clone());
                 div().id(SharedString::from(format!("editor-tab-{tab_id}")))
-                    .relative().flex_none().flex().items_center().gap(settings::z(6.)).px(settings::z(8.)).h(settings::z(27.))
-                    .rounded(settings::z(5.)).text_size(settings::z(12.))
+                    .relative().flex_none().flex().items_center().gap(crate::ui_scale::length(6.)).px(crate::ui_scale::length(8.)).h(crate::ui_scale::length(27.))
+                    .rounded(crate::ui_scale::length(5.)).text_size(crate::ui_scale::Text::Body.size())
                     .text_color(if selected { c("foreground") } else { c("muted") })
                     .when(selected, |d| d.bg(c("raised")))
                     .hover(|d| d.bg(c("hover")))
@@ -165,7 +165,7 @@ impl AppWindow {
                         this.open_overlay(mods::new_overlay_id(), props, w, cx);
                         cx.stop_propagation();
                     }))
-                    .child(div().max_w(settings::z(156.)).truncate().child(name))
+                    .child(div().max_w(crate::ui_scale::length(156.)).truncate().child(name))
                     .when(selected, |d| {
                         let id = tab.id.clone();
                         d.child(div().id("close").cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
@@ -175,7 +175,7 @@ impl AppWindow {
                     })
             })))
             .child(div().id(SharedString::from(format!("new-tab-{group}")))
-                .flex_none().px(settings::z(6.)).cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
+                .flex_none().px(crate::ui_scale::length(6.)).cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, w, cx| this.run_key("tab.new", target.clone(), w, cx)))
                 .child("+"))

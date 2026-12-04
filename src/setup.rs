@@ -10,6 +10,7 @@
 use crate::hc::{Core, Mismatch};
 use crate::mods::Request;
 use crate::settings::{self, color as c};
+use crate::ui_scale::{self, Text};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::path::PathBuf;
@@ -247,13 +248,13 @@ fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
 fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(38.0))
-        .px(px(18.0))
+        .h(ui_scale::length(38.0))
+        .px(ui_scale::length(18.0))
         .flex()
         .items_center()
-        .rounded(px(9.0))
+        .rounded(ui_scale::length(9.0))
         .cursor_pointer()
-        .text_size(px(14.0))
+        .text_size(Text::Body.size())
         .font_weight(FontWeight::SEMIBOLD)
         .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
@@ -268,23 +269,23 @@ impl Render for Setup {
         let actions = match &self.need {
             Need::Install => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(ui_scale::length(10.0))
                 .child(button("install", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
                 .child(button("choose", "I have it somewhere…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Connect(_) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(ui_scale::length(10.0))
                 .child(button("retry", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(ui_scale::length(10.0))
                 .child(button("quit", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(_) => div()
                 .flex()
-                .gap(px(10.0))
+                .gap(ui_scale::length(10.0))
                 .child(button("update", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
         };
@@ -298,27 +299,29 @@ impl Render for Setup {
             .font_family(settings::get().ui_font_family.clone())
             .child(
                 div()
-                    .w(px(520.0))
+                    .w(ui_scale::length(520.0))
+                    .max_w_full()
+                    .px(ui_scale::length(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(18.0))
+                    .gap(ui_scale::length(18.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(14.0))
-                            .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
+                            .gap(ui_scale::length(14.0))
+                            .child(img(self.icon.clone()).w(ui_scale::length(48.0)).h(ui_scale::length(48.0)).flex_shrink_0())
                             // Constrain the title to the space beside the icon so long
                             // WSL distro names wrap instead of widening the whole row.
-                            .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
+                            .child(div().flex_1().min_w_0().text_size(Text::Title.size()).font_weight(FontWeight::SEMIBOLD).child(title)),
                     )
-                    .child(div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body))
+                    .child(div().text_size(Text::Body.size()).line_height(ui_scale::length(21.0)).text_color(c("muted")).child(body))
                     .child(actions)
-                    .child(div().text_size(px(12.5)).line_height(px(19.0)).text_color(c("dim")).child(foot))
+                    .child(div().text_size(Text::Secondary.size()).line_height(ui_scale::length(19.0)).text_color(c("dim")).child(foot))
                     .child(match &self.state {
                         State::Ready => div(),
-                        State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(px(13.0)).text_color(c("blocked")).child(e.clone()),
+                        State::Busy(what) => div().text_size(Text::Body.size()).text_color(c("accent")).child(*what),
+                        State::Failed(e) => div().text_size(Text::Body.size()).text_color(c("blocked")).child(e.clone()),
                     }),
             )
     }

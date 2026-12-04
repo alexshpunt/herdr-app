@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, uiText, uiSize, uiPixels } from "herdr";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -126,8 +126,8 @@ export default class Picker extends View {
   }
 
   glyph(t, st) {
-    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
+    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).flex_none().text_color(t.working).spin(900);
+    return div().w(uiSize(12)).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
   }
 
   render() {
@@ -157,33 +157,33 @@ export default class Picker extends View {
     }
     const place = (el, i) =>
       fixed
-        ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).bottom(height - (tops[i] + (H[rows[i].kind] ?? 32) - this.scroll))
+        ? el.absolute().left(0).right(0).top(uiSize(tops[i] - this.scroll)).bottom(uiSize(height - (tops[i] + (H[rows[i].kind] ?? 32) - this.scroll)))
         : el;
     const visible = (i) => !fixed || (tops[i] + (H[rows[i].kind] ?? 32) > this.scroll && tops[i] < this.scroll + height);
 
     const row = (r) => {
       if (r.kind === "head") {
         return h_flex()
-          .px(10)
-          .pt(10)
-          .pb(3)
-          .gap(8)
+          .px(uiSize(10))
+          .pt(uiSize(10))
+          .pb(uiSize(3))
+          .gap(uiSize(8))
           .items_center()
-          .text_size(11)
+          .text_size(uiText.caption)
           .font_semibold()
           .text_color(t.dim)
-          .child(h_flex().size(18).rounded(5).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
+          .child(h_flex().size(uiSize(18)).rounded(uiSize(5)).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(uiText.caption).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
           .child(r.w.name);
       }
       if (r.kind === "earlier") {
         return h_flex()
           .id("pk-earlier")
-          .mt(6)
-          .px(10)
-          .py(6)
+          .mt(uiSize(6))
+          .px(uiSize(10))
+          .py(uiSize(6))
           .border_t(1)
           .border_color(t.border)
-          .text_size(12)
+          .text_size(uiText.secondary)
           .text_color(t.dim)
           .cursor_pointer()
           .when(r === sel, (el) => el.bg(t.hover).text_color(t.foreground))
@@ -196,30 +196,30 @@ export default class Picker extends View {
         const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
         return h_flex()
           .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
-          .mx(4)
-          .when(r.kind === "new", (el) => el.mt(4))
-          .px(10)
-          .h(32)
+          .mx(uiSize(4))
+          .when(r.kind === "new", (el) => el.mt(uiSize(4)))
+          .px(uiSize(10))
+          .h(uiSize(32))
           .items_center()
-          .rounded(7)
-          .gap(8)
+          .rounded(uiSize(7))
+          .gap(uiSize(8))
           .text_color(t.muted)
           .cursor_pointer()
           .when(on, (el) => el.bg(t.hover))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r))
-          .child(div().w(12).child("+"))
+          .child(div().w(uiSize(12)).child("+"))
           .child(label);
       }
       const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
       const here = r.w.active && r.ctx.active;
       return h_flex()
         .id(`pk-${r.ctx.id}`)
-        .mx(4)
-        .px(10)
-.h(32)
-        .rounded(7)
-        .gap(10)
+        .mx(uiSize(4))
+        .px(uiSize(10))
+.h(uiSize(32))
+        .rounded(uiSize(7))
+        .gap(uiSize(10))
         .items_center()
         .cursor_pointer()
         .when(on, (el) => el.bg(t.hover))
@@ -227,9 +227,9 @@ export default class Picker extends View {
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
-        .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
-        .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
+        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(uiText.caption).text_color(t.blocked).child("needs you")))
+        .when(r.ctx.status === "done", (el) => el.child(div().text_size(uiText.caption).text_color(t.done).child("finished")))
+        .child(div().text_size(uiText.caption).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
     };
 
     return v_flex()
@@ -237,10 +237,10 @@ export default class Picker extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
+      .p(uiSize(18))
+      .gap(uiSize(10))
       .bg(t.popover)
-      .text_size(13)
+      .text_size(uiText.body)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
@@ -255,25 +255,25 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
-        h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
-          .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+        h_flex().h(uiSize(36)).flex_none().px(uiSize(10)).gap(uiSize(8)).items_center().rounded(uiSize(9)).border_1().border_color(t.accent).bg(t.background)
+          .child(svg("mods/workspace-chrome/search.svg").size(uiSize(15)).text_color(t.dim))
+          .child(Input.new(this.input).flex_1().h_full().text_size(uiText.body).text_color(t.foreground)),
       )
       .child(
         v_flex()
           .id("pk-list")
           .on_size_change((size, cx) => {
-            this.listHeight = size.height / settings().zoom;
+            this.listHeight = size.height / (settings().zoom * uiPixels(1));
             cx.notify();
           })
           .h(Math.min(320, total))
           .min_h(0)
-          .mb(6)
+          .mb(uiSize(6))
           .when(fixed, (el) =>
             el.overflow_hidden().on_scroll_wheel((e, cx) => {
-              this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y, maxScroll));
+              this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y / (settings().zoom * uiPixels(1)), maxScroll));
               // The selection follows the wheel, so the next frame doesn't scroll back to it.
               while (this.at < pickable.length - 1 && tops[rows.indexOf(pickable[this.at])] < this.scroll) this.at++;
               while (this.at > 0 && tops[rows.indexOf(pickable[this.at])] + (H[pickable[this.at].kind] ?? 32) > this.scroll + height) this.at--;

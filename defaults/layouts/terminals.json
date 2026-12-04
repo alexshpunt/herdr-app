@@ -24,6 +24,7 @@
   "children": [
     {
       "id": "tabs",
+      "scale_with_ui": true,
       "type": "block",
       "size": { "px": 38 },
       "window_drag": true,

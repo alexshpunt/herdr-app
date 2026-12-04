@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { NativeAppState, NativeApp } from "herdr-browser";
-import { props, theme, focused, nextCommand, nextLink, panes, shared, setShared, readTextFile, appHome, exec, env } from "herdr";
+import { props, theme, focused, nextCommand, nextLink, panes, shared, setShared, readTextFile, appHome, exec, env, uiText, uiSize } from "herdr";
 import { appTarget, outsideFolder } from "./uri.js";
 import { HAND_AGAIN, roundsPast, vscodeLaunch } from "./launch.js";
 
@@ -183,11 +183,11 @@ export default class VsCode extends View {
     const status = this.app?.status() ?? "Opening…";
     // The window covers this pane once it is shown; until then, or after it
     // closes, the pane says why it is empty.
-    const message = v_flex().absolute().size_full().items_center().justify_center().gap(10)
-      .text_size(13).text_color(error ? t.blocked : t.muted)
+    const message = v_flex().absolute().size_full().items_center().justify_center().gap(uiSize(10))
+      .text_size(uiText.body).text_color(error ? t.blocked : t.muted)
       .child(div().child(error || status))
       .when(Boolean(this.app) && (Boolean(error) || status === "Closed."), el => el.child(
-        div().id("reopen").px(10).py(5).rounded(5).bg(t.hover).text_color(t.foreground).cursor_pointer()
+        div().id("reopen").px(uiSize(10)).py(uiSize(5)).rounded(uiSize(5)).bg(t.hover).text_color(t.foreground).cursor_pointer()
           .on_click((_event, cx) => { this.app.reopen(); cx.notify(); })
           .child("Open again")));
     return div().relative().size_full().bg(t.surface)

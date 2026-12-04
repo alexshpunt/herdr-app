@@ -1653,7 +1653,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             }
             Ok(exec_future_at(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), on, exec_limit(a.get(2))?, host))
         })
-        .script(crate::mod_stream::SCRIPT, ["spawnStream"])
+        .script(
+            format!("{}\n{}", crate::mod_stream::SCRIPT, crate::ui_scale::script()),
+            ["spawnStream", "uiText", "uiSize", "uiPixels"],
+        )
         .function("_streamOpen", move |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod spawned a stream `{command}`; the child runs for real"); }
@@ -2145,6 +2148,7 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            crate::ui_scale::apply_tokens(&mut theme.tokens);
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

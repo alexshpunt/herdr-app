@@ -1,6 +1,6 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { shared, setShared, props, openOverlay, closeOverlay } from "herdr";
+import { shared, setShared, props, openOverlay, closeOverlay, uiPixels } from "herdr";
 import { unit, scale, root, win, icon, own, button, label, bevel, well, apps, setApp, openMenu, openDialog, sfx } from "./kit.js";
 
 const W = 596, H = 355, CW = 71, CH = 96;
@@ -127,7 +127,7 @@ export default class Solitaire {
     });
   }
   open(kind) {
-    openOverlay({ mod: "win98", kind: "dialog", modal: true, width: unit()(340), props: { role: "sol", dialog: kind } });
+    openOverlay({ mod: "win98", kind: "dialog", modal: true, width: unit()(340) / uiPixels(1), props: { role: "sol", dialog: kind } });
   }
   command(cmd, cx) {
     if (cmd === "deal") this.deal();

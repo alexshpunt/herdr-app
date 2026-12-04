@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { workflow, machines, spaces, theme, props, closeOverlay } from "herdr";
+import { workflow, machines, spaces, theme, props, closeOverlay, uiText, uiSize } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
 const icon = name => `mods/workspace-chrome/${name}.svg`;
@@ -212,11 +212,11 @@ export default class Workflow extends View {
     const name = thinking
       ? thinkingLevels.find(level => level.id === value)?.name ?? value
       : currentModelLabel(this.catalog, value, fallback);
-    return v_flex().w_full().min_w(0).gap(4)
-      .child(h_flex().w_full().min_w(0).gap(8).items_center()
-        .child(div().w(56).flex_none().text_size(11).text_color(t.dim).child(label))
-        .child(h_flex().id(`wf-${profile.id}-${field}`).flex_1().min_w(0).h(26).px(7).gap(6).items_center()
-          .rounded(4).border_1().border_color(open ? t.accent : t.border).bg(t.raised)
+    return v_flex().w_full().min_w(0).gap(uiSize(4))
+      .child(h_flex().w_full().min_w(0).gap(uiSize(8)).items_center()
+        .child(div().w(uiSize(56)).flex_none().text_size(uiText.secondary).text_color(t.dim).child(label))
+        .child(h_flex().id(`wf-${profile.id}-${field}`).flex_1().min_w(0).h(uiSize(26)).px(uiSize(7)).gap(uiSize(6)).items_center()
+          .rounded(uiSize(4)).border_1().border_color(open ? t.accent : t.border).bg(t.raised)
           .text_color(enabled ? t.foreground : t.dim).tooltip(value ?? "No fallback")
           .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
             this.picking = open ? null : { profile: profile.id, field };
@@ -229,22 +229,22 @@ export default class Workflow extends View {
             else this.handle.focus();
             cx.notify();
           }))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).child(name))
-          .child(svg(icon(open ? "chevron-right" : "chevron-down")).size(11).flex_none())))
-      .when(Boolean(value && !available && this.catalog), el => el.child(div().pl(64).text_size(10).text_color(t.dim)
+          .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).child(name))
+          .child(svg(icon(open ? "chevron-right" : "chevron-down")).size(uiSize(11)).flex_none())))
+      .when(Boolean(value && !available && this.catalog), el => el.child(div().pl(uiSize(64)).text_size(uiText.caption).text_color(t.dim)
         .child("Not in this catalog; checked when the agent starts")))
       .when(open, el => el.child(this.modelPicker(t)));
   }
 
   // The in-place text field, styled like the pickers' buttons.
   textField(t, field) {
-    return Input.new(this.texts[field]).w_full().min_w(0).h(26).px(7).rounded(4).border_1()
-      .border_color(this.textFocused ? t.accent : t.border).bg(t.raised).text_size(12).text_color(t.foreground);
+    return Input.new(this.texts[field]).w_full().min_w(0).h(uiSize(26)).px(uiSize(7)).rounded(uiSize(4)).border_1()
+      .border_color(this.textFocused ? t.accent : t.border).bg(t.raised).text_size(uiText.secondary).text_color(t.foreground);
   }
 
   smallButton(t, id, label, onClick, danger) {
-    return div().id(id).h(24).px(9).flex().items_center().flex_none().rounded(4).border_1().border_color(t.border).bg(t.raised)
-      .text_size(11.5).text_color(danger ? t.blocked : t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+    return div().id(id).h(uiSize(24)).px(uiSize(9)).flex().items_center().flex_none().rounded(uiSize(4)).border_1().border_color(t.border).bg(t.raised)
+      .text_size(uiText.body).text_color(danger ? t.blocked : t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
       .on_click(onClick).child(label);
   }
 
@@ -254,30 +254,30 @@ export default class Workflow extends View {
     const enabled = !this.loading;
     const header = editing("name")
       ? h_flex().id(`wf-${profile.id}-name-input`).w_full().min_w(0).child(this.textField(t, "name"))
-      : h_flex().w_full().min_w(0).h(20).gap(4).items_center()
-        .child(div().id(`wf-${profile.id}-name`).flex_1().min_w(0).truncate().text_size(12).font_semibold().tooltip(`Rename · id ${profile.id}`)
+      : h_flex().w_full().min_w(0).h(uiSize(20)).gap(uiSize(4)).items_center()
+        .child(div().id(`wf-${profile.id}-name`).flex_1().min_w(0).truncate().text_size(uiText.secondary).font_semibold().tooltip(`Rename · id ${profile.id}`)
           .when(enabled, el => el.cursor_text().on_click((_e, cx) => this.edit({ profile: profile.id, field: "name" }, profile.name, cx)))
           .child(profile.name))
-        .child(div().id(`wf-${profile.id}-remove`).size(20).flex_none().rounded(4).flex().items_center().justify_center()
+        .child(div().id(`wf-${profile.id}-remove`).size(uiSize(20)).flex_none().rounded(uiSize(4)).flex().items_center().justify_center()
           .text_color(removing ? t.foreground : t.dim).when(removing, el => el.bg(t.hover))
           .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { this.removing = removing ? null : profile.id; this.picking = null; this.handle.focus(); cx.notify(); }))
           .tooltip("Remove profile")
-          .child(svg(icon("x")).size(11)));
+          .child(svg(icon("x")).size(uiSize(11))));
     const description = editing("description")
       ? h_flex().id(`wf-${profile.id}-description-input`).w_full().min_w(0).child(this.textField(t, "description"))
-      : div().id(`wf-${profile.id}-description`).w_full().min_w(0).text_size(11).line_height("15px")
+      : div().id(`wf-${profile.id}-description`).w_full().min_w(0).text_size(uiText.caption).line_height(uiSize(15))
         .text_color(profile.description ? t.muted : t.dim)
         .when(enabled, el => el.cursor_text().hover(s => s.text_color(t.foreground))
           .on_click((_e, cx) => this.edit({ profile: profile.id, field: "description" }, profile.description ?? "", cx)))
         .tooltip("Agents read this to choose a profile")
         .child(profile.description || "Add when to use it");
-    return v_flex().w_full().min_w(0).gap(6)
-      .child(v_flex().w_full().min_w(0).gap(2).child(header).child(description))
-      .when(removing, el => el.child(v_flex().w_full().min_w(0).gap(8).p(8).rounded(4).border_1().border_color(t.border).bg(t.background)
-        .child(div().text_size(11).line_height("15px").text_color(t.muted)
+    return v_flex().w_full().min_w(0).gap(uiSize(6))
+      .child(v_flex().w_full().min_w(0).gap(uiSize(2)).child(header).child(description))
+      .when(removing, el => el.child(v_flex().w_full().min_w(0).gap(uiSize(8)).p(uiSize(8)).rounded(uiSize(4)).border_1().border_color(t.border).bg(t.background)
+        .child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted)
           .child(`Remove ${profile.name}? Agents already started with it keep their model.`))
-        .child(h_flex().gap(6).justify_end()
+        .child(h_flex().gap(uiSize(6)).justify_end()
           .child(this.smallButton(t, `wf-${profile.id}-remove-cancel`, "Cancel", (_e, cx) => { this.removing = null; cx.notify(); }))
           .child(this.smallButton(t, `wf-${profile.id}-remove-confirm`, "Remove", (_e, cx) => this.removeProfile(profile, cx), true)))))
       .child(this.field(t, profile, "model", "Primary"))
@@ -286,13 +286,13 @@ export default class Workflow extends View {
   }
 
   addControl(t) {
-    if (this.editing?.field === "new") return v_flex().id("wf-new").w_full().min_w(0).gap(4)
+    if (this.editing?.field === "new") return v_flex().id("wf-new").w_full().min_w(0).gap(uiSize(4))
       .child(this.textField(t, "new"))
-      .child(div().text_size(10).text_color(t.dim).child("Enter adds it, Esc cancels"));
-    return h_flex().id("wf-add").h(26).px(7).gap(6).items_center().self_start().rounded(4).text_size(12).text_color(t.muted)
+      .child(div().text_size(uiText.caption).text_color(t.dim).child("Enter adds it, Esc cancels"));
+    return h_flex().id("wf-add").h(uiSize(26)).px(uiSize(7)).gap(uiSize(6)).items_center().self_start().rounded(uiSize(4)).text_size(uiText.secondary).text_color(t.muted)
       .when(!this.loading, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => this.edit({ field: "new" }, "", cx)))
-      .child(svg(icon("plus")).size(12).flex_none())
+      .child(svg(icon("plus")).size(uiSize(12)).flex_none())
       .child(div().child("Add profile"));
   }
 
@@ -300,37 +300,37 @@ export default class Workflow extends View {
     const thinking = this.picking?.field === "thinking";
     const choices = this.choices();
     const rowHeight = thinking ? 26 : 38;
-    return v_flex().w_full().min_w(0).flex_none().rounded(4).border_1().border_color(t.border).bg(t.background)
+    return v_flex().w_full().min_w(0).flex_none().rounded(uiSize(4)).border_1().border_color(t.border).bg(t.background)
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-      .when(!thinking, el => el.child(div().px(6).py(4).flex_none().border_b(1).border_color(t.border)
-        .child(Input.new(this.input).h(22).text_size(11.5).text_color(t.foreground))))
+      .when(!thinking, el => el.child(div().px(uiSize(6)).py(uiSize(4)).flex_none().border_b(1).border_color(t.border)
+        .child(Input.new(this.input).h(uiSize(22)).text_size(uiText.body).text_color(t.foreground))))
       .child(div().h(Math.min(180, Math.max(32, choices.length * rowHeight + 6))).flex_none().relative()
-        .child(v_flex().id("wf-model-list").absolute().inset_0().overflow_y_scroll().p(3).pr(10)
-          .when(choices.length === 0, el => el.child(div().p(5).text_size(11).line_height("15px").text_color(t.dim).child("No matches. Enter provider/model to use it.")))
-          .children(choices.map((choice, index) => v_flex().id(`wf-model-${index}`).h(rowHeight).flex_none().px(6).py(3).gap(1).justify_center().rounded(3).min_w(0)
+        .child(v_flex().id("wf-model-list").absolute().inset_0().overflow_y_scroll().p(uiSize(3)).pr(uiSize(10))
+          .when(choices.length === 0, el => el.child(div().p(uiSize(5)).text_size(uiText.caption).line_height(uiSize(15)).text_color(t.dim).child("No matches. Enter provider/model to use it.")))
+          .children(choices.map((choice, index) => v_flex().id(`wf-model-${index}`).h(uiSize(rowHeight)).flex_none().px(uiSize(6)).py(uiSize(3)).gap(uiSize(1)).justify_center().rounded(uiSize(3)).min_w(0)
             .when(index === this.at, el => el.bg(t.hover))
             .cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.choose(choice, cx))
-            .child(div().truncate().text_size(11.5).line_height("15px").text_color(t.foreground).child(choice.name))
-            .when(Boolean(choice.id && !thinking), el => el.child(div().truncate().text_size(10).line_height("12px").text_color(t.dim).tooltip(choice.id).child(choice.id))))))
+            .child(div().truncate().text_size(uiText.body).line_height(uiSize(15)).text_color(t.foreground).child(choice.name))
+            .when(Boolean(choice.id && !thinking), el => el.child(div().truncate().text_size(uiText.caption).line_height(uiSize(12)).text_color(t.dim).tooltip(choice.id).child(choice.id))))))
         .child(Scrollbar.vertical("wf-model-list").mode("always").absolute().inset_0()));
   }
 
   machineField(t) {
     const choices = [{ name: "", label: "This computer" }, ...machines().filter(machine => typeof machine.name === "string" && machine.name).map(machine => ({ name: machine.name, label: machine.name, state: machine.layout === "ready" ? "connected" : machine.layout }))];
     const enabled = !this.saving;
-    return v_flex().w_full().min_w(0).gap(4)
-      .child(h_flex().w_full().min_w(0).gap(8).items_center()
-        .child(div().w(56).flex_none().text_size(11).text_color(t.dim).tooltip("Machine providing Pi settings and models").child("Models"))
-        .child(h_flex().id("wf-machine").flex_1().min_w(0).h(26).px(7).gap(6).items_center().rounded(4).border_1().border_color(t.border)
-          .bg(t.raised).text_size(12).text_color(enabled ? t.foreground : t.dim)
+    return v_flex().w_full().min_w(0).gap(uiSize(4))
+      .child(h_flex().w_full().min_w(0).gap(uiSize(8)).items_center()
+        .child(div().w(uiSize(56)).flex_none().text_size(uiText.caption).text_color(t.dim).tooltip("Machine providing Pi settings and models").child("Models"))
+        .child(h_flex().id("wf-machine").flex_1().min_w(0).h(uiSize(26)).px(uiSize(7)).gap(uiSize(6)).items_center().rounded(uiSize(4)).border_1().border_color(t.border)
+          .bg(t.raised).text_size(uiText.secondary).text_color(enabled ? t.foreground : t.dim)
           .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { this.machinePicker = !this.machinePicker; this.picking = null; this.handle.focus(); cx.notify(); }))
-          .child(svg(icon("server")).size(12).flex_none().text_color(t.muted))
+          .child(svg(icon("server")).size(uiSize(12)).flex_none().text_color(t.muted))
           .child(div().flex_1().min_w(0).truncate().child(this.machine || "This computer"))
-          .child(svg(icon("chevron-down")).size(11).flex_none())))
-      .when(this.machinePicker, el => el.child(div().h(Math.min(156, choices.length * 26 + 6)).flex_none().relative().rounded(4).border_1().border_color(t.border).bg(t.background)
-        .child(v_flex().id("wf-machine-list").absolute().inset_0().overflow_y_scroll().p(3).pr(10)
-          .children(choices.map(machine => div().id(`wf-machine-${machine.name || "local"}`).h(26).flex_none().px(6).flex().items_center().rounded(3).text_size(11.5)
+          .child(svg(icon("chevron-down")).size(uiSize(11)).flex_none())))
+      .when(this.machinePicker, el => el.child(div().h(Math.min(156, choices.length * 26 + 6)).flex_none().relative().rounded(uiSize(4)).border_1().border_color(t.border).bg(t.background)
+        .child(v_flex().id("wf-machine-list").absolute().inset_0().overflow_y_scroll().p(uiSize(3)).pr(uiSize(10))
+          .children(choices.map(machine => div().id(`wf-machine-${machine.name || "local"}`).h(uiSize(26)).flex_none().px(uiSize(6)).flex().items_center().rounded(uiSize(3)).text_size(uiText.secondary)
             .text_color(machine.state && machine.state !== "connected" ? t.dim : t.foreground)
             .cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
               if (this.saving) return;
@@ -344,19 +344,19 @@ export default class Workflow extends View {
     const choices = this.choices();
     const installationError = this.catalog?.installation?.error;
     const docked = this.docked();
-    const body = v_flex().w_full().min_w(0).px(docked ? 12 : 16).pt(docked ? 6 : 2).pb(docked ? 12 : 4).gap(18)
+    const body = v_flex().w_full().min_w(0).px(uiSize(docked ? 12 : 16)).pt(uiSize(docked ? 6 : 2)).pb(uiSize(docked ? 12 : 4)).gap(uiSize(18))
       .child(this.machineField(t))
-      .when(Boolean(this.error), el => el.child(div().text_size(11).line_height("16px").text_color(t.foreground).child(this.error)))
-      .when(Boolean(this.catalog?.error), el => el.child(div().text_size(10.5).line_height("15px").text_color(t.muted).child(this.catalog.error)))
-      .when(Boolean(this.catalog?.loading), el => el.child(div().text_size(10.5).text_color(t.dim).child("Reading Pi models…")))
-      .when(Boolean(this.catalog?.diagnostics?.length), el => el.child(div().text_size(10.5).line_height("15px").text_color(t.muted).child(this.catalog.diagnostics.map(item => item.message).join("\n"))))
-      .when(Boolean(installationError), el => el.child(div().text_size(10.5).line_height("15px").text_color(t.muted).child(`Extension installation failed: ${installationError}`)))
-      .when(this.loading, el => el.child(div().text_size(11).text_color(t.dim).child("Loading profiles…")))
+      .when(Boolean(this.error), el => el.child(div().text_size(uiText.caption).line_height(uiSize(16)).text_color(t.foreground).child(this.error)))
+      .when(Boolean(this.catalog?.error), el => el.child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted).child(this.catalog.error)))
+      .when(Boolean(this.catalog?.loading), el => el.child(div().text_size(uiText.caption).text_color(t.dim).child("Reading Pi models…")))
+      .when(Boolean(this.catalog?.diagnostics?.length), el => el.child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted).child(this.catalog.diagnostics.map(item => item.message).join("\n"))))
+      .when(Boolean(installationError), el => el.child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted).child(`Extension installation failed: ${installationError}`)))
+      .when(this.loading, el => el.child(div().text_size(uiText.caption).text_color(t.dim).child("Loading profiles…")))
       .children((this.config?.profiles ?? []).map(profile => this.profile(t, profile)))
-      .when(Boolean(this.config && !this.config.profiles.length), el => el.child(div().text_size(11).line_height("16px").text_color(t.dim)
+      .when(Boolean(this.config && !this.config.profiles.length), el => el.child(div().text_size(uiText.caption).line_height(uiSize(16)).text_color(t.dim)
         .child("No profiles yet. Agents need one to start other agents.")))
       .when(Boolean(this.config), el => el.child(this.addControl(t)));
-    const root = v_flex().id("workflow-settings").track_focus(this.handle).w_full().min_w(0).text_color(t.foreground).text_size(12)
+    const root = v_flex().id("workflow-settings").track_focus(this.handle).w_full().min_w(0).text_color(t.foreground).text_size(uiText.secondary)
       .on_key_down((event, cx) => {
         if (event.key === "escape") {
           // Esc leaves an edit without saving it and cancels a pending removal.
@@ -377,13 +377,13 @@ export default class Workflow extends View {
     // In the side panel the section is as tall as its fields; the panel scrolls and titles it.
     if (!docked) return root.child(body);
     return root.size_full().min_h(0).bg(t.chrome).border_l(1).border_color(t.border)
-      .child(h_flex().h(32).px(12).gap(7).items_center().flex_none()
-        .child(svg(icon("layers")).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().text_size(12).font_semibold().child("Workflow"))
-        .when(this.saving, el => el.child(div().text_size(10).text_color(t.dim).child("Saving…")))
-        .child(div().id("wf-close").size(22).flex_none().rounded(4).flex().items_center().justify_center().text_color(t.muted)
+      .child(h_flex().h(uiSize(32)).px(uiSize(12)).gap(uiSize(7)).items_center().flex_none()
+        .child(svg(icon("layers")).size(uiSize(14)).flex_none().text_color(t.muted))
+        .child(div().flex_1().text_size(uiText.secondary).font_semibold().child("Workflow"))
+        .when(this.saving, el => el.child(div().text_size(uiText.caption).text_color(t.dim).child("Saving…")))
+        .child(div().id("wf-close").size(uiSize(22)).flex_none().rounded(uiSize(4)).flex().items_center().justify_center().text_color(t.muted)
           .cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Close · Esc").on_click(() => this.close())
-          .child(svg(icon("x")).size(12))))
+          .child(svg(icon("x")).size(uiSize(12)))))
       .child(div().flex_1().min_h(0).relative()
         .child(div().id("workflow-content").absolute().inset_0().overflow_y_scroll().child(body))
         .child(Scrollbar.vertical("workflow-content").mode("always").absolute().inset_0()));

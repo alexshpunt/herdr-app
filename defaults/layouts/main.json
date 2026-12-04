@@ -227,6 +227,7 @@
       "children": [
         {
           "id": "sidebar-top",
+          "scale_with_ui": true,
           "type": "block",
           "size": {
             "px": 46
@@ -281,6 +282,7 @@
         },
         {
           "id": "sidebar-footer",
+          "scale_with_ui": true,
           "type": "block",
           "size": {
             "px": 32
@@ -301,6 +303,7 @@
       "children": [
         {
           "id": "tabs",
+          "scale_with_ui": true,
           "type": "block",
           "size": {
             "px": 46
@@ -451,6 +454,7 @@
       "children": [
         {
           "id": "side-panel-head",
+          "scale_with_ui": true,
           "type": "block",
           "size": {
             "px": 42

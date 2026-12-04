@@ -114,6 +114,7 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
     let mut pending = Vec::new();
     let mut left = available;
     for (i, n) in children.iter().enumerate() {
+        let zoom = zoom * n.size_scale();
         match n.size {
             Some(Span::Px { px }) => {
                 sizes[i] = (px * zoom).max(n.min.unwrap_or(0.0) * zoom).min(n.max.unwrap_or(f32::INFINITY) * zoom);
@@ -131,6 +132,7 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
         let mut violations = Vec::new();
         for &i in &pending {
             let n = children[i];
+            let zoom = zoom * n.size_scale();
             let share = free * weight(n) / total;
             sizes[i] = share.min(n.max.unwrap_or(f32::INFINITY) * zoom).max(n.min.unwrap_or(0.0) * zoom);
             violations.push((i, sizes[i] - share));
@@ -176,7 +178,7 @@ fn node_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&Pa
             None
         }
         Kind::Stack { header, .. } => {
-            let height = header.as_ref().map_or(0.0, header_height) * zoom;
+            let height = crate::ui_scale::logical(header.as_ref().map_or(0.0, header_height)) * zoom;
             if header.as_ref().is_some_and(|h| !h.bottom()) { origin.y += px(height); }
             node_bounds(n.active_child()?, Bounds::new(origin, inset(size, 0.0, height)), target, frame, focused, zoom, outer)
         }
@@ -194,7 +196,7 @@ fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<
         let border = frame.border(focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
         // A hidden terminal keeps the geometry it will have in TUI mode,
         // even when the pane's visible GUI uses different chrome.
-        let slots = frame_slot_height(frame, "tui", requested, footer_requested) * zoom;
+        let slots = crate::ui_scale::logical(frame_slot_height(frame, "tui", requested, footer_requested)) * zoom;
         size = inset(size, 2.0 * border, 2.0 * border + slots);
     }
     Some(size)
