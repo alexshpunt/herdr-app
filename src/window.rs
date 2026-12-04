@@ -2817,6 +2817,9 @@ impl AppWindow {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
+            v.live_pi_session = self.live.get(addr).filter(|r| crate::agents::current_pi(r))
+                .and_then(crate::agents::pi_label)
+                .and_then(|label| label["session"].as_str().map(str::to_owned));
             if let Some(exit) = self.kept_pi_exits.get(addr) {
                 v.show_pi_exit(&exit.note, exit.title.as_deref(), cx);
             }
