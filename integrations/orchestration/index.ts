@@ -81,6 +81,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let resume: ReturnType<typeof import('./resume.mjs').createResume> | undefined;
   let resumeWarned = false;
   let handoffReserved = false;
+  let rpcReturn: { token: string; until: number } | undefined;
+  const switchingPane = () => handoffReserved || (rpcReturn !== undefined && performance.now() < rpcReturn.until);
   let handoffSupport: Awaited<ReturnType<typeof paneHandoffSupport>>;
   let handoffRefusal: string | undefined;
   let protectedSession: string | undefined;
@@ -89,14 +91,20 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('ui_prompt_end', () => { openPrompt = false; });
   // This RPC command is used by the local broker to fence Herdr sends before
   // closing its stdin. The broker does not forward it from the composer.
-  pi.registerCommand('herdr-rpc-fence', { description: 'Reserve a managed Pi for a pane mode transition', handler: async (_args, ctx) => {
+  pi.registerCommand('herdr-rpc-fence', { description: 'Reserve a managed Pi for a pane mode transition', handler: async (args, ctx) => {
     if (ctx.mode !== 'rpc' || Number(process.env.PI_HERDR_RPC_OWNER) !== process.ppid) throw new Error('No managed GUI v2 owner.');
-    if (handoffReserved || openPrompt || !ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) {
-      ctx.ui.setStatus('herdr-rpc-fence', 'refused');
-      return;
+    const match = /^(reserve|cancel) ([a-f0-9-]{36})$/.exec(args);
+    if (!match) throw new Error('Invalid pane switch reservation.');
+    const [, action, token] = match;
+    if (action === 'cancel') {
+      if (rpcReturn?.token === token) rpcReturn = undefined;
+    } else if (switchingPane() || openPrompt || !ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) {
+      ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
+    } else {
+      // A lost response or broker task must not bar sends for the rest of the session.
+      rpcReturn = { token, until: performance.now() + 15_000 };
+      ctx.ui.setStatus('herdr-rpc-fence', `reserved:${token}`);
     }
-    handoffReserved = true;
-    ctx.ui.setStatus('herdr-rpc-fence', 'reserved');
   } });
   const followSession = async (ctx: ExtensionContext) => {
     // A print-mode run (`pi -p`) ends by itself: there is no conversation to reopen.
@@ -128,7 +136,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event, ctx) => { void followSession(ctx); });
   // A Pi started from a shell becomes the terminal's foreground a moment after it starts.
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
-  pi.on('session_shutdown', async event => { try { if (!handoffReserved) await resume?.shutdown(event.reason); } catch { /* The next loss then reopens it once. */ } });
+  pi.on('session_shutdown', async event => { try { if (!switchingPane()) await resume?.shutdown(event.reason); } catch { /* The next loss then reopens it once. */ } });
   // Pending-work publishers change independently of Pi turns, so reconcile while
   // idle too. Hold before a turn starts, closing the gap before its first snapshot.
   let sleepHold: ReturnType<typeof import('./sleep-hold.mjs').createSleepHold> | undefined;
@@ -290,7 +298,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     ipc = await startAgentIpc({ pid: process.pid, session,
       validate: async () => {
         const current = await currentClient.owner();
-        if (handoffReserved) throw new Error('Pi is switching view modes; inspect it again before sending.');
+        if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
         if (startup !== 'started') throw new Error('The Pi agent has not completed startup');
         const status = typeof current.status === 'object' ? current.status : current.report;
@@ -321,7 +329,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         return actual;
       },
       submit: (message: string) => {
-        if (handoffReserved) throw new Error('Pi is switching view modes; inspect it again before sending.');
+        if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         pi.sendUserMessage(message, { deliverAs: 'steer' });
       },
       handoff: async (disconnected: () => boolean) => {

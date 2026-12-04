@@ -4567,7 +4567,7 @@ impl AppWindow {
                     };
                     if let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|copy| copy.root.is_some())
                         && mods::queue_command_to(copy.id, &format!("rpc-return:{mode}")) { return; }
-                    return self.fail("Reconnect the GUI v2 view before switching.");
+                    return self.fail("The GUI v2 renderer is unavailable. Reinstall or reload Stereo View, or use Restart saved session in the pane.");
                 }
                 if requested == Some("gui-v2") {
                     if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
@@ -6479,17 +6479,46 @@ impl AppWindow {
         }
     }
 
+    fn rpc_view_recovery(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
+        let address = self.pane_view_address(pane);
+        let restartable = address.as_ref().and_then(|a| self.live.get(a)).is_some_and(|r| r["restartable"] == true);
+        div().size_full().flex().items_center().justify_center()
+            .child(div().max_w(settings::z(420.0)).p(settings::z(16.0)).flex().flex_col().gap(settings::z(8.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("GUI v2 renderer unavailable"))
+                .child(div().text_color(c("muted")).child("Pi is still running. Reload Stereo View to reconnect without interrupting it."))
+                .when(restartable, |d| {
+                    let address = address.expect("restartable pane has an address");
+                    d.child(div().id("rpc-restart-saved").self_start().cursor_pointer()
+                        .px(settings::z(10.0)).py(settings::z(5.0)).rounded_md().bg(c("raised")).text_color(c("accent"))
+                        .hover(|style| style.bg(c("hover")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // A missing renderer gives us no way to prove that it had no draft
+                            // or that no other view is still connected. Never restart on load.
+                            this.confirm("Restart saved Pi session?",
+                                "Restarting interrupts any current work and may lose an unsent draft or pending attachment. Pi will reopen its last saved history.",
+                                "terminal.restart", json!({"terminal":address,"confirmed":true}), window, cx);
+                        })).child("Restart saved session"))
+                }))
+            .into_any_element()
+    }
+
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } if self.pane_view_mode(&n.id) != "tui" => {
                 let id = n.id.clone();
+                let slot = format!("{id}#view");
+                let body = if self.pane_view_mode(&id) == "gui-v2" && !self.copies.get(&slot).is_some_and(|copy| copy.root.is_some()) {
+                    self.rpc_view_recovery(&id, cx)
+                } else {
+                    self.render_slot(&slot, cx)
+                };
                 div().size_full().on_any_mouse_down(cx.listener(move |this, _, window, cx| {
                     if this.focused_pane.as_deref() != Some(id.as_str()) {
                         this.model.focus_pane(&id);
                         this.focused_pane = None;
                         this.sync(window, cx);
                     }
-                })).child(self.render_slot(&format!("{}#view", n.id), cx)).into_any_element()
+                })).child(body).into_any_element()
             },
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
