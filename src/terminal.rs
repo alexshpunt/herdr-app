@@ -219,6 +219,9 @@ pub struct TerminalView {
     pub address: String,
     pub title: String,
     pub ended: Option<String>,
+    /// How a Pi that ended on its own exited, for a pane kept after its exit
+    /// (`agents::kept_exit`). Shown in place of the bare end reason.
+    pub exit_note: Option<String>,
     /// The core connection dropped; waiting to reattach.
     pub lost: bool,
     /// Core's sleep state and any wake failure for the overlay.
@@ -452,6 +455,7 @@ impl TerminalView {
             address: address.clone(),
             title: address.clone(),
             ended: None,
+            exit_note: None,
             lost: false,
             sleep: None,
             sleep_spinner: 0,
@@ -522,7 +526,7 @@ impl TerminalView {
 
     /// Attaches to the same terminal on a (new) core connection.
     pub fn reattach(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
-        if matches!(self.ended.as_deref(), Some("exited" | "killed" | "finished")) {
+        if self.exit_note.is_some() || matches!(self.ended.as_deref(), Some("exited" | "killed" | "finished")) {
             return;
         }
         self.ended = None;
@@ -750,8 +754,7 @@ impl TerminalView {
                 self.lost = true;
                 None
             }
-            // It ended between being listed and being attached: its pane goes,
-            // like one whose program exits while shown.
+            // It ended before attach. Let the window check what should stay on screen.
             Err(e) if crate::hc::error_kind(&e) == Some("finished") => {
                 self.ended = Some("finished".into());
                 cx.emit(TerminalEvent::Ended);
@@ -770,6 +773,15 @@ impl TerminalView {
         let mut g = self.grid.borrow_mut();
         let cell = device_cell(g.cell, g.scale);
         g.refresh_theme(&vt::theme(), cell);
+    }
+
+    pub fn show_pi_exit(&mut self, note: &str, title: Option<&str>, cx: &mut Context<Self>) {
+        if self.exit_note.as_deref() == Some(note) { return; }
+        self.exit_note = Some(note.to_owned());
+        if self.title == self.address && let Some(title) = title {
+            self.set_title(title, cx);
+        }
+        cx.notify();
     }
 
     /// Its title as shown (see `shown_title`); news only when that changed.
@@ -3481,8 +3493,10 @@ impl Render for TerminalView {
         let grid_paint = self.grid.clone();
         let selection_view = cx.entity().downgrade();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let ended = self.ended.clone().filter(|reason| !matches!(reason.as_str(), "slept" | "woke"))
-            .or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
+        let ended = self.exit_note.clone()
+            .or_else(|| self.ended.as_deref().filter(|reason| !matches!(*reason, "slept" | "woke"))
+                .map(|reason| format!("[{reason}]")))
+            .or_else(|| self.lost.then(|| "[reconnecting to core…]".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
         let search_label = if self.search_query.is_empty() {
@@ -3833,7 +3847,7 @@ impl Render for TerminalView {
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
-                        .child(format!("[{why}]")),
+                        .child(why),
                 )
             })
             .when_some(self.sending.last(), |d, (_, label)| {

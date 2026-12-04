@@ -348,6 +348,24 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
     result
 }
 
+struct KeptPiExit {
+    note: String,
+    title: Option<String>,
+    session: String,
+}
+
+impl KeptPiExit {
+    fn from_record(record: &Value) -> Option<Self> {
+        let note = crate::agents::kept_exit(record)?;
+        let pi = crate::agents::pi_label(record)?;
+        Some(Self {
+            note,
+            title: record["title"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            session: pi["session"].as_str()?.to_owned(),
+        })
+    }
+}
+
 struct Term {
     view: Entity<TerminalView>,
     address: String,
@@ -617,6 +635,7 @@ pub struct AppWindow {
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
     checking_closed: bool,
+    kept_pi_exits: HashMap<String, KeptPiExit>,
     checking_adoptions: HashSet<String>,
     documents_watching: bool,
     draining: bool,
@@ -762,6 +781,7 @@ impl AppWindow {
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
             checking_closed: false,
+            kept_pi_exits: HashMap::new(),
             checking_adoptions: HashSet::new(),
             documents_watching: false,
             draining: false,
@@ -1818,6 +1838,7 @@ impl AppWindow {
         self.model.order_spaces();
         let (model, live) = (&self.model, &self.live);
         self.swapped.retain(|p, a| model.address_of(p).is_some() && live.contains_key(a));
+        self.kept_pi_exits.retain(|address, _| model.pane_of(address).is_some());
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
         let (mut terms, mods_visible) = self.visible();
@@ -2378,6 +2399,7 @@ impl AppWindow {
 
     /// How a terminal shows (`program` for mods): its agent, else what it runs.
     fn program(&self, addr: &str) -> Value {
+        if self.kept_pi_exits.contains_key(addr) { return program_of(&Value::Null, None); }
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
     }
@@ -2430,17 +2452,20 @@ impl AppWindow {
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
-                    let a = m.agents.get(addr);
+                    let exit = self.kept_pi_exits.get(addr);
+                    let a = m.agents.get(addr).filter(|_| exit.is_none());
                     let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
                         self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)
                     });
                     panes.push(json!({
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
-                        "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
+                        "status": m.status(addr).filter(|_| exit.is_none()), "app": a.and_then(|a| a.app.clone()),
+                        "program": self.program(addr), "pi_session": exit.map(|e| &e.session),
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
                     }));
+                    if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
                     agents.push(json!({
                         "address": addr, "pane": p.id, "space": pr.id, "space_name": m.space_name(pr, &home),
@@ -2788,10 +2813,13 @@ impl AppWindow {
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let to_program = self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
-        view.update(cx, |v, _| {
+        view.update(cx, |v, cx| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
+            if let Some(exit) = self.kept_pi_exits.get(addr) {
+                v.show_pi_exit(&exit.note, exit.title.as_deref(), cx);
+            }
         });
     }
 
@@ -2836,6 +2864,7 @@ impl AppWindow {
         let visible: HashSet<String> = self.visible_addresses().into_iter().collect();
         let mut alerts = Vec::new();
         for (addr, rec) in &self.live {
+            if self.kept_pi_exits.contains_key(addr) { continue; }
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
@@ -2860,7 +2889,7 @@ impl AppWindow {
         self.track_folders(cx);
         self.deliver_handoffs(cx);
         for t in self.terms.values() {
-            if let Some(record) = self.live.get(&t.address) {
+            if let Some(record) = self.live.get(&t.address).filter(|_| !self.kept_pi_exits.contains_key(&t.address)) {
                 t.view.update(cx, |v, cx| v.sleep_state(record, self.core.clone(), cx));
                 if let Some(pid) = record["pid"].as_u64() {
                     t.view.update(cx, |v, cx| v.reattach_if_needed(pid, self.core.clone(), cx));
@@ -2926,7 +2955,10 @@ impl AppWindow {
             return false;
         }
         let missing = self.model.tabs().flat_map(|c| c.root.terminals()).chain(self.chrome.terminals())
-            .filter_map(|n| n.terminal().filter(|a| !self.live.contains_key(*a) && !self.just_born(a)).map(|a| (n.id.clone(), a.to_owned())))
+            .filter_map(|n| n.terminal().filter(|a| !self.kept_pi_exits.contains_key(*a)
+                && ((!self.live.contains_key(*a) && !self.just_born(a))
+                    || self.model.address_of(&n.id).is_some() && self.stream_finished(&n.id, cx)))
+                .map(|a| (n.id.clone(), a.to_owned())))
             .collect::<Vec<_>>();
         if !missing.is_empty() && !self.checking_closed {
             self.check_closed(missing, window, cx);
@@ -3281,12 +3313,10 @@ impl AppWindow {
                 self.chrome_mut().remove_slot(block);
                 return self.sync(window, cx);
             }
-            if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
-                let address = t.address.clone();
-                self.reported.remove(&address);
-                self.model.remove_pane(block);
-                self.close_owned(&[address]);
-                return self.sync(window, cx);
+            if (closed || why == "signaled") && !self.checking_closed && !self.kept_pi_exits.contains_key(&t.address)
+                && self.model.address_of(block).as_deref() == Some(t.address.as_str())
+            {
+                self.check_closed(vec![(block.to_owned(), t.address.clone())], window, cx);
             }
         }
         // Otherwise the next listing checks closure; core owns lost terminals.
@@ -3510,7 +3540,12 @@ impl AppWindow {
         Ok(json!({ "pane": new }))
     }
 
-    /// Ask only whether a missing terminal is closed. Core owns restarting it.
+    fn stream_finished(&self, pane: &str, cx: &Context<Self>) -> bool {
+        self.terms.get(pane).is_some_and(|t| matches!(t.view.read(cx).ended.as_deref(),
+            Some("exited" | "killed" | "finished" | "signaled")))
+    }
+
+    /// Confirm how a placed terminal ended before removing its pane. Core owns restarting it.
     fn check_closed(&mut self, missing: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_closed = true;
         let core = self.core.clone();
@@ -3518,7 +3553,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx.background_executor().spawn(async move {
                 missing.into_iter().map(|(pane, addr)| {
-                    let result = core.terminal_get(&addr, &["state", "reason"]);
+                    let result = core.terminal_get(&addr, crate::agents::EXIT_FIELDS);
                     (pane, addr, result)
                 }).collect::<Vec<_>>()
             }).await;
@@ -3538,8 +3573,25 @@ impl AppWindow {
                     changed = true;
                 }
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
+                if let Ok(v) = &result
+                    && !self.closing_terminals.contains_key(&addr)
+                    && let Some(exit) = KeptPiExit::from_record(v)
+                {
+                    self.reported.remove(&addr);
+                    self.model.agents.remove(&addr);
+                    if let Some(cwd) = v["cwd"].as_str().filter(|s| !s.is_empty()) {
+                        self.cwds.entry(addr.clone()).or_insert_with(|| cwd.to_owned());
+                    }
+                    self.kept_pi_exits.insert(addr.clone(), exit);
+                    if let Some(t) = self.terms.get(&pane) {
+                        self.tell_term(&t.view, &addr, cx);
+                    }
+                    changed = true;
+                    continue;
+                }
                 let closed = match result {
-                    Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
+                    Ok(v) => v["state"] == "finished" && (matches!(v["reason"].as_str(), Some("exited" | "killed" | "signaled"))
+                        || self.stream_finished(&pane, cx)),
                     Err(e) => crate::hc::error_kind(&e) == Some("not_found"),
                 };
                 if closed {
@@ -9957,6 +10009,55 @@ export default class TestSettings extends Settings {
                 assert_eq!(&this.chrome, expected);
                 assert_eq!(&saved(this), expected);
             }
+        }));
+    }
+
+    #[test]
+    fn finished_pi_can_leave_its_placed_terminal() {
+        in_own_process("keeps_finished_pi_pane");
+    }
+
+    #[gpui::test]
+    fn keeps_finished_pi_pane(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("keeps_finished_pi_pane") { return; }
+        let (view, cx) = open_window(cx, "fixture", "", json!({
+            "id": "root", "type": "column", "children": [
+                { "id": "tabs", "type": "block", "content": { "context": true } }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let record = json!({
+                "state": "finished", "reason": "exited", "pid": 42, "exit_code": 23,
+                "cwd": "/work", "title": "π - Review - work",
+                "labels": { "herdr.pi": json!({"version":1,"pid":42,"session":"review"}).to_string() },
+            });
+            for stream in [true, false] {
+                this.model.add_space("s", "", "/work", super::Tab::new("tab", "Review", "p", "t1"));
+                this.model.set_word("t1", Some("working".into()), Some("pi".into()), false);
+                this.sync(window, cx);
+                if stream {
+                    this.terms["p"].view.update(cx, |term, _| term.ended = Some("exited".into()));
+                }
+                let check = |value| vec![("p".into(), "t1".into(), Ok(value))];
+                this.checked_closed(this.core_generation, check(record.clone()), window, cx);
+                assert_eq!(this.model.address_of("p").as_deref(), Some("t1"));
+                assert_eq!(this.model.status("t1"), None);
+                assert_eq!(this.cwds.get("t1").map(String::as_str), Some("/work"));
+                assert_eq!(this.kept_pi_exits["t1"].session, "review");
+                let term = this.terms["p"].view.read(cx);
+                assert_eq!(term.title, "π - Review - work");
+                assert_eq!(term.exit_note.as_deref(), Some("Pi exited with code 23"));
+
+                this.model.remove_pane("p");
+                this.sync(window, cx);
+                assert!(!this.kept_pi_exits.contains_key("t1"), "the person can close an exited pane");
+            }
+            this.model.add_space("s", "", "/work", super::Tab::new("tab", "Review", "p", "t1"));
+            let mut killed = record;
+            killed["reason"] = json!("killed");
+            this.checked_closed(this.core_generation, vec![("p".into(), "t1".into(), Ok(killed))], window, cx);
+            assert!(this.model.pane_of("t1").is_none());
         }));
     }
 
