@@ -3418,15 +3418,15 @@ impl AppWindow {
         vec!["powershell.exe".into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(cmd)]
     }
 
-    /// A verified Pi runs directly: core keep=true recovers program loss, not ordinary exits.
-    /// Other agents retain the machine's existing shell-wrapper behavior.
+    /// A verified Pi runs directly unless the interactive launch already chose a shell.
+    /// A kept terminal recovers program loss, not ordinary exits.
     fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
-            // The installer resolved this machine's actual Node/Pi entrypoint.
-            // Core keep=true already recovers a shell after program loss.
-            if crate::pi_install::is_direct_pi(&cmd) { return cmd; }
+            if crate::pi_install::is_direct_pi(&cmd)
+                || crate::remote_shell::launched_command(&cmd).is_some_and(crate::pi_install::is_direct_pi)
+            { return cmd; }
             if on.is_some() {
                 return crate::remote_shell::launch(cmd);
             }
@@ -3826,8 +3826,9 @@ impl AppWindow {
             self.agent_request(name.into(), args, None, None, None, window, cx);
             return;
         }
+        let interactive_chat = Self::is_interactive_chat(name, &args);
         if let Some((name, args, machine)) = self.pi_launch(name, &args, true) {
-            self.launch_pi_request(name, args, machine, true, None, None, window, cx);
+            self.launch_pi_request(name, args, machine, true, interactive_chat, None, None, window, cx);
             return;
         }
         // A click or key has nobody to read the reply: show why it failed.
@@ -5433,7 +5434,7 @@ impl AppWindow {
                                         let name = wire["do"].as_str().unwrap_or_default();
                                         let args = &wire["args"];
                                         if let Some((name, args, machine)) = this.pi_launch(name, args, false) {
-                                            this.launch_pi_request(name, args, machine, false, Some(owner), Some(reply), window, cx);
+                                            this.launch_pi_request(name, args, machine, false, false, Some(owner), Some(reply), window, cx);
                                         } else {
                                             let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
                                         }
@@ -5671,7 +5672,16 @@ impl AppWindow {
         }).detach();
     }
 
-    fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    // The sidebar starts a bare Pi in a visible tab or the first tab of a
+    // space. CLI and orchestration requests do not go through the person path.
+    fn is_interactive_chat(name: &str, args: &Value) -> bool {
+        matches!(name, "tab.new" | "space.new")
+            && Self::focus(args) == Some(true)
+            && Self::arg(args, "task").is_none()
+            && Self::argv(args).is_some_and(|argv| argv.len() == 1)
+    }
+
+    fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::pi_install::launch(&core, machine.as_deref()) }).await;
@@ -5680,6 +5690,12 @@ impl AppWindow {
                     Ok(mut runtime) => {
                         let mut args = args;
                         if let Some(argv) = Self::argv(&args) { runtime.extend(argv.into_iter().skip(1)); }
+                        // These paths came from the target's Node installer, not the
+                        // viewer. Leave native Windows on its existing direct route.
+                        if interactive_chat && runtime[0].starts_with('/') {
+                            runtime.push("--herdr-shell-hosted".into());
+                            runtime = crate::remote_shell::launch(runtime);
+                        }
                         args["argv"] = json!(runtime);
                         this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
                     }
@@ -5712,7 +5728,7 @@ impl AppWindow {
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {
-                        self.launch_pi_request(name, args, machine, false, None, Some(reply), window, cx);
+                        self.launch_pi_request(name, args, machine, false, false, None, Some(reply), window, cx);
                         return;
                     }
                     if name == "machine.list" {
@@ -8362,6 +8378,39 @@ mod tests {
             assert_eq!(super::AppWindow::agent_argv(Some(argv.clone()), Some(task), machine), Some(expected.clone()));
         }
     }
+    #[test]
+    fn sidebar_chat_only_hosts_a_visible_bare_pi_in_a_tab_or_space() {
+        use serde_json::json;
+        let chat = json!({"argv": ["pi"], "folder": "/work"});
+        for name in ["tab.new", "space.new"] {
+            assert!(super::AppWindow::is_interactive_chat(name, &chat));
+        }
+        for name in ["terminal.open", "pane.split"] {
+            assert!(!super::AppWindow::is_interactive_chat(name, &chat));
+        }
+        for args in [
+            json!({"argv": ["pi"], "focus": false}),
+            json!({"argv": ["pi"], "task": "Start work"}),
+            json!({"argv": ["pi", "--print"]}),
+            json!({"argv": ["pi", "--session", "/s/a.jsonl"]}),
+            json!({"folder": "/work"}),
+        ] {
+            assert!(!super::AppWindow::is_interactive_chat("tab.new", &args), "{args}");
+        }
+    }
+
+    #[test]
+    fn prepared_shell_hosted_pi_is_not_wrapped_twice() {
+        let runtime = ["/test/chat node", "/test/chat 'pi.js"].map(str::to_owned);
+        crate::pi_install::remember_runtime(&serde_json::json!({"launch":runtime}));
+        let mut command = runtime.to_vec();
+        command.extend(["--herdr-shell-hosted", "literal `task`; $(no)\nnext", ""].map(str::to_owned));
+        let expected = crate::remote_shell::launch(command.clone());
+        let actual = super::AppWindow::agent_argv(Some(expected.clone()), None, Some("remote")).unwrap();
+        assert_eq!(&actual[4..], command.as_slice());
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn new_spaces_follow_the_persons_active_machine_but_keep_explicit_targets() {
         use serde_json::json;

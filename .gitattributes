@@ -1,0 +1,2 @@
+# The Windows App embeds this script for Unix peers.
+/integrations/orchestration/launch-shell.sh text eol=lf
