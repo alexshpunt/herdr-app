@@ -87,7 +87,7 @@ impl DropPreview {
         // Draw the fill over GPUI panes, but only cut out the outline from a
         // native WebView. Cutting out the entire rectangle hides the page.
         window.paint_quad(gpui::fill(bounds, accent.opacity(0.18)));
-        let line = settings::z(2.).min(bounds.size.width / 2.).min(bounds.size.height / 2.);
+        let line = settings::z(2.).min(bounds.size.width * 0.5).min(bounds.size.height * 0.5);
         let wide = size(bounds.size.width, line);
         let tall = size(line, bounds.size.height);
         for edge in [
