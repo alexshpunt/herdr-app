@@ -5,8 +5,15 @@ pub fn check(commands: &[String]) -> Vec<String> {
     in_shell(posix, "for c in $argv[2..]; command -v $c >/dev/null 2>&1; and printf 'herdr-has:%s\\n' $c; end; printf '\\nherdr-check-complete\\n'", posix, commands.to_vec())
 }
 
+const LAUNCH: [&str; 4] = ["sh", "-c", include_str!("../integrations/orchestration/launch-shell.sh"), "sh"];
+
 pub fn launch(command: Vec<String>) -> Vec<String> {
-    in_shell("\"$@\"; exec \"$0\" -li", "command $argv[2..]; exec $argv[1] -li", "\"$@\"; exec \"${SHELL:-sh}\" -i", command)
+    LAUNCH.into_iter().map(str::to_owned).chain(command).collect()
+}
+
+pub fn launched_command(argv: &[String]) -> Option<&[String]> {
+    let (launcher, command) = argv.split_at_checked(LAUNCH.len())?;
+    (launcher == LAUNCH).then_some(command)
 }
 
 /// Select the shell there, not the viewer's shell. The core may have started
