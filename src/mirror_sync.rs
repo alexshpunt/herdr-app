@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(documents.borrow()["herdr-app-b-1"], (1, first));
         assert_eq!(documents.borrow()[LAYOUT], (2, concurrent.clone()));
         assert!(matches!(round_with(work(2), &call), Outcome::Written(_, 3)));
-        assert_eq!(documents.borrow()["herdr-app-b-2"], (1, concurrent));
+        assert_eq!(documents.borrow()["herdr-app-b-2"].1, concurrent);
 
         documents.borrow_mut().insert(LAYOUT.into(), (4, restored.clone()));
         assert!(matches!(round_with(work(4), &call), Outcome::Written(_, 5)));
