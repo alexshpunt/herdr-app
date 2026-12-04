@@ -36,9 +36,9 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             if let Some(state) = weak.upgrade() { state.borrow_mut().creating = false; }
             return;
         };
-        let Some((url, live)) = weak.upgrade().map(|state| {
+        let Some((url, link_pane, live)) = weak.upgrade().map(|state| {
             let state = state.borrow();
-            (state.url.clone(), state.live.as_ref().map(|live| (live.scheme.clone(), live.html.clone(), live.storage_key.clone(), live.messages.clone(), live.theme.clone())))
+            (state.url.clone(), state.link_pane.clone(), state.live.as_ref().map(|live| (live.scheme.clone(), live.html.clone(), live.storage_key.clone(), live.messages.clone(), live.theme.clone())))
         }) else { return; };
         let mut context = wry::WebContext::new(Some(crate::mods::app_dir().join("browser")));
         let mut container = None;
@@ -78,7 +78,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                 view.load_url(&document)?;
                 view
             } else {
-                Browser::builder(&url, &mut context).build_as_child(&parent)?
+                Browser::builder(&url, &mut context, link_pane).build_as_child(&parent)?
             };
             // Wry gives the controller its own child container as parent.
             // Comparing the host's children before and after the build could

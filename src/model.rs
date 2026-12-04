@@ -572,17 +572,17 @@ impl Model {
         tab_origin(space, space.active_tab()?).filter(|a| self.status(a).is_some())
     }
 
-    /// The agent a focused mod pane was opened for, independent of what it shares a tab with.
-    pub(crate) fn focused_pane_origin(&self) -> Option<String> {
-        let space = self.active_space()?;
-        let tab = space.active_tab()?;
-        pane_origin(space, tab.root.find(&tab.focused_pane()?)?)
+    /// The owner named by a mod pane, independent of what it shares a tab with.
+    pub(crate) fn mod_pane_origin(&self, id: &str) -> Option<String> {
+        let space = self.space_of(id)?;
+        let pane = space.tabs.iter().find_map(|tab| tab.root.find(id))?;
+        pane_origin(space, pane)
     }
 
     /// The focused nonterminal pane's living agent, if any. None outside such a pane.
     pub fn mod_pane_agent(&self) -> Option<Option<String>> {
         let pane = self.focused_pane()?;
-        self.address_of(&pane).is_none().then(|| self.focused_pane_origin().filter(|a| self.status(a).is_some()))
+        self.address_of(&pane).is_none().then(|| self.mod_pane_origin(&pane).filter(|a| self.status(a).is_some()))
     }
 
     /// The address shown in a pane block.

@@ -1,7 +1,6 @@
 //! One App-owned gesture for the strip's tabs and the work area's pane grips.
 use super::*;
 use crate::{layout::Edge, model::TabInsertion};
-use std::cell::Cell;
 
 mod strip;
 pub(crate) use strip::tab_dock_component;
@@ -22,7 +21,6 @@ enum Stage {
     Moving {
         at: Point<Pixels>,
         sampled: Option<DropPreview>,
-        presented: Cell<bool>,
     },
     Canceled,
 }
@@ -251,8 +249,7 @@ impl AppWindow {
         }
         let sampled = self.drop_at(drag, at, viewport);
         if let Some(drag) = &mut self.pane_drag {
-            let presented = matches!(&drag.stage, Stage::Moving { sampled: old, presented, .. } if presented.get() && *old == sampled);
-            drag.stage = Stage::Moving { at, sampled, presented: Cell::new(presented) };
+            drag.stage = Stage::Moving { at, sampled };
         }
         cx.notify();
     }
@@ -284,11 +281,11 @@ impl AppWindow {
                     self.run_key("tab.select", json!({ "id": id }), window, cx);
                 }
             }
-            Stage::Moving { sampled: Some(shown), presented, .. } if presented.get() => {
-                // A vanished or moved target must not fall through to whatever
-                // happens to occupy its old position, or commit a different preview.
-                if window.is_window_active() && self.drop_at(&drag, at, window.viewport_size()).as_ref() == Some(shown) {
-                    self.commit_placement(&drag, &shown.place, window, cx);
+            Stage::Moving { sampled: Some(sampled), .. } => {
+                // Move and release may arrive before the next paint. Keep the
+                // last sampled preview, but never drop into its replacement.
+                if window.is_window_active() && self.drop_at(&drag, at, window.viewport_size()).as_ref() == Some(sampled) {
+                    self.commit_placement(&drag, &sampled.place, window, cx);
                 }
             }
             _ => {}
@@ -319,13 +316,10 @@ impl AppWindow {
     fn paint_placement(&self, window: &mut Window) {
         self.tab_dock_regions.refresh(window);
         if let Some(drag) = &self.pane_drag
-            && let Stage::Moving { at, sampled: Some(sampled), presented } = &drag.stage
+            && let Stage::Moving { at, sampled: Some(sampled) } = &drag.stage
+            && self.drop_at(drag, *at, window.viewport_size()).as_ref() == Some(sampled)
         {
-            let current = self.drop_at(drag, *at, window.viewport_size());
-            presented.set(current.as_ref() == Some(sampled));
-            if presented.get() {
-                sampled.paint(window);
-            }
+            sampled.paint(window);
         }
     }
 

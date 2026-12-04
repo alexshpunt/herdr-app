@@ -19,6 +19,9 @@ fn fixture() -> Model {
         ),
     );
     model.add_tab("s", Tab::new("shell", "Shell", "c", "t2"));
+    for address in ["t1", "t2"] {
+        model.set_word(address, Some("idle".into()), None, true);
+    }
     model.select_tab("agent");
     model
 }
@@ -64,6 +67,8 @@ fn a_tab_docks_at_each_edge_without_losing_its_content() {
 #[test]
 fn a_split_tab_docks_as_a_group_and_a_pane_leaves_at_the_strip_marker() {
     let mut model = fixture();
+    assert_eq!(tab_ids(&model), ["agent", "page", "shell"]);
+    assert_eq!(model.tabs_closing_with(&["t1".into()]), ["page"]);
     assert!(model.dock_tab("s", "page", "agent", "a", Edge::Right));
     let group = serde_json::to_value(&model.active_tab().unwrap().root).unwrap();
     model.select_tab("shell");
@@ -77,7 +82,12 @@ fn a_split_tab_docks_as_a_group_and_a_pane_leaves_at_the_strip_marker() {
     assert_eq!(tab.focused.as_deref(), Some("b"));
     assert_eq!(tab.before, ["c", "a"]);
     assert_eq!(tab_origin(model.active_space().unwrap(), tab), None);
-    assert_eq!(model.focused_pane_origin().as_deref(), Some("t1"));
+    assert_eq!(model.mod_pane_origin("b").as_deref(), Some("t1"));
+    assert_eq!(model.owner_of("b").as_deref(), Some("t1"));
+    assert_eq!(
+        model.tabs_closing_with(&["t1".into()]),
+        Vec::<String>::new()
+    );
 
     model.add_tab("s", Tab::new("last", "Last", "d", "t3"));
     model.select_tab("shell");
@@ -98,6 +108,10 @@ fn a_split_tab_docks_as_a_group_and_a_pane_leaves_at_the_strip_marker() {
     assert_eq!(
         tab_origin(model.active_space().unwrap(), extracted).as_deref(),
         Some("t1")
+    );
+    assert_eq!(
+        model.tabs_closing_with(&["t1".into()]),
+        [extracted.id.as_str()]
     );
     let shell = model.tab("shell").unwrap();
     assert_eq!(shell.focused.as_deref(), Some("a"));
@@ -126,6 +140,19 @@ fn a_split_tab_docks_as_a_group_and_a_pane_leaves_at_the_strip_marker() {
         serde_json::to_value(&reopened.active_tab().unwrap().root).unwrap(),
         serde_json::to_value(&extracted.root).unwrap()
     );
+}
+
+#[test]
+fn a_docked_pages_origin_does_not_follow_another_agents_focus() {
+    let mut model = fixture();
+    model.select_tab("shell");
+    assert!(model.dock_tab("s", "page", "shell", "c", Edge::Top));
+    assert!(model.focus_pane("c"));
+    assert_eq!(model.focused_pane().as_deref(), Some("c"));
+    assert_eq!(model.mod_pane_origin("b").as_deref(), Some("t1"));
+    assert_eq!(model.owner_of("b").as_deref(), Some("t1"));
+    assert_ne!(model.mod_pane_origin("b"), model.address_of("c"));
+    assert!(model.tabs_closing_with(&["t1".into()]).is_empty());
 }
 
 #[test]

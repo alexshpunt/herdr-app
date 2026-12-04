@@ -6,7 +6,7 @@ use std::time::Duration;
 struct GtkLoop;
 impl Global for GtkLoop {}
 
-pub fn build(url: &str, window: &Window, cx: &mut App) -> anyhow::Result<wry::WebView> {
+pub(super) fn build(url: &str, window: &Window, cx: &mut App, link_pane: super::LinkPane) -> anyhow::Result<wry::WebView> {
     let raw = match HasWindowHandle::window_handle(window)?.as_raw() {
         RawWindowHandle::Xcb(handle) => {
             let mut parent = XlibWindowHandle::new(handle.window.get().into());
@@ -43,6 +43,6 @@ pub fn build(url: &str, window: &Window, cx: &mut App) -> anyhow::Result<wry::We
     }
     CONTEXT.with_borrow_mut(|context| {
         let context = context.get_or_insert_with(|| wry::WebContext::new(Some(crate::mods::app_dir().join("browser"))));
-        Ok(super::Browser::builder(url, context).build_as_child(&Parent(raw))?)
+        Ok(super::Browser::builder(url, context, link_pane).build_as_child(&Parent(raw))?)
     })
 }

@@ -1713,6 +1713,17 @@ impl AppWindow {
         mods::agent_order(m.all_addresses().into_iter().filter(|a| m.status(a).is_some()).collect())
     }
 
+    /// The pane containing a native browser's center in the drawn work area.
+    pub(crate) fn browser_pane_at(&self, at: Point<Pixels>) -> Option<String> {
+        let bounds = self.bounds.borrow();
+        if !self.shows_tab() || self.overlays.iter().any(|o| bounds.get(&o.slot).is_some_and(|b| b.contains(&at))) {
+            return None;
+        }
+        self.model.active_tab()?.shown().visible_blocks().into_iter()
+            .find(|pane| pane.is_pane() && bounds.get(&pane.id).is_some_and(|b| b.contains(&at)))
+            .map(|pane| pane.id.clone())
+    }
+
     /// The agent an agent block shows: the chosen one while it lives, else the
     /// focused pane if it's an agent, else the agent the shown tab was opened
     /// for, else the first agent.
@@ -5744,11 +5755,14 @@ impl AppWindow {
                 }
                 let _ = reply.send(self.control(cmd, window, cx));
             }
-            // New browser tabs keep the focused page's association even in a mixed split.
-            Request::BrowserLink { url } => {
-                let space = self.model.active_space();
-                let origin = self.model.focused_pane_origin();
-                let space = space.map(|s| s.id.clone());
+            Request::BrowserLink { url, pane } => {
+                let (space, origin) = if let Some(pane) = pane {
+                    let Some(space) = self.model.space_of(&pane) else { return };
+                    (Some(space.id.clone()), self.model.mod_pane_origin(&pane))
+                } else {
+                    let space = self.model.active_space();
+                    (space.map(|s| s.id.clone()), space.and_then(|s| model::tab_origin(s, s.active_tab()?)))
+                };
                 self.route_link(links::Target::Url(url), None, space, origin, None, "browser", false, window, cx);
             }
             Request::OpenLink { link, system } => self.deliver_link(link, system, window, cx),
@@ -10790,7 +10804,8 @@ export default class TestSettings extends Settings {
         use serde_json::json;
         if !running_alone("pointer_placement_round_trip") { return; }
         let strip = r#"
-import { View, div, h_flex } from "gpui-kit";
+import { View, div } from "gpui-kit";
+import { h_flex } from "gpui-base";
 import { TabDockRegion } from "herdr-browser";
 export default class Probe extends View {
   render() {
@@ -10852,8 +10867,8 @@ export default class Probe extends View {
         draw(cx);
         cx.simulate_mouse_move(b, None, mods);
         cx.simulate_mouse_down(b, Left, mods);
+        // A fast move and release can both arrive before the next frame.
         cx.simulate_mouse_move(right, Left, mods);
-        draw(cx);
         cx.simulate_mouse_up(right, Left, mods);
         draw(cx);
         cx.update(|_, cx| {
