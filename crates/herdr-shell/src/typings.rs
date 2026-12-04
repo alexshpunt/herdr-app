@@ -1991,6 +1991,8 @@ const ELEMENT_METHODS: &str = r#"    /**
     active<Self extends Element>(this: Self, declare: (el: NativeElement) => NativeElement | void): Self;
     /** Styles applied while the element has focus. */
     focus<Self extends Element>(this: Self, declare: (el: NativeElement) => NativeElement | void): Self;
+    /** Styles applied on stateful elements while focused in keyboard input mode. */
+    focus_visible<Self extends Element>(this: Self, declare: (el: NativeElement) => NativeElement | void): Self;
     /**
      * Displays the tab at `index` in `group` when this element is clicked.
      *
@@ -2543,6 +2545,12 @@ const BASE: &str = r#"  /** A row. */
      * corner radius apply to the code blocks.
      */
     static_code(value?: boolean | "panel"): this;
+    /**
+     * Style only inline code in this view. `paddingEm` (0–1) is the space on
+     * each side, in units of the inline code's font size. Omit it or
+     * `foreground` to keep their native defaults. Fenced code is unchanged.
+     */
+    inline_code_style(background: Color, paddingEm?: number, foreground?: Color): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;

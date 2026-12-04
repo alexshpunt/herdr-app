@@ -5582,6 +5582,7 @@ impl ShellRuntime {
             "hover" => "hover",
             "active" => "active",
             "focus" => "focus",
+            "focus_visible" => "focus_visible",
             // Not a runtime state, but the same mechanism: a detached node
             // collecting ordinary style methods. A `SliderIndicator` draws its
             // filled part from this one.
@@ -5595,7 +5596,7 @@ impl ShellRuntime {
                 return Err(Exception::throw_type(
                     ctx,
                     &format!(
-                        "unknown state style `{other}`; expected hover, active, focus, \
+                        "unknown state style `{other}`; expected hover, active, focus, focus_visible, \
                          range_style, cell_style, cell_active_style or caret_style"
                     ),
                 ));
@@ -6222,6 +6223,7 @@ globalThis.__gpui = (() => {
   methods.hover = state("hover");
   methods.active = state("active");
   methods.focus = state("focus");
+  methods.focus_visible = state("focus_visible");
   // Not a state: the filled part of a slider, declared the same way because
   // it is the same thing — a detached element collecting styles. The shell
   // positions the box; this says what it looks like.
@@ -7785,6 +7787,7 @@ impl ShellRuntime {
                 "scrollable",
                 "raw_html",
                 "static_code",
+                "inline_code_style",
                 "selected",
                 "checked",
                 "accessibility_label",
@@ -8823,6 +8826,7 @@ impl ShellRuntime {
             | "scrollable"
             | "raw_html"
             | "static_code"
+            | "inline_code_style"
             | "selected"
             | "checked"
             | "accessibility_label"
@@ -8885,6 +8889,7 @@ impl ShellRuntime {
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
+                    "inline_code_style" => "inline_code_style",
                     "selected" => "selected",
                     "checked" => "checked",
                     "tooltip" => "tooltip",
@@ -8940,6 +8945,14 @@ impl ShellRuntime {
                     "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
+                if name == "inline_code_style"
+                    && crate::materialize::inline_code_refinement(&bridged).is_none()
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "inline_code_style(background, paddingEm?, foreground?) expects colors and optional padding between 0 and 1 em",
+                    ));
+                }
                 if name == "id"
                     && bridged
                         .first()

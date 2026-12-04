@@ -297,12 +297,17 @@ struct StateStyles {
     hover: Option<StyleRefinement>,
     active: Option<StyleRefinement>,
     focus: Option<StyleRefinement>,
+    focus_visible: Option<StyleRefinement>,
 }
 
 impl StateStyles {
+    fn has_any(&self) -> bool {
+        self.hover.is_some() || self.needs_identity()
+    }
+
     /// `active` and `focus` need a stable element identity; `hover` does not.
     fn needs_identity(&self) -> bool {
-        self.active.is_some() || self.focus.is_some()
+        self.active.is_some() || self.focus.is_some() || self.focus_visible.is_some()
     }
 }
 
@@ -330,6 +335,7 @@ struct Behavior {
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
     static_code: Option<StaticCode>,
+    inline_code_style: Option<StyleRefinement>,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
     on_selection_change: Option<CallbackId>,
@@ -1296,6 +1302,9 @@ fn materialize_text_view(
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
     }
+    if let Some(style) = behavior.inline_code_style {
+        view = view.inline_code_style(style);
+    }
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }
@@ -1579,7 +1588,7 @@ fn materialize_switch(
     // `Switch` itself is not interactive — `SwitchTrack` is — so a
     // state style on the switch root has nowhere to land. Saying so is
     // better than dropping it without a word.
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a Switch are ignored; style the row around it instead"
         );
@@ -2147,6 +2156,12 @@ fn with_active_and_focus<E: StatefulInteractiveElement>(element: E, states: &Sta
     if let Some(focus) = states.focus.clone() {
         element = element.focus(move |mut style| {
             style.refine(&focus);
+            style
+        });
+    }
+    if let Some(focus_visible) = states.focus_visible.clone() {
+        element = element.focus_visible(move |mut style| {
+            style.refine(&focus_visible);
             style
         });
     }
@@ -2943,7 +2958,7 @@ pub(in crate::materialize) fn resolve_slot(
         window,
         cx,
     );
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a {part} are ignored: it is rebuilt from its description as a \
              value, so there is no interactive element here for a hover or a press to land \
@@ -3240,6 +3255,7 @@ pub(in crate::materialize) fn resolve_ops(
                     "hover" => states.hover = Some(resolved),
                     "active" => states.active = Some(resolved),
                     "focus" => states.focus = Some(resolved),
+                    "focus_visible" => states.focus_visible = Some(resolved),
                     // Not a runtime state at all: the one style from which
                     // a component draws a box of its own. It rides the same op
                     // because what it collects is a refinement built from the
@@ -3430,7 +3446,11 @@ struct Fade(f32);
 impl Fade {
     fn enter(refinement: &StyleRefinement, states: &StateStyles) -> Self {
         let changes = |s: &Option<StyleRefinement>| s.as_ref().is_some_and(|s| s.opacity.is_some() || s.visibility.is_some());
-        if changes(&states.hover) || changes(&states.active) || changes(&states.focus) {
+        if changes(&states.hover)
+            || changes(&states.active)
+            || changes(&states.focus)
+            || changes(&states.focus_visible)
+        {
             KEEP_INLINE.with(|o| o.set(true));
         }
         let hidden = refinement.visibility == Some(gpui::Visibility::Hidden);
@@ -3835,7 +3855,7 @@ fn warn_without_surface(
              you gave to `trigger`, or the one you gave to `content`"
         );
     }
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a {component} are ignored; put them on the element you gave to \
              `trigger`"
@@ -3955,6 +3975,24 @@ pub(crate) fn dock_placement(name: &str) -> Option<gpui_base::dock::DockPlacemen
     }
 }
 
+pub(crate) fn inline_code_refinement(args: &[Bridged]) -> Option<StyleRefinement> {
+    let optional = |index| args.get(index).filter(|v| !matches!(v, Bridged::Nil));
+    let mut style = StyleRefinement::default().bg(args.first()?.as_color().ok()?);
+    if let Some(padding) = optional(1) {
+        let em = padding.as_f32().ok()?;
+        if !(0.0..=1.0).contains(&em) {
+            return None;
+        }
+        // Inline layout resolves relative lengths against the shaped code font,
+        // not against the width of the TextView or the window's rem size.
+        style = style.px(gpui::relative(em));
+    }
+    if let Some(foreground) = optional(2) {
+        style = style.text_color(foreground.as_color().ok()?);
+    }
+    Some(style)
+}
+
 fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
     let flag = args.first().map(Bridged::is_truthy);
     // Before the table below, and with its own early return: a dock command
@@ -4022,6 +4060,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
+        "inline_code_style" => behavior.inline_code_style = inline_code_refinement(args),
         "static_code" => {
             behavior.static_code = if !flag.unwrap_or(true) {
                 None

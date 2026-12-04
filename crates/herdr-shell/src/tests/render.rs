@@ -319,6 +319,77 @@ fn mount_text_view_link(
 }
 
 #[gpui::test]
+fn text_view_inline_code_style_paints_only_the_chip_and_pads_in_code_em(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+export default class InlineCode extends View {
+  render() {
+    const markdown = "A `token` B\n\n```text\ntoken\n```";
+    const text = (id) => TextView.markdown(id, markdown).text_size(14).static_code("panel");
+    return v_flex().child(text("unpadded").inline_code_style("#234567", 0))
+      .child(text("padded").inline_code_style("#56789abc", 0.175, "#222"))
+      .child(text("default"));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let chip = |rgba| {
+            let background: gpui::Background = gpui::rgba(rgba).into();
+            let mut matching = quads.iter().filter(|quad| quad.background == background);
+            let bounds = matching.next().expect("inline code chip was painted").bounds;
+            assert!(matching.next().is_none(), "styling leaked outside the chip");
+            bounds.size.map(|scaled| scaled.0 / window.scale_factor())
+        };
+        let unpadded = chip(0x234567ff);
+        let padded = chip(0x56789abc);
+        assert_eq!(padded.height, unpadded.height);
+        let expected = 2. * 0.175 * (14. * 0.875);
+        assert!(
+            (padded.width - unpadded.width - expected).abs() <= 1.,
+            "chip widths with and without padding: {padded:?}, {unpadded:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn button_focus_visible_styles_follow_native_input_modality(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class FocusStyle extends View {
+  render() {
+    return Button.new("focus-mode").w(120).h(32).child("Action")
+      .focus(el => el.border_1().border_color("#876543"))
+      .focus_visible(el => el.bg("#123456"));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    let painted = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let keyboard: gpui::Background = gpui::rgb(0x123456).into();
+            let focused: gpui::Hsla = gpui::rgb(0x876543).into();
+            (
+                quads.iter().any(|quad| quad.border_color == focused),
+                quads.iter().any(|quad| quad.background == keyboard),
+            )
+        })
+    };
+    assert_eq!(painted(&mut context), (false, false));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    assert_eq!(painted(&mut context), (true, false));
+    context.simulate_keystrokes("a");
+    assert_eq!(painted(&mut context), (true, true));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    assert_eq!(painted(&mut context), (true, false));
+}
+
+#[gpui::test]
 fn text_view_default_links_follow_shell_url_rules(cx: &mut TestAppContext) {
     use gpui::MouseButton;
 
