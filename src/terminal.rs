@@ -2,6 +2,7 @@
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
 mod drag_paths;
+mod image_paste;
 
 use crate::hc::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
@@ -233,6 +234,8 @@ pub struct TerminalView {
     /// A fast restart can skip the asleep projection. Remember the PID of
     /// this stream so a stale live record cannot trigger an early attach.
     shown_pid: Option<u64>,
+    /// A source reference may go in the same live Pi session's draft.
+    pub live_pi_session: Option<String>,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -463,6 +466,7 @@ impl TerminalView {
             wake_pending: false,
             wake_generation: 0,
             shown_pid: None,
+            live_pi_session: None,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -1094,21 +1098,46 @@ impl TerminalView {
             }).detach();
             return;
         }
-        self.put_there(paths, false, cx);
+        self.put_there(paths, cx);
     }
 
-    /// Copies files to this terminal's machine (`hc put`) and pastes their
-    /// paths there; `copies`: the local files were only for sending.
-    fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
+    fn put_there(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if let Err(body) = drag_paths::validate_upload(&paths) {
             return drag_paths::unavailable(body);
         }
+        self.send_there(paths.into_iter().map(Upload::File).collect(), cx);
+    }
+
+    fn paste_copied_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.address.contains('/') || !paths.iter().any(|p| image_paste::raster_path(p)) {
+            return self.dropped(paths, cx);
+        }
+        if let Err(body) = drag_paths::validate_upload(&paths) {
+            return drag_paths::unavailable(body);
+        }
+        let uploads = paths.into_iter().map(|path| {
+            if image_paste::raster_path(&path) {
+                Upload::Image(image_paste::Source::File(path))
+            } else {
+                Upload::File(path)
+            }
+        }).collect();
+        self.send_there(uploads, cx);
+    }
+
+    /// Sends files off the UI thread, then pastes paths from this terminal's machine.
+    fn send_there(&self, uploads: Vec<Upload>, cx: &mut Context<Self>) {
         let addr = self.address.clone();
+        let pi_session = self.live_pi_session.clone();
+        let (core, channel) = {
+            let grid = self.grid.borrow();
+            (grid.core.clone(), grid.channel)
+        };
         static SENDS: AtomicU64 = AtomicU64::new(0);
         let send = SENDS.fetch_add(1, Ordering::Relaxed);
-        let label = match (copies, paths.len()) {
-            (true, _) => "Sending image…",
-            (false, 1) => "Sending file…",
+        let label = match (uploads.as_slice(), uploads.len()) {
+            ([Upload::Image(_)], _) => "Sending image…",
+            (_, 1) => "Sending file…",
             _ => "Sending files…",
         };
         let done = Rc::new(Cell::new(false));
@@ -1121,93 +1150,136 @@ impl TerminalView {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }).detach();
         cx.spawn(async move |this, cx| {
-            let (there, refused) = cx
-                .background_executor()
-                .spawn(async move {
-                    let (mut there, mut refused) = (Vec::new(), Vec::new());
-                    for p in &paths {
-                        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
-                        if let Some(why) = drag_paths::upload_refusal(p) {
-                            refused.push((name(), why.to_owned()));
-                            continue;
-                        }
-                        let path = match crate::wsl::linux_path_if_active(p) {
-                            Ok(path) => path,
-                            Err(e) => {
-                                tracing::warn!("cannot send dropped path: {e}");
-                                refused.push((name(), e));
-                                continue;
-                            }
-                        };
-                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
-                        if copies {
-                            let _ = std::fs::remove_file(p);
-                        }
-                        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
-                            Ok(path) => there.push(path),
-                            Err(why) => refused.push((name(), why)),
-                        }
-                    }
-                    (there, refused)
-                })
-                .await;
-            // A closed pane is gone here: its paths go nowhere.
+            let (results, host) = cx.background_executor().spawn(async move {
+                let results = uploads.into_iter().map(|item| match item {
+                    Upload::File(path) => Uploaded::File(send_file(&addr, &path).map_err(|why| {
+                        (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), why)
+                    })),
+                    Upload::Image(source) => Uploaded::Image(source.send(&crate::mods::app_dir(), |file| put_file(&addr, file))),
+                }).collect::<Vec<_>>();
+                let host = results.iter().any(Uploaded::has_original).then(image_paste::source_host);
+                (results, host)
+            }).await;
+            done.set(true);
             let _ = this.update(cx, |this, cx| {
-                done.set(true);
                 this.sending.retain(|(s, _)| *s != send);
                 cx.notify();
-                if !there.is_empty() {
-                    this.paste_paths(there);
-                }
-                if let Some((title, body)) = refusal_notice(&refused) {
-                    cx.emit(TerminalEvent::Notice { title, body });
-                }
+                let same_stream = {
+                    let grid = this.grid.borrow();
+                    channel.is_some() && grid.channel == channel && Arc::ptr_eq(&core, &grid.core) && this.sleep.is_none()
+                };
+                let same_pi = same_stream && pi_session.is_some() && this.live_pi_session == pi_session;
+                this.finish_sends(results, host.as_deref().unwrap_or_default(), same_stream, same_pi, cx);
             });
-        })
-        .detach();
+        }).detach();
     }
 
-    /// Text as a paste; copied files (Finder, a clipboard manager's image) as
-    /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
+    fn finish_sends(
+        &self, results: Vec<Uploaded>, host: &str, same_stream: bool, same_pi: bool, cx: &mut Context<Self>,
+    ) {
+        let (mut paths, mut refused) = (Vec::new(), Vec::new());
+        for result in results {
+            match result {
+                Uploaded::File(Ok(path)) => paths.push(path),
+                Uploaded::File(Err(error)) => refused.push(error),
+                Uploaded::Image(Err(error)) => image_notice("Couldn't paste image", &error.reason, error.original.as_ref(), host, true),
+                Uploaded::Image(Ok(image)) if !same_stream => {
+                    image_notice("Couldn't paste image", "The terminal changed during transfer.",
+                        image.original.as_ref(), host, true);
+                }
+                Uploaded::Image(Ok(image)) => {
+                    if let Some(original) = image.original {
+                        if !paths.is_empty() {
+                            self.paste_paths(std::mem::take(&mut paths));
+                        }
+                        self.paste_preview(image.path, &original, host, same_pi);
+                    } else {
+                        paths.push(image.path);
+                    }
+                }
+            }
+        }
+        if !paths.is_empty() {
+            self.paste_paths(paths);
+        }
+        if let Some((title, body)) = refusal_notice(&refused) {
+            cx.emit(TerminalEvent::Notice { title, body });
+        }
+    }
+
+    fn paste_preview(&self, path: String, original: &image_paste::Original, host: &str, same_pi: bool) {
+        let text = match drag_paths::quote_paths([path], &self.address, false) {
+            Ok(text) => text,
+            Err(reason) => return image_notice("Couldn't paste image", reason, Some(original), host, true),
+        };
+        let (preview, note) = {
+            let grid = self.grid.borrow();
+            // The whole first bracketed paste must be a local path for Pi to attach it.
+            // A second paste is ordinary draft text, and never goes to a shell prompt.
+            let note = (same_pi && grid.vt.bracketed_paste())
+                .then(|| grid.vt.paste_bytes(&format!(" {} ", original.note(host))));
+            (grid.vt.paste_bytes(&text), note)
+        };
+        self.send(&preview);
+        if let Some(note) = note {
+            self.send(&note);
+        }
+        image_notice("Image preview sent", "", Some(original), host, false);
+    }
+
+    /// Text as a paste; copied files as paths; an image alone as Ctrl+V pastes it.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         if self.sleep.is_some() { return; }
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(paths) = copied_files(&item) {
-            self.dropped(paths, cx);
+            self.paste_copied_files(paths, cx);
         } else if let Some(text) = item.text() {
             let bytes = self.grid.borrow().vt.paste_bytes(&text);
             self.send(&bytes);
+        } else if self.address.contains('/') {
+            self.send_clipboard_image(item, cx);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
-            self.paste_image(cx);
+            self.paste_image_key(None);
         }
     }
 
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
         if self.sleep.is_some() { return; }
-        if self.send_image(cx) {
-            return;
+        let remote = self.address.contains('/');
+        let item = (remote || cfg!(windows)).then(|| cx.read_from_clipboard()).flatten();
+        if let Some(item) = item {
+            if remote
+                && let Some(paths) = copied_files(&item)
+                && paths.iter().all(|p| image_paste::raster_path(p))
+            {
+                return self.paste_copied_files(paths, cx);
+            }
+            let text = if cfg!(windows) { item.text() } else { None };
+            if remote && self.send_clipboard_image(item, cx) {
+                return;
+            }
+            return self.paste_image_key(text.as_deref());
         }
-        let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-        let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
+        self.paste_image_key(None);
+    }
+
+    fn send_clipboard_image(&self, item: ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let Some(image) = item.into_entries().find_map(|e| match e {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        }) else { return false };
+        self.send_there(vec![Upload::Image(image_paste::Source::Clipboard(image))], cx);
+        true
+    }
+
+    fn paste_image_key(&self, text: Option<&str>) {
+        let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text);
         if let Some(bytes) = bytes {
             self.send(&bytes);
         }
-    }
-
-    /// An agent on another machine reads that machine's clipboard, so this
-    /// one's image goes there as a file, and its path is pasted. A local
-    /// program reads the clipboard itself: nothing to do.
-    fn send_image(&self, cx: &mut Context<Self>) -> bool {
-        if !self.address.contains('/') {
-            return false;
-        }
-        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
-        self.put_there(vec![path], true, cx);
-        true
     }
 
     /// Copies the selection to the clipboard (and the primary selection on Linux).
@@ -1978,7 +2050,60 @@ fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
     })
 }
 
-/// The clipboard's image saved to a file of its own, for its path to be pasted.
+enum Upload {
+    File(PathBuf),
+    Image(image_paste::Source),
+}
+
+enum Uploaded {
+    File(Result<String, (String, String)>),
+    Image(Result<image_paste::Sent, image_paste::Failure>),
+}
+
+impl Uploaded {
+    fn has_original(&self) -> bool {
+        match self {
+            Self::Image(Ok(sent)) => sent.original.is_some(),
+            Self::Image(Err(error)) => error.original.is_some(),
+            Self::File(_) => false,
+        }
+    }
+}
+
+fn send_file(addr: &str, file: &Path) -> Result<String, String> {
+    if let Some(why) = drag_paths::upload_refusal(file) {
+        return Err(why.to_owned());
+    }
+    put_file(addr, file)
+}
+
+fn put_file(addr: &str, file: &Path) -> Result<String, String> {
+    let path = crate::wsl::linux_path_if_active(file)?;
+    let out = crate::core_bin::command().args(["put", "--json", addr]).arg(path).output();
+    out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr))
+}
+
+fn image_notice(title: &str, reason: &str, original: Option<&image_paste::Original>, host: &str, failed: bool) {
+    let mut body = reason.to_owned();
+    let mut action = Value::Null;
+    if let Some(original) = original {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&original.note(host));
+        if let Some(path) = original.path().to_str().filter(|p| p.trim() == *p) {
+            body.push_str("\nClick to open the original on this computer.");
+            action = json!({"name":"link.open", "args":{"target":path, "system":true}});
+        }
+    }
+    crate::mods::request(crate::mods::Request::OpenOverlay {
+        id: crate::mods::new_overlay_id(),
+        spec: json!({"kind":"toast", "notification":{
+            "title":title, "body":body, "level":if failed { "error" } else { "info" }, "action":action
+        }}),
+    });
+}
+
 /// `hc put --json`'s answer: the path there, or why it refused (on stderr).
 fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
     let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap_or_default();
@@ -2002,37 +2127,6 @@ fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
             Some((format!("Couldn't send {} files", many.len()), why.join("; ")))
         }
     }
-}
-
-fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
-    let image = item.entries().iter().find_map(|e| match e {
-        ClipboardEntry::Image(i) => Some(i),
-        _ => None,
-    })?;
-    let (format, bytes) = paste_image_bytes(image.format, &image.bytes)?;
-    let ext = match format {
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Webp => "webp",
-        ImageFormat::Svg => "svg",
-        _ => "png",
-    };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let path = std::env::temp_dir().join(format!("herdr-paste-{stamp}.{ext}"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
-}
-
-fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {
-    let source = match format {
-        ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Bmp => image::ImageFormat::Bmp,
-        _ => return Some((format, std::borrow::Cow::Borrowed(bytes))),
-    };
-    let image = image::load_from_memory_with_format(bytes, source).ok()?;
-    let mut png = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some((ImageFormat::Png, std::borrow::Cow::Owned(png.into_inner())))
 }
 
 fn mouse_mods(m: Modifiers) -> GhosttyMods {
@@ -5681,24 +5775,6 @@ mod tests {
                 }
             }
         }).unwrap();
-    }
-
-    #[test]
-    fn clipboard_tiff_and_bmp_become_png() {
-        use super::{paste_image_bytes, ImageFormat};
-        let original = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 3, image::Rgba([12, 34, 56, 255])));
-        for (source, format) in [(image::ImageFormat::Tiff, ImageFormat::Tiff), (image::ImageFormat::Bmp, ImageFormat::Bmp)] {
-            let mut encoded = std::io::Cursor::new(Vec::new());
-            original.write_to(&mut encoded, source).unwrap();
-            let (format, bytes) = paste_image_bytes(format, encoded.get_ref()).unwrap();
-            assert_eq!(format, ImageFormat::Png);
-            assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Png);
-            assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8(), original.to_rgba8());
-        }
-        assert!(paste_image_bytes(ImageFormat::Tiff, b"broken").is_none());
-        let (_, bytes) = paste_image_bytes(ImageFormat::Jpeg, b"unchanged").unwrap();
-        assert!(matches!(bytes, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(&*bytes, b"unchanged");
     }
 
     #[test]
