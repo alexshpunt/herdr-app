@@ -1737,6 +1737,26 @@ impl AppWindow {
             .map(|pane| pane.id.clone())
     }
 
+    /// A pane's own control already owns the keyboard. Follow it in the model
+    /// without running the keyboard-focus step used by pane.focus and tab.select.
+    pub(crate) fn follow_pane_focus(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.focused_pane.as_deref() == Some(pane)
+            || !self.model.visible_tabs().any(|tab| tab.shown().visible_blocks().iter()
+                .any(|node| node.id == pane && node.is_pane()))
+            || !self.model.focus_pane(pane)
+        {
+            return;
+        }
+        self.focused_pane = Some(pane.to_owned());
+        self.synced_model_pane = self.model.focused_pane();
+        self.focused_block = None;
+        self.agent = None;
+        remember_pane(&mut self.pane_history, pane);
+        self.publish(cx);
+        self.save();
+        cx.notify();
+    }
+
     /// The agent an agent block shows: the chosen one while it lives, else the
     /// focused pane if it's an agent, else the agent the shown tab was opened
     /// for, else the first agent.
@@ -6717,13 +6737,7 @@ impl AppWindow {
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when_some(pane, |d, id| {
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        if this.focused_pane.as_deref() != Some(id.as_str()) {
-                            this.model.focus_pane(&id);
-                            this.focused_pane = Some(id.clone());
-                            this.publish(cx);
-                            this.save();
-                            cx.notify();
-                        }
+                        this.follow_pane_focus(&id, cx);
                     }))
                 })
                 // Bare layout clicks leave the keyboard with the pane, but an input
