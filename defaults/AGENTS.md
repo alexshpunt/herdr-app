@@ -684,8 +684,8 @@ bottom edge when `top` is larger (and `top` px below the top edge when
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
-  diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
-  in px, and follow zoom). Optional: without them a layout uses settings.json's,
+  diff's (px at zoom 1); `ui_font`: the interface font family.
+  Optional: without them a layout uses settings.json's,
   else Herdr's (JetBrains Mono 14, Geist).
   Herdr (main) leaves these unset; Terminals sets text size 15, and Herdr 98
   brings its own fonts.
@@ -1261,7 +1261,11 @@ What's about the user, never a look:
   terminal row height, column width and wheel/trackpad speed, used where the
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
-  the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
+  the layout doesn't set its own. Herdr (main) leaves these unset.
+- `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
+  clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
+  in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
+  Change it in Settings → Look → Size and fonts → Interface font. Reset clears just the size.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.

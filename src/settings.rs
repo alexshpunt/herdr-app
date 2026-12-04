@@ -400,9 +400,12 @@ pub struct Person {
     pub terminal_cell_width: f32,
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
-    /// The panels' font (their sizes follow zoom).
+    /// The panels' font family.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
+    /// Base interface text size in pixels at zoom 1, clamped to 8..22.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_font_size: Option<f32>,
     /// Anonymous usage data (telemetry.rs). On unless set to false.
     #[serde(skip_serializing_if = "is_true")]
     pub telemetry: bool,
@@ -507,6 +510,7 @@ impl Default for Person {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             ui_font: None,
+            ui_font_size: None,
             telemetry: true,
             workflow_enabled: true,
             usage_enabled: true,
@@ -655,7 +659,7 @@ impl Settings {
             terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
             ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
-            ui_font_size: d.ui_font_size,
+            ui_font_size: person.ui_font_size.unwrap_or(d.ui_font_size).clamp(8.0, 22.0),
             zoom: person.zoom,
             theme: if dark { theme_dark.clone() } else { theme_light.clone() },
             theme_light,
@@ -1201,6 +1205,34 @@ mod tests {
     }
 
     #[test]
+    fn interface_size_persists_and_resets_independently_of_the_terminal_and_zoom() {
+        let saved = r#"{"ui_font":"Segoe UI","ui_font_size":17,"font":"JetBrains Mono","font_size":12,"terminal_line_height":1.2,"terminal_cell_width":0.95,"zoom":1.25,"mod_preference":42}"#;
+        let look = crate::layout::Look::default();
+        let mut person = parse_person(saved).unwrap();
+        let roundtrip = person_text(&person, saved).unwrap();
+        let effective = Settings::compose(&parse_person(&roundtrip).unwrap(), &look, true);
+        assert_eq!(effective.ui_font_size, 17.0);
+        assert_eq!(effective.ui_font_size * effective.zoom, 21.25);
+
+        person.ui_font_size = None;
+        let reset = person_text(&person, &roundtrip).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&reset).unwrap();
+        assert!(raw.get("ui_font_size").is_none());
+        assert_eq!(raw["mod_preference"], 42);
+        let reset = Settings::compose(&parse_person(&reset).unwrap(), &look, true);
+        assert_eq!(reset.ui_font_size, 13.0);
+        let metrics = |s: &Settings| (s.font_size, s.terminal_line_height, s.terminal_cell_width, s.zoom);
+        assert_eq!(metrics(&reset), metrics(&effective));
+        assert_eq!(reset.font_family, effective.font_family);
+        assert_eq!(reset.ui_font_family, effective.ui_font_family);
+
+        for (size, expected) in [(0.0, 8.0), (12.0, 12.0), (100.0, 22.0)] {
+            person.ui_font_size = Some(size);
+            assert_eq!(Settings::compose(&person, &look, true).ui_font_size, expected);
+        }
+    }
+
+    #[test]
     fn layout_look_wins_and_settings_fill_what_it_leaves_unset() {
         let person = Person {
             font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()),
@@ -1371,7 +1403,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), ui_font_size: Some(13.0), telemetry: false, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
