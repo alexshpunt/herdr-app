@@ -2,7 +2,7 @@
 //! Run it between App updates, without an App or Browser RefCell borrow.
 use super::{Browser, State};
 use gpui::{App, Window};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use webview2_com::FocusChangedEventHandler;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -106,22 +106,43 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             install_focus_handoff(container);
             let state = weak.clone();
             let host = cx.clone();
+            let focused = Rc::new(Cell::new(false));
+            let lost = focused.clone();
+            let loss = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                lost.set(false);
+                Ok(())
+            }));
+            let controller = view.controller();
+            if let Err(error) = unsafe { controller.add_LostFocus(&loss, &mut 0) } {
+                tracing::warn!(%error, "WebView2 pane focus loss tracking unavailable");
+            }
             let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                focused.set(true);
+                let focused = focused.clone();
                 let state = state.clone();
                 // WebView2 can dispatch this while GPUI or Browser is borrowed.
                 // The controller releases the subscription when the view closes.
                 host.spawn(async move |host| {
+                    if !focused.get() { return; }
                     let Some(state) = state.upgrade() else { return };
-                    let Some(pane) = native_focused_pane(&state) else { return };
+                    let pane = {
+                        let browser = state.borrow();
+                        if !browser.visible || browser.error.is_some() { return; }
+                        let pane = browser.link_pane.lock().unwrap().clone();
+                        pane
+                    };
+                    let Some(pane) = pane else { return };
                     let _ = host.update(|window, app| {
-                        if let Some(root) = window.root::<crate::window::AppWindow>().flatten() {
+                        if window.is_window_active()
+                            && let Some(root) = window.root::<crate::window::AppWindow>().flatten()
+                        {
                             root.update(app, |app, cx| app.follow_pane_focus(&pane, cx));
                         }
                     });
                 }).detach();
                 Ok(())
             }));
-            if let Err(error) = unsafe { view.controller().add_GotFocus(&handler, &mut 0) } {
+            if let Err(error) = unsafe { controller.add_GotFocus(&handler, &mut 0) } {
                 tracing::warn!(%error, "WebView2 pane focus tracking unavailable");
             }
         }
@@ -161,21 +182,6 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             let _ = cx.update(|window, app| create(&state, window, app));
         }
     }).detach();
-}
-
-fn native_focused_pane(state: &State) -> Option<String> {
-    let browser = state.borrow();
-    let container = browser.hwnd? as HWND;
-    if !browser.visible || browser.error.is_some() {
-        return None;
-    }
-    // A queued GotFocus can outlive a click back into GPUI, or a tab switch.
-    let focused = unsafe { GetFocus() };
-    if focused != container && unsafe { IsChild(container, focused) } == 0 {
-        return None;
-    }
-    let pane = browser.link_pane.lock().unwrap().clone();
-    pane
 }
 
 fn install_focus_handoff(container: Option<isize>) {

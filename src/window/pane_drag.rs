@@ -78,16 +78,27 @@ impl DropPreview {
     fn paint(&self, window: &mut Window) {
         let accent = c("accent");
         let bounds = self.bounds;
-        let quad = match self.place {
-            Placement::Insert { .. } => gpui::fill(bounds, accent),
-            _ => {
-                #[cfg(windows)]
-                crate::browser::paint_docking_underlay(bounds, c("background"), window);
-                gpui::quad(bounds, gpui::Corners::default(), accent.opacity(0.18), gpui::Edges::all(settings::z(2.)), accent, Default::default())
-            }
-        };
-        crate::browser::cover_bounds(bounds, window);
-        window.paint_quad(quad);
+        if matches!(self.place, Placement::Insert { .. }) {
+            crate::browser::cover_bounds(bounds, window);
+            window.paint_quad(gpui::fill(bounds, accent));
+            return;
+        }
+
+        // Draw the fill over GPUI panes, but only cut out the outline from a
+        // native WebView. Cutting out the entire rectangle hides the page.
+        window.paint_quad(gpui::fill(bounds, accent.opacity(0.18)));
+        let line = settings::z(2.).min(bounds.size.width / 2.).min(bounds.size.height / 2.);
+        let wide = size(bounds.size.width, line);
+        let tall = size(line, bounds.size.height);
+        for edge in [
+            Bounds::new(bounds.origin, wide),
+            Bounds::new(point(bounds.left(), bounds.bottom() - line), wide),
+            Bounds::new(bounds.origin, tall),
+            Bounds::new(point(bounds.right() - line, bounds.top()), tall),
+        ] {
+            crate::browser::cover_bounds(edge, window);
+            window.paint_quad(gpui::fill(edge, accent));
+        }
     }
 }
 
