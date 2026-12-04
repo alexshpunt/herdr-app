@@ -695,9 +695,6 @@ bottom edge when `top` is larger (and `top` px below the top edge when
   folder (or the home's `fonts/`) load at start and on the next look change,
   so a layout and its mod folder travel together (Herdr 98's do: its pixel
   fonts are in `mods/win98/fonts/`).
-- `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
-  clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
-  in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
 - `font_weight` (100..900): the terminals' text weight. Default 500
   (Medium); 400 is Regular, 300 Light, using the family's nearest face.
 - `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
@@ -1264,7 +1261,11 @@ What's about the user, never a look:
   terminal row height, column width and wheel/trackpad speed, used where the
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
-  the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
+  the layout doesn't set its own. Herdr (main) leaves these unset.
+- `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
+  clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
+  in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
+  Change it in Settings → Appearance → Interface font. Reset clears just the size.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
