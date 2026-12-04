@@ -131,6 +131,7 @@ fn drain(
                 pushed.merge(lines.push(&bytes));
                 credit(bytes.len());
             }
+            Ok(Stream::InputRejected(_)) => continue,
             Err(TryRecvError::Empty) => break,
             Ok(Stream::Closed(_) | Stream::Lost) | Err(TryRecvError::Closed) => {
                 pushed.docs = true;

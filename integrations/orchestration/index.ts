@@ -8,6 +8,9 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { collectPending } from './pending.mjs';
+import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
+import { hasPendingWork } from './sleep-hold.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
 const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'agent.helper-locate', 'machine.list', 'workflow.get'];
@@ -83,9 +86,57 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     return createResume({ shellHosted: pi.getFlag('herdr-shell-hosted') === true });
   };
   let resumeWarned = false;
+  let handoffReserved = false;
+  let rpcReturn: { token: string; until: number } | undefined;
+  const switchingPane = () => handoffReserved || (rpcReturn !== undefined && performance.now() < rpcReturn.until);
+  let handoffSupport: Awaited<ReturnType<typeof paneHandoffSupport>>;
+  let handoffRefusal: string | undefined;
+  let protectedSession: string | undefined;
+  let openPrompt = false;
+  pi.on('ui_prompt_start', () => { openPrompt = true; });
+  pi.on('ui_prompt_end', () => { openPrompt = false; });
+  const managedRpc = (ctx: ExtensionContext) => ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
+  const keepRpcSession = (_event: unknown, ctx: ExtensionContext) => {
+    if (!managedRpc(ctx)) return;
+    ctx.ui.notify('Switch to GUI v1 or TUI before opening another Pi session.', 'warning');
+    return { cancel: true };
+  };
+  pi.on('session_before_switch', keepRpcSession);
+  pi.on('session_before_fork', keepRpcSession);
+  pi.on('session_before_tree', (_event, ctx) => {
+    if (managedRpc(ctx) && switchingPane()) return { cancel: true };
+  });
+  // This RPC command is used by the local broker to fence Herdr sends before
+  // closing its stdin. The broker does not forward it from the composer.
+  pi.registerCommand('herdr-rpc-fence', { description: 'Reserve a managed Pi for a pane mode transition', handler: async (args, ctx) => {
+    if (!managedRpc(ctx)) throw new Error('No managed GUI v2 owner.');
+    const match = /^(reserve|cancel) ([a-f0-9-]{36})$/.exec(args);
+    if (!match) throw new Error('Invalid pane switch reservation.');
+    const [, action, token] = match;
+    if (action === 'cancel') {
+      if (rpcReturn?.token === token) rpcReturn = undefined;
+    } else if (switchingPane() || openPrompt || !ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) {
+      ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
+    } else if (ctx.sessionManager.getLeafId() !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
+      ctx.ui.setStatus('herdr-rpc-fence', `branch:${token}`);
+    } else {
+      // A lost response or broker task must not bar sends for the rest of the session.
+      rpcReturn = { token, until: performance.now() + 15_000 };
+      ctx.ui.setStatus('herdr-rpc-fence', `reserved:${token}`);
+    }
+  } });
   const followSession = async (ctx: ExtensionContext) => {
     // A print-mode run (`pi -p`) ends by itself: there is no conversation to reopen.
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET || !ctx.hasUI) return;
+    // The local handoff installs a fenced recovery launcher. Don't overwrite
+    // it with a plain Pi command while an RPC writer could still exist.
+    if (ctx.mode === 'rpc' && process.env.PI_HERDR_RPC_OWNER) return;
+    if (process.env.PI_HERDR_PANE_RECOVERY) {
+      const session = ctx.sessionManager.getSessionId();
+      protectedSession ??= session;
+      if (session === protectedSession) return;
+      delete process.env.PI_HERDR_PANE_RECOVERY;
+    }
     try {
       const tracker = await (resume ??= loadResume());
       const flags = Object.fromEntries(['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'].map(name => [name, pi.getFlag(name)]));
@@ -101,7 +152,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   // A Pi started from a shell becomes the terminal's foreground a moment after it starts.
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
   pi.on('session_shutdown', async event => {
-    try { await (await resume)?.shutdown(event.reason); }
+    try { if (!switchingPane()) await (await resume)?.shutdown(event.reason); }
     catch { /* The next loss then reopens it once. */ }
   });
   // Pending-work publishers change independently of Pi turns, so reconcile while
@@ -203,7 +254,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
       const naming = ipc && typeof pi.setSessionName === 'function'
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
-      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...naming, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
+      const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
+      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...naming,
+        ...(handoffSupport ? { rpcCapable: 1 } : {}), ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}), ...(rpcOwner ? { rpcOwner } : {}), ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -224,11 +277,23 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
     const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindOrigin }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
     const candidate = new AppClient(bindOrigin, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery') });
-    const owner = await candidate.terminal().catch((error: unknown) => { candidate.close(); throw error; });
+    const owner = await candidate.terminal(undefined, ctx.mode === 'tui' ? ['keep', 'argv'] : [])
+      .catch((error: unknown) => { candidate.close(); throw error; });
     // A nested Pi, such as a replicate copy behind a wrapper shell, does not own
     // the terminal it inherited. It stays inactive instead of warning on every publication.
     if (!ownsTerminal(owner, process.pid)) { candidate.close(); return; }
     client = candidate;
+    handoffSupport = undefined;
+    handoffRefusal = undefined;
+    if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
+      handoffRefusal = 'GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.';
+    } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
+      try { handoffSupport = await paneHandoffSupport(pi, ctx, owner); }
+      catch (value) {
+        const message = value instanceof Error ? value.message : '';
+        handoffRefusal = message.startsWith('GUI v2 ') || message.startsWith('This Pi ') ? message : 'GUI v2 needs Node 24, Pi 1.8.0 and Linux setpriv/flock.';
+      }
+    }
     selectionError = ctx => workflowSelectionError(pi.getFlag('herdr-workflow-model'), pi.getFlag('herdr-workflow-thinking'), ctx.model, pi.getThinkingLevel());
     // /reload must never reopen the fallback window of an already-started agent.
     // Session history also proves success when publishing the label was interrupted.
@@ -254,6 +319,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     ipc = await startAgentIpc({ pid: process.pid, session,
       validate: async () => {
         const current = await currentClient.owner();
+        if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
         if (startup !== 'started') throw new Error('The Pi agent has not completed startup');
         const status = typeof current.status === 'object' ? current.status : current.report;
@@ -283,7 +349,39 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (actual !== name) throw new Error('Pi did not confirm the requested session name');
         return actual;
       },
-      submit: (message: string) => pi.sendUserMessage(message, { deliverAs: 'steer' }),
+      submit: (message: string) => {
+        if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
+        pi.sendUserMessage(message, { deliverAs: 'steer' });
+      },
+      handoff: async (disconnected: () => boolean) => {
+        const owner = await currentClient.owner();
+        currentSession();
+        if (owner.pid !== process.pid || handoffReserved) throw new Error('This Pi is not available for another mode switch.');
+        const check = () => {
+          currentSession();
+          if (disconnected()) throw new Error('The pane stopped waiting for the mode switch.');
+          if (openPrompt || inspection?.timeline().pendingQuestion) throw new Error('Answer Pi’s open dialog before switching.');
+          return preparePaneHandoff(pi, ctx, handoffSupport);
+        };
+        check();
+        const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
+        handoffReserved = true;
+        const fence = paneInputFence(ctx.ui);
+        try {
+          await fence.prepare();
+          const { stereo, ...plan } = check();
+          const staged = stereo(plan, getAgentDir(), currentClient.hc, before, fence.nonce);
+          await fence.commit(staged.recover);
+          check();
+          process.once('exit', code => { if (code === 0) staged.start(); });
+          ctx.shutdown();
+        } catch (error) {
+          try { await fence.cancel(); }
+          catch { throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error }); }
+          finally { handoffReserved = false; }
+          throw error;
+        }
+      },
       report: (value: unknown) => report(ctx, value),
     });
     service = new Orchestrator(client, path.join(getAgentDir(), 'herdr-orchestration', 'requests'));
@@ -298,6 +396,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       ctx.ui.notify(error!, 'error');
     }
     await publish(ctx);
+    const fence = process.env.PI_HERDR_PANE_FENCE;
+    if (ctx.mode === 'tui' && fence && owner.pid === process.pid) {
+      await acknowledgePaneInput(fence);
+      await currentClient.labels({
+        'herdr.view': process.env.PI_HERDR_PANE_VIEW === 'gui' ? 'gui' : 'tui',
+        'herdr.rpc.transition': '', 'herdr.rpc.error': process.env.PI_HERDR_PANE_ERROR ?? '',
+      });
+      delete process.env.PI_HERDR_PANE_FENCE;
+      delete process.env.PI_HERDR_PANE_VIEW;
+      delete process.env.PI_HERDR_PANE_ERROR;
+    }
   };
   pi.on('session_start', async (_event, ctx) => { try { await initialize(ctx); } catch (value) { report(ctx, value); } });
   pi.on('before_agent_start', async event => { inspection?.event(event); });

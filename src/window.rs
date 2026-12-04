@@ -1548,7 +1548,7 @@ impl AppWindow {
                     }
                 }
                 // A pane view that is not ready yet is laid out beneath the terminal.
-                if (self.pane_view_mode(&n.id) == "gui" || self.pane_view_preparing(&n.id)) && let Some(inst) = self.pane_view_instance(n) {
+                if (self.pane_view_mode(&n.id) != "tui" || self.pane_view_preparing(&n.id)) && let Some(inst) = self.pane_view_instance(n) {
                     mods.push((format!("{}#view", n.id), inst));
                 }
                 match n.content() {
@@ -1989,14 +1989,14 @@ impl AppWindow {
                 focused.as_ref().and_then(|p| self.pane_focus(p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
                 // An app's pane focused (`app.open`) gives it the keyboard (`focus` from `nextCommand()`).
                 if let Some(pane) = focused.as_ref() {
-                    let slot = if self.pane_view_mode(pane) == "gui" { Some(format!("{pane}#view")) } else if self.is_app_pane(pane) { Some(pane.clone()) } else { None };
+                    let slot = if self.pane_view_mode(pane) != "tui" { Some(format!("{pane}#view")) } else if self.is_app_pane(pane) { Some(pane.clone()) } else { None };
                     if let Some(copy) = slot.as_ref().and_then(|s| self.copies.get(s)) {
                         mods::send_command_to(copy.id, "focus");
                     }
                 }
             }
         } else if revealed {
-            if no_dialog && let Some(pane) = focused.as_ref().filter(|p| self.pane_view_mode(p) == "gui") {
+            if no_dialog && let Some(pane) = focused.as_ref().filter(|p| self.pane_view_mode(p) != "tui") {
                 if let Some(copy) = self.copies.get(&format!("{pane}#view")) { mods::send_command_to(copy.id, "focus"); }
             } else {
                 self.refocus_pane(window, cx);
@@ -2072,7 +2072,7 @@ impl AppWindow {
         }
         if dialog.is_none() && self.shows_tab() && self.agent_block().is_none()
             && terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_none()
-            && let Some(pane) = self.model.focused_pane().filter(|p| self.pane_view_mode(p) == "gui") {
+            && let Some(pane) = self.model.focused_pane().filter(|p| self.pane_view_mode(p) != "tui") {
             self.focus.focus(window, cx);
             if let Some(copy) = self.copies.get(&format!("{pane}#view")) { mods::send_command_to(copy.id, "focus"); }
             return;
@@ -2096,6 +2096,12 @@ impl AppWindow {
 
     fn pane_view_instance(&self, n: &Node) -> Option<Instance> {
         let terminal = self.pane_view_address(&n.id)?;
+        if let Some(route) = self.live.get(&terminal).and_then(crate::agents::rpc_pane) {
+            self.view_mod("stereo-view")?;
+            let machine = terminal.split_once('/').map(|(machine, _)| machine).unwrap_or("");
+            return Some(Instance { name: "stereo-view".into(), props: json!({ "pane": n.id, "terminal": terminal,
+                "view": "gui-v2", "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"], "rpcMachine": machine }) });
+        }
         let (view, _) = self.pane_views_for(&n.id).into_iter().find(|(v, available)| v.id() == "gui" && *available)?;
         Some(Instance { name: view.name, props: json!({ "pane": n.id, "terminal": terminal, "view": "gui" }) })
     }
@@ -2117,6 +2123,25 @@ impl AppWindow {
                 else { None };
             json!({"id": view.id(), "label": view.reg.label, "available": reason.is_none(), "reason": reason})
         }));
+        if self.view_mod("stereo-view").is_some() && self.model.address_of(pane).is_some() {
+            if let Some(record) = self.pane_view_address(pane).and_then(|address| self.live.get(&address)) {
+                if let Some(pi) = crate::agents::pi_label(record) {
+                    let transition = record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty());
+                    let available = transition.is_none() && (crate::agents::rpc_pane(record).is_some() ||
+                        (crate::agents::current_pi(record) && record["keep"] == true && pi["pid"] == record["pid"] && pi["rpcCapable"] == 1));
+                    let reason = transition.or_else(|| (!available).then(|| {
+                        pi["rpcRefusal"].as_str().unwrap_or_else(|| {
+                            if record["keep"] != true || pi["pid"] != record["pid"] {
+                                "GUI v2 needs a Pi launched directly by Herdr in a kept pane."
+                            } else {
+                                "Reload this saved Pi with compatible GUI v2 extensions."
+                            }
+                        })
+                    }));
+                    views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": available, "reason": reason}));
+                }
+            }
+        }
         views
     }
 
@@ -2130,13 +2155,18 @@ impl AppWindow {
 
     /// The reason to tell the person when a chosen GUI shows the terminal for now.
     fn pane_view_notice(&self, pane: &str) -> Option<String> {
-        self.pane_view_hold(pane).filter(|_| self.pane_view_choice(pane) == "gui")
+        let record = self.pane_view_address(pane).and_then(|address| self.live.get(&address));
+        record.and_then(|r| ["herdr.rpc.transition", "herdr.rpc.error"].into_iter()
+            .find_map(|key| r["labels"][key].as_str().filter(|s| !s.is_empty()).map(str::to_owned)))
+            .or_else(|| self.pane_view_hold(pane).filter(|_| self.pane_view_choice(pane) == "gui"))
     }
 
     /// The mode the pane shows now: its GUI only once the view is ready, when it
     /// registered `pendingUntilReady`; the terminal stays in front until then.
     fn pane_view_mode(&self, pane: &str) -> &'static str {
-        if self.pane_view_gate(pane) == ViewState::Shown { "gui" } else { "tui" }
+        if self.pane_view_address(pane).and_then(|address| self.live.get(&address)).and_then(crate::agents::rpc_pane).is_some() {
+            "gui-v2"
+        } else if self.pane_view_gate(pane) == ViewState::Shown { "gui" } else { "tui" }
     }
 
     /// Whether a pane that would show its GUI is held back by the view's own
@@ -2262,8 +2292,8 @@ impl AppWindow {
     /// Peeks, floats and swapped-in views own keyboard focus without changing the model pane.
     fn focused_terminal(&self, window: &Window, cx: &App) -> Option<&Term> {
         self.terms.values().find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
-            .or_else(|| self.focused_pane.as_deref().filter(|p| self.pane_view_mode(p) != "gui").and_then(|p| self.pane_term(p)))
-            .or_else(|| self.model.focused_pane().filter(|p| self.pane_view_mode(p) != "gui").and_then(|p| self.pane_term(&p)))
+            .or_else(|| self.focused_pane.as_deref().filter(|p| self.pane_view_mode(p) == "tui").and_then(|p| self.pane_term(p)))
+            .or_else(|| self.model.focused_pane().filter(|p| self.pane_view_mode(p) == "tui").and_then(|p| self.pane_term(&p)))
     }
 
     fn shown_terminal_view(&self, address: &str, window: &Window, cx: &App) -> Result<Entity<TerminalView>, String> {
@@ -2324,7 +2354,7 @@ impl AppWindow {
     /// The keyboard target of a pane: its terminal's. A mod takes the keyboard
     /// on a click (the window holds it until then).
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        if self.pane_view_mode(pane) == "gui" { None } else { self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)) }
+        if self.pane_view_mode(pane) != "tui" { None } else { self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)) }
     }
 
     /// Whether a tab's pane is an app (`app.open`).
@@ -4532,7 +4562,44 @@ impl AppWindow {
                     .or_else(|| if Self::arg(a, "terminal").is_none() { self.model.focused_pane() } else { None });
                 let Some(pane) = target else { return self.fail("no such terminal pane") };
                 let Some(address) = self.pane_view_address(&pane).filter(|a| self.live.contains_key(a)) else { return self.fail("no running terminal in pane") };
-                let mode = match Self::arg(a, "view") {
+                let requested = Self::arg(a, "view");
+                let record = &self.live[&address];
+                if record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty()) {
+                    return self.fail("Pi is already switching view modes.");
+                }
+                if crate::agents::rpc_pane(record).is_some() {
+                    let mode = match requested {
+                        Some("gui-v2") => return,
+                        Some("gui") => "gui",
+                        Some("tui" | "toggle") => "tui",
+                        _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+                    };
+                    if let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|copy| copy.root.is_some())
+                        && mods::queue_command_to(copy.id, &format!("rpc-return:{mode}")) { return; }
+                    return self.fail("The GUI v2 renderer is unavailable. Reinstall or reload Stereo View, or use Restart saved session in the pane.");
+                }
+                if requested == Some("gui-v2") {
+                    if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
+                        return self.fail("GUI v2 can switch only this Pi’s own pane.");
+                    }
+                    if self.view_writes_in_flight.contains(&address) {
+                        return self.fail("Wait for the current view change.");
+                    }
+                    if !self.pane_view_options(&pane).iter().any(|option| option["id"] == "gui-v2" && option["available"] == true) {
+                        return self.fail("GUI v2 is unavailable for this Pi. Check the pane switch tooltip.");
+                    }
+                    let record = record.clone();
+                    let core = self.core.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Err(error) = cx.background_executor().spawn(async move {
+                            crate::agents::pi_request(&core, &address, &record, json!({"action":"pane-rpc"}))
+                        }).await {
+                            let _ = this.update_in(cx, |this, window, cx| this.command_error("Switch to GUI v2", &error, window, cx));
+                        }
+                    }).detach();
+                    return;
+                }
+                let mode = match requested {
                     Some("gui") => "gui",
                     Some("tui") => "tui",
                     Some("toggle") if self.pane_view_mode(&pane) == "gui" => "tui",
@@ -6147,7 +6214,7 @@ impl AppWindow {
         }
         if let Some(p) = &self.focused_pane {
             // Pane selection survives an input, float or dialog taking the keyboard.
-            if self.pane_view_mode(p) != "gui" && self.pane_term(p).is_some_and(|t| !t.view.read(cx).owns_keyboard_focus(window, cx)) {
+            if self.pane_view_mode(p) == "tui" && self.pane_term(p).is_some_and(|t| !t.view.read(cx).owns_keyboard_focus(window, cx)) {
                 return out;
             }
             if let Some(c) = self.model.active_tab()
@@ -6436,17 +6503,46 @@ impl AppWindow {
         }
     }
 
+    fn rpc_view_recovery(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
+        let address = self.pane_view_address(pane);
+        let restartable = address.as_ref().and_then(|a| self.live.get(a)).is_some_and(|r| r["restartable"] == true);
+        div().size_full().flex().items_center().justify_center()
+            .child(div().max_w(settings::z(420.0)).p(settings::z(16.0)).flex().flex_col().gap(settings::z(8.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("GUI v2 renderer unavailable"))
+                .child(div().text_color(c("muted")).child("Pi is still running. Reload Stereo View to reconnect without interrupting it."))
+                .when(restartable, |d| {
+                    let address = address.expect("restartable pane has an address");
+                    d.child(div().id("rpc-restart-saved").self_start().cursor_pointer()
+                        .px(settings::z(10.0)).py(settings::z(5.0)).rounded_md().bg(c("raised")).text_color(c("accent"))
+                        .hover(|style| style.bg(c("hover")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // A missing renderer gives us no way to prove that it had no draft
+                            // or that no other view is still connected. Never restart on load.
+                            this.confirm("Restart saved Pi session?",
+                                "Restarting interrupts any current work and may lose an unsent draft or pending attachment. Pi will reopen its last saved history.",
+                                "terminal.restart", json!({"terminal":address,"confirmed":true}), window, cx);
+                        })).child("Restart saved session"))
+                }))
+            .into_any_element()
+    }
+
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
-            Content::Terminal { .. } if self.pane_view_mode(&n.id) == "gui" => {
+            Content::Terminal { .. } if self.pane_view_mode(&n.id) != "tui" => {
                 let id = n.id.clone();
+                let slot = format!("{id}#view");
+                let body = if self.pane_view_mode(&id) == "gui-v2" && !self.copies.get(&slot).is_some_and(|copy| copy.root.is_some()) {
+                    self.rpc_view_recovery(&id, cx)
+                } else {
+                    self.render_slot(&slot, cx)
+                };
                 div().size_full().on_any_mouse_down(cx.listener(move |this, _, window, cx| {
                     if this.focused_pane.as_deref() != Some(id.as_str()) {
                         this.model.focus_pane(&id);
                         this.focused_pane = None;
                         this.sync(window, cx);
                     }
-                })).child(self.render_slot(&format!("{}#view", n.id), cx)).into_any_element()
+                })).child(body).into_any_element()
             },
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {

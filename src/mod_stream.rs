@@ -147,7 +147,9 @@ pub fn open(copy: u64, spec: Spec) -> Result<u64, String> {
     std::thread::Builder::new()
         .name("mod-stream".into())
         .spawn(move || match spec.on.clone() {
-            Some(machine) => run.remote(machine, spec, stdin_rx),
+            // An empty target selects the local Core rather than a host process
+            // (these run on different OSes when the Core lives in WSL).
+            Some(machine) => run.core((!machine.is_empty()).then_some(machine), spec, stdin_rx),
             None => run.local(spec, stdin_rx),
         })
         .map_err(|e| format!("cannot start a thread: {e}"))?;
@@ -456,20 +458,21 @@ impl Run {
         self.exit(info);
     }
 
-    /// A program on another machine, through a connection to this computer's core of its own.
-    fn remote(self, machine: String, spec: Spec, input: mpsc::Receiver<Vec<u8>>) {
+    /// A program reached through a dedicated stream on the selected Core.
+    fn core(self, machine: Option<String>, spec: Spec, input: mpsc::Receiver<Vec<u8>>) {
         let core = match crate::hc::Core::connect() {
             Ok(core) => core,
             Err(e) => return self.failed(format!("cannot reach the core: {e:#}")),
         };
         let mut argv = vec![spec.command.clone()];
         argv.extend(spec.args.iter().cloned());
-        let started = match core.exec_stream(argv, spec.cwd.clone(), Some(&machine)) {
+        let started = match core.exec_stream(argv, spec.cwd.clone(), machine.as_deref()) {
             Ok(started) => started,
             Err(e) => {
                 return self.failed(format!(
-                    "cannot run {} on {machine}: {}",
+                    "cannot run {} on {}: {}",
                     spec.command,
+                    machine.as_deref().unwrap_or("the WSL core"),
                     with_core_hint(&format!("{e:#}"))
                 ));
             }
@@ -516,6 +519,7 @@ impl Run {
                         reason = why;
                         return None;
                     }
+                    Ok(crate::hc::Stream::InputRejected(_)) => continue,
                     Ok(crate::hc::Stream::Lost) | Err(_) => {
                         reason = json!({"code": null, "signal": null, "stderr": "", "error": "lost the connection to the core"});
                         return None;

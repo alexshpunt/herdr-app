@@ -20,11 +20,13 @@ pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
+pub const INPUT_REJECTED: u8 = 7;
 /// What the core lets an exec stream's stdin take before it reads some (the same as its stdout window).
 const STDIN_WINDOW: usize = 256 * 1024;
 
 pub enum Stream {
     Data(Vec<u8>),
+    InputRejected(String),
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
     /// The connection to the core dropped. The program is most likely still
@@ -643,6 +645,7 @@ impl Core {
                 }
                 let item = match kind {
                     DATA => Stream::Data(payload),
+                    INPUT_REJECTED => Stream::InputRejected(String::from_utf8_lossy(&payload).into_owned()),
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
                     _ => continue,
                 };
@@ -768,7 +771,7 @@ impl Core {
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
         let result = self.call(
             "terminal.attach",
-            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
+            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display, "input_rejections": true}),
         )?;
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
