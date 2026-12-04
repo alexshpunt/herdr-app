@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, uiText, uiSize } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -297,24 +297,24 @@ export default class Worktree extends View {
       return v_flex()
         .id(`wt-${i}`)
         .flex_none()
-        .h(44)
-        .px(10)
+        .h(uiSize(44))
+        .px(uiSize(10))
         .justify_center()
-        .rounded(7)
+        .rounded(uiSize(7))
         .cursor_pointer()
         .when(on, (el) => el.bg(t.selected))
         .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click(() => this.open(c))
         .child(
           h_flex()
-            .gap(8)
+            .gap(uiSize(8))
             .items_center()
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.branch ?? "detached"))
-            .when(c.main, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("main checkout")))
-            .when(Boolean(there), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("open")))
-            .when(!there && c.at > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(ago(c.at)))),
+            .when(c.main, (el) => el.child(div().flex_none().text_size(uiText.caption).text_color(t.dim).child("main checkout")))
+            .when(Boolean(there), (el) => el.child(div().flex_none().text_size(uiText.caption).text_color(t.accent).child("open")))
+            .when(!there && c.at > 0, (el) => el.child(div().flex_none().text_size(uiText.caption).text_color(t.dim).child(ago(c.at)))),
         )
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(tilde(c.path, this.userHome ?? "")));
+        .child(div().truncate().text_size(uiText.secondary).text_color(t.dim).child(tilde(c.path, this.userHome ?? "")));
     };
     const count = rows.length === all.length ? `${all.length} checkouts` : `${rows.length}/${all.length} checkouts`;
     return v_flex()
@@ -322,17 +322,17 @@ export default class Worktree extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full()
-      .p(16)
-      .gap(10)
+      .p(uiSize(16))
+      .gap(uiSize(10))
       .bg(t.popover)
-      .text_size(13)
-      .child(h_flex().child(div().flex_1().font_semibold().text_color(t.foreground).child(`Open worktree${r ? ` of ${r.name}` : ""}`)).child(div().text_size(11).text_color(t.dim).child(r ? count : "")))
+      .text_size(uiText.body)
+      .child(h_flex().child(div().flex_1().font_semibold().text_color(t.foreground).child(`Open worktree${r ? ` of ${r.name}` : ""}`)).child(div().text_size(uiText.caption).text_color(t.dim).child(r ? count : "")))
       .when(r === undefined || (r && this.list === undefined), (el) => el.child(div().text_color(t.muted).child("\u2026")))
       .when(r === null && !this.error, (el) => el.child(div().text_color(t.muted).child(`${this.folder ? tilde(this.folder, this.userHome ?? "") : "This folder"} is not in a git repository.`)))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(Boolean(r && this.list), (el) =>
         el
-          .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
+          .child(Input.new(this.input).h(uiSize(32)).px(uiSize(10)).items_center().rounded(uiSize(6)).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
           .child(
             div()
               .relative()
@@ -344,12 +344,12 @@ export default class Worktree extends View {
                   .size_full()
                   .overflow_y_scroll()
                   .children(rows.map(row))
-                  .when(rows.length === 0, (el) => el.child(div().p(10).text_color(t.dim).child("No matching worktrees."))),
+                  .when(rows.length === 0, (el) => el.child(div().p(uiSize(10)).text_color(t.dim).child("No matching worktrees."))),
               )
               .child(Scrollbar.vertical("wt-list").absolute().inset_0()),
           ),
       )
-      .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
+      .child(h_flex().justify_end().text_size(uiText.caption).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
   }
 
   render(cx) {
@@ -375,10 +375,10 @@ export default class Worktree extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .size_full()
-      .p(16)
-      .gap(10)
+      .p(uiSize(16))
+      .gap(uiSize(10))
       .bg(t.popover)
-      .text_size(13)
+      .text_size(uiText.body)
       .child(div().font_semibold().text_color(t.foreground).child(title))
       .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
@@ -386,10 +386,10 @@ export default class Worktree extends View {
       .when(!remove && !blocked, (el) =>
         el.child(
           Input.new(this.input)
-            .h(32)
-            .px(10)
+            .h(uiSize(32))
+            .px(uiSize(10))
             .items_center()
-            .rounded(6)
+            .rounded(uiSize(6))
             .border(1)
             .border_color(this.inputFocused ? t.accent : t.input)
             .bg(t.background)
@@ -401,9 +401,9 @@ export default class Worktree extends View {
       .child(
         h_flex()
           .justify_end()
-          .text_size(11)
+          .text_size(uiText.caption)
           .text_color(t.dim)
-          .gap(6)
+          .gap(uiSize(6))
           .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
           .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
       );

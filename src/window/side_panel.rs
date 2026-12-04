@@ -119,23 +119,23 @@ impl AppWindow {
                             .id(SharedString::from(heading.clone()))
                             .debug_selector(move || heading)
                             .cursor_pointer()
-                            .gap(settings::z(5.0))
+                            .gap(crate::ui_scale::length(5.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_side_section(&toggle, cx)
                             }))
-                            .h(settings::z(31.0))
-                            .pl(settings::z(16.0))
-                            .pr(settings::z(10.0))
+                            .h(crate::ui_scale::length(31.0))
+                            .pl(crate::ui_scale::length(16.0))
+                            .pr(crate::ui_scale::length(10.0))
                             .flex()
                             .items_center()
-                            .text_size(settings::z(11.5))
+                            .text_size(crate::ui_scale::Text::Secondary.size())
                             .text_color(c("dim"))
                             .child(if folded { "▸" } else { "▾" })
                             .child(title),
                     )
                     // Only an open section is followed by a gap; folded headings stack tightly.
                     .when(!folded, |d| {
-                        d.mb(settings::z(14.0)).child(
+                        d.mb(crate::ui_scale::length(14.0)).child(
                             div()
                                 .w_full()
                                 .flex()

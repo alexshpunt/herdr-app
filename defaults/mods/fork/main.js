@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { NativeAppState, NativeApp } from "herdr-browser";
-import { props, theme, focused, nextCommand, readTextFile, writeTextFile, listFolder, appHome, exec, env, shared, setShared } from "herdr";
+import { props, theme, focused, nextCommand, readTextFile, writeTextFile, listFolder, appHome, exec, env, shared, setShared, uiText, uiSize } from "herdr";
 import { forkGits, forkLaunch, forkWorkspace, safeDirectory, windowsFolder } from "./launch.js";
 
 // The person's Fork (git client), embedded, on one repository: as an app
@@ -174,11 +174,11 @@ export default class ForkApp extends View {
     const status = this.waiting ? "Waiting for another Fork to start…" : this.app?.status() ?? "Opening…";
     // The window covers this pane once it is shown; until then, or after it
     // closes, the pane says why it is empty.
-    const message = v_flex().absolute().size_full().items_center().justify_center().gap(10)
-      .text_size(13).text_color(error ? t.blocked : t.muted)
+    const message = v_flex().absolute().size_full().items_center().justify_center().gap(uiSize(10))
+      .text_size(uiText.body).text_color(error ? t.blocked : t.muted)
       .child(div().child(error || status))
       .when(Boolean(this.app) && (Boolean(error) || status === "Closed."), el => el.child(
-        div().id("reopen").px(10).py(5).rounded(5).bg(t.hover).text_color(t.foreground).cursor_pointer()
+        div().id("reopen").px(uiSize(10)).py(uiSize(5)).rounded(uiSize(5)).bg(t.hover).text_color(t.foreground).cursor_pointer()
           .on_click(() => { this.again = true; })
           .child("Open again")));
     return div().relative().size_full().bg(t.surface)

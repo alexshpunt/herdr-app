@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win, uiText, uiSize, uiPixels } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -387,32 +387,32 @@ export default class Palette extends View {
     // by row 40, cutting the selection off). Edges from the model can't add up.
     const place = (el, start, end) =>
       fixed
-        ? el.absolute().left(0).right(0).top(start - this.scroll).bottom(LIST_H - (end - this.scroll))
-        : el.flex_none().h(end - start);
+        ? el.absolute().left(0).right(0).top(uiSize(start - this.scroll)).bottom(uiSize(LIST_H - (end - this.scroll)))
+        : el.flex_none().h(uiSize(end - start));
     const visible = (start, end) => !fixed || (end > this.scroll && start < this.scroll + LIST_H);
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(r.head));
+      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(uiSize(14)).pb(uiSize(4)).items_end().text_size(uiText.caption).font_semibold().text_color(t.dim).child(r.head));
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
       list.push(
         place(h_flex(), row, row + ROW_H)
           .id(`pl-${i}`)
-          .mx(6)
-          .px(10)
-          .gap(10)
+          .mx(uiSize(6))
+          .px(uiSize(10))
+          .gap(uiSize(10))
           .items_center()
-          .rounded(7)
+          .rounded(uiSize(7))
           .cursor_pointer()
-          .text_size(12.8)
+          .text_size(uiText.body)
           .when(on, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r.e))
           .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
-          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),
+          .when(Boolean(this.query), (el) => el.child(div().text_size(uiText.secondary).text_color(t.dim).child(r.e.group)))
+          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(uiText.caption).text_color(t.dim).child(formatShortcut(k, mac)))),
       );
     });
     return v_flex()
@@ -420,8 +420,8 @@ export default class Palette extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
+      .p(uiSize(18))
+      .gap(uiSize(10))
       .bg(t.popover)
       .on_key_down((e, cx) => {
         const k = e.key;
@@ -437,29 +437,29 @@ export default class Palette extends View {
       })
       .child(
         h_flex()
-          .h(36)
+          .h(uiSize(36))
           .flex_none()
-          .px(10)
-          .gap(10)
+          .px(uiSize(10))
+          .gap(uiSize(10))
           .items_center()
-          .rounded(9)
+          .rounded(uiSize(9))
           .border_1()
           .border_color(t.accent)
           .bg(t.background)
-          .child(svg(win()?.platform === "macos" ? "frame/palette/command.svg" : "mods/workspace-chrome/search.svg").size(16).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
-          .child(div().text_size(11).text_color(t.dim).child("Esc")),
+          .child(svg(win()?.platform === "macos" ? "frame/palette/command.svg" : "mods/workspace-chrome/search.svg").size(uiSize(16)).text_color(t.dim))
+          .child(Input.new(this.input).flex_1().h_full().text_size(uiText.body).text_color(t.foreground))
+          .child(div().text_size(uiText.caption).text_color(t.dim).child("Esc")),
       )
       .child(
         rows.length
           ? div()
               .id("palette-rows")
               .relative()
-              .mb(6)
-              .when(fixed, (el) => el.h(LIST_H).overflow_hidden())
+              .mb(uiSize(6))
+              .when(fixed, (el) => el.h(uiSize(LIST_H)).overflow_hidden())
               .on_scroll_wheel((e, cx) => {
                 // The event bridge converts both wheel and touchpad deltas to pixels.
-                this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y, this.maxScroll));
+                this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y / (settings().zoom * uiPixels(1)), this.maxScroll));
                 // The selection stays on screen, so the next frame doesn't scroll back to it.
                 // A row that opens a group is shown with its title, so the title counts.
                 while (this.at < rows.length - 1 && (tops[this.at].head ? tops[this.at].title : tops[this.at].row) < this.scroll) this.at++;
@@ -467,7 +467,7 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : div().px(uiSize(16)).py(uiSize(14)).text_size(uiText.body).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
       );
   }
 }

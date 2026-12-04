@@ -6,13 +6,13 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, props, closeOverlay } from "herdr";
+import { agents, terminals, panes, spaces, run, theme, props, closeOverlay, uiText, uiSize } from "herdr";
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
   if (!p?.icon) return null;
-  return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+  return p.tint ? svg(p.icon).size(uiSize(size)).flex_none().text_color(color) : image(p.icon).w(uiSize(size)).h(uiSize(size)).flex_none();
 }
 const WORDS = { working: "working", blocked: "needs you", done: "finished", idle: "idle" };
 
@@ -53,9 +53,9 @@ export default class Peek extends View {
   button(t, id, label, onClick) {
     return div()
       .id(id)
-      .px(8)
-      .py(2)
-      .rounded(5)
+      .px(uiSize(8))
+      .py(uiSize(2))
+      .rounded(uiSize(5))
       .text_color(t.muted)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -75,14 +75,14 @@ export default class Peek extends View {
     const glyph = st === "working" ? SPIN[0] : st === "idle" ? "○" : st ? "●" : "·";
     return h_flex()
       .size_full()
-      .px(12)
-      .gap(8)
+      .px(uiSize(12))
+      .gap(uiSize(8))
       .items_center()
       .bg(t.surface)
       .border_b(1)
       .border_color(t.border)
-      .text_size(12)
-      .child(div().w(12).flex_none().text_color(t[st] ?? t.dim).when(st === "working", (el) => el.frames(SPIN, 90)).child(glyph))
+      .text_size(uiText.secondary)
+      .child(div().w(uiSize(12)).flex_none().text_color(t[st] ?? t.dim).when(st === "working", (el) => el.frames(SPIN, 90)).child(glyph))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || k?.template || k?.program?.name || terminal || ""))
       .when(Boolean(st), (el) => el.child(div().flex_none().text_color(t[st] ?? t.dim).child(WORDS[st] ?? st)))

@@ -1,13 +1,12 @@
 // Herdr 98's drawing kit: Windows 98 colors, bevels, buttons, title bars,
 // menus' bits and sounds, shared by every role of the win98 mod.
 //
-// Pixels: Win98 is drawn in whole device pixels. `unit()` gives u(n): n Win98
-// pixels in layout px, so a 1 px bevel stays one crisp pixel at any zoom
-// (scale 2 doubles every pixel, "Large Fonts").
+// The pixel-art look keeps its own Small/Large Fonts multiplier. The
+// interface font setting also scales the artwork and its surrounding chrome.
 
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow } from "herdr";
+import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow, uiPixels } from "herdr";
 
 export const C = {
   face: "#c0c0c0",
@@ -45,8 +44,8 @@ export function scale() {
 export function unit() {
   const z = Number(settings()?.zoom) || 1;
   const k = scale() / z;
-  const u = (n) => n * k;
-  u.k = k;
+  const u = (n) => uiPixels(n * k);
+  u.k = uiPixels(k);
   return u;
 }
 
@@ -358,7 +357,7 @@ export function openMenu(items, at, o = {}) {
   const { w, h } = menuSize(items, o.start);
   const width = o.width ?? w;
   let where = at;
-  if (at?.above) where = { x: at.above.x, y: Math.max(0, at.above.y - h * k) };
+  if (at?.above) where = { x: at.above.x, y: Math.max(0, at.above.y - uiPixels(h * k)) };
   return openOverlay({
     mod: "win98",
     kind: "popup",
@@ -456,8 +455,9 @@ export function fitLayout() {
   }
   const visit = (n) => {
     if (!n || typeof n !== "object") return;
-    if (FIT[n.id] && Math.abs((n.size?.px ?? 0) - want(FIT[n.id])) > 0.01) {
-      n.size = { px: want(FIT[n.id]) };
+    const bar = FIT[n.id] && uiPixels(want(FIT[n.id]));
+    if (bar && Math.abs((n.size?.px ?? 0) - bar) > 0.01) {
+      n.size = { px: bar };
       run("layout.resize", { id: n.id, px: n.size.px });
       changed = true;
     }

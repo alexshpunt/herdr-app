@@ -70,6 +70,7 @@ impl Render for TooltipLabel {
         let tokens = Theme::global(cx).tokens;
         let (colors, radius, spacing) = (tokens.colors, tokens.radius, tokens.spacing);
 
+        let typography = tokens.typography;
         Tooltip::new("shell-tooltip")
             // The positioner puts the box against the trigger; this is the gap
             // between the two, and it belongs to the content because the
@@ -82,7 +83,9 @@ impl Render for TooltipLabel {
             .border_1()
             .border_color(colors.border)
             .rounded(radius.md)
-            .text_sm()
+            .font_family(typography.sans)
+            .text_size(typography.sm.size)
+            .line_height(typography.sm.line_height)
             .child(self.text.clone())
     }
 }

@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, uiText, uiSize } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -178,9 +178,9 @@ export default class Menu extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(5)
+      .p(uiSize(5))
       .bg(t.popover)
-      .text_size(`${12.8 / 13}rem`)
+      .text_size(uiText.body)
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
@@ -192,23 +192,23 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(uiSize(7)).my(uiSize(4)).h(uiSize(1)).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
-            .min_h(31)
-            .py(3)
-            .px(8)
-            .gap(9)
-            .rounded(7)
+            .min_h(uiSize(31))
+            .py(uiSize(3))
+            .px(uiSize(8))
+            .gap(uiSize(9))
+            .rounded(uiSize(7))
             .items_center()
             .justify_between()
             .text_color(t.foreground)
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(svg(menuIcon(it[1], it[2])).size(uiSize(14)).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).child(it[0]))
-            .child(div().flex_none().text_size(`${11 / 13}rem`).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().flex_none().text_size(uiText.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );
   }

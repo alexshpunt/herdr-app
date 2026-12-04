@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { BrowserState, Browser } from "herdr-browser";
-import { props, theme, panes, terminals, exec, nextLink, notify, shared, setShared } from "herdr";
+import { props, theme, panes, terminals, exec, nextLink, notify, shared, setShared, uiText, uiSize } from "herdr";
 
 // A Plannotator review in an embedded browser, on props.url. As an app opened
 // for an agent from a button (`app.open`; Annotate diff: app "review", Annotate
@@ -86,7 +86,7 @@ export default class PlannotatorBrowser extends View {
   }
 
   button(t, id, label, action) {
-    return div().id(id).px(8).py(4).rounded(4).flex_none()
+    return div().id(id).px(uiSize(8)).py(uiSize(4)).rounded(uiSize(4)).flex_none()
       .text_color(t.muted).cursor_pointer()
       .hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_click(action).child(label);
@@ -94,15 +94,15 @@ export default class PlannotatorBrowser extends View {
 
   render() {
     const t = theme();
-    if (!this.browser) return div().size_full().p(16).text_color(t.muted).child(this.waiting ?? "Open a Plannotator review from an agent to show it here.");
-    return v_flex().size_full().bg(t.surface).text_color(t.foreground).text_size(12)
-      .child(h_flex().h(38).flex_none().px(8).gap(6).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    if (!this.browser) return div().size_full().p(uiSize(16)).text_color(t.muted).child(this.waiting ?? "Open a Plannotator review from an agent to show it here.");
+    return v_flex().size_full().bg(t.surface).text_color(t.foreground).text_size(uiText.secondary)
+      .child(h_flex().h(uiSize(38)).flex_none().px(uiSize(8)).gap(uiSize(6)).items_center().bg(t.chrome).border_b(1).border_color(t.border)
         .child(this.button(t, "back", "Back", () => this.browser.back()))
         .child(this.button(t, "reload", "Reload", () => this.browser.reload()))
         .child(this.button(t, "external", "Open externally", (_event, cx) => cx.open_url(this.browser.url())))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.url || "Plannotator")))
-      .when(Boolean(this.waiting), el => el.child(div().px(12).py(6).text_color(t.muted).child(this.waiting)))
-      .when(Boolean(this.browser.error()), el => el.child(div().px(12).py(6).text_color(t.blocked).child(this.browser.error())))
+      .when(Boolean(this.waiting), el => el.child(div().px(uiSize(12)).py(uiSize(6)).text_color(t.muted).child(this.waiting)))
+      .when(Boolean(this.browser.error()), el => el.child(div().px(uiSize(12)).py(uiSize(6)).text_color(t.blocked).child(this.browser.error())))
       .child(div().flex_1().min_h(0).child(Browser(this.browser).size_full()));
   }
 }

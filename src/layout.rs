@@ -561,6 +561,9 @@ pub struct Node {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Size>,
+    /// Treat size, min and max as UI chrome dimensions (14 px reference).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scale_with_ui: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -658,6 +661,10 @@ pub enum Axis {
 }
 
 impl Node {
+    pub(crate) fn size_scale(&self) -> f32 {
+        if self.scale_with_ui { crate::ui_scale::logical(1.0) } else { 1.0 }
+    }
+
     pub fn new(id: impl Into<String>, kind: Kind) -> Node {
         Node {
             id: id.into(),
@@ -665,6 +672,7 @@ impl Node {
             options: None,
             kind,
             size: None,
+            scale_with_ui: false,
             min: None,
             max: None,
             hidden: false,

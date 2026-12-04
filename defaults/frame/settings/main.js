@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -24,7 +24,6 @@ const APPEARANCES = [
 ];
 
 // Match the original pixel sizes at the default 13 px rem.
-const uiText = (px) => `${px / 13}rem`;
 
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
@@ -167,13 +166,13 @@ export default class Settings extends View {
   // Pieces ---------------------------------------------------------------
 
   heading(t, text, count) {
-    return h_flex().items_center().gap(6).px(2).pb(8).text_size(uiText(13)).font_semibold().text_color(t.foreground)
+    return h_flex().items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).text_size(uiText.body).font_semibold().text_color(t.foreground)
       .child(text)
       .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_medium().child(String(count))));
   }
 
   caption(t, text) {
-    return div().px(2).pt(8).text_size(uiText(12)).line_height(uiText(17)).text_color(t.muted).child(text);
+    return div().px(uiSize(2)).pt(uiSize(8)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(text);
   }
 
   rows(t, rows) {
@@ -181,7 +180,7 @@ export default class Settings extends View {
   }
 
   card(t, rows) {
-    return this.rows(t, rows).rounded(11).border_1().border_color(t.border).bg(t.surface);
+    return this.rows(t, rows).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface);
   }
 
   group(t, title, rows, caption) {
@@ -195,10 +194,10 @@ export default class Settings extends View {
   row(t, title, about, control) {
     return h_flex()
       .w_full()
-      .min_h(52)
-      .px(16)
-      .py(12)
-      .gap(12)
+      .min_h(uiSize(52))
+      .px(uiSize(16))
+      .py(uiSize(12))
+      .gap(uiSize(12))
       .items_center()
       .flex_wrap()
       .child(
@@ -206,9 +205,9 @@ export default class Settings extends View {
           .flex_grow(1)
           .flex_basis(130)
           .min_w(0)
-          .gap(3)
-          .child(div().text_size(uiText(13.5)).text_color(t.foreground).child(title))
-          .when(Boolean(about), (el) => el.child(div().text_size(uiText(12)).line_height(uiText(17)).text_color(t.muted).child(about))),
+          .gap(uiSize(3))
+          .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
+          .when(Boolean(about), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about))),
       )
       .child(div().flex_none().max_w_full().child(control));
   }
@@ -216,13 +215,13 @@ export default class Settings extends View {
   button(t, id, label, onClick) {
     return div()
       .id(id)
-      .px(12)
-      .py(5)
-      .rounded(7)
+      .px(uiSize(12))
+      .py(uiSize(5))
+      .rounded(uiSize(7))
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
-      .text_size(uiText(13))
+      .text_size(uiText.body)
       .text_color(onClick ? t.foreground : t.dim)
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
@@ -233,44 +232,44 @@ export default class Settings extends View {
     const b = (k, label, f) =>
       div()
         .id(`${id}-${k}`)
-        .w(28)
-        .min_h(28)
+        .w(uiSize(28))
+        .min_h(uiSize(28))
         .line_height(1.1)
-        .py(2)
+        .py(uiSize(2))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(uiText(15))
+        .text_size(uiText.heading)
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(f)
         .child(label);
     return h_flex()
       .items_center()
-      .rounded(7)
+      .rounded(uiSize(7))
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
       .overflow_hidden()
       .child(b("minus", "\u2212", onMinus))
-      .child(div().min_w(54).px(4).text_size(uiText(13)).text_color(t.foreground).flex().justify_center().child(value))
+      .child(div().min_w(uiSize(54)).px(uiSize(4)).text_size(uiText.body).text_color(t.foreground).flex().justify_center().child(value))
       .child(b("plus", "+", onPlus));
   }
 
   toggle(t, id, on, onClick) {
     return div()
       .id(id)
-      .w(36)
-      .h(20)
-      .rounded(10)
-      .p(2)
+      .w(uiSize(36))
+      .h(uiSize(20))
+      .rounded(uiSize(10))
+      .p(uiSize(2))
       .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted));
   }
 
   // Look -----------------------------------------------------------------
@@ -279,35 +278,35 @@ export default class Settings extends View {
   preview(t, name) {
     const row = () => div().flex().flex_row();
     const col = () => div().flex().flex_col();
-    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(2).bg(bg).border_1().border_color(edge);
-    const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
-    const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
-    const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
+    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(uiSize(2)).bg(bg).border_1().border_color(edge);
+    const line = (w, c = t.dim) => div().h(uiSize(3)).w(w).flex_none().rounded(uiSize(2)).bg(c);
+    const lines = (n, c) => col().gap(uiSize(4)).p(uiSize(5)).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
+    const frame = (el) => el.size_full().rounded(uiSize(6)).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
       return frame(row()).bg(t.chrome)
-        .child(col().w(36).child(lines(4)))
-        .child(col().flex_1().min_w(0).pr(5).pb(6)
-          .child(row().h(14).items_end().gap(4).pl(8)
-            .child(div().w(24).h(10).rounded_t(3).bg(t.background))
+        .child(col().w(uiSize(36)).child(lines(4)))
+        .child(col().flex_1().min_w(0).pr(uiSize(5)).pb(uiSize(6))
+          .child(row().h(uiSize(14)).items_end().gap(uiSize(4)).pl(uiSize(8))
+            .child(div().w(uiSize(24)).h(uiSize(10)).rounded_t(3).bg(t.background))
             .child(line(14).self_center()))
-          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+          .child(row().flex_1().rounded(uiSize(3)).overflow_hidden().bg(t.background)
             .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
             .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
-      const card = () => col().flex_1().rounded(4).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
+      const card = () => col().flex_1().rounded(uiSize(4)).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(uiSize(7)).px(uiSize(3)).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
       return frame(col())
         .bg("#131619")
-        .p(4)
-        .gap(4)
-        .child(row().h(10).gap(3).p(1).rounded(4).bg("#1d1f22").child(div().w(30).rounded(3).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(30)))
-        .child(row().flex_1().gap(4).child(card()).child(card()));
+        .p(uiSize(4))
+        .gap(uiSize(4))
+        .child(row().h(uiSize(10)).gap(uiSize(3)).p(uiSize(1)).rounded(uiSize(4)).bg("#1d1f22").child(div().w(uiSize(30)).rounded(uiSize(3)).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(uiSize(30))))
+        .child(row().flex_1().gap(uiSize(4)).child(card()).child(card()));
     }
     // A layout of the person's own: a plain frame.
-    return frame(col()).child(row().h(11).border_b(1).border_color(t.border)).child(row().flex_1().p(4).child(term()));
+    return frame(col()).child(row().h(uiSize(11)).border_b(1).border_color(t.border)).child(row().flex_1().p(uiSize(4)).child(term()));
   }
 
   pickerTile(t, selected) {
-    return v_flex().gap(4).p(3).rounded(8).border_2()
+    return v_flex().gap(uiSize(4)).p(uiSize(3)).rounded(uiSize(8)).border_2()
       .border_color(selected ? t.accent : "#00000000")
       .cursor_pointer()
       .hover((s) => s.bg(t.hover));
@@ -319,8 +318,8 @@ export default class Settings extends View {
 
   layoutThumbnail(t, name, height) {
     const preview = this.previews[name];
-    return div().w_full().h(height).overflow_hidden()
-      .child(preview ? image(preview).w_full().h(height).rounded(6).border_1().border_color(t.border) : this.preview(t, name));
+    return div().w_full().h(uiSize(height)).overflow_hidden()
+      .child(preview ? image(preview).w_full().h(height).rounded(uiSize(6)).border_1().border_color(t.border) : this.preview(t, name));
   }
 
   layoutTile(t, name, selected, title) {
@@ -346,25 +345,25 @@ export default class Settings extends View {
     const others = names.filter((name) => name !== current);
     const title = layout()?.title?.trim() || this.layoutTitle(current);
     const options = this.layoutOptionRows(t);
-    const active = h_flex().w_full().px(16).py(14).gap(16).items_center().flex_wrap()
-      .child(this.layoutTile(t, current, true, title).w(162).max_w_full().child(this.layoutThumbnail(t, current, 86)))
-      .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
-        .child(h_flex().items_center().flex_wrap().gap(8)
-          .child(div().text_size(uiText(15)).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(uiText(11)).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(uiText(12)).text_color(t.muted).child("This layout has no options."))));
-    return v_flex().w_full().gap(26)
+    const active = h_flex().w_full().px(uiSize(16)).py(uiSize(14)).gap(uiSize(16)).items_center().flex_wrap()
+      .child(this.layoutTile(t, current, true, title).w(uiSize(162)).max_w_full().child(this.layoutThumbnail(t, current, 86)))
+      .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(uiSize(5))
+        .child(h_flex().items_center().flex_wrap().gap(uiSize(8))
+          .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
+          .child(div().px(uiSize(7)).py(uiSize(2)).rounded(uiSize(6)).bg(t.hover).text_size(uiText.secondary).font_medium().text_color(t.accent).child("In use")))
+        .when(!options, (el) => el.child(div().text_size(uiText.secondary).text_color(t.muted).child("This layout has no options."))));
+    return v_flex().w_full().gap(uiSize(26))
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()
         .child(this.heading(t, "Other layouts", others.length))
-        .child(h_flex().w_full().flex_wrap().gap(6)
+        .child(h_flex().w_full().flex_wrap().gap(uiSize(6))
           .children(others.map((name) => {
             const title = this.layoutTitle(name);
             return this.layoutTile(t, name, false, title)
-              .w(98)
+              .w(uiSize(98))
               .max_w_full()
               .child(this.layoutThumbnail(t, name, 50))
-              .child(div().w_full().truncate().text_size(uiText(12)).text_color(t.muted).child(title));
+              .child(div().w_full().truncate().text_size(uiText.secondary).text_color(t.muted).child(title));
           })))));
   }
 
@@ -392,9 +391,9 @@ export default class Settings extends View {
 
     return v_flex()
       .w_full()
-      .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
-        .child(div().text_size(uiText(12)).font_medium().text_color(t.muted).child(`${title} options`))
-        .child(div().text_size(uiText(12)).text_color(t.muted).child("Only affects this layout.")))
+      .child(h_flex().px(uiSize(16)).pt(uiSize(10)).gap(uiSize(8)).flex_wrap().items_center()
+        .child(div().text_size(uiText.secondary).font_medium().text_color(t.muted).child(`${title} options`))
+        .child(div().text_size(uiText.secondary).text_color(t.muted).child("Only affects this layout.")))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
@@ -416,11 +415,11 @@ export default class Settings extends View {
 
   layoutOptionPicker(t, id, choices, selected, choose, blocked) {
     return h_flex()
-      .max_w(256)
+      .max_w(uiSize(256))
       .flex_wrap()
-      .p(2)
-      .gap(2)
-      .rounded(8)
+      .p(uiSize(2))
+      .gap(uiSize(2))
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -429,13 +428,13 @@ export default class Settings extends View {
           const enabled = !Object.hasOwn(blocked, value);
           return div()
             .id(`${id}-${index}`)
-            .max_w(240)
+            .max_w(uiSize(240))
             .truncate()
             .tooltip(label)
-            .px(12)
-            .py(4)
-            .rounded(6)
-            .text_size(uiText(13))
+            .px(uiSize(12))
+            .py(uiSize(4))
+            .rounded(uiSize(6))
+            .text_size(uiText.body)
             .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
             .when(enabled, (el) => el.cursor_pointer()
@@ -449,9 +448,9 @@ export default class Settings extends View {
   appearancePicker(t, cx) {
     const now = this.person.appearance ?? null;
     return h_flex()
-      .p(2)
-      .gap(2)
-      .rounded(8)
+      .p(uiSize(2))
+      .gap(uiSize(2))
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -459,10 +458,10 @@ export default class Settings extends View {
         APPEARANCES.map(([value, label]) =>
           div()
             .id(`st-ap-${label}`)
-            .px(12)
-            .py(4)
-            .rounded(6)
-            .text_size(uiText(13))
+            .px(uiSize(12))
+            .py(uiSize(4))
+            .rounded(uiSize(6))
+            .text_size(uiText.body)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -483,7 +482,7 @@ export default class Settings extends View {
     return h_flex()
       .max_w_full()
       .flex_wrap()
-      .gap(6)
+      .gap(uiSize(6))
       .children(
         // A theme named like a layout (themes/win98.json) is that layout's own.
         themes()
@@ -491,34 +490,34 @@ export default class Settings extends View {
           .map(({ name, colors: c }) => {
           const on = name === current;
           const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase());
-          const dot = (color) => div().w(6).h(6).rounded(3).bg(color);
+          const dot = (color) => div().w(uiSize(6)).h(uiSize(6)).rounded(uiSize(3)).bg(color);
           return this.pickerTile(t, on)
             .id(`st-t-${name}`)
             .role("button")
             .accessibility_label(label)
             .aria_selected(on)
             .tooltip(label)
-            .w(90)
+            .w(uiSize(90))
             .on_click((_e, cx) => {
               run("app.theme", { name });
               cx.notify();
             })
             .child(
               v_flex()
-                .h(30)
+                .h(uiSize(30))
                 .w_full()
-                .p(5)
+                .p(uiSize(5))
                 .justify_end()
-                .gap(3)
-                .rounded(6)
+                .gap(uiSize(3))
+                .rounded(uiSize(6))
                 .border_1()
                 .border_color(t.border)
                 .bg(c.background)
-                .child(div().h(3).w(36).rounded(2).bg(c.terminal_foreground))
-                .child(h_flex().gap(4).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
+                .child(div().h(uiSize(3)).w(uiSize(36)).rounded(uiSize(2)).bg(c.terminal_foreground))
+                .child(h_flex().gap(uiSize(4)).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
             )
             .child(
-              div().w_full().truncate().text_center().text_size(uiText(11)).text_color(on ? t.foreground : t.muted).child(label),
+              div().w_full().truncate().text_center().text_size(uiText.secondary).text_color(on ? t.foreground : t.muted).child(label),
             );
         }),
       );
@@ -529,11 +528,11 @@ export default class Settings extends View {
     const open = this.picking === which;
     const trigger = div()
       .id(`st-f-${which}`)
-      .w(200)
+      .w(uiSize(200))
       .max_w_full()
-      .px(12)
-      .py(6)
-      .rounded(7)
+      .px(uiSize(12))
+      .py(uiSize(6))
+      .rounded(uiSize(7))
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -547,7 +546,7 @@ export default class Settings extends View {
         else this.handle.focus();
         cx.notify();
       })
-      .child(div().truncate().font_family(family).text_size(uiText(13.5)).text_color(t.foreground).child(family));
+      .child(div().truncate().font_family(family).text_size(uiText.body).text_color(t.foreground).child(family));
     return Popup.new(`st-fp-${which}`, trigger)
       .when(open, (el) => el.content(this.fontList(t, which, def)));
   }
@@ -567,22 +566,22 @@ export default class Settings extends View {
     const item = (id, label, family, onClick) =>
       div()
         .id(id)
-        .px(10)
-        .py(5)
-        .rounded(6)
+        .px(uiSize(10))
+        .py(uiSize(5))
+        .rounded(uiSize(6))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(onClick)
-        .child(div().font_family(family).text_size(uiText(13.5)).text_color(t.foreground).child(label));
+        .child(div().font_family(family).text_size(uiText.body).text_color(t.foreground).child(label));
     return v_flex()
       .id(`st-font-list-${which}`)
-      .w(360)
+      .w(uiSize(360))
       .on_mouse_down_out((_e, cx) => {
         this.picking = null;
         this.handle.focus();
         cx.notify();
       })
-      .rounded(8)
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -590,18 +589,18 @@ export default class Settings extends View {
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(
         div()
-          .px(12)
-          .py(8)
+          .px(uiSize(12))
+          .py(uiSize(8))
           .border_b(1)
           .border_color(t.border)
-          .text_size(uiText(13))
-          .child(Input.new(this.fontInput).h(Math.max(28, settings().ui_font_size * 1.65)).text_color(t.foreground)),
+          .text_size(uiText.body)
+          .child(Input.new(this.fontInput).h(uiSize(28)).text_color(t.foreground)),
       )
       .child(
         div()
           .id(`st-fl-${which}`)
-          .h(200)
-          .p(4)
+          .h(uiSize(200))
+          .p(uiSize(4))
           .overflow_y_scrollbar()
           .when(!q, (el) => el.child(item(`st-fd-${which}`, `Default (${def})`, def, (_e, cx) => choose(null, cx))))
           .children(matches.map((f, i) => item(`st-fi-${which}-${i}`, f, f, (_e, cx) => choose(f, cx)))),
@@ -626,7 +625,7 @@ export default class Settings extends View {
         h_flex()
           .max_w_full()
           .flex_wrap()
-          .gap(8)
+          .gap(uiSize(8))
           .items_center()
           .child(this.fontButton(t, which, family, def))
           .child(this.stepper(t, `st-${sizeKey}`, `${Math.round(sizeNow)}`,
@@ -642,7 +641,7 @@ export default class Settings extends View {
         "Zoom",
         "Everything: terminals, panels, text.",
         h_flex()
-          .gap(8)
+          .gap(uiSize(8))
           .items_center()
           .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
           .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
@@ -670,7 +669,7 @@ export default class Settings extends View {
     ];
     return v_flex()
       .w_full()
-      .gap(26)
+      .gap(uiSize(26))
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Theme", [
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
@@ -692,10 +691,10 @@ export default class Settings extends View {
       const on = (this.person.option_as_alt ?? "auto") === value;
       return h_flex()
         .id(`st-option-${value}`)
-        .gap(10)
-        .min_h(52)
-        .px(16)
-        .py(12)
+        .gap(uiSize(10))
+        .min_h(uiSize(52))
+        .px(uiSize(16))
+        .py(uiSize(12))
         .items_center()
         .when(i === 0, (el) => el.rounded_t(10))
         .when(i === choices.length - 1, (el) => el.rounded_b(10))
@@ -703,7 +702,7 @@ export default class Settings extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.change((p) => { p.option_as_alt = value; }, cx))
         .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
-        .child(div().text_size(uiText(13.5)).text_color(t.foreground).child(label));
+        .child(div().text_size(uiText.body).text_color(t.foreground).child(label));
     });
     return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
   }
@@ -763,12 +762,12 @@ export default class Settings extends View {
   sleepRow(t, machine) {
     const entry = this.sleep[machine];
     let control;
-    if (!entry || entry.busy) control = div().text_size(uiText(12.5)).text_color(t.dim).child("Loading…");
+    if (!entry || entry.busy) control = div().text_size(uiText.body).text_color(t.dim).child("Loading…");
     else if (entry.error) control = this.button(t, `st-sleep-retry-${machine || "local"}`, "Retry", (_e, cx) => this.readSleep(machine, cx));
     else {
       const seconds = entry.value;
       const label = seconds === 0 ? "Off" : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`;
-      control = h_flex().gap(6).items_center()
+      control = h_flex().gap(uiSize(6)).items_center()
         .child(this.button(t, `st-sleep-off-${machine || "local"}`, "Turn off",
           seconds > 0 ? (_e, cx) => this.readSleep(machine, cx, 0) : undefined))
         .child(this.stepper(t, `st-sleep-${machine || "local"}`, label,
@@ -833,8 +832,8 @@ export default class Settings extends View {
     const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
     const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
     const result = this.machineResults[m.name];
-    const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(uiText(12)).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
+    const controls = h_flex().max_w_full().flex_wrap().gap(uiSize(6)).items_center();
+    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).text_color(t.working).spin(900)).child(div().text_size(uiText.secondary).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
     else {
       if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
       for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
@@ -850,12 +849,12 @@ export default class Settings extends View {
         }));
       }
     }
-    const row = v_flex().w_full().min_h(52).px(16).py(12).gap(8)
-      .child(h_flex().gap(10).items_center().flex_wrap()
-        .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
-        .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
-          .child(div().text_size(uiText(13.5)).text_color(t.foreground).child(m.name))
-          .child(div().text_size(uiText(12)).line_height(uiText(17)).text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
+    const row = v_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(12)).gap(uiSize(8))
+      .child(h_flex().gap(uiSize(10)).items_center().flex_wrap()
+        .child(div().w(uiSize(7)).h(uiSize(7)).flex_none().rounded(uiSize(4)).bg(color))
+        .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(3))
+          .child(div().text_size(uiText.body).text_color(t.foreground).child(m.name))
+          .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
@@ -863,29 +862,29 @@ export default class Settings extends View {
     row.child(this.sleepRow(t, m.name));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
-      row.child(v_flex().gap(5)
-        .child(div().text_size(uiText(12.5)).text_color(t.blocked).child("needs a login: run"))
-        .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(uiText(12.5)).text_color(t.foreground).child(command))
+      row.child(v_flex().gap(uiSize(5))
+        .child(div().text_size(uiText.body).text_color(t.blocked).child("needs a login: run"))
+        .child(h_flex().gap(uiSize(8)).items_center()
+          .child(div().flex_1().min_w(0).text_size(uiText.body).text_color(t.foreground).child(command))
           .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? "Copied" : "Copy", (_e, cx) => {
             cx.write_to_clipboard(command);
             this.copiedLogin = command;
             cx.notify();
           }))));
     }
-    if (busy === "update") row.child(div().text_size(uiText(12.5)).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
+    if (busy === "update") row.child(div().text_size(uiText.body).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
     if (edit && !busy) {
       const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
-      if (edit.action === "rm") row.child(v_flex().gap(8)
-        .child(div().text_size(uiText(12.5)).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
-        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
-      else row.child(v_flex().gap(6)
-        .child(div().text_size(uiText(12)).text_color(t.dim).child("New name (addresses using the old name stop working)"))
-        .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(Math.max(32, settings().ui_font_size * 1.65)).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(uiText(13)).text_color(t.foreground))
+      if (edit.action === "rm") row.child(v_flex().gap(uiSize(8))
+        .child(div().text_size(uiText.body).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
+        .child(h_flex().gap(uiSize(6)).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
+      else row.child(v_flex().gap(uiSize(6))
+        .child(div().text_size(uiText.secondary).text_color(t.dim).child("New name (addresses using the old name stop working)"))
+        .child(h_flex().gap(uiSize(6)).items_center()
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(uiSize(32)).px(uiSize(10)).rounded(uiSize(7)).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(uiText.body).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
-    if (result) row.child(div().text_size(uiText(12.5)).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
+    if (result) row.child(div().text_size(uiText.body).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
     return row;
   }
 
@@ -909,20 +908,20 @@ export default class Settings extends View {
     const label = this.person.wsl ? `${this.person.wsl} (WSL)` : "Windows";
     const trigger = h_flex()
       .id("st-wsl-button")
-      .min_w(140)
-      .px(12)
-      .py(5)
-      .gap(8)
+      .min_w(uiSize(140))
+      .px(uiSize(12))
+      .py(uiSize(5))
+      .gap(uiSize(8))
       .items_center()
       .justify_between()
-      .rounded(7)
+      .rounded(uiSize(7))
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .child(div().text_size(uiText(13)).text_color(t.foreground).child(label))
-      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+      .child(div().text_size(uiText.body).text_color(t.foreground).child(label))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(uiSize(12)).text_color(t.muted));
     trigger.on_click((_e, cx) => {
       this.picking = open ? null : "wsl";
       if (open) this.handle.focus();
@@ -939,10 +938,10 @@ export default class Settings extends View {
     const choices = [[null, "Windows"], ...distros.map((d) => [d, `${d} (WSL)`])];
     return v_flex()
       .id("st-wsl-list")
-      .min_w(140)
-      .mt(4)
-      .p(4)
-      .rounded(8)
+      .min_w(uiSize(140))
+      .mt(uiSize(4))
+      .p(uiSize(4))
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.popover)
@@ -952,17 +951,17 @@ export default class Settings extends View {
           const on = now === value;
           return h_flex()
             .id(`st-wsl-${value ?? "windows"}`)
-            .px(10)
-            .py(6)
-            .gap(12)
+            .px(uiSize(10))
+            .py(uiSize(6))
+            .gap(uiSize(12))
             .items_center()
             .justify_between()
-            .rounded(6)
+            .rounded(uiSize(6))
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
-            .child(div().text_size(uiText(13)).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+            .child(div().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(label))
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(uiSize(12)).text_color(t.accent)));
         }),
       );
   }
@@ -977,21 +976,21 @@ export default class Settings extends View {
     const localAbout = `${activeWsl ? `WSL (${activeWsl}) · ` : ""}${connected || !hasWsl ? "Connected · " : ""}${version ? `hc ${version}` : "hc version unknown"}${pendingRestart ? ` · Restart to switch to ${selectedWsl ?? "Windows"}` : ""}`;
     const restartBtn = div()
       .id("st-wsl-restart")
-      .px(12)
-      .py(5)
-      .rounded(7)
+      .px(uiSize(12))
+      .py(uiSize(5))
+      .rounded(uiSize(7))
       .cursor_pointer()
       .bg(t.accent)
       .text_color(t.accent_foreground)
-      .text_size(uiText(13))
+      .text_size(uiText.body)
       .font_semibold()
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
       .child("Restart");
-    const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
+    const statusDot = div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.ansi2);
     const localControl = hasWsl
       ? h_flex()
-          .gap(8)
+          .gap(uiSize(8))
           .items_center()
           .child(this.wslButton(t))
           .when(pendingRestart, (el) => el.child(restartBtn))
@@ -1003,11 +1002,11 @@ export default class Settings extends View {
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
     ];
-    const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(uiText(12)).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(uiText(12)).text_color(t.muted).child("No other machines yet.")))
-      .when(Boolean(this.machineError), (el) => el.child(div().text_size(uiText(12)).text_color(t.blocked).child(this.machineError)))
-      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(uiText(12)).text_color(t.ansi2).child(this.machineNotice)))
+    const footer = v_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(12)).gap(uiSize(8)).justify_center()
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(uiSize(8)).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).text_color(t.working).spin(900)).child(div().text_size(uiText.secondary).text_color(t.muted).child("Reading machines…"))))
+      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(uiText.secondary).text_color(t.muted).child("No other machines yet.")))
+      .when(Boolean(this.machineError), (el) => el.child(div().text_size(uiText.secondary).text_color(t.blocked).child(this.machineError)))
+      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(uiText.secondary).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
   }
@@ -1049,16 +1048,16 @@ export default class Settings extends View {
       !u.checks
         ? null
         : u.checking && this.asked
-          ? div().px(12).py(5).text_size(uiText(13)).text_color(t.dim).child("Checking\u2026")
+          ? div().px(uiSize(12)).py(uiSize(5)).text_size(uiText.body).text_color(t.dim).child("Checking\u2026")
           : asked && u.checked && !u.checking
-            ? div().px(12).py(5).text_size(uiText(13)).text_color(t.ansi2).child("\u2713 Up to date")
+            ? div().px(uiSize(12)).py(uiSize(5)).text_size(uiText.body).text_color(t.ansi2).child("\u2713 Up to date")
             : this.button(t, id, "Check now", (_e, cx) => {
                 this.asked = Date.now();
                 run("app.check_updates");
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(uiText(13)).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(uiSize(12)).py(uiSize(5)).rounded(uiSize(7)).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(uiText.body).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
@@ -1076,9 +1075,9 @@ export default class Settings extends View {
             : u.checks
               ? [result, check("st-check-core")]
               : ["Not checked: a build from source looks for no updates.", null];
-    return v_flex().w_full().gap(26)
+    return v_flex().w_full().gap(uiSize(26))
       .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
+        this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(uiSize(8))
           .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
       ]))
@@ -1095,23 +1094,23 @@ export default class Settings extends View {
     const lines = JSON.stringify(report, null, 2).split("\n");
     return v_flex()
       .w_full()
-      .px(16)
-      .py(12)
-      .gap(4)
-      .child(div().text_size(uiText(13.5)).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(uiText(12)).line_height(uiText(17)).text_color(t.muted).child(about)))
+      .px(uiSize(16))
+      .py(uiSize(12))
+      .gap(uiSize(4))
+      .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
+      .when(Boolean(about), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about)))
       .child(
         v_flex()
           .id(id)
-          .mt(4)
+          .mt(uiSize(4))
           .w_full()
           .min_w(0)
-          .p(10)
-          .rounded(8)
+          .p(uiSize(10))
+          .rounded(uiSize(8))
           .border_1()
           .border_color(t.border)
           .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(uiText(12)).line_height(uiText(17)).text_color(t.muted).child(l || " "))),
+          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(l || " "))),
       );
   }
 
@@ -1122,7 +1121,7 @@ export default class Settings extends View {
       .child(this.heading(t, "Integrations"))
       .child(this.row(t, "Workflow", "Agent tools, Herdr prompt context, and the Workflow panel. Reload running Pi sessions to apply changes.", this.toggle(t, "st-workflow", workflow, (_e, cx) => this.change(p => { p.workflow_enabled = !workflow; }, cx))))
       .child(this.row(t, "Usage", "Record model tokens and costs locally and show the Usage panel. Turning this off keeps existing records and stops new recording; disabled periods are not imported later.", this.toggle(t, "st-usage", usage, (_e, cx) => this.change(p => { p.usage_enabled = !usage; }, cx))))
-      .child(div().pt(14).text_size(uiText(13)).text_color(t.dim).child("Applies to every connected machine and to other machines when they reconnect. Usage recording is separate from anonymous usage sharing in Privacy."));
+      .child(div().pt(uiSize(14)).text_size(uiText.body).text_color(t.dim).child("Applies to every connected machine and to other machines when they reconnect. Usage recording is separate from anonymous usage sharing in Privacy."));
   }
   privacy(t) {
     const s = telemetry();
@@ -1170,19 +1169,19 @@ export default class Settings extends View {
     const compact = viewport.width / zoom < 700;
     const nav = v_flex()
       .min_h_full()
-      .p(10)
-      .gap(2)
-      .child(div().px(10).pt(6).pb(12).text_size(uiText(16)).font_semibold().text_color(t.foreground).child("Settings"))
+      .p(uiSize(10))
+      .gap(uiSize(2))
+      .child(div().px(uiSize(10)).pt(uiSize(6)).pb(uiSize(12)).text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
         SECTIONS.map((s) => {
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
-            .gap(10)
-            .px(10)
-            .py(7)
+            .gap(uiSize(10))
+            .px(uiSize(10))
+            .py(uiSize(7))
             .items_center()
-            .rounded(7)
+            .rounded(uiSize(7))
             .cursor_pointer()
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
@@ -1194,9 +1193,9 @@ export default class Settings extends View {
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
               cx.notify();
             })
-            .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(uiText(13.5)).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim))
+            .child(div().flex_1().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
+            .when(s.id === "updates" && waiting, (el) => el.child(div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
         }),
       );
     return h_flex()
@@ -1209,7 +1208,7 @@ export default class Settings extends View {
         cx.notify();
       }))
       .w_full()
-      .h(Math.max(1, Math.min(620, viewport.height * 0.85 / zoom - 2)))
+      .h(Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2)))
       .min_h(0)
       .items_start()
       .on_key_down((e, cx) => {
@@ -1233,7 +1232,7 @@ export default class Settings extends View {
       .child(div()
         .id("st-nav")
         .flex_none()
-        .w(compact ? 148 : 190)
+        .w(uiSize(compact ? 148 : 190))
         .h_full()
         .min_h(0)
         .border_r(1)
@@ -1259,8 +1258,8 @@ export default class Settings extends View {
               // content and a page that fits still shows a bar.
               .child(
                 div()
-                  .px(compact ? 14 : 28)
-                  .py(compact ? 16 : 22)
+                  .px(uiSize(compact ? 14 : 28))
+                  .py(uiSize(compact ? 16 : 22))
                   .child(
                     this.section === "look"
                       ? this.look(t, cx)

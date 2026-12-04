@@ -2,7 +2,7 @@
 // release range; only entries shown in full here count as presented.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { theme, props, closeOverlay, presentUpdateNotes, updates } from "herdr";
+import { theme, props, closeOverlay, presentUpdateNotes, updates, uiText, uiSize } from "herdr";
 import { versionHeader, releaseItems } from "./release-notes.js";
 
 export default class WhatsNew extends View {
@@ -19,11 +19,11 @@ export default class WhatsNew extends View {
   }
 
   releaseNotes(t) {
-    const body = v_flex().gap(18);
+    const body = v_flex().gap(uiSize(18));
     for (const [i, note] of this.notes.entries()) {
       const current = updates().notes?.find(n => n.version === note.version) ?? note;
-      const entry = v_flex().gap(16);
-      if (i > 0) entry.mt(10).pt(26).border_t(1).border_color(t.border);
+      const entry = v_flex().gap(uiSize(16));
+      if (i > 0) entry.mt(uiSize(10)).pt(uiSize(26)).border_t(1).border_color(t.border);
       entry
         .child(versionHeader(t, note))
         .child(releaseItems(t, current, { width: this.notesWidth, onSizeChange: (size, cx) => { this.notesWidth = size.width; cx.notify(); } }));
@@ -42,24 +42,24 @@ export default class WhatsNew extends View {
           cx.stop_propagation();
         }
       })
-      .child(h_flex().flex_none().h(52).cursor_grab().pl(20).pr(12).gap(10).items_center().border_b(1).border_color(t.border)
-        .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
-        .child(div().text_size(14).font_semibold().text_color(t.foreground).child("What's new in Herdr"))
+      .child(h_flex().flex_none().h(uiSize(52)).cursor_grab().pl(uiSize(20)).pr(uiSize(12)).gap(uiSize(10)).items_center().border_b(1).border_color(t.border)
+        .child(image("frame/welcome/herdr.png").w(uiSize(24)).h(uiSize(24)).rounded(uiSize(6)).flex_none())
+        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("What's new in Herdr"))
         .child(div().flex_1())
-        .child(div().id("wn-close").size(26).rounded(7).flex().items_center().justify_center()
+        .child(div().id("wn-close").size(uiSize(26)).rounded(uiSize(7)).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(() => this.done()).child(svg("mods/workspace-chrome/x.svg").size(14))))
+          .on_click(() => this.done()).child(svg("mods/workspace-chrome/x.svg").size(uiSize(14)))))
       .child(div().relative().flex_1().min_h(0)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(div().id("wn-body").size_full().overflow_y_scroll()
-          .child(div().px(22).pt(20).pb(20).child(this.releaseNotes(t))))
+          .child(div().px(uiSize(22)).pt(uiSize(20)).pb(uiSize(20)).child(this.releaseNotes(t))))
         .child(Scrollbar.vertical("wn-body").mode("always").absolute().inset_0()))
-      .child(h_flex().flex_none().px(16).py(12).gap(8).items_center().border_t(1).border_color(t.border)
+      .child(h_flex().flex_none().px(uiSize(16)).py(uiSize(12)).gap(uiSize(8)).items_center().border_t(1).border_color(t.border)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(div().pl(6).flex_1().text_size(12).text_color(t.dim).child("Something off or missing? Settings › Send feedback."))
-        .child(h_flex().id("wn-done").h(30).px(12).items_center().rounded(8).cursor_pointer()
-          .text_size(12.5).font_medium().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
+        .child(div().pl(uiSize(6)).flex_1().text_size(uiText.secondary).text_color(t.dim).child("Something off or missing? Settings › Send feedback."))
+        .child(h_flex().id("wn-done").h(uiSize(30)).px(uiSize(12)).items_center().rounded(uiSize(8)).cursor_pointer()
+          .text_size(uiText.body).font_medium().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
           .on_click(() => this.done()).child("Got it")));
   }
 }

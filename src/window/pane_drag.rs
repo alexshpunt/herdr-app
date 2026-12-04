@@ -288,13 +288,13 @@ impl AppWindow {
         let drag = self.pane_drag.as_ref()?;
         let Stage::Moving { at, .. } = drag.stage else { return None };
         self.drag_space(drag)?;
-        let width = settings::z(196.).min(viewport.width);
-        let height = settings::z(26.).min(viewport.height);
-        let offset = settings::z(12.);
+        let width = crate::ui_scale::length(196.).min(viewport.width);
+        let height = crate::ui_scale::length(26.).min(viewport.height);
+        let offset = crate::ui_scale::length(12.);
         let x = if at.x + offset + width <= viewport.width { at.x + offset } else { at.x - offset - width };
         let y = if at.y + offset + height <= viewport.height { at.y + offset } else { at.y - offset - height };
         Some(div().absolute().left(x.clamp(px(0.), viewport.width - width)).top(y.clamp(px(0.), viewport.height - height))
-            .w(width).h(height).px(settings::z(8.)).flex().items_center().text_size(settings::z(12.))
+            .w(width).h(height).px(crate::ui_scale::length(8.)).flex().items_center().text_size(crate::ui_scale::Text::Body.size())
             .child(canvas(|_, _, _| {}, |b, _, window, _| {
                 crate::browser::cover_bounds(b, window);
                 #[cfg(windows)]

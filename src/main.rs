@@ -39,6 +39,7 @@ mod programs;
 mod remote_shell;
 mod settings;
 mod setup;
+mod ui_scale;
 mod sound;
 mod spawn;
 mod sprites;

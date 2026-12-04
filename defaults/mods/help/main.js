@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { keys, props, closeOverlay, theme, window } from "herdr";
+import { keys, props, closeOverlay, theme, window, uiText, uiSize } from "herdr";
 
 const GROUPS = [
   ["spaces", /^space\./],
@@ -97,39 +97,39 @@ export default class Help extends View {
       })
       .size_full()
       .min_h(0)
-      .p(18)
-      .gap(14)
+      .p(uiSize(18))
+      .gap(uiSize(14))
       .bg(t.popover)
-      .text_size(12)
+      .text_size(uiText.secondary)
       .child(
         h_flex()
-          .h(22)
+          .h(uiSize(22))
           .items_center()
           .justify_between()
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Keybinds"))
-          .child(div().id("help-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
+          .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Keybinds"))
+          .child(div().id("help-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
       )
-      .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .child(Input.new(this.input).h(uiSize(36)).flex_none().px(uiSize(10)).rounded(uiSize(9)).border_1().border_color(t.accent).bg(t.background).text_size(uiText.body).text_color(t.foreground))
       .child(
         v_flex()
           .flex_1()
           .min_h(0)
           .overflow_y_scrollbar()
-          .py(2)
-          .gap(10)
+          .py(uiSize(2))
+          .gap(uiSize(10))
           .children(
             groups.map(([name, rows]) =>
               v_flex()
-                .gap(2)
-                .child(div().text_size(11.5).font_medium().text_color(t.dim).child(name))
+                .gap(uiSize(2))
+                .child(div().text_size(uiText.secondary).font_medium().text_color(t.dim).child(name))
                 .children(
                   rows.map((k) =>
                     h_flex()
-                      .h(32)
-                      .px(8)
-                      .rounded(7)
+                      .h(uiSize(32))
+                      .px(uiSize(8))
+                      .rounded(uiSize(7))
                       .items_center()
-                      .child(div().w(190).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
+                      .child(div().w(uiSize(190)).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
                       .child(div().text_color(t.foreground).child(label(k.action))),
                   ),
                 ),

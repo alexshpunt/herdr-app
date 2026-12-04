@@ -22,6 +22,7 @@ use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderCont
 use crate::model::{self, Tab, Model};
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
+use crate::ui_scale::{self, Text};
 use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -52,7 +53,7 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
         + index as f32 * (n.gap.unwrap_or(0.0) + n.divider.as_ref().map_or(0.0, |line| line.width));
     for child in shown.iter().take(index + 1) {
         let Some(Span::Px { px }) = child.size else { return 0.0 };
-        edge += px;
+        edge += px * child.size_scale();
     }
     if edge * zoom < x || edge * zoom > x + TRAFFIC_LIGHT_WIDTH {
         return 0.0;
@@ -66,7 +67,7 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
             header = header.children().iter().find(|child| !child.hidden)?;
         }
         match header.size {
-            Some(Span::Px { px }) if header.window_drag => Some(px),
+            Some(Span::Px { px }) if header.window_drag => Some(px * header.size_scale()),
             _ => None,
         }
     }).reduce(f32::min).unwrap_or(0.0)
@@ -396,8 +397,6 @@ const VIEW_HOLD_LABEL: &str = "herdr.view.unavailable";
 const VIEW_HOLD_BANNER_HEIGHT: f32 = 28.0;
 /// Horizontal padding of that banner, in logical pixels.
 const VIEW_HOLD_BANNER_PADDING: f32 = 10.0;
-/// Text size of that banner, in logical pixels.
-const VIEW_HOLD_BANNER_TEXT: f32 = 13.0;
 /// A pane view that registered `pendingUntilReady`, from the moment the pane
 /// wants to show it. The terminal stays in front until the view's mod calls
 /// `ready()` or `timeout` passes; the gate ends when the pane stops wanting the view.
@@ -477,8 +476,14 @@ impl OverlayKind {
 }
 
 // Up to 1: a share of the window; larger values use logical pixels.
-fn overlay_span(value: f32, full: Pixels) -> Pixels {
-    if value <= 1.0 { full * value } else { settings::z(value) }
+fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
+    if value <= 1.0 {
+        full * value
+    } else if text_chrome {
+        ui_scale::length(value).min(full)
+    } else {
+        settings::z(value)
+    }
 }
 
 struct Overlay {
@@ -486,7 +491,8 @@ struct Overlay {
     kind: OverlayKind,
     slot: String,
     at: Point<Pixels>,
-    /// As designed; drawn at the current zoom. Up to 1: a share of the window.
+    /// As designed; drawn at the current zoom and, for mod chrome, UI size.
+    /// Up to 1: a share of the window.
     size: Size<f32>,
     expires: Option<Instant>,
     focus: FocusHandle,
@@ -1119,6 +1125,7 @@ impl AppWindow {
             self.report_layout(&problems.join("; "));
         }
         if settings::set(s) {
+            self.hidden_fit = Default::default();
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -6427,7 +6434,7 @@ impl AppWindow {
         for (slot, header) in [("frame", f.header.as_ref()), ("footer", f.footer.as_ref())] {
             let Some(h) = header.filter(|h| h.shows_in(mode)) else { continue };
             let requested = if slot == "frame" { self.header_heights.get(&n.id) } else { self.footer_heights.get(&n.id) }.copied();
-            let mut head = div().flex_none().h(settings::z(pane_size::pane_header_height(h, requested))).w_full().flex();
+            let mut head = div().flex_none().h(ui_scale::length(pane_size::pane_header_height(h, requested))).w_full().flex();
             if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
                 && let Some(term) = self.pane_term(&n.id)
             {
@@ -6549,7 +6556,7 @@ impl AppWindow {
                         HeaderContent::Mod { .. } => self.render_slot(&format!("{}#header", n.id), cx),
                         HeaderContent::Builtin(_) => self.builtin_tabs(n, cx),
                     };
-                    (h.bottom(), div().flex_none().h(settings::z(height)).w_full().flex().child(head))
+                    (h.bottom(), div().flex_none().h(ui_scale::length(height)).w_full().flex().child(head))
                 });
                 let body = match n.active_child() {
                     Some(child) => self.render_node(child, focused, frame, scope, rendered_dividers, cx),
@@ -6633,9 +6640,9 @@ impl AppWindow {
                             // A row of its own above the terminal: the terminal gives up those rows,
                             // so the banner never hides its text, and takes them back when it goes.
                             Some(reason) => body.flex().flex_col()
-                                .child(div().flex_none().w_full().h(settings::z(VIEW_HOLD_BANNER_HEIGHT)).flex().items_center()
-                                    .px(settings::z(VIEW_HOLD_BANNER_PADDING)).bg(c("raised")).border_b_1().border_color(c("border"))
-                                    .text_size(settings::z(VIEW_HOLD_BANNER_TEXT)).text_color(c("foreground"))
+                                .child(div().flex_none().w_full().h(ui_scale::length(VIEW_HOLD_BANNER_HEIGHT)).flex().items_center()
+                                    .px(ui_scale::length(VIEW_HOLD_BANNER_PADDING)).bg(c("raised")).border_b_1().border_color(c("border"))
+                                    .text_size(Text::Body.size()).text_color(c("foreground"))
                                     .child(div().min_w_0().truncate().child(reason)))
                                 .child(div().flex_1().min_h_0().w_full().child(shown_terminal(&t.view, cx))),
                             None => body.child(shown_terminal(&t.view, cx)),
@@ -6700,13 +6707,13 @@ impl AppWindow {
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
                         div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
-                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
-                                .flex().flex_col().items_center().gap(settings::z(8.0))
-                                .p(settings::z(12.0)).text_center().whitespace_normal()
+                            .child(div().w_full().max_w(ui_scale::length(420.0)).min_w_0()
+                                .flex().flex_col().items_center().gap(ui_scale::length(8.0))
+                                .p(ui_scale::length(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
+                                .child(div().text_size(Text::Heading.size()).font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
+                                .child(div().w_full().text_size(Text::Body.size()).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
                 };
@@ -6771,7 +6778,7 @@ impl AppWindow {
     fn builtin_tabs(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
         let active = n.active_child().map(|c| c.id.clone());
         let stack = n.id.clone();
-        let mut row = div().size_full().flex().flex_row().bg(c("surface")).text_xs();
+        let mut row = div().size_full().flex().flex_row().bg(c("surface")).text_size(Text::Body.size());
         for (i, ch) in n.children().iter().enumerate() {
             let (s, id) = (stack.clone(), ch.id.clone());
             let on = active.as_deref() == Some(ch.id.as_str());
@@ -6908,16 +6915,16 @@ impl AppWindow {
         if total <= 48.0 { return; }
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
-            new_a = new_a.max(min);
+            new_a = new_a.max(min * a.size_scale());
         }
         if let Some(max) = a.max {
-            new_a = new_a.min(max);
+            new_a = new_a.min(max * a.size_scale());
         }
         let new_a = new_a.min(total - 24.0);
         let (sa, sb) = (a.size, b.size);
         let (a_size, b_size) = match resize {
-            DividerResize::Before => (Some(Span::Px { px: new_a.round() }), None),
-            DividerResize::After => (None, Some(Span::Px { px: (total - new_a).round() })),
+            DividerResize::Before => (Some(Span::Px { px: (new_a / a.size_scale()).round() }), None),
+            DividerResize::After => (None, Some(Span::Px { px: ((total - new_a) / b.size_scale()).round() })),
             DividerResize::Both => {
                 let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
@@ -6989,14 +6996,16 @@ impl AppWindow {
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
         let mut toasts = Vec::new();
-        let inset = settings::z(16.0);
-        let gap = settings::z(8.0);
+        let inset = ui_scale::length(16.0);
+        let gap = ui_scale::length(8.0);
         for o in &self.overlays {
             if o.kind == OverlayKind::Dock {
                 continue;
             }
             let id = o.id.clone();
-            let (w, h) = (overlay_span(o.size.width, viewport.width), overlay_span(o.size.height, viewport.height));
+            let text_chrome = o.layout.is_none();
+            let w = overlay_span(o.size.width, viewport.width, text_chrome);
+            let h = overlay_span(o.size.height, viewport.height, text_chrome);
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -7010,11 +7019,11 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(ui_scale::length(8.0)).shadow_lg())
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
-                    d.min_h(settings::z(72.0).min(h))
+                    d.min_h(ui_scale::length(72.0).min(h))
                         .max_w((viewport.width - inset * 2.0).max(px(1.0)))
                         .overflow_y_scroll()
                 })
@@ -7058,7 +7067,7 @@ impl AppWindow {
                 OverlayKind::Popup => {
                     let at = match o.top {
                         // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                        Some(off) => point((viewport.width - w) / 2.0, if text_chrome { ui_scale::length(off) } else { settings::z(off) }),
                         None => o.at,
                     };
                     overlays.push(
@@ -7084,13 +7093,13 @@ impl AppWindow {
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
-                .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
-                .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
-                .occlude().flex().items_center().gap(settings::z(8.0))
+                .max_w(ui_scale::length(540.0)).p(ui_scale::length(12.0)).rounded_lg().bg(c("popover"))
+                .border_1().border_color(c("border")).text_size(Text::Body.size()).text_color(c("foreground"))
+                .occlude().flex().items_center().gap(ui_scale::length(8.0))
                 .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
                     .child(format!("herdr-core update failed: {error} · Open Updates")))
-                .child(div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
+                .child(div().id("core-update-error-dismiss").size(ui_scale::length(24.0)).flex_none()
                     .flex().items_center().justify_center().rounded_full().cursor_pointer()
                     .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×")
                     .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))))
@@ -7223,25 +7232,25 @@ impl AppWindow {
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
         let pill = div()
             .flex_none()
-            .h(settings::z(UPDATE_PILL_HEIGHT))
-            .pl(settings::z(14.0))
-            .pr(settings::z(6.0))
+            .h(ui_scale::length(UPDATE_PILL_HEIGHT))
+            .pl(ui_scale::length(14.0))
+            .pr(ui_scale::length(6.0))
             .flex()
             .items_center()
-            .gap(settings::z(10.0))
+            .gap(ui_scale::length(10.0))
             .bg(c("popover"))
             .border_1()
             .border_color(c("border"))
             .rounded_full()
             .shadow_lg()
             .occlude()
-            .text_size(settings::z(13.0))
+            .text_size(Text::Body.size())
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
                 div()
                     .id("update-restart")
-                    .h(settings::z(24.0))
-                    .px(settings::z(10.0))
+                    .h(ui_scale::length(24.0))
+                    .px(ui_scale::length(10.0))
                     .flex()
                     .items_center()
                     .rounded_full()
@@ -7253,7 +7262,7 @@ impl AppWindow {
                     .child("Restart")
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
+            .child(div().id("update-notes").px(ui_scale::length(6.0)).cursor_pointer().text_color(c("accent"))
                 .child(if app_ready || success { "What changed" } else { "Open Updates" })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if success { this.update_success = false; }
@@ -7262,7 +7271,7 @@ impl AppWindow {
             .child(
                 div()
                     .id("update-dismiss")
-                    .size(settings::z(24.0))
+                    .size(ui_scale::length(24.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -7322,9 +7331,10 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
 }
 
 fn position_popup(at: Point<Pixels>, body: Stateful<Div>) -> Anchored {
+    let margin = ui_scale::length(8.0);
     anchored()
-        .position(point(at.x.max(px(8.0)), at.y.max(px(8.0))))
-        .snap_to_window_with_margin(px(8.0))
+        .position(point(at.x.max(margin), at.y.max(margin)))
+        .snap_to_window_with_margin(margin)
         .child(body)
 }
 
@@ -7789,10 +7799,11 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
 fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
     let mut slot = slot;
     let row = axis == Axis::Row;
+    let scaled = |px| settings::z(px * n.size_scale());
     match n.size {
         Some(Span::Px { px: v }) => {
             slot = slot.flex_none();
-            slot = if row { slot.w(settings::z(v)).h_full() } else { slot.h(settings::z(v)).w_full() };
+            slot = if row { slot.w(scaled(v)).h_full() } else { slot.h(scaled(v)).w_full() };
         }
         _ => {
             let w = pane_size::weight(n);
@@ -7804,10 +7815,10 @@ fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
         }
     }
     if let Some(min) = n.min {
-        slot = if row { slot.min_w(settings::z(min)) } else { slot.min_h(settings::z(min)) };
+        slot = if row { slot.min_w(scaled(min)) } else { slot.min_h(scaled(min)) };
     }
     if let Some(max) = n.max {
-        slot = if row { slot.max_w(settings::z(max)) } else { slot.max_h(settings::z(max)) };
+        slot = if row { slot.max_w(scaled(max)) } else { slot.max_h(scaled(max)) };
     }
     slot
 }
@@ -8088,6 +8099,7 @@ impl Render for AppWindow {
             .bg(background)
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
+            .text_size(Text::Body.size())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")

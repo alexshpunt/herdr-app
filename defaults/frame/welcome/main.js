@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, uiText, uiSize } from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -175,40 +175,40 @@ export default class Welcome extends View {
   // Pieces -------------------------------------------------------------
 
   para(t, text) {
-    return div().w_full().text_size(13).line_height("20px").text_color(t.muted).child(text);
+    return div().w_full().text_size(uiText.body).line_height(uiSize(20)).text_color(t.muted).child(text);
   }
 
   title(t, text, sub) {
     return v_flex()
-      .gap(6)
-      .child(div().text_size(18).font_semibold().text_color(t.foreground).child(text))
+      .gap(uiSize(6))
+      .child(div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text))
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
   button(t, id, label, primary, onClick, icon) {
     return h_flex()
       .id(id)
-      .h(34)
-      .px(14)
-      .gap(8)
+      .h(uiSize(34))
+      .px(uiSize(14))
+      .gap(uiSize(8))
       .items_center()
-      .rounded(9)
+      .rounded(uiSize(9))
       .cursor_pointer()
-      .text_size(13)
+      .text_size(uiText.body)
       .font_medium()
       .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).hover((s) => s.opacity(0.88)))
       .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(onClick)
       .child(label)
-      .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(14)));
+      .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(uiSize(14))));
   }
 
   segment(t, items, now, onPick) {
     return h_flex()
-      .p(2)
-      .gap(2)
-      .rounded(8)
+      .p(uiSize(2))
+      .gap(uiSize(2))
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.chrome)
@@ -216,10 +216,10 @@ export default class Welcome extends View {
         items.map(([value, label]) =>
           div()
             .id(`w-seg-${label}`)
-            .px(11)
-            .py(4)
-            .rounded(6)
-            .text_size(12.5)
+            .px(uiSize(11))
+            .py(uiSize(4))
+            .rounded(uiSize(6))
+            .text_size(uiText.body)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.popover).text_color(t.foreground).border_1().border_color(t.border).shadow_sm())
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -234,13 +234,13 @@ export default class Welcome extends View {
     const step = (id, label, cmd) =>
       div()
         .id(id)
-        .w(28)
-        .h(26)
-        .rounded(6)
+        .w(uiSize(28))
+        .h(uiSize(26))
+        .rounded(uiSize(6))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(14)
+        .text_size(uiText.body)
         .text_color(t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -248,45 +248,45 @@ export default class Welcome extends View {
         .on_click(() => run(cmd))
         .child(label);
     return h_flex()
-      .p(2)
-      .gap(2)
+      .p(uiSize(2))
+      .gap(uiSize(2))
       .items_center()
-      .rounded(8)
+      .rounded(uiSize(8))
       .border_1()
       .border_color(t.border)
       .bg(t.chrome)
       .child(step("w-zoom-out", "\u2212", "app.zoom_out"))
-      .child(div().w(44).text_size(12.5).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
+      .child(div().w(uiSize(44)).text_size(uiText.body).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
       .child(step("w-zoom-in", "+", "app.zoom_in"));
   }
 
   feature(t, icon, title, body) {
     return h_flex()
-      .gap(12)
+      .gap(uiSize(12))
       .items_start()
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(16).text_color(t.accent)))
-      .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
+      .child(div().flex_none().w(uiSize(32)).h(uiSize(32)).rounded(uiSize(9)).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(uiSize(16)).text_color(t.accent)))
+      .child(v_flex().flex_1().min_w(0).gap(uiSize(3)).child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
   }
 
   copyLine(t, text, id = "w-copy") {
     const copied = this.copied === id;
     return v_flex()
-      .gap(10)
-      .p(12)
-      .rounded(10)
+      .gap(uiSize(10))
+      .p(uiSize(12))
+      .rounded(uiSize(10))
       .bg(t.background)
       .border_1()
       .border_color(t.input)
-      .child(div().text_size(13).line_height("20px").text_color(t.foreground).child(text))
+      .child(div().text_size(uiText.body).line_height(uiSize(20)).text_color(t.foreground).child(text))
       .child(
         h_flex().child(
           div()
             .id(id)
-            .px(12)
-            .py(5)
-            .rounded(7)
+            .px(uiSize(12))
+            .py(uiSize(5))
+            .rounded(uiSize(7))
             .cursor_pointer()
-            .text_size(12.5)
+            .text_size(uiText.body)
             .font_medium()
             .bg(copied ? t.ansi2 + "22" : t.raised)
             .text_color(copied ? t.ansi2 : t.foreground)
@@ -306,18 +306,18 @@ export default class Welcome extends View {
 
   comingFromHerdr(t) {
     return v_flex()
-      .gap(12)
-      .p(16)
-      .rounded(12)
+      .gap(uiSize(12))
+      .p(uiSize(16))
+      .rounded(uiSize(12))
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
       .child(
         h_flex()
-          .gap(10)
+          .gap(uiSize(10))
           .items_center()
-          .child(svg(I("terminal")).size(16).text_color(t.muted))
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
+          .child(svg(I("terminal")).size(uiSize(16)).text_color(t.muted))
+          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
       )
       .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
       .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
@@ -329,38 +329,38 @@ export default class Welcome extends View {
 
   pageOne(t) {
     return v_flex()
-      .gap(18)
+      .gap(uiSize(18))
       .child(this.title(t, "Herdr runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Herdr, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
       .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
       .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
       .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
-      .child(div().h(1).bg(t.border))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
+      .child(div().h(uiSize(1)).bg(t.border))
+      .child(h_flex().gap(uiSize(10)).items_center().child(div().w(uiSize(84)).text_size(uiText.body).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
+      .child(h_flex().gap(uiSize(10)).items_center().child(div().w(uiSize(84)).text_size(uiText.body).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
       .child(this.comingFromHerdr(t));
   }
 
   machineRow(t, icon, name, note, ok) {
     return h_flex()
-      .h(42)
-      .px(12)
-      .gap(10)
+      .h(uiSize(42))
+      .px(uiSize(12))
+      .gap(uiSize(10))
       .items_center()
       .border_b(1)
       .border_color(t.border)
-      .child(svg(W(icon)).size(15).text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .child(div().text_size(12).text_color(t.dim).child(note))
-      .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
+      .child(svg(W(icon)).size(uiSize(15)).text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).text_color(t.foreground).child(name))
+      .child(div().text_size(uiText.secondary).text_color(t.dim).child(note))
+      .child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).bg(ok ? t.ansi2 : t.dim));
   }
 
   pageTwo(t) {
     return v_flex()
-      .gap(18)
+      .gap(uiSize(18))
       .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Herdr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
       .child(
         v_flex()
-          .rounded(12)
+          .rounded(uiSize(12))
           .border_1()
           .border_color(t.border)
           .bg(t.background)
@@ -368,23 +368,23 @@ export default class Welcome extends View {
           .child(this.machineRow(t, "monitor", "This computer", "here", true))
           .children(this.machines.map((m) => v_flex()
             .child(this.machineRow(t, "server", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
-            .when(m.state === "needs_login", el => el.child(v_flex().p(12).gap(6)
-              .child(div().text_size(12).text_color(t.blocked).child("needs a login: run"))
+            .when(m.state === "needs_login", el => el.child(v_flex().p(uiSize(12)).gap(uiSize(6))
+              .child(div().text_size(uiText.secondary).text_color(t.blocked).child("needs a login: run"))
               .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
           .child(
             h_flex()
               .id("w-add-machine")
-              .h(42)
-              .px(12)
-              .gap(10)
+              .h(uiSize(42))
+              .px(uiSize(12))
+              .gap(uiSize(10))
               .items_center()
               .cursor_pointer()
-              .text_size(13)
+              .text_size(uiText.body)
               .text_color(t.accent)
               .hover((s) => s.bg(t.hover))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plus")).size(15))
+              .child(svg(W("plus")).size(uiSize(15)))
               .child("Add a machine"),
           ),
       )
@@ -395,10 +395,10 @@ export default class Welcome extends View {
     const on = this.panels().includes(p.id);
     return h_flex()
       .id(`w-panel-${p.id}`)
-      .p(12)
-      .gap(12)
+      .p(uiSize(12))
+      .gap(uiSize(12))
       .items_start()
-      .rounded(12)
+      .rounded(uiSize(12))
       .border_1()
       .border_color(on ? t.accent : t.input)
       .when(on, (el) => el.bg(t.accent + "10"))
@@ -409,33 +409,33 @@ export default class Welcome extends View {
         this.togglePanel(p.id);
         cx.notify();
       })
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(p.icon)).size(16).text_color(t.foreground)))
+      .child(div().flex_none().w(uiSize(32)).h(uiSize(32)).rounded(uiSize(9)).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(p.icon)).size(uiSize(16)).text_color(t.foreground)))
       .child(
         v_flex()
           .flex_1()
           .min_w(0)
-          .gap(4)
+          .gap(uiSize(4))
           .child(
             h_flex()
-              .gap(8)
+              .gap(uiSize(8))
               .items_center()
-              .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(p.title))
-              .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.id}`)),
+              .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(p.title))
+              .child(div().px(uiSize(6)).py(uiSize(0.5)).rounded(uiSize(5)).bg(t.hover).text_size(uiText.caption).text_color(t.dim).child(`mods/${p.id}`)),
           )
           .child(this.para(t, p.about)),
       )
       .child(
         div()
           .flex_none()
-          .mt(4)
-          .w(34)
-          .h(20)
-          .rounded(10)
-          .p(2)
+          .mt(uiSize(4))
+          .w(uiSize(34))
+          .h(uiSize(20))
+          .rounded(uiSize(10))
+          .p(uiSize(2))
           .bg(on ? t.accent : t.input)
           .flex()
           .when(on, (el) => el.justify_end())
-          .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted)),
+          .child(div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted)),
       );
   }
 
@@ -444,15 +444,15 @@ export default class Welcome extends View {
     // welcome leaves both on).
     if (shared("workspace.panels") === undefined || shared("workspace.panels") === null) setShared("workspace.panels", []);
     return v_flex()
-      .gap(14)
+      .gap(uiSize(14))
       .child(this.title(t, "Choose your panels", "Herdr comes with a couple of panels. Turn one on and it appears beside your terminals. Drag this window aside to see it. Later, the buttons in the tab bar open and close them."))
       .children(PANELS.map((p) => this.panelCard(t, p)))
       .child(
         h_flex()
-          .gap(10)
+          .gap(uiSize(10))
           .items_start()
-          .p(12)
-          .rounded(10)
+          .p(uiSize(12))
+          .rounded(uiSize(10))
           .bg(t.raised)
           .child(this.para(t, "Ask your agent for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too.")),
       );
@@ -461,24 +461,24 @@ export default class Welcome extends View {
   pageFour(t) {
     const pal = bound("app.palette");
     return v_flex()
-      .gap(16)
+      .gap(uiSize(16))
       .when(Boolean(pal), (el) =>
         el.child(
           h_flex()
-            .gap(12)
+            .gap(uiSize(12))
             .items_center()
-            .p(12)
-            .rounded(10)
+            .p(uiSize(12))
+            .rounded(uiSize(10))
             .border_1()
             .border_color(t.accent)
             .bg(t.accent + "10")
-            .child(div().flex_none().px(8).py(3).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(13).font_semibold().text_color(t.foreground).child(pal))
+            .child(div().flex_none().px(uiSize(8)).py(uiSize(3)).rounded(uiSize(6)).border_1().border_color(t.border).bg(t.raised).text_size(uiText.body).font_semibold().text_color(t.foreground).child(pal))
             .child(
               v_flex()
                 .flex_1()
                 .min_w(0)
-                .gap(2)
-                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
+                .gap(uiSize(2))
+                .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("One key opens everything"))
                 .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
             ),
         ),
@@ -488,20 +488,20 @@ export default class Welcome extends View {
       .child(this.para(t, "Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d."))
       .child(
         v_flex()
-          .gap(6)
-          .p(12)
-          .rounded(10)
+          .gap(uiSize(6))
+          .p(uiSize(12))
+          .rounded(uiSize(10))
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
+          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
           .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
       )
       .child(
         v_flex()
-          .gap(10)
-          .p(12)
-          .rounded(10)
+          .gap(uiSize(10))
+          .p(uiSize(12))
+          .rounded(uiSize(10))
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("More examples in Settings"))
+          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("More examples in Settings"))
           .child(this.para(t, "Settings \u203a Look has more layouts to try or start from, Herdr 98 among them. Your agent can copy any of them and change anything.")),
       )
       .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
@@ -514,8 +514,8 @@ export default class Welcome extends View {
       cx.notify();
     };
     const dots = h_flex()
-      .gap(5)
-      .children([...Array(PAGES)].map((_, i) => i + 1).map((p) => div().w(p === this.page ? 16 : 6).h(6).rounded(3).bg(p === this.page ? t.foreground : t.input)));
+      .gap(uiSize(5))
+      .children([...Array(PAGES)].map((_, i) => i + 1).map((p) => div().w(uiSize(p === this.page ? 16 : 6)).h(uiSize(6)).rounded(uiSize(3)).bg(p === this.page ? t.foreground : t.input)));
     return v_flex()
       .id("welcome")
       .track_focus(this.handle)
@@ -536,26 +536,26 @@ export default class Welcome extends View {
       .child(
         h_flex()
           .flex_none()
-          .h(52)
+          .h(uiSize(52))
           // Only the header drags the window, and only it shows the grab hand.
           .cursor_grab()
-          .pl(20)
-          .pr(12)
-          .gap(10)
+          .pl(uiSize(20))
+          .pr(uiSize(12))
+          .gap(uiSize(10))
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Herdr"))
-          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
+          .child(image("frame/welcome/herdr.png").w(uiSize(24)).h(uiSize(24)).rounded(uiSize(6)).flex_none())
+          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Welcome to Herdr"))
+          .child(div().px(uiSize(6)).py(uiSize(0.5)).rounded(uiSize(5)).border_1().border_color(t.input).text_color(t.muted).text_size(uiText.caption).font_semibold().child("BETA"))
           .child(div().flex_1())
-          .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
+          .child(div().text_size(uiText.secondary).text_color(t.dim).child("Drag to move"))
           .child(
             div()
               .id("w-close")
-              .w(26)
-              .h(26)
-              .rounded(7)
+              .w(uiSize(26))
+              .h(uiSize(26))
+              .rounded(uiSize(7))
               .flex()
               .items_center()
               .justify_center()
@@ -564,7 +564,7 @@ export default class Welcome extends View {
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => this.done("skipped"))
-              .child(svg(W("x")).size(14)),
+              .child(svg(W("x")).size(uiSize(14))),
           ),
       )
       // A bar that always shows: a page taller than the window should look it.
@@ -581,21 +581,21 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t))),
+              .child(div().px(uiSize(22)).pt(uiSize(22)).pb(uiSize(20)).child([this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )
       .child(
         h_flex()
           .flex_none()
-          .px(16)
-          .py(12)
-          .gap(6)
+          .px(uiSize(16))
+          .py(uiSize(12))
+          .gap(uiSize(6))
           .items_center()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .border_t(1)
           .border_color(t.border)
-          .child(div().pl(6).child(dots))
+          .child(div().pl(uiSize(6)).child(dots))
           .child(div().flex_1())
           .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx))))
           .child(

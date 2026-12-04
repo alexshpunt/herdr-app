@@ -648,6 +648,22 @@ export function sendFeedback(body: HostValue, images?: string[]): Promise<string
  *  Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 
+/** Interface type roles. Body is exactly the configured UI font size.
+ * Secondary is for supporting text; caption is for compact metadata. */
+export const uiText: Readonly<{
+  caption: string;
+  secondary: string;
+  body: string;
+  heading: string;
+  title: string;
+}>;
+/** A style length proportional to the UI font size, unchanged at 14 px.
+ * Use for row height, icon size, padding and similar chrome dimensions. */
+export function uiSize(designPx: number): string;
+/** Same design scale as uiSize, as a number before zoom. Use only where
+ * layout arithmetic or a numeric-only API needs it. */
+export function uiPixels(designPx: number): number;
+
 /** Every key binding: { section, keys, action }. */
 export function keys(): { section: string; keys: string; action: string }[];
 
@@ -679,7 +695,8 @@ export interface OverlaySpec {
   /** With `key`: the window also reopens on the next start (and when its layout shows again),
    *  until it's closed. Only the window comes back: a mod keeps its own state (`shared`). */
   keep?: boolean;
-  /** px, or up to 1: a share of the window. */
+  /** Design px, or up to 1: a share of the window. Pixel dimensions of
+   * mod overlays follow the UI size; layout overlays and docks follow only zoom. */
   width?: number;
   height?: number;
   /** Window-relative pixels, such as a TextView selection's `position`. */
