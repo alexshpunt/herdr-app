@@ -8,6 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runJson, resolveHc, ownsTerminal } from './client.mjs';
 
 const HERDR_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
+const SHELL_HOSTED = '--herdr-shell-hosted';
+function inShell(argv) {
+  const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
+  return ['sh', '-c', launcher, 'sh', ...argv];
+}
 
 /** The command that reopens this Pi's session file with Herdr's own launch flags, never a task message. */
 export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false }) {
@@ -19,9 +24,7 @@ export function resumeArgv({ execPath, script, sessionFile, flags = {}, started 
        '--herdr-workflow-recovery']
     : [];
   const argv = [execPath, script, '--session', sessionFile, ...startup, ...herdr];
-  if (!shellHosted) return argv;
-  const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
-  return ['sh', '-c', launcher, 'sh', ...argv, '--herdr-shell-hosted'];
+  return shellHosted ? inShell([...argv, SHELL_HOSTED]) : argv;
 }
 
 // Pi ends the same way on SIGTERM/SIGHUP as on /quit (session_shutdown with
@@ -51,7 +54,7 @@ function watchSignals(processObject) {
  * Keep the core's recovery command in step with the session this Pi shows.
  * `core(method, params)` reaches the terminal's core; tests replace it.
  */
-export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core } = {}) {
+export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false } = {}) {
   const terminal = env.HC_TERMINAL_ID;
   const call = core ?? ((method, params) => {
     const hc = resolveHc({ env });
@@ -62,29 +65,33 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     return runJson(hc, args, options);
   });
   const signals = watchSignals(processObject);
+  // Sleep retains recover while it launches the same command again. Pi can
+  // quit before it has published a fresh recovery command for that session.
+  const inherited = shellHosted && argv[2] === '--session' && argv.at(-1) === SHELL_HOSTED
+    ? JSON.stringify(inShell(argv)) : undefined;
   let current;
   let queue = Promise.resolve();
   const enqueue = work => (queue = queue.catch(() => {}).then(work));
   // Only a terminal the App keeps: setting a recovery command must not make another terminal kept.
-  const eligible = async shellHosted => {
+  const ownedKeptTerminal = async () => {
     // Core samples Unix foreground jobs. The first session event can beat
     // either that sample or the App's keep update on a newly placed terminal.
     const retries = shellHosted ? 6 : 0;
     for (let attempt = 0; attempt <= retries; ++attempt) {
       const record = await call('terminal.get', { terminal });
-      if (record?.keep === true && ownsTerminal(record, pid)) return true;
+      if (record?.keep === true && ownsTerminal(record, pid)) return record;
       if (attempt < retries) await delay(250);
     }
-    return false;
+    return undefined;
   };
   return {
     /** Point the recovery command at this session; a nested Pi leaves the terminal's own alone. */
-    update({ sessionFile, flags, started, shellHosted }) {
+    update({ sessionFile, flags, started }) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
       const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted });
       return enqueue(async () => {
         if (!wanted || JSON.stringify(wanted) === JSON.stringify(current)) return;
-        if (!await eligible(shellHosted)) return;
+        if (!await ownedKeptTerminal()) return;
         await call('terminal.keep', { terminal, recover: wanted });
         current = wanted;
       });
@@ -93,7 +100,12 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     shutdown(reason) {
       if (!terminal || !env.HC_TERMINAL_SOCKET || reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
-        if (!current || signals.signalled) return;
+        if (!current) {
+          if (!inherited) return;
+          const record = await ownedKeptTerminal();
+          if (!record || JSON.stringify(record.recover) !== inherited) return;
+        }
+        if (signals.signalled) return;
         await call('terminal.keep', { terminal, recover: [] });
         current = undefined;
       });

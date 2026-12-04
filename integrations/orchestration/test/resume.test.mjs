@@ -87,13 +87,35 @@ test('a chat that quits during startup clears recovery after the foreground repo
   };
   const resume = createResume({
     pid: 42, env, argv: ['/node', '/pi/cli.js'], execPath: '/node',
-    processObject: new EventEmitter(), core,
+    processObject: new EventEmitter(), core, shellHosted: true,
   });
-  const ready = resume.update({ sessionFile: '/s/a.jsonl', flags: {}, shellHosted: true });
+  const ready = resume.update({ sessionFile: '/s/a.jsonl', flags: {} });
   await Promise.all([ready, resume.shutdown('quit')]);
   assert.equal(reads, 2);
   assert.deepEqual(recover[0].slice(4), ['/node', '/pi/cli.js', '--session', '/s/a.jsonl', '--herdr-shell-hosted']);
   assert.deepEqual(recover[1], []);
+});
+
+test('a resumed chat can forget its own inherited recovery before the first update', async () => {
+  const launch = resumeArgv({
+    execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl', shellHosted: true,
+  });
+  const commands = [];
+  let reads = 0;
+  const core = async (method, params) => {
+    if (method === 'terminal.get') {
+      return { pid: 1, keep: true, recover: launch, foreground: ++reads === 1 ? null : { pid: 42 } };
+    }
+    commands.push(params.recover);
+  };
+  const make = argv => createResume({
+    pid: 42, env, argv, execPath: '/node',
+    processObject: new EventEmitter(), core, shellHosted: true,
+  });
+  await make(['/node', '/pi/cli.js', '--session', '/s/other.jsonl', '--herdr-shell-hosted']).shutdown('quit');
+  assert.deepEqual(commands, [], 'must not erase recovery for another launch');
+  await make(launch.slice(4)).shutdown('quit');
+  assert.deepEqual(commands, [[]]);
 });
 
 test('alone, the signal listener lets the signal end the process', () => {

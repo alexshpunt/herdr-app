@@ -76,22 +76,20 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.registerFlag('herdr-shell-hosted', { type: 'boolean', description: 'Herdr launched Pi in a shell that stays open after Pi exits' });
   // After a reboot or a lost holder, the core reopens this session in the terminal
   // instead of a bare shell. This works whether or not Workflow is turned on.
-  let resume: ReturnType<typeof import('./resume.mjs').createResume> | undefined;
+  let resume: Promise<ReturnType<typeof import('./resume.mjs').createResume>> | undefined;
+  const loadResume = async () => {
+    const url = new URL('./resume.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
+    const { createResume } = await importFresh(url.href) as typeof import('./resume.mjs');
+    return createResume({ shellHosted: pi.getFlag('herdr-shell-hosted') === true });
+  };
   let resumeWarned = false;
   const followSession = async (ctx: ExtensionContext) => {
     // A print-mode run (`pi -p`) ends by itself: there is no conversation to reopen.
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET || !ctx.hasUI) return;
     try {
-      if (!resume) {
-        const url = new URL('./resume.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
-        const { createResume } = await importFresh(url.href) as typeof import('./resume.mjs');
-        resume = createResume();
-      }
+      const tracker = await (resume ??= loadResume());
       const flags = Object.fromEntries(['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'].map(name => [name, pi.getFlag(name)]));
-      await resume.update({
-        sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx),
-        shellHosted: pi.getFlag('herdr-shell-hosted') === true,
-      });
+      await tracker.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx) });
     } catch (value) {
       if (resumeWarned) return;
       resumeWarned = true;
@@ -102,7 +100,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event, ctx) => { void followSession(ctx); });
   // A Pi started from a shell becomes the terminal's foreground a moment after it starts.
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
-  pi.on('session_shutdown', async event => { try { await resume?.shutdown(event.reason); } catch { /* The next loss then reopens it once. */ } });
+  pi.on('session_shutdown', async event => {
+    try { await (await resume)?.shutdown(event.reason); }
+    catch { /* The next loss then reopens it once. */ }
+  });
   // Pending-work publishers change independently of Pi turns, so reconcile while
   // idle too. Hold before a turn starts, closing the gap before its first snapshot.
   let sleepHold: ReturnType<typeof import('./sleep-hold.mjs').createSleepHold> | undefined;
