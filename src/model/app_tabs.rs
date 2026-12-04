@@ -144,66 +144,73 @@ impl Model {
             .collect()
     }
 
-    /// Moves an app tab's pane into its agent's tab, right of the agent's
-    /// pane, and focuses it. The tab's name goes with it (the pane's
-    /// `title`), for `app_apart`. Returns the pane.
-    pub fn app_beside(&mut self, tab: &str) -> Result<String, String> {
+    fn placement_for_app(&self, tab: &str) -> Result<(String, String, String, String), String> {
         let space = self
             .space_of(tab)
             .ok_or_else(|| format!("no tab {tab:?}"))?;
         let t = space.tab(tab).ok_or_else(|| format!("no tab {tab:?}"))?;
         let [pane] = t.root.panes()[..] else {
-            return Err(format!("tab {tab:?} holds more than one app"));
+            return Err(format!("tab {tab:?} holds more than one pane"));
         };
-        let Some(Content::Mod { props, .. }) = pane.content() else {
-            return Err(format!("tab {tab:?} is no app"));
-        };
-        let owner = origin_address(space, props)
+        let owner = pane_origin(space, pane)
             .ok_or_else(|| format!("tab {tab:?} was not opened for an agent"))?;
-        let target = space
+        let anchor = space
             .tabs
             .iter()
-            .flat_map(|t| t.root.terminals())
-            .find(|n| n.terminal() == Some(owner.as_str()))
-            .map(|n| n.id.clone())
+            .find(|t| {
+                t.root
+                    .terminals()
+                    .iter()
+                    .any(|n| n.terminal() == Some(&owner))
+            })
             .ok_or_else(|| format!("its agent {owner} has no pane in this space"))?;
-        let (space_id, pane_id, name) = (space.id.clone(), pane.id.clone(), t.name.clone());
-        let p = self.space_mut(&space_id).unwrap();
-        let i = p.tabs.iter().position(|c| c.id == tab).unwrap();
-        let mut node = p.tabs.remove(i).root.remove(&pane_id).unwrap();
-        if p.active.as_deref() == Some(tab) {
-            p.active = None;
-        }
-        node.size = None;
-        node.title = (!name.is_empty()).then_some(name);
-        self.split_with(&target, Axis::Row, node);
-        self.focus_pane(&pane_id);
-        Ok(pane_id)
+        let group = space
+            .group_of(&anchor.id)
+            .ok_or("the agent's tab has no editor group")?;
+        Ok((
+            space.id.clone(),
+            pane.id.clone(),
+            anchor.id.clone(),
+            group.to_owned(),
+        ))
     }
 
-    /// Moves an app pane out of the tab it shares into a tab of its own
-    /// (`id`), after its agent's tab, and shows it. Returns the tab.
-    pub fn app_apart(&mut self, pane: &str, id: &str) -> Result<String, String> {
-        let space = self
-            .space_of(pane)
-            .map(|s| s.id.clone())
-            .ok_or_else(|| format!("no pane {pane:?}"))?;
-        let t = self.tab_of(pane).unwrap();
-        if !matches!(
-            t.root.find(pane).and_then(Node::content),
-            Some(Content::Mod { .. })
+    /// The app keeps its own tab and pane IDs when moved beside its agent.
+    pub fn app_beside(&mut self, tab: &str) -> Result<String, String> {
+        let (space, pane, _, group) = self.placement_for_app(tab)?;
+        let machine = self.space(&space).and_then(|s| s.machine.clone());
+        let new = self.fresh_id_on("g", machine.as_deref());
+        let split = self.fresh_id_on("gs", machine.as_deref());
+        if !self.space_mut(&space).unwrap().split_tab_to(
+            tab,
+            &group,
+            crate::layout::Edge::Right,
+            new,
+            split,
         ) {
-            return Err(format!("pane {pane:?} is no app"));
+            return Err("this app can't be placed beside its agent".into());
         }
-        if t.root.panes().len() == 1 {
-            return Err(format!("pane {pane:?} has a tab of its own"));
+        self.select_tab(tab);
+        Ok(pane)
+    }
+
+    /// Rejoin the owner's editor group, immediately after the owner's tab.
+    pub fn app_apart(&mut self, pane: &str) -> Result<String, String> {
+        let tab = self
+            .tab_of(pane)
+            .ok_or_else(|| format!("no pane {pane:?}"))?
+            .id
+            .clone();
+        let (space, app, anchor, group) = self.placement_for_app(&tab)?;
+        let space = self.space_mut(&space).unwrap();
+        if app != pane || space.group_of(&tab) == Some(group.as_str()) {
+            return Err("the app is already in its agent's group".into());
         }
-        let mut node = self.take_pane(pane).unwrap();
-        node.size = None;
-        let name = node.title.take().unwrap_or_default();
-        self.add_tab(&space, Tab::with_pane(id, &name, node));
-        self.active = Some(space);
-        Ok(id.to_owned())
+        if !space.dock_tab(&tab, &group, Some((&anchor, true))) {
+            return Err("this app can't return to its agent's group".into());
+        }
+        self.select_tab(&tab);
+        Ok(tab)
     }
 }
 
@@ -450,33 +457,21 @@ mod tests {
         assert_eq!(m.owned_tabs("t1"), ["files"]);
 
         assert_eq!(m.app_beside("files").as_deref(), Ok("v"));
-        assert_eq!(tab_ids(&m), ["a", "b"]);
-        let a = m.tab("a").unwrap();
-        assert_eq!(
-            a.root
-                .panes()
-                .iter()
-                .map(|n| n.id.as_str())
-                .collect::<Vec<_>>(),
-            ["x1", "v"]
-        );
-        assert_eq!(m.focused_pane().as_deref(), Some("v"));
-        // Beside its agent it is still the agent's, and the agent's tab is nobody's.
+        let space = m.space("s").unwrap();
+        assert_ne!(space.group_of("a"), space.group_of("files"));
+        assert_eq!(space.group_ids().count(), 2);
         assert_eq!(m.owner_of("v").as_deref(), Some("t1"));
-        assert_eq!(tab_origin(m.space("s").unwrap(), m.tab("a").unwrap()), None);
-        assert!(m.owned_tabs("t1").is_empty());
+        assert_eq!(m.owned_tabs("t1"), ["files"]);
+        assert_eq!(m.focused_pane().as_deref(), Some("v"));
         assert!(m.app_beside("a").is_err(), "an agent's tab is no app tab");
 
-        assert_eq!(m.app_apart("v", "files2").as_deref(), Ok("files2"));
-        assert_eq!(tab_ids(&m), ["a", "files2", "b"]);
-        assert_eq!(m.tab("files2").unwrap().name, "Files");
-        assert_eq!(m.tab("a").unwrap().root.panes().len(), 1);
+        assert_eq!(m.app_apart("v").as_deref(), Ok("files"));
+        assert_eq!(tab_ids(&m), ["a", "files", "b"]);
+        assert_eq!(m.tab("files").unwrap().name, "Files");
+        assert_eq!(m.space("s").unwrap().group_ids().count(), 1);
         assert_eq!(m.focused_pane().as_deref(), Some("v"));
-        assert!(
-            m.app_apart("v", "again").is_err(),
-            "it has a tab of its own"
-        );
-        assert!(m.app_apart("x1", "again").is_err(), "a terminal is no app");
+        assert!(m.app_apart("v").is_err(), "already in the owner's group");
+        assert!(m.app_apart("x1").is_err(), "a terminal is no app");
     }
 
     #[test]

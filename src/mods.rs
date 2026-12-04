@@ -465,6 +465,9 @@ pub struct Hint {
     /// `pane.go` can give it the keyboard.
     #[serde(default)]
     pub focusable: bool,
+    /// A window controls copy plus one retained editor strip copy per group.
+    #[serde(default)]
+    pub tab_group_strip: bool,
     /// Its pane has no frame header: the mod fills the whole pane.
     #[serde(default)]
     pub frameless: bool,

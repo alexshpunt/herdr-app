@@ -47,6 +47,38 @@ pub fn write_atomic(path: &Path, body: impl AsRef<[u8]>) -> std::io::Result<()> 
     result
 }
 
+/// Save the exact previous view, publishing it only after the copy is complete.
+/// The absent file is also a valid state; a newly written view needs no backup.
+pub(crate) fn backup_once(path: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if backup.try_exists()? { return Ok(()); }
+    let source = match std::fs::read(path) {
+        Ok(source) => source,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if serde_json::from_slice::<serde_json::Value>(&source).is_ok_and(|v| v.get("group_selection").is_some()) {
+        return Ok(());
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = backup.as_os_str().to_os_string();
+    name.push(format!(".tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = PathBuf::from(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| {
+        file.set_permissions(std::fs::metadata(path)?.permissions())?;
+        file.write_all(&source)?;
+        file.sync_all()?;
+        drop(file);
+        match std::fs::hard_link(&tmp, backup) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

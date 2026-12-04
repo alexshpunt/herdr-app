@@ -1,7 +1,7 @@
 //! Machine-owned layout documents and this screen's private view.
 use crate::{
     layout::{Content, Kind, Node},
-    model::{Agent, Model, Recent, Space, Tab},
+    model::{Agent, GroupLayout, Model, Recent, Space, Tab},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,6 +19,8 @@ pub struct SharedSpace {
     name: String,
     folder: String,
     tabs: Vec<SharedTab>,
+    #[serde(default, deserialize_with = "crate::model::decode_layout", skip_serializing_if = "Option::is_none")]
+    groups: Option<GroupLayout>,
     /// Fields this build doesn't read, kept so a newer build's survive this one's write.
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
@@ -46,6 +48,10 @@ pub struct View {
     active: Option<String>,
     spaces: BTreeMap<String, Option<String>>,
     tabs: BTreeMap<String, TabView>,
+    #[serde(default)]
+    group_selection: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    zoom_groups: BTreeMap<String, String>,
     recent: Vec<Recent>,
     attention: BTreeMap<String, Seen>,
 }
@@ -92,7 +98,21 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
     }
 }
 
+fn map_groups(groups: &Option<GroupLayout>, map: impl Fn(&str) -> String) -> Option<GroupLayout> {
+    let groups = groups.as_ref()?;
+    let mut root = groups.root.clone();
+    map_node(&mut root, &map);
+    Some(GroupLayout { root, membership: groups.membership.iter().map(|(tab, group)| (map(tab), map(group))).collect() })
+}
+
 impl Document {
+    pub(crate) fn has_groups(&self) -> bool {
+        self.spaces.iter().any(|space| space.groups.is_some())
+    }
+
+    pub(crate) fn needs_group_migration(&self) -> bool {
+        self.spaces.iter().any(|space| space.groups.is_none() || space.tabs.iter().any(|tab| tab.root.panes().len() > 1))
+    }
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
         Self {
@@ -104,6 +124,7 @@ impl Document {
                     id: map(&s.id),
                     name: s.name.clone(),
                     folder: s.folder.clone(),
+                    groups: map_groups(&s.groups, &map),
                     tabs: s
                         .tabs
                         .iter()
@@ -130,6 +151,9 @@ impl Document {
             folder: s.folder.clone(),
             machine: machine.map(str::to_owned),
             active: None,
+            groups: map_groups(&s.groups, &map),
+            group_selection: BTreeMap::new(),
+            zoom_group: None,
             tabs: s
                 .tabs
                 .iter()
@@ -153,6 +177,8 @@ impl View {
             active: model.active.clone(),
             recent: model.recent.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
+            group_selection: model.spaces.iter().map(|s| (s.id.clone(), s.group_selection.clone())).collect(),
+            zoom_groups: model.spaces.iter().filter_map(|s| Some((s.id.clone(), s.zoom_group.clone()?))).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
         }
@@ -166,6 +192,12 @@ impl View {
             if let Some(active) = self.spaces.get(&space.id) {
                 merged.spaces.insert(space.id.clone(), active.clone());
             }
+            if let Some(groups) = self.group_selection.get(&space.id) {
+                merged.group_selection.insert(space.id.clone(), groups.clone());
+            } else {
+                merged.group_selection.remove(&space.id);
+            }
+            if let Some(zoom) = self.zoom_groups.get(&space.id) { merged.zoom_groups.insert(space.id.clone(), zoom.clone()); }
             for tab in &space.tabs {
                 if let Some(view) = self.tabs.get(&tab.id) {
                     merged.tabs.insert(tab.id.clone(), view.clone());
@@ -197,6 +229,8 @@ impl View {
     pub fn preserve_unloaded(&mut self, saved: &Self, loaded: impl Fn(Option<&str>) -> bool) {
         let unloaded = |id: &str| !loaded(id.split_once('/').map(|(m, _)| m));
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        self.group_selection.extend(saved.group_selection.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        self.zoom_groups.extend(saved.zoom_groups.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
     }
@@ -204,6 +238,16 @@ impl View {
     pub fn apply(&self, model: &mut Model) {
         for s in &mut model.spaces {
             s.active = self.spaces.get(&s.id).cloned().flatten().filter(|id| s.tab(id).is_some()).or_else(|| s.tabs.first().map(|t| t.id.clone()));
+            s.group_selection = self.group_selection.get(&s.id).cloned().unwrap_or_default();
+            s.zoom_group = self.zoom_groups.get(&s.id).filter(|id| s.group_of(s.active.as_deref().unwrap_or_default()) == Some(id.as_str())).cloned();
+            // Another window may have upgraded the split using a different
+            // focused leaf. Restore this window's focus by stable pane ID.
+            if s.groups.is_some() && self.group_selection.get(&s.id).is_none_or(|groups| groups.is_empty())
+                && let Some(pane) = s.active.as_ref().and_then(|id| self.tabs.get(id)).and_then(|v| v.focused.as_ref())
+                && let Some(tab) = s.tabs.iter().find(|t| t.root.find(pane).is_some())
+            {
+                s.active = Some(tab.id.clone());
+            }
             for t in &mut s.tabs {
                 if let Some(v) = self.tabs.get(&t.id) {
                     t.focused = v.focused.clone().filter(|id| t.root.find(id).is_some());

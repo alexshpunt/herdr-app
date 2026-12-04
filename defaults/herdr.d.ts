@@ -227,8 +227,8 @@ export function playSound(sound: string): null;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
  * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
  *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
- * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
- *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
+ * Tabs: tab.new {name?, space?, group?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
+ *   or {name?, space?, group?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
@@ -243,8 +243,8 @@ export function playSound(sound: string): null;
  *   pane.view {view: "gui" | "tui" | "toggle", pane?, terminal?} (default: focused pane; saved in herdr.view; unavailable GUI falls back to terminal).
  *   Pane menus get target { pane, terminal }.
  * Apps: app.open {mod, app?, props?, title?, for?, space?, reuse?} (a tab of the agent the pane of `for`
- *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into its
- *   agent's tab), app.apart {pane?} (back into a tab of its own).
+ *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into an
+ *   adjacent editor group), app.apart {pane?} (back into its agent's group).
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
@@ -289,8 +289,12 @@ export interface TabInfo {
   name: string;
   /** Someone named it (tab.rename, tab.new {name}). */
   named: boolean;
-  /** The one its space shows. */
+  /** The globally focused tab of this space. */
   active: boolean;
+  /** Stable editor group ID within this space. */
+  group: string | null;
+  /** The selected tab in its own group, independently of global focus. */
+  selected: boolean;
   /** Most urgent agent status in it, or null. */
   status: Status | null;
   panes: number;
@@ -329,6 +333,8 @@ export interface SpaceInfo {
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
   tabs: TabInfo[];
+  /** Editor group IDs in layout order. */
+  groups: string[];
 }
 
 /** Machines' layout documents on this connection. Null names this computer.
@@ -539,6 +545,8 @@ export function window(): {
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
   buttons: boolean;
+  /** The active workspace is showing editor strips, not the window bar. */
+  editor_groups: boolean;
   maximized: boolean;
   fullscreen: boolean;
   active: boolean;

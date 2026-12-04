@@ -283,17 +283,25 @@ pub(super) enum HiddenFit {
 impl AppWindow {
     pub(super) fn initial_size(&self, root: &Node, pane: &str, window: &Window) -> Option<(u16, u16)> {
         let focused = root.path_to(pane)?.into_iter().collect();
-        self.displayed_size(root, root.panes().len(), pane, &focused, window)
+        self.displayed_size(root, root.panes().len(), pane, &focused, None, window)
+    }
+
+    pub(super) fn initial_size_in_area(&self, root: &Node, pane: &str, area: Size<Pixels>, window: &Window) -> Option<(u16, u16)> {
+        let focused = root.path_to(pane)?.into_iter().collect();
+        self.displayed_size(root, 2, pane, &focused, Some(area), window)
     }
 
     /// The grid `pane` gets when `tab` is the one shown.
     pub(super) fn shown_size(&self, tab: &Tab, pane: &str, window: &Window) -> Option<(u16, u16)> {
         let focused = tab.focused_pane().and_then(|f| tab.root.path_to(&f)).unwrap_or_default().into_iter().collect();
-        self.displayed_size(tab.shown(), tab.root.panes().len(), pane, &focused, window)
+        let group = self.model.space_of(&tab.id).and_then(|s| s.group_of(&tab.id));
+        let area = group.and_then(|g| self.bounds.borrow().get(&editor_groups::group_body(g)).map(|b| b.size));
+        let group_count = self.model.space_of(&tab.id).map_or(0, |s| s.group_ids().count());
+        self.displayed_size(tab.shown(), tab.root.panes().len().max(group_count), pane, &focused, area, window)
     }
 
     /// `shown`: the tree on screen; `panes`: how many the tab has (its frame needs more than one, or `lone`).
-    fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, window: &Window) -> Option<(u16, u16)> {
+    fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, group_area: Option<Size<Pixels>>, window: &Window) -> Option<(u16, u16)> {
         let (context, area) = self.context_area()?;
         let frame = match context.content() {
             Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
@@ -302,7 +310,7 @@ impl AppWindow {
         let zoom = settings::zoom();
         // The absolute bounds canvas already excludes the context border (padding box).
         let (y, x) = padding(context);
-        let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
+        let size = group_area.unwrap_or_else(|| inset(area, 2.0 * x * zoom, 2.0 * y * zoom));
         let size = pane_size(shown, size, pane, frame, focused, zoom, self.header_heights.get(pane).copied(), self.footer_heights.get(pane).copied())?;
         Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
     }
@@ -325,19 +333,12 @@ impl AppWindow {
         nearest(geometry(from)?, dir, candidates, &self.pane_history)
     }
 
-    /// The space an existing pane or subtree will occupy after placing it.
-    pub(super) fn placement_bounds(&self, tab: &Tab, moved: &str) -> Option<Bounds<Pixels>> {
-        let (context, area) = self.context_area()?;
-        let frame = match context.content() {
-            Some(Content::Context { pane: Some(style), .. }) => TabFrame::for_tab(style, tab).map(|f| f.style),
-            _ => None,
-        };
+    pub(super) fn editor_group_bounds(&self, space: &model::Space, group: &str) -> Option<Bounds<Pixels>> {
+        let bounds = *self.bounds.borrow().get(editor_groups::GRID)?;
+        let root = &space.groups.as_ref()?.root;
+        let frame = self.pane_style().and_then(|style| TabFrame::new(style, space.group_ids().count(), root)).map(|f| f.style);
         let zoom = settings::zoom();
-        let (y, x) = padding(context);
-        let origin = self.bounds.borrow().get(&context.id)?.origin + point(px(x * zoom), px(y * zoom));
-        let bounds = Bounds::new(origin, inset(area, 2. * x * zoom, 2. * y * zoom));
-        let focused = tab.focused_pane().and_then(|p| tab.root.path_to(&p)).unwrap_or_default().into_iter().collect();
-        node_bounds(tab.shown(), bounds, moved, frame, &focused, zoom, true).map(|area| area.intersect(&bounds))
+        node_bounds(root, bounds, group, frame, &HashSet::new(), zoom, true).map(|area| area.intersect(&bounds))
     }
 
     /// The pane header the shown layout gives every pane, if it gives one.
@@ -359,10 +360,9 @@ impl AppWindow {
     /// A GUI replaces the terminal's element, not its screen. Keep the hidden
     /// terminal fitted to the TUI's own chrome as the active split changes.
     pub(super) fn fit_gui_panes(&self, window: &Window, cx: &App) {
-        let Some(tab) = self.model.active_tab() else { return };
         let cell = crate::terminal::cell_size(window);
         let scale = window.scale_factor();
-        for pane in tab.shown().panes() {
+        for (tab, pane) in self.model.visible_tabs().flat_map(|tab| tab.shown().panes().into_iter().map(move |pane| (tab, pane))) {
             if self.pane_view_mode(&pane.id) == "gui"
                 && let Some(term) = self.pane_term(&pane.id)
                 && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)
@@ -390,8 +390,8 @@ impl AppWindow {
             }
         }
         let scale = window.scale_factor();
-        let active = self.model.active_tab().map(|t| t.id.clone());
-        for tab in self.model.tabs().filter(|t| Some(&t.id) != active.as_ref()) {
+        let visible = self.model.visible_tabs().map(|t| t.id.as_str()).collect::<HashSet<_>>();
+        for tab in self.model.tabs().filter(|t| !visible.contains(t.id.as_str())) {
             for pane in tab.shown().panes() {
                 if let Some(t) = self.terms.get(&pane.id)
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)

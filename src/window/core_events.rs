@@ -40,6 +40,7 @@ fn open(executor: &BackgroundExecutor, core: Arc<Core>, initial: bool) -> Task<O
                     machine: String::new(),
                     version: 0,
                     write: None,
+                    backup_legacy: false,
                 },
             )
         });

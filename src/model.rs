@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 mod app_tabs;
+#[cfg(test)]
 mod docking;
-pub(crate) use docking::TabInsertion;
+mod groups;
+pub use groups::GroupLayout;
+pub(crate) use groups::{GROUP, decode_layout};
 pub use app_tabs::{AppQuery, app_of, app_project};
 
 /// A named piece of work in a space: its terminals and how they're split.
@@ -43,8 +46,11 @@ pub struct Space {
     /// The machine its terminals run on (`hc machine ls`); None: this one.
     pub machine: Option<String>,
     pub tabs: Vec<Tab>,
-    /// The selected tab.
+    /// The globally focused tab. Other groups keep showing their own selection.
     pub active: Option<String>,
+    pub groups: Option<GroupLayout>,
+    pub group_selection: BTreeMap<String, String>,
+    pub zoom_group: Option<String>,
     /// Fields of its document entry this build doesn't read (a newer build's),
     /// written back as they were.
     pub rest: serde_json::Map<String, serde_json::Value>,
@@ -230,6 +236,10 @@ impl Space {
 
     fn select(&mut self, ctx: &str) {
         if self.tab(ctx).is_some() {
+            if let Some(group) = self.group_of(ctx).map(str::to_owned) {
+                if self.zoom_group.as_ref().is_some_and(|zoom| *zoom != group) { self.zoom_group = None; }
+                self.group_selection.insert(group, ctx.to_owned());
+            }
             self.active = Some(ctx.to_owned());
         }
     }
@@ -277,7 +287,7 @@ impl Model {
     /// either end.
     pub fn shift_tab(&mut self, id: &str, by: i64) -> bool {
         let Some(p) = self.spaces.iter().find(|p| p.tabs.iter().any(|c| c.id == id)) else { return false };
-        let shown: Vec<_> = p.tabs.iter().enumerate().filter(|(_, c)| c.settled.is_none() || c.id == id).map(|(i, _)| i).collect();
+        let shown: Vec<_> = p.tabs.iter().enumerate().filter(|(_, c)| p.group_of(&c.id) == p.group_of(id) && (c.settled.is_none() || c.id == id)).map(|(i, _)| i).collect();
         let from = shown.iter().position(|&i| p.tabs[i].id == id).unwrap();
         let n = shown.len() as i64;
         let to = shown[(from as i64 + by.rem_euclid(n)).rem_euclid(n) as usize];
@@ -319,7 +329,7 @@ impl Model {
 
     /// The space holding a tab or a node inside one.
     pub fn space_of(&self, node: &str) -> Option<&Space> {
-        self.spaces.iter().find(|p| p.tabs.iter().any(|c| c.id == node || c.root.find(node).is_some()))
+        self.spaces.iter().find(|p| p.groups.as_ref().is_some_and(|g| g.root.find(node).is_some()) || p.tabs.iter().any(|c| c.id == node || c.root.find(node).is_some()))
     }
 
     /// The tab holding a node (pane, container).
@@ -365,7 +375,10 @@ impl Model {
     fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab, show: bool) {
         let show = show || self.active_index().is_none();
         let active = Some(ctx.id.clone());
-        self.spaces.push(Space { id: id.to_owned(), name: name.to_owned(), folder: folder.to_owned(), machine: None, tabs: vec![ctx], active, rest: Default::default() });
+        let mut space = Space { id: id.to_owned(), name: name.to_owned(), folder: folder.to_owned(), machine: None, tabs: vec![ctx], active, groups: None, group_selection: BTreeMap::new(), zoom_group: None, rest: Default::default() };
+        space.start_group();
+        space.remember_selection();
+        self.spaces.push(space);
         self.recent.retain(|r| r.name != name);
         if show {
             self.active = Some(id.to_owned());
@@ -377,16 +390,16 @@ impl Model {
     /// it; any other tab goes after the space's selected one, and after the
     /// tabs opened for the selected tab's agent, so they stay together.
     pub fn add_tab(&mut self, space: &str, ctx: Tab) -> bool {
-        self.insert_tab(space, ctx, true)
+        self.insert_tab(space, ctx, true, None)
     }
 
     /// Adds a tab at the end of the space, so several keep their order, or a tab
     /// opened for an agent after that agent's tabs; the space's selected tab stays.
     pub fn add_tab_unselected(&mut self, space: &str, ctx: Tab) -> bool {
-        self.insert_tab(space, ctx, false)
+        self.insert_tab(space, ctx, false, None)
     }
 
-    fn insert_tab(&mut self, space: &str, ctx: Tab, select: bool) -> bool {
+    pub(crate) fn insert_tab(&mut self, space: &str, ctx: Tab, select: bool, group: Option<&str>) -> bool {
         let Some(p) = self.space_mut(space) else { return false };
         // A tab opened for an agent stays with that agent's tabs, selected or not.
         let after_agent = tab_origin(p, &ctx).and_then(|origin| {
@@ -394,9 +407,15 @@ impl Model {
             let opened = p.tabs[agent + 1..].iter().take_while(|tab| tab_origin(p, tab).as_deref() == Some(origin.as_str())).count();
             Some(agent + 1 + opened)
         });
+        let destination = group.map(str::to_owned).or_else(|| tab_origin(p, &ctx).and_then(|owner| p.tabs.iter().find(|tab| tab.root.terminals().iter().any(|pane| pane.terminal() == Some(&owner))))
+            .or_else(|| p.active_tab()).and_then(|tab| p.group_of(&tab.id)).map(str::to_owned));
+        let id = ctx.id.clone();
+        let after_group = || group.and_then(|id| p.tabs.iter().rposition(|t| p.group_of(&t.id) == Some(id))).map(|i| i + 1);
         if !select {
-            let at = after_agent.unwrap_or(p.tabs.len());
+            let at = after_group().or(after_agent).unwrap_or(p.tabs.len());
             p.tabs.insert(at, ctx);
+            p.set_group(&id, destination);
+            p.remember_selection();
             return true;
         }
         let selected = || {
@@ -404,18 +423,30 @@ impl Model {
             let agents: Vec<String> = addresses(&p.tabs[i].root).into_iter().chain(tab_origin(p, &p.tabs[i])).collect();
             i + 1 + p.tabs[i + 1..].iter().take_while(|tab| tab_origin(p, tab).is_some_and(|o| agents.contains(&o))).count()
         };
-        let at = after_agent.unwrap_or_else(selected);
-        p.active = Some(ctx.id.clone());
+        let at = after_group().or(after_agent).unwrap_or_else(selected);
         p.tabs.insert(at, ctx);
+        p.set_group(&id, destination);
+        p.select(&id);
         true
     }
 
+    /// Attaches a running terminal carrying an old tab label without selecting it.
+    pub(crate) fn attach_labeled_tab(&mut self, space: &str, anchor: &str, tab: Tab) {
+        let Some(space) = self.space_mut(space) else { return };
+        let group = space.group_of(anchor).map(str::to_owned);
+        space.set_group(&tab.id, group);
+        space.tabs.push(tab);
+        space.remember_selection();
+    }
+
     /// Splits `target` (a pane) with a new terminal pane and focuses it.
+    #[cfg(test)]
     pub fn split(&mut self, target: &str, axis: Axis, new_pane: &str, address: &str) -> bool {
         self.split_with(target, axis, pane(new_pane, address))
     }
 
     /// Splits a pane with any block: a terminal, or a mod (a viewer beside the shell).
+    #[cfg(test)]
     pub fn split_with(&mut self, target: &str, axis: Axis, block: Node) -> bool {
         let machine = self.space_of(target).and_then(|s| s.machine.clone());
         let container = self.fresh_id_on("s", machine.as_deref());
@@ -431,6 +462,7 @@ impl Model {
 
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
+    #[cfg(test)]
     pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
         let machine = self.space_of(source).and_then(|s| s.machine.clone());
         let split = self.fresh_id_on("s", machine.as_deref());
@@ -451,12 +483,30 @@ impl Model {
         if pane == target {
             return Err("pane.swap target is the pane itself".into());
         }
-        let Some(c) = self.tab_of_mut(pane) else { return Err(format!("no pane {pane:?}")) };
-        if c.root.find(target).is_none() {
-            return Err(format!("pane.swap target {target:?} is in another tab"));
+        let from = self.tab_of(pane).unwrap();
+        let to = self.tab_of(target).unwrap();
+        if from.id == to.id {
+            self.tab_of_mut(pane).unwrap().root.swap(pane, target);
+            return Ok(());
         }
-        c.root.swap(pane, target);
-        Ok(())
+        if from.root.panes().len() == 1 && to.root.panes().len() == 1
+            && let Some(space) = self.space_of(pane).filter(|s| s.tab(&to.id).is_some())
+            && let Some((a, b)) = space.group_of(&from.id).zip(space.group_of(&to.id)).filter(|(a, b)| a != b)
+        {
+            let (space, a, b, from, to) = (space.id.clone(), a.to_owned(), b.to_owned(), from.id.clone(), to.id.clone());
+            let space = self.space_mut(&space).unwrap();
+            let ia = space.tabs.iter().position(|t| t.id == from).unwrap();
+            let ib = space.tabs.iter().position(|t| t.id == to).unwrap();
+            space.tabs.swap(ia, ib);
+            space.set_group(&from, Some(b.clone()));
+            space.set_group(&to, Some(a.clone()));
+            space.group_selection.insert(a, to);
+            space.group_selection.insert(b, from);
+            space.zoom_group = None;
+            space.remember_selection();
+            return Ok(());
+        }
+        Err(format!("pane.swap target {target:?} is in another tab"))
     }
 
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
@@ -493,11 +543,20 @@ impl Model {
         let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return (vec![], false) };
         let p = &mut self.spaces[pi];
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
+        let group = p.group_of(ctx).map(str::to_owned);
+        let was_selected = p.selected_in_group(ctx);
         let removed = p.tabs.remove(ci);
+        let neighbor = || p.tabs[ci..].iter().chain(p.tabs[..ci].iter().rev())
+            .find(|t| p.group_of(&t.id) == group.as_deref() && t.settled.is_none())
+            .or_else(|| p.tabs.iter().find(|t| p.group_of(&t.id) == group.as_deref()))
+            .map(|t| t.id.clone());
+        let next = was_selected.then(neighbor).flatten();
+        if let (Some(group), Some(next)) = (group, &next) { p.group_selection.insert(group, next.clone()); }
         if p.active.as_deref() == Some(ctx) {
-            // The tab that slides into the slot, or the last one.
-            p.active = p.tabs.get(ci).or(p.tabs.last()).map(|c| c.id.clone());
+            p.active = next.or_else(|| p.group_ids().find_map(|g| p.group_selected(g)).map(|t| t.id.clone()))
+                .or_else(|| p.tabs.get(ci).or(p.tabs.last()).map(|t| t.id.clone()));
         }
+        p.repair_groups();
         let closed = p.tabs.is_empty();
         if closed {
             let id = p.id.clone();
@@ -540,11 +599,13 @@ impl Model {
         let Some(c) = self.tab_mut(ctx) else { return false };
         c.settled = Some(now);
         let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else { return true };
-        if p.active_tab().is_some_and(|c| c.id == ctx) {
+        if p.selected_in_group(ctx) {
+            let group = p.group_of(ctx).map(str::to_owned);
             let i = p.tabs.iter().position(|c| c.id == ctx).unwrap_or(0);
             let n = p.tabs.len();
-            if let Some(next) = (1..n).map(|k| &p.tabs[(i + k) % n]).find(|c| c.settled.is_none()) {
-                p.active = Some(next.id.clone());
+            if let Some(next) = (1..n).map(|k| &p.tabs[(i + k) % n]).find(|c| c.settled.is_none() && p.group_of(&c.id) == group.as_deref()).map(|t| t.id.clone()) {
+                if p.active.as_deref() == Some(ctx) { p.select(&next); }
+                else if let Some(group) = group { p.group_selection.insert(group, next); }
             }
         }
         true
@@ -558,10 +619,17 @@ impl Model {
     /// pane doesn't zoom. Zooming focuses the pane: a zoomed tab never hides
     /// the pane that has the keyboard. Returns whether the pane is now zoomed.
     pub fn toggle_zoom(&mut self, pane_id: &str) -> bool {
-        let Some(c) = self.tab_of_mut(pane_id) else { return false };
-        if c.root.panes().len() < 2 {
-            return false;
+        let Some(tab) = self.tab_of(pane_id) else { return false };
+        if tab.root.panes().len() < 2 {
+            let tab_id = tab.id.clone();
+            let Some((id, group, zoom)) = self.space_of(pane_id).filter(|s| s.group_ids().count() >= 2)
+                .and_then(|s| Some((s.id.clone(), s.group_of(&tab_id)?.to_owned(), s.zoom_group.clone()))) else { return false };
+            self.select_tab(&tab_id);
+            let on = zoom.as_deref() != Some(&group);
+            self.space_mut(&id).unwrap().zoom_group = on.then_some(group);
+            return on;
         }
+        let c = self.tab_of_mut(pane_id).unwrap();
         if c.zoomed.as_deref() == Some(pane_id) {
             c.zoomed = None;
             return false;
@@ -763,9 +831,11 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
                 "name": Model::tab_name(p, c),
                 "named": !c.name.is_empty(),
                 "active": Some(&c.id) == active.as_ref(),
+                "group": p.group_of(&c.id),
+                "selected": p.selected_in_group(&c.id),
                 "status": m.rollup(&addresses(&c.root)),
                 "panes": c.root.panes().len(),
-                "zoomed": c.zoomed.is_some(),
+                "zoomed": c.zoomed.is_some() || p.zoom_group.as_deref().is_some_and(|g| p.group_of(&c.id) == Some(g) && p.selected_in_group(&c.id)),
                 "settled": c.settled.is_some(),
                 "settled_at": c.settled,
                 "changed_at": m.changed_at(c),
@@ -786,6 +856,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "active": m.active.as_deref() == Some(&p.id),
         "status": m.rollup(&all),
         "tabs": tabs,
+        "groups": p.group_ids().collect::<Vec<_>>(),
     })
 }
 

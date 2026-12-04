@@ -156,8 +156,7 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": tab, "pane": pane, "reused": false }))
     }
 
-    /// `app.beside`: an app tab (default: the selected one) moves into its
-    /// agent's tab, right of the agent's pane. Its copy keeps running.
+    /// Move the app's tab into a group beside its agent.
     pub(super) fn app_beside(&mut self, a: &Value) -> Result<Value, String> {
         let tab = Self::owned(a, "tab")
             .or_else(|| self.model.active_tab().map(|t| t.id.clone()))
@@ -169,16 +168,14 @@ impl AppWindow {
         Ok(json!({ "pane": pane, "tab": self.model.tab_of(&pane).map(|t| t.id.clone()) }))
     }
 
-    /// `app.apart`: an app pane beside its agent (default: the focused pane)
-    /// moves back into a tab of its own after the agent's tab.
+    /// Return an app tab to its agent's group.
     pub(super) fn app_apart(&mut self, a: &Value) -> Result<Value, String> {
         let pane = Self::owned(a, "pane")
             .or_else(|| self.model.focused_pane())
             .ok_or("no pane")?;
         let machine = self.machine_of_node(&pane);
         self.require_document(machine.as_deref())?;
-        let id = self.model.fresh_id_on("tb", machine.as_deref());
-        let tab = self.model.app_apart(&pane, &id)?;
+        let tab = self.model.app_apart(&pane)?;
         self.focused_block = None;
         self.focused_pane = None;
         Ok(json!({ "pane": pane, "tab": tab }))

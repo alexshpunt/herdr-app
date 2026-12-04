@@ -48,8 +48,8 @@ Herdr IPC. Popups and downloads are blocked. On Windows, toasts, popups,
 dialogs and the parts outside its container's clip are cut out of the native
 page, which stays visible around them; a dialog's dimmed backdrop does not dim
 it. Elsewhere it hides while an overlay covers it or its container is partly
-clipped. It hides while a pane is dragged; an inactive tab keeps its page
-hidden. Linux
+clipped. On Windows the editor drag destination and source label are clipped
+out separately. An inactive tab keeps its page hidden without reloading it. Linux
 requires X11/XWayland and WebKitGTK 4.1. Windows requires WebView2. Keep an
 external-browser fallback in mods that open pages.
 
@@ -157,8 +157,8 @@ full address, as `AgentInfo.address`, also after that agent ends.
 Such a tab opens right after that agent's tab and the tabs already opened for
 it, so they stay in opening order; without an `origin`, or when the agent has no
 tab in the space, a new tab opens after the selected one and the tabs opened
-for the selected tab's agent, so they stay together. An agent's own tab
-that holds an app moved beside it (`app.beside`) is nobody's.
+for the selected tab's agent, so they stay together. `app.beside` moves the
+app's tab into an adjacent editor group without changing who owns it.
 
 ## What mods are written in
 
@@ -265,11 +265,14 @@ the highlighted line shows where it will land.
   Many shells report their folder at each prompt.
   If starting in an inherited folder fails, new spaces, tabs and splits retry in
   that machine's home. Explicit invalid folders still fail.
-- A **tab** is a piece of work in a space: its terminals and how they're
-  split right and down. One nobody named is called by its place (1, 2,
-  ...), as in Herdr; `tab.rename` names it ("fix login"). A space
-  has one or more; closing the last one closes the space (it stays in
-  `recent`).
+- A **tab** is a terminal or mod pane. One nobody named is called by its
+  position in the space (1, 2, ...); `tab.rename` gives it a name. Closing
+  a space's last tab closes the space (it stays in `recent`).
+- An **editor group** has its own strip and selected tab. Splitting a pane
+  makes a new group. Drag a tab to another strip to insert it, to the middle
+  of another group to join it, or to an edge to split there. Drag the group
+  grip or empty strip space to another group's edge to move the whole group.
+  A group disappears when its last tab moves away. Escape cancels a drag.
   The + menu opens agents in unnamed tabs. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab to set its name.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
@@ -291,9 +294,9 @@ the highlighted line shows where it will land.
   client, a browser for the agent working there). Each opens as a tab of its
   own: right after its agent's tab and the agent's earlier tabs, listed under
   the agent, and closed with the agent's tab or when the agent's terminal
-  ends (a tab someone added a terminal to stays). `app.beside` moves an app
-  into its agent's tab, right of the agent's pane; `app.apart` moves it back
-  into a tab of its own. Its copy keeps running through both. A native window
+  ends. `app.beside` moves the app's tab into a group to the right of its
+  agent's group; `app.apart` moves it back into the agent's group. Its copy
+  keeps running through both. A native window
   an app embeds hides while the app isn't drawn. Pane apps that layouts saved
   before (`apps` and `shown_app` of a pane) are dropped when they load.
 - Every terminal is a core terminal. Herdr labels the ones it starts with
@@ -474,14 +477,9 @@ Properties any node can have:
   On a resizable boundary, the divider's optional `hover` color shows while the pointer
   is over it and `active` while dragging (default: `hover`), e.g.
   `{ "width": 1, "color": "#00000000", "hover": "accent" }` shows a line only then.
-- `movable` (default true): panes can be dragged by the app's top-center grip within a split tab.
-  Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
-  tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
-  opts the layout out. Composition terminal blocks aren't tab panes and never drag.
-  Center drop swaps panes; an edge drop places beside it. Escape or dropping outside
-  another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
-  on top-edge hover, regardless of the header's position or presence. Only the grip
-  starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
+- `movable` (default true): controls editor dragging in the workspace.
+  The nearest explicit workspace ancestor wins. Root `"movable": false`
+  opts the layout out. Composition terminal blocks aren't part of editor groups.
 - `floating`: blocks over this node (below).
 - `window_drag: true`: dragging the node moves the window, a double-click
   maximizes it. A mod's own control inside opts out by stopping the press:
@@ -734,8 +732,7 @@ The tab block says how each pane of the shown tab is wrapped:
   keep their usual rules. An empty tab has no pane to round.
   Keep header and pane mod backgrounds square where they reach the curve.
   The cut can trim the end of the scrollbar. Hit testing stays rectangular.
-  Pane-drop previews stay square and grips can draw across the curve in
-  narrow panes.
+  Editor drop previews stay square.
   Pane corners are ignored if the tab block's background isn't a matching
   opaque solid color, a node in the tab tree can change the backdrop or has
   its own corners, radius, visible border, focus border or shadow, or the
@@ -1059,9 +1056,9 @@ The main ones:
   registration's `reuse`) the same agent's app, `"project"` the same agent's on
   the same project, `"none"` never, and no later open shows one opened so
   (its props get `reuse: "none"`). It returns `{space, tab, pane, reused}`.
-  `app.beside {tab?}` moves an app's tab (default: the selected one) into its
-  agent's tab, right of the agent's pane; `app.apart {pane?}` moves an app
-  beside its agent (default: the focused pane) back into a tab of its own.
+  `app.beside {tab?}` moves the app's tab (default: the selected one) into
+  a group to the right of its agent's group; `app.apart {pane?}` moves it
+  back into the agent's group. Both retain the tab and pane IDs.
   `pane.go` prefers the most recently focused pane along the nearest edge in that
   direction; unvisited panes fall back to overlap, then top/left layout order.
   `pane.go` also reaches visible mods whose `mod.json` says `"focusable": true`, and

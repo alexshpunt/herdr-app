@@ -91,6 +91,7 @@ impl AppWindow {
             "platform": platform,
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
             "buttons": buttons,
+            "editor_groups": self.shows_tab() && self.model.active_space().is_some_and(|s| s.groups.is_some() && !s.tabs.is_empty()),
             "maximized": window.is_maximized(),
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,

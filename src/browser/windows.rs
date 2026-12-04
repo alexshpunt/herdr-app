@@ -2,14 +2,15 @@
 //! Run it between App updates, without an App or Browser RefCell borrow.
 use super::{Browser, State};
 use gpui::{App, Window};
-use std::rc::Rc;
+use std::{rc::{Rc, Weak}, time::Duration};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{GetFocus, SetFocus},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetForegroundWindow, GetParent, IsChild, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+            GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetParent, IsChild,
+            WM_LBUTTONDOWN, WM_MBUTTONDOWN,
             WM_NCDESTROY, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
         },
     },
@@ -105,6 +106,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             install_focus_handoff(container);
         }
         let mut context = Some(context);
+        let host = cx.clone();
         let _ = cx.update(|window, _| {
             if let Some(state) = weak.upgrade() {
                 let mut browser = state.borrow_mut();
@@ -115,7 +117,14 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                 }
                 debug_assert!(browser.native.is_none());
                 match built.take().unwrap() {
-                    Ok(view) => { browser.context = context.take(); browser.native = Some(view); browser.hwnd = container; },
+                    Ok(view) => {
+                        browser.context = context.take();
+                        browser.native = Some(view);
+                        browser.hwnd = container;
+                        if let Some(container) = container {
+                            follow_native_focus(host, weak.clone(), container);
+                        }
+                    },
                     Err(error) => {
                         browser.error = Some(error.to_string());
                         if browser.live.is_some() { crate::mods::request(crate::mods::Request::Refresh); }
@@ -140,6 +149,53 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             let _ = cx.update(|window, app| create(&state, window, app));
         }
     }).detach();
+}
+
+// WebView2 can accept keyboard input in a child HWND without delivering a
+// controller GotFocus callback. On Windows the OS owns that focus; observe it
+// without asking WebView2 or GPUI to move it. Stop with the browser generation.
+fn follow_native_focus(
+    host: gpui::AsyncWindowContext,
+    state: Weak<std::cell::RefCell<Browser>>,
+    container: isize,
+) {
+    host.spawn(async move |host| {
+        let mut previous: Option<String> = None;
+        loop {
+            let (visible, pane) = {
+                let Some(state) = state.upgrade() else { break };
+                let browser = state.borrow();
+                if browser.hwnd != Some(container) { break; }
+                let pane = browser.link_pane.lock().unwrap().clone();
+                (browser.visible, pane)
+            };
+            let pane = pane.filter(|_| visible && native_has_focus(container as HWND));
+            if let Some(pane) = pane.as_ref().filter(|pane| previous.as_ref() != Some(*pane))
+                && host.update(|window, app| {
+                    if let Some(root) = window.root::<crate::window::AppWindow>().flatten() {
+                        root.update(app, |app, cx| app.follow_pane_focus(pane, cx));
+                    }
+                }).is_err()
+            {
+                break;
+            }
+            previous = pane;
+            // Do not probe a hidden view's HWND. Slow down until it is drawn again.
+            let delay = if visible { 65 } else { 350 };
+            host.background_executor().timer(Duration::from_millis(delay)).await;
+        }
+    }).detach();
+}
+
+pub(super) fn native_has_focus(container: HWND) -> bool {
+    unsafe {
+        let host = GetParent(container);
+        if host.is_null() || GetForegroundWindow() != host { return false; }
+        let owns = |focus: HWND| focus == container || IsChild(container, focus) != 0;
+        if owns(GetFocus()) { return true; }
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(0, &mut info) != 0 && info.hwndActive == host && owns(info.hwndFocus)
+    }
 }
 
 fn install_focus_handoff(container: Option<isize>) {
