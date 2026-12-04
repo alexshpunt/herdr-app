@@ -324,10 +324,11 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Edge, drop_zone};
+    use gpui::{Bounds, point, px, size};
 
     #[test]
-    fn zones_use_the_groups_content_box_and_the_nearest_edge() {
+    fn editor_groups_zones_use_the_content_box_and_the_nearest_edge() {
         let b = Bounds::new(point(px(100.), px(200.)), size(px(800.), px(400.)));
         for (x, y, expected) in [(500., 400., Some(None)), (110., 400., Some(Some(Edge::Left))),
             (890., 400., Some(Some(Edge::Right))), (500., 210., Some(Some(Edge::Top))),
