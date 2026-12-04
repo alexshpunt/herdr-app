@@ -106,6 +106,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             install_focus_handoff(container);
         }
         let mut context = Some(context);
+        let host = cx.clone();
         let _ = cx.update(|window, _| {
             if let Some(state) = weak.upgrade() {
                 let mut browser = state.borrow_mut();
@@ -121,7 +122,7 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
                         browser.native = Some(view);
                         browser.hwnd = container;
                         if let Some(container) = container {
-                            follow_native_focus(cx.clone(), weak.clone(), container);
+                            follow_native_focus(host, weak.clone(), container);
                         }
                     },
                     Err(error) => {
@@ -159,7 +160,7 @@ fn follow_native_focus(
     container: isize,
 ) {
     host.spawn(async move |host| {
-        let mut previous = None;
+        let mut previous: Option<String> = None;
         loop {
             let (visible, pane) = {
                 let Some(state) = state.upgrade() else { break };
@@ -169,7 +170,7 @@ fn follow_native_focus(
                 (browser.visible, pane)
             };
             let pane = pane.filter(|_| visible && native_has_focus(container as HWND));
-            if let Some(pane) = pane.as_ref().filter(|pane| previous.as_ref() != Some(pane))
+            if let Some(pane) = pane.as_ref().filter(|pane| previous.as_ref() != Some(*pane))
                 && host.update(|window, app| {
                     if let Some(root) = window.root::<crate::window::AppWindow>().flatten() {
                         root.update(app, |app, cx| app.follow_pane_focus(pane, cx));
