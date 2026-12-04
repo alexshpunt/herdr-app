@@ -281,7 +281,11 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
 }
 // A nested Pi, such as one behind a wrapper shell, inherits the HC identity of a
 // terminal whose root and foreground processes are someone else.
-export function ownsTerminal(terminal, pid) { return terminal?.pid === pid || terminal?.foreground?.pid === pid; }
+export function ownsTerminal(terminal, pid) {
+  if (terminal?.pid === pid || terminal?.foreground?.pid === pid) return true;
+  return pid === process.pid && process.platform === 'linux' && terminal?.pid === process.ppid
+    && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
+}
 export class AppClient {
   constructor(bindOrigin, pid, session, { recoveryRoot, coreFactory } = {}) {
     this.bindOrigin = bindOrigin; this.pid = pid; this.session = session; this.hc = resolveHc();

@@ -58,6 +58,10 @@ const FILES: &[(&str, &str)] = &[
         "resume.mjs",
         include_str!("../integrations/orchestration/resume.mjs"),
     ),
+    (
+        "pane-handoff.mjs",
+        include_str!("../integrations/orchestration/pane-handoff.mjs"),
+    ),
 ];
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
