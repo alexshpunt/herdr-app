@@ -425,11 +425,11 @@ export class AppClient {
     // Sending can include a sleeping Pi's wake and startup as well as delivery.
     return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
   }
-  async terminal(existingCore) {
+  async terminal(existingCore, extraFields = []) {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) throw new Error('Run this Pi in a Herdr App terminal; HC terminal identity is missing');
     const core = existingCore ?? this.withCore();
     try {
-      const fields = ['address', 'state', 'pid', 'foreground', 'labels', 'status'];
+      const fields = ['address', 'state', 'pid', 'foreground', 'labels', 'status', ...extraFields];
       return await core.call('terminal.get', {
         terminal: process.env.HC_TERMINAL_ID, caller: process.env.HC_TERMINAL_ID,
         ...((await core.ready)?.features?.includes('terminal_get_fields') ? { fields } : {}),

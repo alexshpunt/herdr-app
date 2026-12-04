@@ -89,10 +89,21 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let openPrompt = false;
   pi.on('ui_prompt_start', () => { openPrompt = true; });
   pi.on('ui_prompt_end', () => { openPrompt = false; });
+  const managedRpc = (ctx: ExtensionContext) => ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
+  const keepRpcSession = (_event: unknown, ctx: ExtensionContext) => {
+    if (!managedRpc(ctx)) return;
+    ctx.ui.notify('Switch to GUI v1 or TUI before opening another Pi session.', 'warning');
+    return { cancel: true };
+  };
+  pi.on('session_before_switch', keepRpcSession);
+  pi.on('session_before_fork', keepRpcSession);
+  pi.on('session_before_tree', (_event, ctx) => {
+    if (managedRpc(ctx) && switchingPane()) return { cancel: true };
+  });
   // This RPC command is used by the local broker to fence Herdr sends before
   // closing its stdin. The broker does not forward it from the composer.
   pi.registerCommand('herdr-rpc-fence', { description: 'Reserve a managed Pi for a pane mode transition', handler: async (args, ctx) => {
-    if (ctx.mode !== 'rpc' || Number(process.env.PI_HERDR_RPC_OWNER) !== process.ppid) throw new Error('No managed GUI v2 owner.');
+    if (!managedRpc(ctx)) throw new Error('No managed GUI v2 owner.');
     const match = /^(reserve|cancel) ([a-f0-9-]{36})$/.exec(args);
     if (!match) throw new Error('Invalid pane switch reservation.');
     const [, action, token] = match;
@@ -100,6 +111,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (rpcReturn?.token === token) rpcReturn = undefined;
     } else if (switchingPane() || openPrompt || !ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) {
       ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
+    } else if (ctx.sessionManager.getLeafId() !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
+      ctx.ui.setStatus('herdr-rpc-fence', `branch:${token}`);
     } else {
       // A lost response or broker task must not bar sends for the rest of the session.
       rpcReturn = { token, until: performance.now() + 15_000 };
@@ -259,7 +272,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
     const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindOrigin }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
     const candidate = new AppClient(bindOrigin, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery') });
-    const owner = await candidate.terminal().catch((error: unknown) => { candidate.close(); throw error; });
+    const owner = await candidate.terminal(undefined, ctx.mode === 'tui' ? ['keep', 'argv'] : [])
+      .catch((error: unknown) => { candidate.close(); throw error; });
     // A nested Pi, such as a replicate copy behind a wrapper shell, does not own
     // the terminal it inherited. It stays inactive instead of warning on every publication.
     if (!ownsTerminal(owner, process.pid)) { candidate.close(); return; }
@@ -267,7 +281,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     handoffSupport = undefined;
     handoffRefusal = undefined;
     if (ctx.mode === 'tui' && owner.pid === process.pid) {
-      try { handoffSupport = await paneHandoffSupport(pi, ctx); }
+      try { handoffSupport = await paneHandoffSupport(pi, ctx, owner); }
       catch (value) {
         const message = value instanceof Error ? value.message : '';
         handoffRefusal = message.startsWith('GUI v2 ') || message.startsWith('This Pi ') ? message : 'GUI v2 needs Node 24, Pi 1.8.0 and Linux setpriv/flock.';

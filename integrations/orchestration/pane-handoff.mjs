@@ -43,9 +43,15 @@ async function piArguments(argv) {
 }
 
 /** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
-export async function paneHandoffSupport(pi, ctx) {
+export async function paneHandoffSupport(pi, ctx, owner) {
   if (process.platform !== 'linux' || !process.execve || process.versions.node.split('.')[0] !== '24' || ctx.mode !== 'tui' ||
     process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
+  if (owner.keep !== true) throw new Error('GUI v2 needs a kept Herdr Pi pane.');
+  // The committed recovery command replaces the launcher, so an exec'd env
+  // wrapper's overrides would not be recreated by Core after sleep or loss.
+  if (path.basename(owner.argv?.[0] ?? '') === 'env') {
+    throw new Error('GUI v2 cannot safely resume a launch with an environment wrapper. Put environment overrides in Herdr launch settings.');
+  }
   accessSync('/usr/bin/setpriv', constants.X_OK);
   accessSync('/usr/bin/flock', constants.X_OK);
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');

@@ -36,6 +36,9 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
         send({ error: 'The Pi message identity changed; inspect the agent again' }); return;
       }
       if (request.action === 'pane-rpc') {
+        // Keep reading EOF even while the message handler is running. Additional
+        // bytes are ignored by the processing guard above.
+        client.resume();
         try {
           if (!handoff || stopped) throw new Error('GUI v2 needs a compatible managed Pi. Reload this Pi and try again.');
           await handoff(() => stopped || client.destroyed || client.readableEnded);
