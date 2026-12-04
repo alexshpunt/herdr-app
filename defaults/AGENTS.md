@@ -684,8 +684,8 @@ bottom edge when `top` is larger (and `top` px below the top edge when
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
-  diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
-  in px, and follow zoom). Optional: without them a layout uses settings.json's,
+  diff's (px at zoom 1); `ui_font`: the interface font family.
+  Optional: without them a layout uses settings.json's,
   else Herdr's (JetBrains Mono 14, Geist).
   Herdr (main) leaves these unset; Terminals sets text size 15, and Herdr 98
   brings its own fonts.
@@ -695,6 +695,9 @@ bottom edge when `top` is larger (and `top` px below the top edge when
   folder (or the home's `fonts/`) load at start and on the next look change,
   so a layout and its mod folder travel together (Herdr 98's do: its pixel
   fonts are in `mods/win98/fonts/`).
+- `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
+  clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
+  in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
 - `font_weight` (100..900): the terminals' text weight. Default 500
   (Medium); 400 is Regular, 300 Light, using the family's nearest face.
 - `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
