@@ -39,11 +39,16 @@ thread_local! {
 /// a menu, a dialog's backdrop. Native views leave that area to GPUI.
 pub fn cover() -> impl IntoElement {
     canvas(
-        |bounds, window, _| COVERS.with_borrow_mut(|covers| covers.push((window.window_handle().window_id(), bounds))),
+        |bounds, window, _| cover_bounds(bounds, window),
         |_, _, _, _| {},
     )
     .absolute()
     .size_full()
+}
+
+/// Register an overlay drawn directly by a GPUI canvas before `end_frame`.
+pub(crate) fn cover_bounds(bounds: Bounds<Pixels>, window: &Window) {
+    COVERS.with_borrow_mut(|covers| covers.push((window.window_handle().window_id(), bounds)));
 }
 
 #[cfg(windows)]
@@ -563,5 +568,6 @@ pub fn components() -> FrozenComponentRegistry {
             .with_methods(vec![])).unwrap();
     }
     embed::register(&mut registry);
+    registry.register(crate::window::tab_dock_component()).unwrap();
     registry.freeze().unwrap()
 }

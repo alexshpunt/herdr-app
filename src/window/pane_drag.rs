@@ -1,13 +1,71 @@
-//! App-owned pane grips and drag gestures, independent of header mods.
+//! One App-owned gesture for the strip's tabs and the work area's pane grips.
 use super::*;
-use crate::layout::Edge;
+use crate::{layout::Edge, model::TabInsertion};
+use std::cell::Cell;
+
+mod strip;
+pub(crate) use strip::tab_dock_component;
+pub(super) use strip::TabRegions;
+use strip::{TabSlot, insertion_line, nearest_slot};
+
+const DRAG_THRESHOLD: f32 = 4.;
+const PLANNED_SPLIT: &str = "\0drag-preview";
+
+#[derive(PartialEq, Eq)]
+enum Source {
+    Pane(String),
+    Tab(String),
+}
+
+enum Stage {
+    Pressed,
+    Moving {
+        at: Point<Pixels>,
+        sampled: Option<DropPreview>,
+        presented: Cell<bool>,
+    },
+    Canceled,
+}
 
 pub(super) struct PaneDrag {
-    pane: String,
-    tab: String,
+    source: Source,
+    space: String,
+    shown_tab: String,
     down: Point<Pixels>,
-    moving: bool,
-    target: Option<(String, Option<Edge>)>,
+    stage: Stage,
+}
+
+#[derive(PartialEq, Eq)]
+enum Placement {
+    Reorder { anchor: String, index: usize },
+    Detach(TabInsertion),
+    Dock { target: String, edge: Edge },
+    Move { target: String, edge: Option<Edge> },
+}
+
+#[derive(PartialEq)]
+struct DropPreview {
+    place: Placement,
+    bounds: Bounds<Pixels>,
+}
+
+impl DropPreview {
+    fn paint(&self, window: &mut Window) {
+        let accent = c("accent");
+        let bounds = self.bounds;
+        let quad = match self.place {
+            Placement::Reorder { .. } | Placement::Detach(_) => gpui::fill(bounds, accent),
+            _ => gpui::quad(bounds, gpui::Corners::default(), accent.opacity(0.18), gpui::Edges::all(settings::z(2.)), accent, Default::default()),
+        };
+        // Browser children are composited above GPUI unless their native clip
+        // region leaves this rectangle to the App.
+        crate::browser::cover_bounds(bounds, window);
+        window.paint_quad(quad);
+    }
+}
+
+fn has_area(bounds: Bounds<Pixels>) -> bool {
+    bounds.size.width > px(0.) && bounds.size.height > px(0.)
 }
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
@@ -50,7 +108,7 @@ impl AppWindow {
         let row = header.unwrap_or(STRIP).max(STRIP);
         self.pane_grip_rows.borrow_mut().insert(pane.to_owned(), row);
         if !self.pane_movable(pane) { return None; }
-        let dragging = self.pane_drag.as_ref().is_some_and(|d| d.pane == pane);
+        let dragging = self.pane_drag.as_ref().is_some_and(|d| matches!(&d.source, Source::Pane(id) if id == pane) && !matches!(d.stage, Stage::Canceled));
         if self.pane_grip_hover.as_deref() != Some(pane) && !dragging { return None; }
         let pane = pane.to_owned();
         Some(div().id(SharedString::from(format!("grip-{pane}")))
@@ -65,6 +123,7 @@ impl AppWindow {
                 this.pane_press(&pane, ev.position, cx);
                 cx.stop_propagation();
             }))
+            .child(crate::browser::cover())
             .children((0..2).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded_full()
                 .bg(if dragging { c("foreground") } else { c("dim") })
                 .group_hover("pane-grip", |s| s.bg(c("foreground")))))))
@@ -89,97 +148,214 @@ impl AppWindow {
 
     pub(super) fn pane_press(&mut self, pane: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.pane_movable(pane) {
-            self.pane_drag = Some(PaneDrag {
-                pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, moving: false, target: None,
-            });
-            cx.notify();
+            self.begin_placement(Source::Pane(pane.to_owned()), at, cx);
         }
     }
 
-    fn pane_target(&self, at: Point<Pixels>) -> Option<(String, Option<Edge>)> {
-        let d = self.pane_drag.as_ref()?;
-        let tab = self.model.active_tab().filter(|t| t.id == d.tab && t.zoomed.is_none())?;
-        let bounds = self.bounds.borrow();
-        tab.shown().visible_blocks().into_iter().filter(|n| n.is_pane() && n.id != d.pane)
-            .find_map(|n| Some((n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)?)))
+    fn tab_press(&mut self, space: &str, tab: &str, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.model.active_space().is_some_and(|s| s.id == space && s.tab(tab).is_some_and(|t| t.settled.is_none())) {
+            return false;
+        }
+        if event.click_count == 2 {
+            self.run_key("tab.rename", json!({ "id": tab }), window, cx);
+        } else {
+            self.begin_placement(Source::Tab(tab.to_owned()), event.position, cx);
+        }
+        true
     }
 
-    fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
-        let Some(d) = self.pane_drag.as_mut() else { return };
-        if !pressed {
-            self.cancel_pane_drag(cx);
-            return;
-        }
-        if !d.moving && (at.x - d.down.x).abs().max((at.y - d.down.y).abs()) < settings::z(4.) {
-            return;
-        }
-        d.moving = true;
-        let target = self.pane_target(at);
-        self.pane_drag.as_mut().unwrap().target = target;
+    fn begin_placement(&mut self, source: Source, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(space) = self.model.active_space() else { return };
+        let Some(tab) = space.active_tab() else { return };
+        self.pane_drag = Some(PaneDrag {
+            source, space: space.id.clone(), shown_tab: tab.id.clone(), down: at, stage: Stage::Pressed,
+        });
         cx.notify();
     }
 
-    pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
-        if self.pane_drag.take().is_some() {
-            cx.notify();
-        }
+    fn drag_space(&self, drag: &PaneDrag) -> Option<&model::Space> {
+        let space = self.model.active_space().filter(|s| s.id == drag.space)?;
+        let tab = space.active_tab().filter(|t| t.id == drag.shown_tab)?;
+        let valid = match &drag.source {
+            Source::Tab(id) => space.tab(id).is_some_and(|t| t.settled.is_none()),
+            Source::Pane(id) => self.pane_movable(id) && tab.shown().visible_blocks().iter().any(|n| n.id == *id),
+        };
+        valid.then_some(space)
     }
 
-    fn pane_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let target = self.pane_target(at);
-        let Some(d) = self.pane_drag.take() else { return false };
-        if !d.moving {
+    fn strip_drop(&self, drag: &PaneDrag, space: &model::Space, at: Point<Pixels>, viewport: Bounds<Pixels>) -> Option<DropPreview> {
+        let slots: Vec<_> = space.tabs.iter().enumerate().filter(|(_, t)| t.settled.is_none()).filter_map(|(index, tab)| {
+            Some(TabSlot { id: tab.id.as_str(), index, bounds: self.tab_dock_regions.tab(&space.id, &tab.id)? })
+        }).collect();
+
+        let (place, slot, after) = match &drag.source {
+            Source::Pane(_) => {
+                let (slot, after) = nearest_slot(&slots, at.x)?;
+                (Placement::Detach(TabInsertion { anchor: slot.id.to_owned(), after }), slot, after)
+            }
+            Source::Tab(id) => {
+                let slot = slots.iter().find(|slot| slot.id != id && slot.bounds.contains(&at))?;
+                let from = space.tabs.iter().position(|tab| tab.id == *id)?;
+                (Placement::Reorder { anchor: slot.id.to_owned(), index: slot.index + 1 }, *slot, slot.index > from)
+            }
+        };
+        Some(DropPreview { place, bounds: insertion_line(viewport, slot.bounds, after) })
+    }
+
+    fn drop_at(&self, drag: &PaneDrag, at: Point<Pixels>, viewport: Size<Pixels>) -> Option<DropPreview> {
+        let space = self.drag_space(drag)?;
+        if !Bounds::new(Point::default(), viewport).contains(&at) || self.overlays.iter().any(|o| o.kind.modal_keys()) {
+            return None;
+        }
+        if let Some(strip) = self.tab_dock_regions.strip(&space.id).filter(|b| b.contains(&at)) {
+            return self.strip_drop(drag, space, at, strip);
+        }
+        let tab = space.active_tab()?;
+        let source = &drag.source;
+        let (target, edge) = {
+            let bounds = self.bounds.borrow();
+            if !self.shows_tab() || self.overlays.iter().any(|o| bounds.get(&o.slot).is_some_and(|b| b.contains(&at))) {
+                return None;
+            }
+            tab.shown().visible_blocks().into_iter()
+                .filter(|n| n.is_pane() && !matches!(source, Source::Pane(id) if n.id == *id))
+                .find_map(|n| Some((n.id.as_str(), drop_zone(*bounds.get(&n.id)?, at)?)))?
+        };
+        let split = PLANNED_SPLIT.to_owned();
+        let (place, planned, moved) = match source {
+            Source::Tab(id) => {
+                let edge = edge?;
+                let (planned, moved) = self.model.plan_tab_dock(&space.id, id, &tab.id, target, edge, split)?;
+                (Placement::Dock { target: target.to_owned(), edge }, planned, moved)
+            }
+            Source::Pane(id) => {
+                let planned = tab.plan_pane_move(id, target, edge, split)?;
+                (Placement::Move { target: target.to_owned(), edge }, planned, id.clone())
+            }
+        };
+        let bounds = self.placement_bounds(&planned, &moved)?;
+        has_area(bounds).then_some(DropPreview { place, bounds })
+    }
+
+    fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, viewport: Size<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.pane_drag.as_ref() else { return };
+        if !pressed {
+            self.pane_drag = None;
             cx.notify();
-            return true;
+            return;
         }
-        if self.pane_movable(&d.pane)
-            && let Some((target, edge)) = target
-            && self.model.move_pane(&d.pane, &target, edge)
-        {
-            self.sync(window, cx);
+        match drag.stage {
+            Stage::Canceled => return,
+            Stage::Pressed if (at.x - drag.down.x).abs().max((at.y - drag.down.y).abs()) < settings::z(DRAG_THRESHOLD) => return,
+            _ => {}
         }
-        cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+        let sampled = self.drop_at(drag, at, viewport);
+        if let Some(drag) = &mut self.pane_drag {
+            let presented = matches!(&drag.stage, Stage::Moving { sampled: old, presented, .. } if presented.get() && *old == sampled);
+            drag.stage = Stage::Moving { at, sampled, presented: Cell::new(presented) };
+        }
+        cx.notify();
+    }
+
+    pub(super) fn pane_drag_moving(&self) -> bool {
+        self.pane_drag.as_ref().is_some_and(|d| matches!(d.stage, Stage::Moving { .. }))
+    }
+
+    pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = &mut self.pane_drag else { return false };
+        if matches!(drag.stage, Stage::Canceled) { return false; }
+        // Consume this gesture's eventual release, not the next Escape key.
+        drag.stage = Stage::Canceled;
         cx.notify();
         true
     }
 
-    pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
-            let mut b = *self.bounds.borrow().get(id)?;
-            match edge {
-                Some(Edge::Left) => b.size.width /= 2.,
-                Some(Edge::Right) => { b.size.width /= 2.; b.origin.x += b.size.width; }
-                Some(Edge::Top) => b.size.height /= 2.,
-                Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
-                None => {}
+    fn pane_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.pane_drag.take() else { return false };
+        cx.notify();
+
+        match &drag.stage {
+            Stage::Pressed => {
+                if let Source::Tab(id) = &drag.source
+                    && self.drag_space(&drag).is_some()
+                    && (at.x - drag.down.x).abs().max((at.y - drag.down.y).abs()) < settings::z(DRAG_THRESHOLD)
+                    && self.tab_dock_regions.tab(&drag.space, id).is_some_and(|b| b.contains(&at))
+                {
+                    self.run_key("tab.select", json!({ "id": id }), window, cx);
+                }
             }
-            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
-                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
-        });
+            Stage::Moving { sampled: Some(shown), presented, .. } if presented.get() => {
+                // A vanished or moved target must not fall through to whatever
+                // happens to occupy its old position, or commit a different preview.
+                if window.is_window_active() && self.drop_at(&drag, at, window.viewport_size()).as_ref() == Some(shown) {
+                    self.commit_placement(&drag, &shown.place, window, cx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn commit_placement(&mut self, drag: &PaneDrag, place: &Placement, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.drag_space(drag) else { return };
+        if let Err(error) = self.require_document(space.machine.as_deref()) {
+            self.command_error("Move", &error, window, cx);
+            return;
+        }
+        let changed = match (&drag.source, place) {
+            (Source::Tab(id), Placement::Reorder { index, .. }) => self.model.move_tab(id, *index),
+            (Source::Tab(id), Placement::Dock { target, edge }) => self.model.dock_tab(&drag.space, id, &drag.shown_tab, target, *edge),
+            (Source::Pane(id), Placement::Detach(at)) => self.model.detach_pane(&drag.space, &drag.shown_tab, id, at),
+            (Source::Pane(id), Placement::Move { target, edge }) => self.model.move_pane(id, target, *edge),
+            _ => false,
+        };
+        if changed {
+            self.sync(window, cx);
+            self.flush_documents(false, window, cx);
+            cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+        }
+    }
+
+    fn paint_placement(&self, window: &mut Window) {
+        self.tab_dock_regions.refresh(window);
+        if let Some(drag) = &self.pane_drag
+            && let Stage::Moving { at, sampled: Some(sampled), presented } = &drag.stage
+        {
+            let current = self.drop_at(drag, *at, window.viewport_size());
+            presented.set(current.as_ref() == Some(sampled));
+            if presented.get() {
+                sampled.paint(window);
+            }
+        }
+    }
+
+    pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
-            .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
-            .children(preview).child(canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = t.update(cx, |this, cx| {
-                            this.pane_hover(ev.position, cx);
-                            this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
-                        });
-                    }
-                });
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left
-                        && t.update(cx, |this, cx| this.pane_release(ev.position, window, cx)).unwrap_or(false)
-                    { cx.stop_propagation(); }
-                });
-            },
-        ).absolute().size_full()).into_any_element()
+            .when(self.pane_drag_moving(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
+            .child(canvas(
+                |_, _, _| {},
+                move |_, _, window, cx| {
+                    let Some(entity) = this.upgrade() else { return };
+                    entity.read(cx).paint_placement(window);
+                    let t = this.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = t.update(cx, |this, cx| {
+                                this.pane_hover(ev.position, cx);
+                                this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), window.viewport_size(), cx);
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left
+                            && this.update(cx, |this, cx| this.pane_release(ev.position, window, cx)).unwrap_or(false)
+                        {
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            ).absolute().size_full()).into_any_element()
     }
 }
 

@@ -10,6 +10,7 @@ mod floats;
 mod core_events;
 mod movable;
 mod pane_drag;
+pub(crate) use pane_drag::tab_dock_component;
 mod app_tabs;
 mod pane_size;
 mod side_panel;
@@ -556,6 +557,7 @@ pub struct AppWindow {
     footer_heights: HashMap<String, f32>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
+    tab_dock_regions: pane_drag::TabRegions,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -729,6 +731,7 @@ impl AppWindow {
             footer_heights: HashMap::new(),
             float_drag: None,
             pane_drag: None,
+            tab_dock_regions: Default::default(),
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             side_scroll: RefCell::default(),
@@ -5741,11 +5744,10 @@ impl AppWindow {
                 }
                 let _ = reply.send(self.control(cmd, window, cx));
             }
-            // A click in a browser pane happens in the shown tab: what it opens
-            // is for the agent that tab was opened for.
+            // New browser tabs keep the focused page's association even in a mixed split.
             Request::BrowserLink { url } => {
                 let space = self.model.active_space();
-                let origin = space.and_then(|s| model::tab_origin(s, s.active_tab()?));
+                let origin = self.model.focused_pane_origin();
                 let space = space.map(|s| s.id.clone());
                 self.route_link(links::Target::Url(url), None, space, origin, None, "browser", false, window, cx);
             }
@@ -7937,15 +7939,17 @@ impl Render for AppWindow {
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    if this.pane_drag.is_some() {
-                        this.cancel_pane_drag(cx);
+                    if this.cancel_pane_drag(cx) {
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
                         cx.stop_propagation();
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.pointer = ev.position;
+                if ev.button == MouseButton::Left { this.pane_drag = None; }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -7970,7 +7974,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
-            .child(crate::browser::end_frame(self.pane_drag.is_some()))
+            .child(crate::browser::end_frame(!cfg!(windows) && self.pane_drag_moving()))
             .child(crate::bench::frame_end())
     }
 }
@@ -10773,6 +10777,111 @@ export default class TestSettings extends Settings {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn strip_and_grip_move_the_same_panes_without_lifecycle_commands() {
+        in_own_process("pointer_placement_round_trip");
+    }
+
+    #[gpui::test]
+    fn pointer_placement_round_trip(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton::Left;
+        use serde_json::json;
+        if !running_alone("pointer_placement_round_trip") { return; }
+        let strip = r#"
+import { View, div, h_flex } from "gpui-kit";
+import { TabDockRegion } from "herdr-browser";
+export default class Probe extends View {
+  render() {
+    return h_flex().relative().size_full().overflow_hidden().child(TabDockRegion("s"))
+      .children(["a", "b", "c"].map(id => div().relative().w(80).h_full().child(TabDockRegion("s", id))));
+  }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", strip, json!({
+            "id": "root", "type": "column", "children": [
+                {"id": "strip", "type": "block", "size": {"px": 40}, "content": {"mod": "probe"}},
+                {"id": "area", "type": "block", "content": {"context": true}}
+            ]
+        }));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s", "Space", ".", crate::model::Tab::new("a", "A", "pa", "t1"));
+                this.model.add_tab("s", crate::model::Tab::new("b", "B", "pb", "t2"));
+                this.model.add_tab("s", crate::model::Tab::new("c", "C", "pc", "t3"));
+                this.model.select_tab("a");
+                this.sync(window, cx);
+                this.focus.focus(window, cx);
+            });
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let pane = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|_, cx| view.read(cx).bounds.borrow()[id])
+        };
+        let active = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).model.active_tab().unwrap().id.clone());
+        let mods = gpui::Modifiers::default();
+        let a = gpui::point(gpui::px(30.), gpui::px(20.));
+        let b = gpui::point(gpui::px(110.), gpui::px(20.));
+
+        draw(cx);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_click(b, mods);
+        assert_eq!(active(cx), "b");
+        draw(cx);
+        cx.simulate_mouse_move(a, None, mods);
+        cx.simulate_click(a, mods);
+        assert_eq!(active(cx), "a");
+        draw(cx);
+
+        let target = pane(cx, "pa");
+        let right = gpui::point(target.right() - gpui::px(10.), target.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(right, Left, mods);
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(right, Left, mods);
+        cx.update(|_, cx| assert!(view.read(cx).model.tab("b").is_some()));
+
+        draw(cx);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(right, Left, mods);
+        draw(cx);
+        cx.simulate_mouse_up(right, Left, mods);
+        draw(cx);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            assert!(model.tab("b").is_none());
+            assert_eq!(model.active_tab().unwrap().id, "a");
+            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
+            assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
+        });
+
+        let moved = pane(cx, "pb");
+        let grip = gpui::point(moved.center().x, moved.top() + super::settings::z(9.));
+        cx.simulate_mouse_move(grip, None, mods);
+        draw(cx);
+        cx.simulate_mouse_down(grip, Left, mods);
+        let before_c = gpui::point(gpui::px(161.), gpui::px(20.));
+        cx.simulate_mouse_move(before_c, Left, mods);
+        draw(cx);
+        cx.simulate_mouse_up(before_c, Left, mods);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            let space = model.active_space().unwrap();
+            let extracted = space.active_tab().unwrap();
+            assert_eq!(space.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", extracted.id.as_str(), "c"]);
+            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
+            assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
+            assert_eq!(model.tab("a").unwrap().root.panes().len(), 1);
+        });
     }
 
     #[test]

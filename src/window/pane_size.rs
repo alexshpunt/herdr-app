@@ -147,7 +147,12 @@ fn shares(children: &[&Node], available: f32, zoom: f32) -> Vec<f32> {
 }
 
 fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32) -> Option<Bounds<Pixels>> {
+    node_bounds(n, bounds, target, frame, focused, zoom, false)
+}
+
+fn node_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&PaneFrame>, focused: &HashSet<String>, zoom: f32, outer: bool) -> Option<Bounds<Pixels>> {
     if n.hidden { return None; }
+    if outer && n.id == target { return Some(bounds); }
     let border = node_border(n, focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
     let mut origin = bounds.origin + point(px(border), px(border));
     let size = inset(bounds.size, 2.0 * border, 2.0 * border);
@@ -165,7 +170,7 @@ fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&P
             let available = f32::from(if row { size.width } else { size.height }) - separator * children.len().saturating_sub(1) as f32;
             for (child, span) in children.iter().zip(shares(&children, available, zoom)) {
                 let size = if row { gpui::size(px(span), size.height) } else { gpui::size(size.width, px(span)) };
-                if let Some(bounds) = block_bounds(child, Bounds::new(origin, size), target, frame, focused, zoom) { return Some(bounds); }
+                if let Some(bounds) = node_bounds(child, Bounds::new(origin, size), target, frame, focused, zoom, outer) { return Some(bounds); }
                 if row { origin.x += px(span + separator); } else { origin.y += px(span + separator); }
             }
             None
@@ -173,7 +178,7 @@ fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&P
         Kind::Stack { header, .. } => {
             let height = header.as_ref().map_or(0.0, header_height) * zoom;
             if header.as_ref().is_some_and(|h| !h.bottom()) { origin.y += px(height); }
-            block_bounds(n.active_child()?, Bounds::new(origin, inset(size, 0.0, height)), target, frame, focused, zoom)
+            node_bounds(n.active_child()?, Bounds::new(origin, inset(size, 0.0, height)), target, frame, focused, zoom, outer)
         }
         _ => None,
     }
@@ -318,6 +323,21 @@ impl AppWindow {
         let candidates = tab.root.visible_blocks().into_iter().filter(|n| n.is_pane() && n.id != from)
             .filter_map(|n| Some((n.id.clone(), geometry(&n.id)?)));
         nearest(geometry(from)?, dir, candidates, &self.pane_history)
+    }
+
+    /// The space an existing pane or subtree will occupy after placing it.
+    pub(super) fn placement_bounds(&self, tab: &Tab, moved: &str) -> Option<Bounds<Pixels>> {
+        let (context, area) = self.context_area()?;
+        let frame = match context.content() {
+            Some(Content::Context { pane: Some(style), .. }) => TabFrame::for_tab(style, tab).map(|f| f.style),
+            _ => None,
+        };
+        let zoom = settings::zoom();
+        let (y, x) = padding(context);
+        let origin = self.bounds.borrow().get(&context.id)?.origin + point(px(x * zoom), px(y * zoom));
+        let bounds = Bounds::new(origin, inset(area, 2. * x * zoom, 2. * y * zoom));
+        let focused = tab.focused_pane().and_then(|p| tab.root.path_to(&p)).unwrap_or_default().into_iter().collect();
+        node_bounds(tab.shown(), bounds, moved, frame, &focused, zoom, true).map(|area| area.intersect(&bounds))
     }
 
     /// The pane header the shown layout gives every pane, if it gives one.
