@@ -66,6 +66,10 @@ const FILES: &[(&str, &str)] = &[
         "pane-input-fence.mjs",
         include_str!("../integrations/orchestration/pane-input-fence.mjs"),
     ),
+    (
+        "launch-shell.sh",
+        include_str!("../integrations/orchestration/launch-shell.sh"),
+    ),
 ];
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
