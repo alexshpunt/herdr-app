@@ -446,6 +446,9 @@ A layout is a tree of nodes. Four types:
 Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
   (shares of what fixed siblings leave), `min` / `max` (px), `hidden`.
+- For a fixed chrome strip, `"scale_with_ui": true` makes its pixel size and
+  min/max follow the UI font size. Its dimensions are unchanged at 14 px;
+  the whole strip still follows zoom.
 - Paint: `background` (a color; `{ "gradient": ["#2a6cbd", "#0b2a57"], "angle": 165 }`;
   or `{ "image": "backgrounds/sky.jpg", "fit": "cover" | "contain" }`, a path in
   the home folder), `border` (`{ "width": 1, "color": "border" }`), `radius`,
@@ -1588,7 +1591,7 @@ use `if (checking()) return;` before starting helpers or writing files.
 ```js
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, spaces, theme, run } from "herdr";
+import { exec, spaces, theme, run, uiText, uiSize } from "herdr";
 
 export default class Branches extends View {
   init(_props, cx) {
@@ -1610,12 +1613,12 @@ export default class Branches extends View {
 
   render(cx) {
     const t = theme();
-    return v_flex().size_full().bg(t.surface).p(10).gap(4).text_size(13).children(
+    return v_flex().size_full().bg(t.surface).p(uiSize(10)).gap(uiSize(4)).text_size(uiText.body).children(
       spaces().map((p) =>
-        h_flex().id(`b-${p.id}`).gap(8).hover((s) => s.bg(t.raised))
+        h_flex().id(`b-${p.id}`).gap(uiSize(8)).hover((s) => s.bg(t.raised))
           .on_click(() => run("space.select", { id: p.id }))
           .child(div().text_color(p.active ? t.foreground : t.muted).child(p.name))
-          .child(div().text_color(t.dim).child(this.branch[p.id] ?? ""))));
+          .child(div().text_size(uiText.secondary).text_color(t.dim).child(this.branch[p.id] ?? ""))));
   }
 }
 ```
@@ -1667,6 +1670,15 @@ Rules:
   See `herdr.d.ts` for what each platform reports.
 
 ### UI
+
+For interface chrome, import `uiText`, `uiSize` and `uiPixels` from `herdr`.
+Use `uiText.body` for names, items and controls, `uiText.secondary` for
+supporting text, `uiText.caption` for small counts and hints, and
+`uiText.heading` or `uiText.title` for headings. They are rem values, so they
+follow the UI font size and zoom. Use `uiSize(24)` for a 24 px icon, row or
+padding at the 14 px reference size. For math that needs a number, such as an
+array of virtual row heights, use `uiPixels(24)`: it applies the UI font size,
+but not zoom. Don't pass that result through `uiSize` again.
 
 Chained builders with GPUI's snake_case names: `div()`, `h_flex()`,
 `v_flex()`; `.size_full()`, `.flex_1()`, `.gap(n)`, `.p(n)`, `.px(n)`,
