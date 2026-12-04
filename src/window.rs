@@ -2862,8 +2862,8 @@ impl AppWindow {
         for t in self.terms.values() {
             if let Some(record) = self.live.get(&t.address) {
                 t.view.update(cx, |v, cx| v.sleep_state(record, self.core.clone(), cx));
-                if record["pid"].as_u64().is_some() {
-                    t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
+                if let Some(pid) = record["pid"].as_u64() {
+                    t.view.update(cx, |v, cx| v.reattach_if_needed(pid, self.core.clone(), cx));
                 }
             }
             self.tell_term(&t.view, &t.address, cx);
@@ -3766,6 +3766,10 @@ impl AppWindow {
     /// Runs a command for the person (keys, clicks, menus, mods): a missing
     /// name is asked for.
     fn run(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "terminal.restart" {
+            self.restart_terminal_request(&args, None, window, cx);
+            return;
+        }
         if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
             self.agent_request(name.into(), args, None, None, None, window, cx);
             return;
@@ -5556,6 +5560,65 @@ impl AppWindow {
         Some((name.into(), args, machine))
     }
 
+    fn restart_terminal_request(&mut self, args: &Value, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+        const NAME: &str = "terminal.restart";
+        let validation = (|| {
+            let command = crate::commands::find(NAME).expect("registered restart command");
+            crate::commands::validate_args(command, args)?;
+            let address = Self::arg(args, "terminal").filter(|s| !s.trim().is_empty())
+                .ok_or("terminal.restart needs terminal")?;
+            let record = self.live.get(address).ok_or("Terminal not found")?;
+            if !record["restartable"].is_boolean() {
+                return Err("This terminal's Core does not support restart".to_owned());
+            }
+            if args["confirmed"] != true
+                && let Some(detail) = restart_confirmation(address, &self.live)
+            {
+                if reply.is_some() {
+                    return Err(format!("{detail} Pass confirmed: true to restart."));
+                }
+                // Let the confirmed command recheck that the terminal still exists.
+                return Ok((address, Some(detail)));
+            }
+            Ok((address, None))
+        })();
+        let address = match validation {
+            Ok((address, Some(detail))) => {
+                let args = json!({"terminal":address,"confirmed":true});
+                self.confirm("Restart agent?", detail, NAME, args, window, cx);
+                return;
+            }
+            Ok((address, None)) => address.to_owned(),
+            Err(error) => {
+                if let Some(reply) = reply { let _ = reply.send(json!({"error":error})); }
+                else { self.error_notice("Could not restart agent", &error, window, cx); }
+                return;
+            }
+        };
+        let core = self.core.clone();
+        let interactive = reply.is_none();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                match core.call_timeout(NAME, json!({"terminal":address}), Duration::from_secs(15)) {
+                    Ok(record) => Ok(record),
+                    Err(error) => {
+                        // Don't duplicate a failure already shown in the pane and row.
+                        let persisted = interactive && error.downcast_ref::<crate::hc::RpcError>()
+                            .and_then(|rpc| rpc.0["message"].as_str())
+                            .is_some_and(|message| core.terminal_get_timeout(&address, &["state", "wake_error"], Duration::from_secs(2))
+                                .is_ok_and(|record| record["state"] == "asleep" && record["wake_error"] == message));
+                        Err((format!("{error:#}"), persisted))
+                    }
+                }
+            }).await;
+            if let Some(reply) = reply {
+                let _ = reply.send(result.unwrap_or_else(|(error, _)| json!({"error":error})));
+            } else if let Err((error, false)) = result {
+                let _ = this.update_in(cx, |this, window, cx| this.error_notice("Could not restart agent", &error, window, cx));
+            }
+        }).detach();
+    }
+
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -5588,6 +5651,10 @@ impl AppWindow {
             Request::Control { cmd, reply } => {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+                    if name == "terminal.restart" {
+                        self.restart_terminal_request(&args, Some(reply), window, cx);
+                        return;
+                    }
                     if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
                         self.agent_request(name.into(), args, Some(reply), None, cmd["_agent_deadline"].as_u64(), window, cx);
                         return;
@@ -7519,6 +7586,38 @@ fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<Strin
     }
 }
 
+fn restart_confirmation(address: &str, live: &HashMap<String, Value>) -> Option<&'static str> {
+    let record = live.get(address)?;
+    let working = record["state"] == "live" && crate::hc::status_word(&record["status"]) == "working";
+    let session = crate::agents::pi_label(record).and_then(|pi| pi["session"].as_str().map(str::to_owned));
+    let helpers = live.iter().any(|(child, terminal)| {
+        if child == address || !matches!(terminal["state"].as_str(), Some("live" | "waking")) {
+            return false;
+        }
+        let mut current = terminal;
+        for _ in 0..live.len() {
+            if let Some(owner) = current.pointer("/labels/herdr.helper-owner").and_then(Value::as_str)
+                .and_then(|label| serde_json::from_str::<Value>(label).ok())
+                && owner["terminal"] == address
+                && session.as_deref().is_some_and(|session| owner["session"] == session)
+            {
+                return true;
+            }
+            let Some(parent) = current["parent"].as_str() else { break };
+            if parent == address { return true; }
+            let Some(next) = live.get(parent) else { break };
+            current = next;
+        }
+        false
+    });
+    match (working, helpers) {
+        (true, true) => Some("Restarting stops the agent's current work. Its helpers keep running."),
+        (true, false) => Some("Restarting stops the agent's current work."),
+        (false, true) => Some("This agent has live helpers. They keep running while it restarts."),
+        (false, false) => None,
+    }
+}
+
 fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, Value>, walk: impl Fn(&str) -> bool) -> Vec<String> {
     let mut i = 0;
     while i < doomed.len() {
@@ -7875,6 +7974,23 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restart_asks_before_stopping_work_or_restarting_an_owner() {
+        use super::{HashMap, json, restart_confirmation};
+        let address = "peer/t1";
+        let mut live = HashMap::from([(address.into(), json!({"state":"live","status":"idle"}))]);
+        assert!(restart_confirmation(address, &live).is_none());
+        live.get_mut(address).unwrap()["status"] = json!("working");
+        assert!(restart_confirmation(address, &live).is_some());
+        // A sleeping agent may retain its old status, but it no longer has a running turn.
+        live.get_mut(address).unwrap()["state"] = json!("asleep");
+        assert!(restart_confirmation(address, &live).is_none());
+        live.insert("t2".into(), json!({"state":"asleep","parent":address}));
+        live.insert("t3".into(), json!({"state":"live","parent":"t2"}));
+        assert!(restart_confirmation(address, &live).is_some());
+        live.remove("t3");
+        assert!(restart_confirmation(address, &live).is_none());
+    }
     #[test]
     fn helper_owner_is_in_initial_terminal_labels_only_when_present() {
         let owner = serde_json::json!({"terminal":"workstation/t1","session":"s1"});

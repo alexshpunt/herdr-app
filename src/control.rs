@@ -18,6 +18,7 @@ fn request_timeout(cmd: &Value) -> Duration {
     let seconds = match cmd["do"].as_str() {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open") => 90,
         Some("agent.send") => 60,
+        Some("terminal.restart") => 20,
         Some("agent.inspect" | "agent.history" | "agent.stop" | "agent.remove") => 30,
         _ if cmd.get("shot").is_some() => 30,
         _ => 5,

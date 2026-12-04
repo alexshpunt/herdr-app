@@ -206,6 +206,15 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 |---|---|
 | `terminal` | yes |
 
+## `terminal.restart`
+
+Restart a recoverable terminal in place with its saved session. Pass confirmed: true to restart a working agent or an agent with live helpers.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `confirmed` | no |
+
 ## `space.select`
 
 Show a space (by position or id).

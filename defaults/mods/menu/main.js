@@ -55,12 +55,17 @@ function items(p, git) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
-    case "tab":
+    case "tab": {
+      const inTab = panes().filter(pane => pane.tab === tg.id && pane.terminal);
+      const target = inTab.length === 1 ? inTab[0] : inTab.find(pane => pane.focused);
+      const terminal = target && terminals().find(t => t.address === target.terminal);
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
+        ...(terminal?.restartable === true ? [["Restart", "terminal.restart", { terminal: terminal.address }]] : []),
         ["Close", "tab.close", { id: tg.id }],
       ];
+    }
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
@@ -81,6 +86,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
+  if (command === "terminal.restart") return "mods/menu/rotate-cw.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
