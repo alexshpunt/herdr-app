@@ -1,6 +1,6 @@
-"""Check Windows keyboard focus after leaving a native browser tab.
+"""Check Windows keyboard focus after clicking outside or leaving a native browser.
 
-Run on an interactive test desktop with hc on PATH:
+Run on an interactive test desktop with hc and Node.js on PATH:
     py -3 tests/browser_focus_live.py path/to/herdr-app.exe
 
 The test takes the foreground briefly and creates its own App home and core.
@@ -70,6 +70,10 @@ class Desktop:
         self.attach = bind(user, 'AttachThreadInput', w.BOOL, w.DWORD, w.DWORD, w.BOOL)
         self.thread = bind(kernel, 'GetCurrentThreadId', w.DWORD)
         self.gui = bind(user, 'GetGUIThreadInfo', w.BOOL, w.DWORD, c.POINTER(self.GUIThreadInfo))
+        self.window_rect = bind(user, 'GetWindowRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
+        self.screen_to_client = bind(user, 'ScreenToClient', w.BOOL, w.HWND, c.POINTER(w.POINT))
+        self.send = bind(user, 'SendMessageTimeoutW', w.LPARAM, w.HWND, w.UINT, w.WPARAM,
+                         w.LPARAM, w.UINT, w.UINT, c.POINTER(c.c_size_t))
 
     def find(self, class_name, parent=None, pid=None):
         matches = []
@@ -105,13 +109,28 @@ class Desktop:
         finally:
             self.attach(own, target, False)
 
+    def click_sidebar(self, host, container):
+        rect = w.RECT()
+        if not self.window_rect(container, c.byref(rect)):
+            raise c.WinError(c.get_last_error())
+        point = w.POINT(rect.left, (rect.top + rect.bottom) // 2)
+        if not self.screen_to_client(host, c.byref(point)):
+            raise c.WinError(c.get_last_error())
+        assert point.x > 0 and point.y > 0, 'Fixture needs a native sidebar to the left of the page'
+        position = (point.y << 16) | (point.x // 2)
+        result = c.c_size_t()
+        for message, buttons in ((0x0201, 1), (0x0202, 0)):  # WM_LBUTTONDOWN / WM_LBUTTONUP
+            if not self.send(host, message, buttons, position, 2, 2000, c.byref(result)):
+                raise c.WinError(c.get_last_error())
+
 
 def check(exe, root, page):
     home = root / 'home'
     home.mkdir()
     (home / 'shared.json').write_text(json.dumps({'layout': 'main', 'frame.welcomed': 'skipped'}))
     env = dict(os.environ, HERDR_APP_HOME=str(home), HC_SESSION=f'webview-{uuid.uuid4().hex[:12]}',
-               XDG_CONFIG_HOME=str(root / 'config'), XDG_STATE_HOME=str(root / 'state'))
+               XDG_CONFIG_HOME=str(root / 'config'), XDG_STATE_HOME=str(root / 'state'),
+               PI_CODING_AGENT_DIR=str(root / 'pi-agent'))
     for key in ('HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE'):
         env.pop(key, None)
 
@@ -136,6 +155,10 @@ def check(exe, root, page):
     cli('hc', 'server', 'start')
     app = None
     try:
+        assert json.loads(cli('hc', 'machine', 'ls', '--json'))['machines'] == []
+        scratch = cli('hc', 'exec', '--timeout', '10', '--', 'node', '-e',
+                      'process.stdout.write(JSON.stringify(process.env.PI_CODING_AGENT_DIR ?? null))')
+        assert json.loads(scratch) == env['PI_CODING_AGENT_DIR'], 'Core is not using the scratch Pi directory'
         app = sp.Popen([exe], env=env, stdin=sp.DEVNULL)
         wait_for(ready, 'Herdr IPC did not start', 60)
         host = wait_for(lambda: desktop.find('Zed::Window', pid=app.pid), 'Herdr window did not open')
@@ -163,6 +186,16 @@ def check(exe, root, page):
             assert desktop.foreground() == host, 'The test window lost foreground before the transition'
             desktop.focus_child(child)
             wait_for(lambda: desktop.is_child(container, desktop.focused(host)), 'WebView2 did not take focus')
+            if transition == 'close':
+                desktop.click_sidebar(host, container)
+                assert desktop.foreground() == host, 'The test window lost foreground during the click'
+                wait_for(lambda: desktop.focused(host) == host,
+                         'native click: keyboard focus did not return to Herdr', 2)
+                assert desktop.visible(container), 'The native click hid WebView2'
+                print('PASS: native click returned keyboard focus without hiding WebView2', flush=True)
+                desktop.focus_child(child)
+                wait_for(lambda: desktop.is_child(container, desktop.focused(host)),
+                         'WebView2 could not take focus again')
             if transition == 'close':
                 do('tab.close', id=browser['tab'], confirmed=True)
             else:
