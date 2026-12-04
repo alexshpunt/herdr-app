@@ -2247,7 +2247,7 @@ fn is_icon(text: &str) -> bool {
 fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconGlyph> {
     let c = text.chars().next().filter(|_| is_icon(text))?;
     let id = ts.resolve_font(font);
-    if ts.advance(id, px(crate::settings::font_size()), c).is_ok() {
+    if ts.advance(id, px(render_font_size()), c).is_ok() {
         return None;
     }
     icon_glyph(c)
@@ -2470,6 +2470,12 @@ fn needs_ligatures(text: &str, font: &Font) -> bool {
         || text.as_bytes().windows(2).any(|pair| pair[0].is_ascii_punctuation() && pair[1].is_ascii_punctuation())
 }
 
+/// Font size in GPUI logical pixels. The window applies monitor DPI at paint time.
+fn render_font_size() -> f32 {
+    let size = crate::settings::font_size();
+    if cfg!(windows) { size * (96.0 / 72.0) } else { size }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CellMetrics {
     size: Size<Pixels>,
@@ -2485,7 +2491,7 @@ struct CellMetrics {
 fn cell_metrics(window: &Window) -> CellMetrics {
     let ts = window.text_system();
     let id = ts.resolve_font(&cell_font(false, false));
-    let (fs, scale) = (crate::settings::font_size(), window.scale_factor());
+    let (fs, scale) = (render_font_size(), window.scale_factor());
     // Asked for on every frame; changes with the font, size, scale, line height or cell width.
     thread_local!(static LAST: Cell<Option<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { Cell::new(None) });
     let s = crate::settings::get();
@@ -2499,6 +2505,40 @@ fn cell_metrics(window: &Window) -> CellMetrics {
     metrics
 }
 
+#[cfg(windows)]
+fn font_cell_metrics(ts: &WindowTextSystem, id: FontId, fs: f32, scale: f32, line_height: f32, cell_width: f32) -> CellMetrics {
+    // Match Windows Terminal's Atlas renderer: DirectWrite design metrics and
+    // the advance of '0', rounded only after conversion to device pixels.
+    let em = fs * scale;
+    let metrics = ts.font_metrics(id);
+    let unit = em / metrics.units_per_em.max(1) as f32;
+    let face_width = ts.ch_advance(id, px(em)).map(f32::from).unwrap_or(em * 0.5);
+    let width = adjusted_cell_width(face_width.round().max(1.0), cell_width);
+    let ascent = metrics.ascent * unit;
+    let gap = metrics.line_gap * unit;
+    let face_height = ascent - metrics.descent * unit + gap;
+    let height = (face_height.round().max(1.0) * line_height).round().max(1.0);
+    let baseline = (ascent + (gap + height - face_height) / 2.0).round();
+
+    let strike = ts.font_table(id, *b"OS/2").as_deref().and_then(ttf_parser::os2::Table::parse)
+        .map(|table| table.strikeout_metrics());
+    let underline_thickness = (metrics.underline_thickness * unit).round().max(1.0);
+    let (strike_pos, strike_thickness) = strike.map_or(
+        (metrics.x_height * unit / 2.0, underline_thickness),
+        |metrics| (metrics.position as f32 * unit, (metrics.thickness as f32 * unit).round().max(1.0)),
+    );
+    CellMetrics {
+        size: size(px(width / scale), px(height / scale)),
+        glyph_x: px(glyph_x(width, face_width) / scale),
+        baseline: px(baseline / scale),
+        underline: px((baseline - metrics.underline_position * unit).round() / scale),
+        underline_thickness: px(underline_thickness / scale),
+        strike: px((baseline - strike_pos).round() / scale),
+        strike_thickness: px(strike_thickness / scale),
+    }
+}
+
+#[cfg(not(windows))]
 fn font_cell_metrics(ts: &WindowTextSystem, id: FontId, fs: f32, scale: f32, line_height: f32, cell_width: f32) -> CellMetrics {
     // FreeType uses integer y_ppem for metrics; CoreText uses the requested size.
     let em = if cfg!(target_os = "macos") { fs * scale } else { (fs * scale).round().max(1.0) };
@@ -2572,6 +2612,7 @@ fn adjusted_cell_width(width: f32, multiplier: f32) -> f32 {
 }
 
 // Ghostty puts an odd extra pixel on the edge that best centres the face.
+#[cfg(any(not(windows), test))]
 fn adjusted_cell_height(height: f32, face_height: f32, face_y: f32, multiplier: f32) -> (f32, f32) {
     let adjusted = (height * multiplier).round().max(1.0);
     let half = (adjusted - height) / 2.0;
@@ -2617,7 +2658,7 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
         return None;
     }
     let first = c.text.chars().next()?;
-    let size = px(crate::settings::font_size());
+    let size = px(render_font_size());
     let primary = ts.resolve_font(font);
     if ts.advance(primary, size, first).is_ok() {
         return None;
@@ -2951,7 +2992,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             strikethrough: None,
         };
         let width = cell.width * if c.wide { 2.0 } else { (x - start) as f32 };
-        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(crate::settings::font_size())), &[run], None)
+        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(render_font_size())), &[run], None)
             .with_cell_positions(&positions, width);
         ops.push(RowOp::Text { x: start, line });
     }
@@ -3214,7 +3255,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
+    let with = (render_font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -3382,7 +3423,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                         underline: None,
                         strikethrough: None,
                     };
-                    let line = window.text_system().shape_line(c.text.clone().into(), px(crate::settings::font_size()), &[run], None);
+                    let line = window.text_system().shape_line(c.text.clone().into(), px(render_font_size()), &[run], None);
                     paint_cell_text(&line, p, metrics, window, cx);
                 }
             }
@@ -3408,7 +3449,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
+        let line = window.text_system().shape_line(text.into(), px(render_font_size()), &[run], None);
         window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
         paint_cell_text(&line, p, metrics, window, cx);
         let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
@@ -5693,6 +5734,27 @@ mod tests {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             gpui::div()
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminal_rounds_cells_after_display_scaling() {
+        use super::*;
+
+        // NoopTextSystem reports 0.6 em advance, 1.025 em ascent and 0.275 em descent.
+        let system = Arc::new(TextSystem::new(Arc::new(gpui::NoopTextSystem::new())));
+        let ts = WindowTextSystem::new(system);
+        let id = ts.resolve_font(&font(crate::settings::DEFAULT_FONT));
+        for (fs, scale, cell) in [
+            (16.0, 1.0, (10, 21)),
+            (16.0, 1.5, (14, 31)),
+            (16.5, 1.0, (10, 21)),
+        ] {
+            let metrics = font_cell_metrics(&ts, id, fs, scale, 1.0, 1.0);
+            assert_eq!(device_cell(metrics.size, scale), cell);
+        }
+        let fractional = font_cell_metrics(&ts, id, 16.5, 1.0, 1.0, 1.0);
+        assert_eq!(fractional.baseline, px(17.0));
     }
 
     #[cfg(windows)]
