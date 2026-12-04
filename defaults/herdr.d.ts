@@ -61,6 +61,7 @@ export interface Stream {
  * It ends with `kill()`, when the mod unloads or reloads, and when the app quits. A mod keeps
  * at most 8 streams open.
  *   const stream = spawnStream("node", ["server.js"], { on: props().machine });
+ *   Use on: "" to run on the local Core instead of the App host (e.g. WSL).
  *   stream.onLine((line) => { this.rows.push(JSON.parse(line)); cx.notify(); });
  *   stream.onExit((exit) => { this.error = exit.error ?? exit.stderr; cx.notify(); });
  *   stream.write(JSON.stringify({ page: 3 }));

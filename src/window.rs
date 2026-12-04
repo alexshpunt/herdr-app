@@ -2098,7 +2098,7 @@ impl AppWindow {
         let terminal = self.pane_view_address(&n.id)?;
         if let Some(route) = self.live.get(&terminal).and_then(crate::agents::rpc_pane) {
             self.view_mod("stereo-view")?;
-            let machine = terminal.split_once('/').map(|(machine, _)| machine);
+            let machine = terminal.split_once('/').map(|(machine, _)| machine).unwrap_or("");
             return Some(Instance { name: "stereo-view".into(), props: json!({ "pane": n.id, "terminal": terminal,
                 "view": "gui-v2", "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"], "rpcMachine": machine }) });
         }
