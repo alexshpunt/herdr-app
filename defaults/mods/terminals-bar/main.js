@@ -98,6 +98,7 @@ export default class TerminalsBar extends View {
     if (!space) return div();
     const all = panes();
     const w = win() ?? {};
+    const grouped = Boolean(w.editor_groups);
 
     const tab = (c) => {
       const p = lead(all, c.id);
@@ -158,7 +159,7 @@ export default class TerminalsBar extends View {
           .child(svg("mods/terminals-bar/stack.svg").size(15))
           .child(div().max_w(160).truncate().text_color(C.text).child(space.name)),
       )
-      .child(
+      .when(!grouped, el => el.child(
         h_flex()
           .flex_shrink(1)
           .min_w(0)
@@ -168,7 +169,7 @@ export default class TerminalsBar extends View {
           .rounded(16)
           .bg(C.tray)
           .children(space.tabs.map(tab)),
-      )
+      ))
       .child(div().flex_1())
       .child(iconButton("tm-keys", "command", () => run("app.palette")))
       .child(iconButton("tm-new", "plus", () => run("tab.new", { space: space.id })))

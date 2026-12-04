@@ -152,7 +152,8 @@ export default class Tabs extends View {
   render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
-    const shown = space?.tabs ?? [];
+    const grouped = Boolean(window()?.editor_groups);
+    const shown = grouped ? [] : space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
@@ -257,7 +258,7 @@ export default class Tabs extends View {
       })
       .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
       .on_mouse_up("left", () => { this.pressed = null; })
-      .on_scroll_wheel(e => this.wheel(e))
+      .when(!grouped, el => el.on_scroll_wheel(e => this.wheel(e)))
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))

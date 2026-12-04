@@ -40,8 +40,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("space.close", &[opt("id"), opt("confirmed")], "Close a space and end its terminals (asks first unless confirmed)."),
     cmd("space.rename", &[opt("id"), opt("name")], "Rename a space (asks the person when no name; an empty name: called after where its first terminal is again)."),
     cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
-    cmd("tab.new", &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
-        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's; empty string: the space's machine's home), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space (a tab opened for an agent: after that agent's tabs) and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new)."),
+    cmd("tab.new", &[opt("name"), opt("space"), opt("group"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],
+        "Make a tab in a space (default: the selected one) and optional editor group (default: the selected or owning agent's group; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's; empty string: the space's machine's home), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space (a tab opened for an agent: after that agent's tabs) and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new)."),
     cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
@@ -49,8 +49,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
     cmd("app.open", &[req("mod"), opt("app"), opt("props"), opt("title"), opt("for"), opt("space"), opt("reuse")],
         "Open a mod as an app in a tab of its own (title: its name; default: the app's label) and show it. It is opened for the agent the pane of `for` works for (a terminal: an address, or the id on its machine with space naming its space there; default: the focused pane): that agent's own terminal, else the agent the pane's tab was opened for, else the agent focused last in that tab. Its tab goes after the agent's tab and its earlier tabs and closes with the agent; without an agent it goes after the selected tab. app: which of the mod's mod.json `app` registrations it is. props get `app` (the registration), `origin` (the agent) and `project` (the agent's Git work tree or folder) unless given. An open app is shown again instead, its running copy given the props from nextLink(): with reuse \"agent\" (the default, or the registration's `reuse`) the one opened for that agent, \"project\" the one for that agent on the same project, \"none\" never, and no later open shows one opened so (its props get `reuse: \"none\"`). Returns space, tab, pane and reused."),
-    cmd("app.beside", &[opt("tab")], "Move an app's tab (default: the selected one) into the tab of the agent it was opened for, right of the agent's pane. The app keeps running."),
-    cmd("app.apart", &[opt("pane")], "Move an app beside its agent (default: the focused pane) back into a tab of its own after the agent's tab. The app keeps running."),
+    cmd("app.beside", &[opt("tab")], "Move an app's tab (default: the selected one) into an editor group to the right of its agent's group. The app keeps running."),
+    cmd("app.apart", &[opt("pane")], "Move an app beside its agent (default: the focused pane) back into the agent's group after the agent's tab. The app keeps running."),
     cmd("terminal.open", &[opt("argv"), opt("folder"), opt("place"), opt("name")], "Start a terminal: as a new tab (place \"tab\", default), or \"right\"/\"down\" of the focused pane."),
     cmd("terminal.keep", &[req("terminal"), opt("place")], "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\"."),
     cmd("terminal.park", &[req("terminal")], "Take a terminal's pane away and disable core keep; it keeps running (a sub-agent shows under its parent again)."),
@@ -189,7 +189,7 @@ pub fn validate_args(c: &Command, args: &Value) -> Result<(), String> {
             for (key, value) in args {
                 if matches!(
                     key.as_str(),
-                    "id" | "pane" | "space" | "terminal" | "target" | "app" | "for" | "tab"
+                    "id" | "pane" | "space" | "group" | "terminal" | "target" | "app" | "for" | "tab"
                 ) && !value.is_string()
                     && !value.is_null()
                 {

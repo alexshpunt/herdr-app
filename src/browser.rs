@@ -603,5 +603,6 @@ pub fn components() -> FrozenComponentRegistry {
     }
     embed::register(&mut registry);
     registry.register(crate::window::tab_dock_component()).unwrap();
+    registry.register(crate::window::group_dock_component()).unwrap();
     registry.freeze().unwrap()
 }

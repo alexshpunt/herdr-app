@@ -9,6 +9,7 @@ use herdr_shell::{
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Region {
     space: String,
+    group: Option<String>,
     tab: Option<String>,
 }
 
@@ -34,22 +35,33 @@ impl TabRegions {
         });
     }
 
-    pub(super) fn strip(&self, space: &str) -> Option<Bounds<Pixels>> {
-        self.bounds(space, None)
+    pub(super) fn strip(&self, space: &str, group: Option<&str>) -> Option<Bounds<Pixels>> {
+        self.bounds(space, group, None)
     }
 
-    pub(super) fn tab(&self, space: &str, tab: &str) -> Option<Bounds<Pixels>> {
+    pub(in crate::window) fn tab(
+        &self,
+        space: &str,
+        group: Option<&str>,
+        tab: &str,
+    ) -> Option<Bounds<Pixels>> {
         let clipped = self
-            .bounds(space, Some(tab))?
-            .intersect(&self.strip(space)?);
+            .bounds(space, group, Some(tab))?
+            .intersect(&self.strip(space, group)?);
         has_area(clipped).then_some(clipped)
     }
 
-    fn bounds(&self, space: &str, tab: Option<&str>) -> Option<Bounds<Pixels>> {
+    fn bounds(
+        &self,
+        space: &str,
+        group: Option<&str>,
+        tab: Option<&str>,
+    ) -> Option<Bounds<Pixels>> {
         self.visible
             .borrow()
             .get(&Region {
                 space: space.to_owned(),
+                group: group.map(str::to_owned),
                 tab: tab.map(str::to_owned),
             })
             .copied()
@@ -59,7 +71,6 @@ impl TabRegions {
 #[derive(Clone, Copy)]
 pub(super) struct TabSlot<'a> {
     pub(super) id: &'a str,
-    pub(super) index: usize,
     pub(super) bounds: Bounds<Pixels>,
 }
 
@@ -92,39 +103,56 @@ pub(super) fn insertion_line(
     Bounds::new(point(x, tab.top()), size(width, tab.size.height))
 }
 
-struct TabDockRegion;
+pub(in crate::window) fn region_element(
+    space: String,
+    group: Option<String>,
+    tab: Option<String>,
+) -> Div {
+    region(Region { space, group, tab }, false)
+}
 
-impl ComponentMaterializer for TabDockRegion {
-    fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-        let region = request
-            .payload()
-            .downcast_ref::<Region>()
-            .expect("tab dock region payload")
-            .clone();
-        let marker = region.clone();
-        let element = div()
-            .absolute()
-            .inset_0()
-            .when(region.tab.is_some(), |el| {
-                el.cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        let Some(root) = window.root::<AppWindow>().flatten() else {
-                            return;
-                        };
-                        if root.update(cx, |this, cx| {
-                            this.tab_press(
-                                &region.space,
-                                region.tab.as_deref().expect("only tabs handle presses"),
-                                event,
-                                window,
-                                cx,
-                            )
-                        }) {
-                            cx.stop_propagation();
-                        }
-                    })
+pub(in crate::window) fn region_handle(space: String, group: String) -> Div {
+    region(
+        Region {
+            space,
+            group: Some(group),
+            tab: None,
+        },
+        true,
+    )
+}
+
+fn region(region: Region, handle: bool) -> Div {
+    let marker = region.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .when(region.tab.is_some() || region.group.is_some(), |el| {
+            el.cursor(if region.tab.is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::OpenHand
             })
-            .child(
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                let Some(root) = window.root::<AppWindow>().flatten() else {
+                    return;
+                };
+                if root.update(cx, |this, cx| {
+                    this.editor_press(
+                        &region.space,
+                        region.group.as_deref(),
+                        region.tab.as_deref(),
+                        event,
+                        window,
+                        cx,
+                    )
+                }) {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .when(!handle, |el| {
+            el.child(
                 canvas(
                     move |bounds, window, cx| {
                         let Some(root) = window.root::<AppWindow>().flatten() else {
@@ -141,27 +169,71 @@ impl ComponentMaterializer for TabDockRegion {
                 )
                 .absolute()
                 .inset_0(),
-            );
-        request.finish(element)
+            )
+        })
+}
+
+struct TabDockRegion;
+
+impl ComponentMaterializer for TabDockRegion {
+    fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
+        let (target, handle) = request
+            .payload()
+            .downcast_ref::<(Region, bool)>()
+            .expect("tab dock region payload")
+            .clone();
+        request.finish(region(target, handle))
+    }
+}
+
+fn string(arg: Option<&ComponentArgument>) -> Option<String> {
+    match arg? {
+        ComponentArgument::String(s) => Some(s.clone()),
+        ComponentArgument::Optional(Some(s)) => string(Some(s.as_ref())),
+        _ => None,
     }
 }
 
 pub(crate) fn tab_dock_component() -> ComponentDescriptor {
     ComponentDescriptor::new("TabDockRegion", Arc::new(TabDockRegion))
-        .with_documentation("Place first inside a positioned tab item (space ID, tab ID), or its clipped scroll viewport (space ID only). The host handles left-click selection, drag and double-click rename; later children may stop left mouse-down before the item sees it.")
-        .with_constructors(vec![ConstructorDescriptor::new("TabDockRegion", vec![
+        .with_documentation("Legacy tab strip region. Use GroupDockRegion in editor group strips.")
+        .with_constructors(vec![ConstructorDescriptor::new(
+            "TabDockRegion",
+            vec![
+                ArgumentDescriptor::new("space", ArgumentSchema::String),
+                ArgumentDescriptor::new(
+                    "tab",
+                    ArgumentSchema::Optional(Box::new(ArgumentSchema::String)),
+                ),
+            ],
+            |args| {
+                let space = string(args.first()).ok_or("Expected a space ID")?;
+                Ok(ComponentPayload::new((
+                    Region {
+                        space,
+                        group: None,
+                        tab: string(args.get(1)),
+                    },
+                    false,
+                )))
+            },
+        )])
+}
+
+pub(crate) fn group_dock_component() -> ComponentDescriptor {
+    ComponentDescriptor::new("GroupDockRegion", Arc::new(TabDockRegion))
+        .with_documentation("Place first in a positioned editor tab (space, group, tab), clipped strip viewport (space, group), or separate group grip (space, group, null, true). The App handles click, rename and drag. Later controls can consume left mouse-down.")
+        .with_constructors(vec![ConstructorDescriptor::new("GroupDockRegion", vec![
             ArgumentDescriptor::new("space", ArgumentSchema::String),
+            ArgumentDescriptor::new("group", ArgumentSchema::String),
             ArgumentDescriptor::new("tab", ArgumentSchema::Optional(Box::new(ArgumentSchema::String))),
+            ArgumentDescriptor::new("handle", ArgumentSchema::Optional(Box::new(ArgumentSchema::Boolean))),
         ], |args| {
-            let Some(ComponentArgument::String(space)) = args.first() else { return Err("Expected a space ID".into()) };
-            let tab = match args.get(1) {
-                Some(ComponentArgument::Optional(Some(tab))) => match tab.as_ref() {
-                    ComponentArgument::String(tab) => Some(tab.clone()),
-                    _ => return Err("Expected a tab ID".into()),
-                },
-                _ => None,
-            };
-            Ok(ComponentPayload::new(Region { space: space.clone(), tab }))
+            let space = string(args.first()).ok_or("Expected a space ID")?;
+            let group = string(args.get(1)).ok_or("Expected an editor group ID")?;
+            let tab = string(args.get(2));
+            let handle = matches!(args.get(3), Some(ComponentArgument::Optional(Some(v))) if matches!(v.as_ref(), ComponentArgument::Boolean(true)));
+            Ok(ComponentPayload::new((Region { space, group: Some(group), tab }, handle)))
         })])
 }
 
@@ -176,12 +248,10 @@ mod tests {
         let strip = rect(40., 100.);
         let first = TabSlot {
             id: "first-visible",
-            index: 4,
             bounds: rect(40., 36.),
         };
         let last = TabSlot {
             id: "last-visible",
-            index: 5,
             bounds: rect(80., 60.),
         };
         let slots = [first, last];

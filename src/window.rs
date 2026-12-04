@@ -10,7 +10,8 @@ mod floats;
 mod core_events;
 mod movable;
 mod pane_drag;
-pub(crate) use pane_drag::tab_dock_component;
+mod editor_groups;
+pub(crate) use pane_drag::{group_dock_component, tab_dock_component};
 mod app_tabs;
 mod pane_size;
 mod side_panel;
@@ -558,9 +559,6 @@ pub struct AppWindow {
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
     tab_dock_regions: pane_drag::TabRegions,
-    pane_grip_hover: Option<String>,
-    /// Each pane's top row the grip sits centered in: its top header, else a strip.
-    pane_grip_rows: RefCell<HashMap<String, f32>>,
     /// Each side panel block's scroll position.
     side_scroll: RefCell<HashMap<String, ScrollHandle>>,
     /// Side panel sections folded to their headings, by mod name; kept across starts.
@@ -732,8 +730,6 @@ impl AppWindow {
             float_drag: None,
             pane_drag: None,
             tab_dock_regions: Default::default(),
-            pane_grip_hover: None,
-            pane_grip_rows: RefCell::default(),
             side_scroll: RefCell::default(),
             side_folded: side_panel::folded_sections(),
             win_drag: None,
@@ -1436,8 +1432,19 @@ impl AppWindow {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
-        if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
+        if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && self.backup_group_view() && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
+        }
+    }
+
+    fn backup_group_view(&self) -> bool {
+        let path = file("view.json");
+        match crate::persist::backup_once(&path, &file("view-before-tab-groups.json")) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!("could not back up {}: {e}", path.display());
+                false
+            }
         }
     }
 
@@ -1535,12 +1542,15 @@ impl AppWindow {
                 }
             }
         }
-        if self.shows_tab()
-            && let Some(c) = self.model.active_tab()
-        {
-            for n in c.shown().visible_blocks() {
+        if self.shows_tab() {
+            if let Some(space) = self.model.active_space() {
+                mods.extend(self.group_strips(space).filter(|(_, instance)| space.zoom_group.as_ref().is_none_or(|zoom| instance.props["group"] == *zoom)));
+            }
+        }
+        for tab in self.model.visible_tabs().filter(|_| self.shows_tab()) {
+            for n in tab.shown().visible_blocks() {
                 if n.is_pane() && !self.frameless(&n.id) {
-                    if let Some(frame) = self.pane_frame() {
+                    if let Some(frame) = self.pane_frame_for(tab) {
                         for (slot, header) in [("frame", frame.style.header.as_ref()), ("footer", frame.style.footer.as_ref())] {
                             if let Some(h) = header.filter(|h| h.shows_in(self.pane_view_mode(&n.id)))
                                 && let HeaderContent::Mod { name, props } = &h.content
@@ -1600,6 +1610,9 @@ impl AppWindow {
                     out.insert(slot, i);
                 }
             }
+        }
+        for space in &self.model.spaces {
+            out.extend(self.group_strips(space));
         }
         // Frame copies remain owned even when their mode filter hides them.
         let frame = self.chrome.walk().into_iter().find_map(|n| match n.content() {
@@ -1719,7 +1732,7 @@ impl AppWindow {
         if !self.shows_tab() || self.overlays.iter().any(|o| bounds.get(&o.slot).is_some_and(|b| b.contains(&at))) {
             return None;
         }
-        self.model.active_tab()?.shown().visible_blocks().into_iter()
+        self.model.visible_tabs().flat_map(|tab| tab.shown().visible_blocks())
             .find(|pane| pane.is_pane() && bounds.get(&pane.id).is_some_and(|b| b.contains(&at)))
             .map(|pane| pane.id.clone())
     }
@@ -2212,7 +2225,7 @@ impl AppWindow {
 
     /// Whether a pane is in the tab shown now.
     fn pane_in_shown_tab(&self, pane: &str) -> bool {
-        self.shows_tab() && self.model.active_tab().is_some_and(|c| c.shown().visible_blocks().iter().any(|n| n.id == pane))
+        self.shows_tab() && self.model.visible_tabs().any(|c| c.shown().visible_blocks().iter().any(|n| n.id == pane))
     }
 
     /// Ends the gates of panes that do not want their GUI any more (so the next
@@ -2489,10 +2502,10 @@ impl AppWindow {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
-                    let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
+                    let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str()) || pr.zoom_group.as_deref().is_some_and(|group| pr.group_of(&ctx.id) == Some(group) && pr.selected_in_group(&ctx.id));
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, props }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "props": props, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "view": "tui", "views": [] }));
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "props": props, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": false, "view": "tui", "views": [] }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -2506,7 +2519,7 @@ impl AppWindow {
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr).filter(|_| exit.is_none()), "app": a.and_then(|a| a.app.clone()),
                         "program": self.program(addr), "pi_session": exit.map(|e| &e.session),
-                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "focused": focused, "zoomed": zoomed, "movable": false,
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
                     }));
                     if exit.is_some() { continue; }
@@ -2610,11 +2623,12 @@ impl AppWindow {
     fn flush_documents(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.draining || !self.documents_watching { return; }
         let generation = self.core_generation;
+        let backed_up = self.backup_group_view();
         for (machine, slot) in &mut self.documents {
             slot.dirty |= refresh;
             if !slot.ready() { continue; }
             let write = if slot.available && !slot.needs_read() {
-                if self.drag.is_some() { continue; }
+                if self.drag.is_some() || !backed_up { continue; }
                 let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
                 if slot.document.as_ref() == Some(&doc) { continue; }
                 Some(doc)
@@ -2623,7 +2637,7 @@ impl AppWindow {
             };
             let (tx, rx) = std::sync::mpsc::channel();
             slot.start_sync(rx);
-            let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write };
+            let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write, backup_legacy: slot.document.as_ref().is_some_and(crate::mirror::Document::needs_group_migration) };
             let core = self.core.clone();
             // Quit can block the foreground before the continuation gets a turn.
             let job = cx.background_executor().spawn(async move {
@@ -2652,6 +2666,7 @@ impl AppWindow {
     pub fn drain_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.draining { return; }
         self.save();
+        let backed_up = self.backup_group_view();
         self.draining = true;
         QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
         while let Some(address) = self.pending_terminals.keys().next().cloned() {
@@ -2677,11 +2692,12 @@ impl AppWindow {
             let slot = &self.documents[&machine];
             let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
             if slot.document.as_ref() == Some(&doc) { continue; }
+            if !backed_up { continue; }
             if !slot.available {
                 tracing::error!("layout on {machine:?} could not save before quit: {}", slot.error.as_deref().unwrap_or("machine unavailable"));
                 continue;
             }
-            let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write: Some(doc) };
+            let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write: Some(doc), backup_legacy: slot.document.as_ref().is_some_and(crate::mirror::Document::needs_group_migration) };
             let result = crate::mirror_sync::round_timeout(&self.core, work, deadline.saturating_duration_since(Instant::now()));
             self.documents_updated(None, vec![result], window, cx);
         }
@@ -2742,6 +2758,9 @@ impl AppWindow {
                 let on = (!machine.is_empty()).then_some(machine.as_str());
                 document.replace(&mut self.model, on);
                 if first && let Some(view) = &self.initial_view { view.apply_machine(&mut self.model, on); }
+                for space in self.model.spaces.iter_mut().filter(|s| s.machine.as_deref() == on) {
+                    space.migrate_groups();
+                }
                 changed = true;
             }
             if conflict {
@@ -3508,7 +3527,7 @@ impl AppWindow {
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, owner: Option<&Value>, window: &Window) -> Result<Value, String> {
+    fn new_tab(&mut self, space: Option<String>, group: Option<&str>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, owner: Option<&Value>, window: &Window) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -3519,22 +3538,23 @@ impl AppWindow {
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
+        self.add_new_tab_in_group(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus, group);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
     fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
-        if focus {
-            self.model.add_tab(space, tab);
+        self.add_new_tab_in_group(space, tab, focus, None);
+    }
+
+    fn add_new_tab_in_group(&mut self, space: &str, tab: Tab, focus: bool, group: Option<&str>) {
+        if self.model.insert_tab(space, tab, focus, group) && focus {
             self.model.active = Some(space.to_owned());
-        } else {
-            self.model.add_tab_unselected(space, tab);
         }
     }
 
     /// A tab whose only pane is a mod (a file, a board), shown at once unless focus is false.
-    fn new_mod_tab(&mut self, space: Option<String>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
+    fn new_mod_tab(&mut self, space: Option<String>, group: Option<&str>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -3545,27 +3565,29 @@ impl AppWindow {
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })), focus);
+        self.add_new_tab_in_group(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })), focus, group);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
     fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
-        let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
+        let (space, anchor, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
         let follow = folder.is_none();
         // A split stays on the machine of the pane it splits (else its space's).
         let on = target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
         let cwd = new_terminal_folder(folder, || Some(target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback)), on.is_some(), home);
         let new = self.model.fresh_id_on("p", on.as_deref());
-        let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
-        root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
-        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
-            .and_then(|_| self.initial_size(&root, &new, window));
+        let ctx = self.model.fresh_id_on("tb", on.as_deref());
+        let size = self.model.space(&space).and_then(|s| s.group_of(&anchor)).and_then(|g| {
+            let rect = self.bounds.borrow().get(&editor_groups::group_body(g)).copied()?;
+            let area = if axis == Axis::Row { size(rect.size.width * 0.5, rect.size.height) } else { size(rect.size.width, rect.size.height * 0.5) };
+            self.initial_size_in_area(&Tab::new(&ctx, "", &new, "").root, &new, area, window)
+        });
         let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.model.split(&target, axis, &new, &addr);
-        Ok(json!({ "pane": new, "terminal": addr }))
+        self.model.split_as_group(&target, split_edge(axis), Tab::new(&ctx, "", &new, &addr));
+        Ok(json!({ "pane": new, "tab": ctx, "terminal": addr }))
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -3580,8 +3602,9 @@ impl AppWindow {
         let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
         self.require_document(machine.as_deref())?;
         let new = self.model.fresh_id_on("p", machine.as_deref());
-        self.model.split_with(&target, axis, Node::block(new.clone(), Content::Mod { name, props }));
-        Ok(json!({ "pane": new }))
+        let ctx = self.model.fresh_id_on("tb", machine.as_deref());
+        self.model.split_as_group(&target, split_edge(axis), Tab::with_pane(&ctx, "", Node::block(new.clone(), Content::Mod { name, props })));
+        Ok(json!({ "pane": new, "tab": ctx }))
     }
 
     fn stream_finished(&self, pane: &str, cx: &Context<Self>) -> bool {
@@ -3673,8 +3696,7 @@ impl AppWindow {
         }
         self.require_document(machine.as_deref())?;
         let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
-        let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone())
-            .unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
+        let ctx = self.model.fresh_id_on("tb", machine.as_deref());
         let pane = self.model.fresh_id_on("p", machine.as_deref());
         let name = self.live.get(addr).and_then(|r| r["name"].as_str()).filter(|s| !s.is_empty()).map(str::to_owned)
             .or_else(|| self.model.agents.get(addr).and_then(|a| a.app.as_deref()).map(crate::programs::name)).unwrap_or_else(|| addr.to_owned());
@@ -3744,12 +3766,11 @@ impl AppWindow {
                     return;
                 }
                 if self.model.pane_of(&address).is_none() {
-                    let destination = target.filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab))
-                        .or_else(|| self.model.tab(&tab).and_then(|t| t.root.panes().first().map(|p| p.id.clone())));
-                    if let Some(target) = destination {
-                        self.model.split(&target, axis, &pane, &address);
-                    } else {
-                        self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
+                    let new = Tab::new(&tab, &name, &pane, &address);
+                    if !target.as_deref().filter(|p| self.model.space_of(p).is_some_and(|s| s.id == space))
+                        .is_some_and(|target| self.model.split_as_group(target, split_edge(axis), new.clone()))
+                    {
+                        self.model.add_tab(&space, new);
                     }
                 }
                 if let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
@@ -4259,13 +4280,19 @@ impl AppWindow {
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
+                let group = Self::arg(a, "group");
+                let space = Self::owned(a, "space");
+                if let Some(group) = group {
+                    let target = space.as_deref().and_then(|id| self.model.space(id)).or_else(|| space.is_none().then(|| self.model.active_space()).flatten());
+                    if !target.is_some_and(|s| s.group_ids().any(|id| id == group)) { return self.fail(format!("no editor group {group:?} in that space")); }
+                }
                 let r = match Self::owned(a, "mod") {
-                    Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
+                    Some(m) => self.new_mod_tab(space, group, name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
                         self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, owner, window)
                     }
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, owner, window),
+                    None => self.new_tab(space, group, name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, owner, window),
                 };
                 self.answer(r);
             }
@@ -4332,7 +4359,8 @@ impl AppWindow {
                 {
                     let n = p.tabs.len();
                     let step = |k: usize| if name == "tab.next" { (i + k) % n } else { (i + n * k - k) % n };
-                    if let Some(id) = (1..n).map(|k| &p.tabs[step(k)]).find(|c| c.settled.is_none()).map(|c| c.id.clone()) {
+                    let group = p.group_of(&p.tabs[i].id);
+                    if let Some(id) = (1..n).map(|k| &p.tabs[step(k)]).find(|c| c.settled.is_none() && p.group_of(&c.id) == group).map(|c| c.id.clone()) {
                         self.model.select_tab(&id);
                     }
                 }
@@ -4479,7 +4507,7 @@ impl AppWindow {
                         let name = Self::owned(a, "name")
                             .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
                             .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, None, window)
+                        self.new_tab(None, None, &name, Self::owned(a, "folder"), argv, None, true, None, window)
                     }
                 };
                 self.answer(r);
@@ -5024,14 +5052,17 @@ impl AppWindow {
         if self.chrome.find(id).is_some() {
             return self.chrome_mut().find_mut(id);
         }
-        self.model.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find_map(|c| c.root.find_mut(id))
+        self.model.spaces.iter_mut().find_map(|space| {
+            space.groups.as_mut().and_then(|g| g.root.find_mut(id))
+                .or_else(|| space.tabs.iter_mut().find_map(|tab| tab.root.find_mut(id)))
+        })
     }
 
     /// The nearest visible pane, also considering focusable mods for `pane.go`.
     fn neighbor(&self, from: &str, dir: &str, use_history: bool) -> Option<String> {
         let bounds = self.bounds.borrow();
         let cur = *bounds.get(from)?;
-        let mut candidates: Vec<String> = self.model.active_tab().into_iter()
+        let mut candidates: Vec<String> = self.model.visible_tabs()
             .flat_map(|c| c.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone()))
             .collect();
         if use_history {
@@ -5082,7 +5113,7 @@ impl AppWindow {
     fn mod_block_shown(&self, id: &str) -> bool {
         self.copies.contains_key(id)
             && (self.shown_chrome().visible_blocks().iter().any(|n| n.id == id && matches!(n.content(), Some(Content::Mod { .. })))
-                || self.model.active_tab().is_some_and(|t| t.shown().visible_blocks().iter().any(|n| n.id == id)))
+                || self.pane_in_shown_tab(id))
     }
 
     /// Its mod.json says `"focusable": true` (`go` asks only of visible blocks).
@@ -5102,18 +5133,14 @@ impl AppWindow {
         };
         let found = {
             let tab = self.model.tab_of(pane).ok_or_else(|| format!("no pane {pane:?}"))?;
-            // Measurements of a tab not drawn now are stale (or missing).
-            if !self.shows_tab() || self.model.active_tab().map(|t| &t.id) != Some(&tab.id) {
-                return Err("that pane isn't on screen".into());
-            }
-            if !tab.shown().visible_blocks().iter().any(|node| node.id == pane && node.is_pane()) {
-                return Err("that pane isn't on screen".into());
-            }
-            if tab.zoomed.is_some() {
-                return Ok(());
-            }
-            let root = &tab.root;
-            let path = root.path_to(pane).ok_or_else(|| format!("no pane {pane:?}"))?;
+            if !self.pane_in_shown_tab(pane) { return Err("that pane isn't on screen".into()); }
+            let space = self.model.active_space().unwrap();
+            if tab.zoomed.is_some() || space.zoom_group.is_some() { return Ok(()); }
+            let group = space.group_of(&tab.id);
+            let (root, target) = if tab.root.panes().len() == 1 {
+                space.groups.as_ref().zip(group).map_or((&tab.root, pane), |(groups, group)| (&groups.root, group))
+            } else { (&tab.root, pane) };
+            let path = root.path_to(target).ok_or_else(|| format!("no pane {pane:?}"))?;
             let mut found = None;
             for i in (0..path.len().saturating_sub(1)).rev() {
                 let Some(node) = root.find(&path[i]) else { continue };
@@ -6253,7 +6280,12 @@ impl AppWindow {
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
-        pane_size::TabFrame::for_tab(self.pane_style()?, self.model.active_tab()?)
+        self.pane_frame_for(self.model.active_tab()?)
+    }
+
+    fn pane_frame_for(&self, tab: &Tab) -> Option<pane_size::TabFrame<'_>> {
+        let splits = self.model.space_of(&tab.id).map_or(0, |s| s.group_ids().count());
+        pane_size::TabFrame::new(self.pane_style()?, tab.root.panes().len().max(splits), tab.shown())
     }
 
     fn sync_terminal_padding(&self, cx: &mut Context<Self>) {
@@ -6263,8 +6295,8 @@ impl AppWindow {
             TerminalView::set_padding_extension(&agent.view, false, false, cx);
         }
         let mut backgrounds = HashMap::new();
-        if let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) {
-            let frame = self.pane_frame();
+        for tab in self.model.visible_tabs().filter(|_| self.shows_tab()) {
+            let frame = self.pane_frame_for(tab);
             let square_frame = frame.is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
             let paints_header = frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
             for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
@@ -6431,7 +6463,7 @@ impl AppWindow {
     /// its selected one, none while it is zoomed.
     fn veil(&self, veil: Option<f32>, pane: &str) -> Option<f32> {
         let v = veil?;
-        let tab = self.model.active_tab()?;
+        let tab = self.model.tab_of(pane)?;
         (tab.zoomed.is_none() && tab.focused_pane().as_deref() != Some(pane)).then_some(v.clamp(0., 1.))
     }
 
@@ -6511,8 +6543,7 @@ impl AppWindow {
                 }
             }
         };
-        let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| h.shows_in(self.pane_view_mode(&n.id)) && !h.bottom() && !h.hover() && !self.frameless(&n.id)).map(|h| pane_size::pane_header_height(h, self.header_heights.get(&n.id).copied()));
-        let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
+        let el = el.children(self.render_floats(n, cx));
         match own_cover {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),
@@ -6616,9 +6647,20 @@ impl AppWindow {
                     .child("no agents yet. start claude, codex or pi in a terminal")
                     .into_any_element(),
             },
+            Content::Context { tab, .. } if tab == model::GROUP => {
+                self.render_group(n, focused, scope, rendered_dividers, cx)
+            }
             Content::Context { pane, .. } => {
-                let body = match self.model.active_tab() {
-                    Some(tab) => {
+                let body = match (self.model.active_tab(), self.model.active_space()) {
+                    (Some(_), Some(space)) if space.groups.is_some() => {
+                        let groups = space.groups.as_ref().unwrap();
+                        let root = space.zoom_group.as_deref().and_then(|id| groups.root.find(id)).unwrap_or(&groups.root);
+                        let frame = self.pane_style().and_then(|style| pane_size::TabFrame::new(style, space.group_ids().count(), root));
+                        let tree = self.render_node(root, focused, frame, scope, rendered_dividers, cx);
+                        let bounds = self.bounds.clone();
+                        div().relative().size_full().child(canvas(move |b, _, _| { bounds.borrow_mut().insert(editor_groups::GRID.into(), b); }, |_, _, _, _| {}).absolute().size_full()).child(tree).into_any_element()
+                    }
+                    (Some(tab), _) => {
                         let style = self.pane_style();
                         let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
                         let tab_scope = match (pane.as_ref(), style) {
@@ -6627,8 +6669,8 @@ impl AppWindow {
                         };
                         self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
                     }
-                    None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
-                    None => {
+                    (None, _) if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
+                    (None, _) => {
                         let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
                             .map_or_else(
                                 || "A space keeps a folder, its terminals, and its agents together.".into(),
@@ -6829,6 +6871,7 @@ impl AppWindow {
         let Some(d) = &self.drag else { return };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
         let node = self.shown_chrome().find(&container)
+            .or_else(|| self.model.active_space().and_then(|space| space.groups.as_ref()).and_then(|g| g.root.find(&container)))
             .or_else(|| self.model.tabs().find_map(|tab| tab.root.find(&container)));
         let Some(node) = node else { return };
         let Some((a, b, resize)) = self.resizable_divider(node, index) else { return };
@@ -7563,15 +7606,12 @@ fn swap_with_neighbor(model: &mut Model, from: &str, explicit: bool, neighbor: O
     if explicit && model.tab_of(from).and_then(|c| c.root.find(from)).is_none_or(|n| !n.is_pane()) {
         return Err(format!("no pane {from:?}"));
     }
-    let shown = model.active_tab().is_some_and(|c| c.shown().visible_blocks().iter().any(|n| n.id == from));
+    let shown = model.visible_tabs().any(|c| c.shown().visible_blocks().iter().any(|n| n.id == from));
     if explicit && !shown {
         return Err(format!("pane.swap direction needs a pane in the shown tab, not {from:?}"));
     }
-    if let Some(to) = neighbor
-        && let Some(ctx) = model.tab_of(from).map(|c| c.id.clone())
-        && let Some(c) = model.tab_mut(&ctx)
-    {
-        c.root.swap(from, &to);
+    if shown && let Some(to) = neighbor {
+        model.swap_panes(from, &to)?;
     }
     Ok(())
 }
@@ -7850,9 +7890,13 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 
 type Adoption = (String, String, Option<String>);
 
+fn split_edge(axis: Axis) -> crate::layout::Edge {
+    if axis == Axis::Row { crate::layout::Edge::Right } else { crate::layout::Edge::Bottom }
+}
+
 fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, mut folder: impl FnMut(&str) -> String) {
-    // Each split uses the last pane. Apply a machine's batch in address order,
-    // so the same terminals produce the same document on every screen.
+    // Apply each machine's batch in address order, so the same terminals
+    // produce the same document on every screen.
     verified.sort_unstable();
     for (addr, space, tab) in verified {
         adopt_layout(model, &addr, &space, tab.as_deref(), || folder(&addr));
@@ -7887,11 +7931,12 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
         model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
         model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
         model.active = active.or_else(|| Some(space.to_owned()));
-    } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
-        let container = adoption_id(model, "s", addr);
-        model.tab_mut(&ctx_id).unwrap().root.split(&target, Axis::Row, model::pane(&pane, addr), container);
+    } else if model.space(space).is_some_and(|s| s.tab(&ctx_id).is_some()) {
+        let id = adoption_id(model, "tb", addr);
+        model.attach_labeled_tab(space, &ctx_id, Tab::new(&id, "", &pane, addr));
     } else {
-        model.add_tab_unselected(space, Tab::new(&ctx_id, "", &pane, addr));
+        let group = model.space(space).and_then(|s| s.group_ids().next()).map(str::to_owned);
+        model.insert_tab(space, Tab::new(&ctx_id, "", &pane, addr), false, group.as_deref());
     }
 }
 
@@ -8016,7 +8061,7 @@ impl Render for AppWindow {
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
-        let pane_drag = self.pane_drag_layer(cx);
+        let pane_drag = self.pane_drag_layer(window, cx);
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -10941,42 +10986,27 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
-    fn strip_and_grip_move_the_same_panes_without_lifecycle_commands() {
-        in_own_process("pointer_placement_round_trip");
+    fn editor_groups_pointer_gestures_keep_ids_and_reject_stale_targets() {
+        in_own_process("editor_groups_pointer_round_trip");
     }
 
     #[gpui::test]
-    fn pointer_placement_round_trip(cx: &mut gpui::TestAppContext) {
+    fn editor_groups_pointer_round_trip(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::Edge, mirror::Document, model::Tab};
         use gpui::MouseButton::Left;
         use serde_json::json;
-        if !running_alone("pointer_placement_round_trip") { return; }
-        let strip = r#"
-import { View, div } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { TabDockRegion } from "herdr-browser";
-import { spaces } from "herdr";
-export default class Probe extends View {
-  render() {
-    const tabs = spaces().find(space => space.id === "s")?.tabs ?? [];
-    return h_flex().relative().size_full().overflow_hidden().child(TabDockRegion("s"))
-      .children(tabs.map(({ id }) => div().relative().w(80).h_full().child(TabDockRegion("s", id))));
-  }
-}
-"#;
-        let (view, cx) = open_window(cx, "probe", strip, json!({
-            "id": "root", "type": "column", "children": [
-                {"id": "strip", "type": "block", "size": {"px": 40}, "content": {"mod": "probe"}},
-                {"id": "area", "type": "block", "content": {"tab": "active", "pane": {"gap": 8}}}
-            ]
+        if !running_alone("editor_groups_pointer_round_trip") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "area", "type": "block", "content": { "tab": "active", "pane": {"gap": 8} }
         }));
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |this, cx| {
                 this.documents.entry(String::new()).or_default().available = true;
-                this.model.add_space("s", "Space", ".", crate::model::Tab::new("a", "A", "pa", "t1"));
-                this.model.add_tab("s", crate::model::Tab::new("b", "B", "pb", "t2"));
-                this.model.add_tab("s", crate::model::Tab::new("c", "C", "pc", "t3"));
-                this.model.select_tab("a");
+                this.model.add_space("s", "Space", ".", Tab::new("a", "Alpha", "pa", "t1"));
+                this.model.add_tab_unselected("s", Tab::new("b", "Bravo", "pb", "t2"));
+                this.model.add_tab_unselected("s", Tab::new("c", "Charlie", "pc", "t3"));
+                this.model.add_tab_unselected("s", Tab::new("d", "Delta", "pd", "t4"));
                 this.sync(window, cx);
                 this.focus.focus(window, cx);
             });
@@ -10985,139 +11015,112 @@ export default class Probe extends View {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
-        let pane = |cx: &mut gpui::VisualTestContext, id: &str| {
-            cx.update(|_, cx| view.read(cx).bounds.borrow()[id])
+        let group = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| {
+            view.read(cx).model.active_space().unwrap().group_of(id).unwrap().to_owned()
+        });
+        let tab = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| {
+            let this = view.read(cx);
+            let group = this.model.active_space().unwrap().group_of(id).unwrap();
+            this.tab_dock_regions.tab("s", Some(group), id).expect("tab has a clipped region")
+        });
+        let rect = |cx: &mut gpui::VisualTestContext, id: &str| cx.update(|_, cx| view.read(cx).bounds.borrow()[id]);
+        let body = |cx: &mut gpui::VisualTestContext, id: &str| {
+            let group = group(cx, id);
+            rect(cx, &super::editor_groups::group_body(&group))
         };
-        let active = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).model.active_tab().unwrap().id.clone());
+        let capture = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| Document::capture(&view.read(cx).model, None));
         let mods = gpui::Modifiers::default();
+        let begin = |cx: &mut gpui::VisualTestContext, from, to| {
+            cx.simulate_mouse_move(from, None, mods);
+            cx.simulate_mouse_down(from, Left, mods);
+            cx.simulate_mouse_move(to, Left, mods);
+        };
         draw(cx);
-        let strip = pane(cx, "strip");
-        let a = gpui::point(strip.left() + gpui::px(30.), strip.center().y);
-        let b = gpui::point(strip.left() + gpui::px(110.), strip.center().y);
-        cx.simulate_mouse_move(b, None, mods);
-        cx.simulate_click(b, mods);
-        assert_eq!(active(cx), "b");
-        draw(cx);
-        cx.simulate_mouse_move(a, None, mods);
-        cx.simulate_click(a, mods);
-        assert_eq!(active(cx), "a");
-        draw(cx);
-
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_tab_unselected("s", crate::model::Tab::new("d", "D", "pd", "t4"));
-            this.sync(window, cx);
-        }));
-        draw(cx);
-        let c = gpui::point(strip.left() + gpui::px(190.), strip.center().y);
-        cx.simulate_mouse_move(b, None, mods);
-        cx.simulate_mouse_down(b, Left, mods);
-        cx.simulate_mouse_move(c, Left, mods);
+        let b = tab(cx, "b").center();
+        let c = tab(cx, "c").center();
+        begin(cx, b, c);
         draw(cx);
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.model.remove_tab("c");
             this.sync(window, cx);
         }));
         draw(cx);
-        // The next tab occupies the same coordinates. Pointer events at the
-        // old position (including one before button-up) must not reorder it.
-        cx.simulate_mouse_move(c, Left, mods);
         cx.simulate_mouse_up(c, Left, mods);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let ids = this.model.active_space().unwrap().tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
-            assert_eq!(ids, ["a", "b", "d"], "a removed strip anchor cancels the gesture");
-            this.model.remove_tab("d");
-            this.model.add_tab_unselected("s", crate::model::Tab::new("c", "C", "pc", "t3"));
-            this.sync(window, cx);
-        }));
-        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).model.tabs().map(|t| t.id.clone()).collect::<Vec<_>>()), ["a", "b", "d"]);
 
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            assert!(this.model.split("pa", crate::layout::Axis::Row, "gone", "t5"));
+            assert!(this.model.split_as_group("pa", Edge::Right, Tab::new("gone", "Gone", "pg", "t5")));
             this.sync(window, cx);
         }));
         draw(cx);
-        let gone = pane(cx, "gone");
-        let edge = gpui::point(gone.right() - gpui::px(10.), gone.center().y);
-        cx.simulate_mouse_move(b, None, mods);
-        cx.simulate_mouse_down(b, Left, mods);
-        cx.simulate_mouse_move(edge, Left, mods);
+        let gone = body(cx, "gone");
+        let right = |b: gpui::Bounds<gpui::Pixels>| gpui::point(b.right() - gpui::px(10.), b.center().y);
+        let b = tab(cx, "b").center();
+        begin(cx, b, right(gone));
         draw(cx);
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            assert_eq!(this.model.remove_pane("gone"), (false, false));
+            this.model.remove_tab("gone");
             this.sync(window, cx);
         }));
         draw(cx);
-        let moved_over_replacement = gpui::point(edge.x - gpui::px(1.), edge.y);
-        cx.simulate_mouse_move(moved_over_replacement, Left, mods);
-        cx.simulate_mouse_up(moved_over_replacement, Left, mods);
-        cx.update(|_, cx| {
-            let model = &view.read(cx).model;
-            assert!(model.tab("b").is_some(), "a removed pane cancels even with a replacement under the pointer");
-            assert_eq!(model.active_tab().unwrap().root.panes().len(), 1);
-        });
+        let before = capture(cx);
+        let edge = right(gone);
+        cx.simulate_mouse_move(gpui::point(edge.x - gpui::px(1.), edge.y), Left, mods);
+        cx.simulate_mouse_up(edge, Left, mods);
+        assert_eq!(capture(cx), before);
         draw(cx);
 
-        let target = pane(cx, "pa");
-        let right = gpui::point(target.right() - gpui::px(10.), target.center().y);
+        let b = tab(cx, "b").center();
+        let at = right(body(cx, "a"));
         let planned = cx.update(|_, cx| {
             let this = view.read(cx);
-            let (tab, moved) = this.model.plan_tab_dock("s", "b", "a", "pa", crate::layout::Edge::Right, "test-split".into()).unwrap();
-            this.placement_bounds(&tab, &moved).unwrap()
+            let mut projected = this.model.active_space().unwrap().clone();
+            let target = projected.group_of("a").unwrap().to_owned();
+            assert!(projected.split_tab_to("b", &target, Edge::Right, "preview".into(), "split".into()));
+            this.editor_group_bounds(&projected, "preview").unwrap()
         });
-        cx.simulate_mouse_move(b, None, mods);
-        cx.simulate_mouse_down(b, Left, mods);
-        cx.simulate_mouse_move(right, Left, mods);
+        begin(cx, b, at);
         draw(cx);
         cx.simulate_keystrokes("escape");
-        cx.simulate_mouse_up(right, Left, mods);
-        cx.update(|_, cx| assert!(view.read(cx).model.tab("b").is_some()));
-
+        cx.simulate_mouse_up(at, Left, mods);
+        assert_eq!(capture(cx), before);
         draw(cx);
-        cx.simulate_mouse_move(b, None, mods);
-        cx.simulate_mouse_down(b, Left, mods);
+        begin(cx, b, at);
         // A fast move and release can both arrive before the next frame.
-        cx.simulate_mouse_move(right, Left, mods);
-        cx.simulate_mouse_up(right, Left, mods);
+        cx.simulate_mouse_up(at, Left, mods);
         draw(cx);
-        cx.update(|_, cx| {
-            let model = &view.read(cx).model;
-            assert!(model.tab("b").is_none());
-            assert_eq!(model.active_tab().unwrap().id, "a");
-            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
-            assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
-        });
-
-        let moved = pane(cx, "pb");
-        for (preview, actual) in [(planned.left(), moved.left()), (planned.right(), moved.right()),
-            (planned.top(), moved.top()), (planned.bottom(), moved.bottom())] {
-            assert!((preview - actual).abs() <= gpui::px(1.), "preview {planned:?}, moved pane {moved:?}");
+        let moved = group(cx, "b");
+        assert_ne!(moved, group(cx, "a"));
+        let drawn = rect(cx, &moved);
+        for (preview, actual) in [(planned.left(), drawn.left()), (planned.right(), drawn.right()), (planned.top(), drawn.top()), (planned.bottom(), drawn.bottom())] {
+            assert!((preview - actual).abs() <= gpui::px(1.), "preview {planned:?}, moved group {drawn:?}");
         }
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_tab_unselected("s", crate::model::Tab::new("other", "Other", "other-pane", "t6"));
-            this.sync(window, cx);
-        }));
+        let d = tab(cx, "d").center();
+        let center = body(cx, "b").center();
+        begin(cx, d, center);
+        cx.simulate_mouse_up(center, Left, mods);
         draw(cx);
-        let grip = gpui::point(moved.center().x, moved.top() + super::settings::z(9.));
-        cx.simulate_mouse_move(grip, None, mods);
+        assert_eq!(group(cx, "d"), moved);
+        let grip = gpui::point(drawn.left() + super::settings::z(10.), drawn.top() + super::settings::z(16.));
+        let left = body(cx, "a");
+        let before = capture(cx);
+        begin(cx, grip, left.center());
+        cx.simulate_mouse_up(left.center(), Left, mods);
+        assert_eq!(capture(cx), before, "a group cannot join another group");
         draw(cx);
-        cx.simulate_mouse_down(grip, Left, mods);
-        let before_c = gpui::point(strip.left() + gpui::px(81.), strip.center().y);
-        cx.simulate_mouse_move(before_c, Left, mods);
+        let at = gpui::point(left.left() + gpui::px(10.), left.center().y);
+        begin(cx, grip, at);
+        cx.simulate_mouse_up(at, Left, mods);
         draw(cx);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.remove_tab("other");
-            this.sync(window, cx);
-        }));
-        draw(cx);
-        cx.simulate_mouse_up(before_c, Left, mods);
         cx.update(|_, cx| {
             let model = &view.read(cx).model;
             let space = model.active_space().unwrap();
-            let extracted = space.active_tab().unwrap();
-            assert_eq!(space.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", extracted.id.as_str(), "c"]);
-            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
+            assert_eq!(space.group_ids().next(), Some(moved.as_str()));
+            assert_eq!(space.group_tabs(&moved).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "d"]);
+            assert_eq!(space.group_selected(&moved).unwrap().id, "d");
             assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
-            assert_eq!(model.tab("a").unwrap().root.panes().len(), 1);
+            assert_eq!(model.address_of("pd").as_deref(), Some("t4"));
+            assert_eq!(model.address_of("pa").as_deref(), Some("t1"));
         });
     }
 
@@ -12707,28 +12710,24 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
-    fn readoption_does_not_reuse_a_surviving_container_id() {
-        use crate::{layout::{Axis, Node}, model::{self, Model, Tab}};
+    fn readoption_does_not_reuse_a_surviving_tab_id() {
+        use crate::{layout::Edge, model::{Model, Tab}};
         let mut model = Model::default();
-        let mut tab = Tab::new("tab", "", "p1", "t1");
-        tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
-        model.add_space("space", "", "/work", tab);
+        model.add_space("space", "", "/work", Tab::new("tab", "", "p1", "t1"));
+        assert!(model.split_as_group("p1", Edge::Right, Tab::new("other", "", "p4", "t4")));
+        // The deterministic ID of an earlier adoption can remain as an
+        // unrelated tab. Never replace that tab when the terminal is adopted.
+        let occupied = super::adoption_id(&model, "tb", "t2");
+        model.add_tab_unselected("space", Tab::new(&occupied, "", "p3", "t3"));
         super::adopt_layout(&mut model, "t2", "space", Some("tab"), || "/work".into());
-        let container = super::adoption_id(&Model::default(), "s", "t2");
-        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
-        super::adopt_layout(&mut model, "t3", "space", Some("tab"), || "/work".into());
         let pane = model.pane_of("t2").unwrap();
-        model.remove_pane(&pane);
-        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
-        let mut tab = Tab::new("other", "", "p4", "t4");
-        tab.root = Node::container("other", Axis::Column, vec![model::pane("p4", "t4")]);
-        model.add_tab("space", tab);
-        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
-        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
-        assert!(model.tab("other").unwrap().root.find(&format!("{container}:1")).is_some());
-        let expected = crate::mirror::Document::capture(&model, None);
-        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
-        assert_eq!(expected, crate::mirror::Document::capture(&model, None));
+        let tab = model.tab_of(&pane).unwrap();
+        assert_eq!(tab.id, format!("{occupied}:1"));
+        let space = model.space("space").unwrap();
+        assert_eq!(space.group_of(&tab.id), space.group_of("tab"));
+        assert_ne!(space.group_of(&tab.id), space.group_of("other"));
+        assert_eq!(model.address_of("p3").as_deref(), Some("t3"));
+        assert_eq!(model.active_tab().unwrap().id, "other");
     }
 
     #[test]

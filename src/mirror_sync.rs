@@ -87,6 +87,7 @@ pub struct Work {
     pub machine: String,
     pub version: u64,
     pub write: Option<Document>,
+    pub backup_legacy: bool,
 }
 
 pub enum Outcome {
@@ -109,6 +110,10 @@ fn rpc_error(error: anyhow::Error) -> Outcome {
 fn read(core: &Core, machine: &str, timeout: Duration) -> Result<(Document, u64), Outcome> {
     let on = (!machine.is_empty()).then_some(machine);
     let result = core.call_timeout("doc.get", json!({"name":"herdr-app", "on":on}), timeout).map_err(rpc_error)?;
+    decode(&result)
+}
+
+fn decode(result: &serde_json::Value) -> Result<(Document, u64), Outcome> {
     let document = if result["value"].is_null() {
         Document::default()
     } else {
@@ -118,6 +123,37 @@ fn read(core: &Core, machine: &str, timeout: Duration) -> Result<(Document, u64)
     Ok((document, version))
 }
 
+const BEFORE_GROUPS: &str = "herdr-app-before-tab-groups";
+
+fn backup_legacy(core: &Core, on: Option<&str>, version: u64, deadline: std::time::Instant) -> Result<(), Outcome> {
+    let time = || deadline.saturating_duration_since(std::time::Instant::now());
+    let get = |name| core.call_timeout("doc.get", json!({"name":name, "on":on}), time()).map_err(rpc_error);
+    let original = get("herdr-app")?;
+    if original["version"].as_u64() != Some(version) {
+        let (doc, current) = decode(&original)?;
+        return Err(Outcome::Conflict(doc, current));
+    }
+    let backup = get(BEFORE_GROUPS)?;
+    if backup["version"].as_u64() != Some(0) {
+        return if backup["version"].as_u64().is_some() && backup["value"]["version"].is_u64() && !backup["value"]["value"].is_null() {
+            Ok(())
+        } else {
+            Err(Outcome::Undecodable("Existing pre-group layout backup is invalid".into()))
+        };
+    }
+    let params = json!({"name":BEFORE_GROUPS, "on":on, "version":0,
+        "value":{"version":version, "value":original["value"]}});
+    match core.call_timeout("doc.set", params, time()) {
+        Ok(result) if result["version"].as_u64().is_some() => Ok(()),
+        Ok(_) => Err(Outcome::Undecodable("Layout backup returned no version".into())),
+        Err(e) if hc::error_kind(&e) == Some("conflict") => {
+            let (doc, current) = read(core, on.unwrap_or(""), time())?;
+            Err(Outcome::Conflict(doc, current))
+        }
+        Err(e) => Err(rpc_error(e)),
+    }
+}
+
 pub fn round(core: &Core, work: Work) -> (String, Outcome) {
     round_timeout(core, work, Duration::from_secs(10))
 }
@@ -125,8 +161,13 @@ pub fn round(core: &Core, work: Work) -> (String, Outcome) {
 pub fn round_timeout(core: &Core, work: Work, timeout: Duration) -> (String, Outcome) {
     let on = (!work.machine.is_empty()).then_some(work.machine.as_str());
     let deadline = std::time::Instant::now() + timeout;
+    if work.backup_legacy && work.version > 0 && work.write.as_ref().is_some_and(Document::has_groups)
+        && let Err(outcome) = backup_legacy(core, on, work.version, deadline)
+    {
+        return (work.machine, outcome);
+    }
     let result = match work.write {
-        Some(document) => match core.call_timeout("doc.set", json!({"name":"herdr-app", "on":on, "version":work.version, "value":document}), timeout) {
+        Some(document) => match core.call_timeout("doc.set", json!({"name":"herdr-app", "on":on, "version":work.version, "value":document}), deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(v) => match v["version"].as_u64() {
                 Some(version) => Outcome::Written(document, version),
                 None => Outcome::Undecodable("Layout write returned no version".into()),
