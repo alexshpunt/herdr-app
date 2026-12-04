@@ -5591,11 +5591,16 @@ mod tests {
                 root.0.update(cx, |terminal, cx| {
                     #[cfg(target_os = "linux")]
                     let primary = cx.read_from_primary().and_then(|item| item.text());
-                    terminal.select(super::Select::Press, point(px(1.), px(1.)), cx);
-                    terminal.select(super::Select::Drag, point(px(16.), px(1.)), cx);
+                    let (origin, cell) = {
+                        let grid = terminal.grid.borrow();
+                        (grid.origin, grid.cell)
+                    };
+                    let at = |col: f32| point(origin.x + cell.width * col, origin.y + cell.height * 0.5);
+                    terminal.select(super::Select::Press, at(0.25), cx);
+                    terminal.select(super::Select::Drag, at(2.75), cx);
                     #[cfg(target_os = "linux")]
                     assert_eq!(cx.read_from_primary().and_then(|item| item.text()), primary);
-                    terminal.select(super::Select::Release, point(px(31.), px(1.)), cx);
+                    terminal.select(super::Select::Release, at(2.75), cx);
                 });
             });
             cx.run_until_parked();
@@ -5748,6 +5753,7 @@ mod tests {
         for (fs, scale, cell) in [
             (16.0, 1.0, (10, 21)),
             (16.0, 1.5, (14, 31)),
+            (16.0, 2.0, (19, 42)),
             (16.5, 1.0, (10, 21)),
         ] {
             let metrics = font_cell_metrics(&ts, id, fs, scale, 1.0, 1.0);
