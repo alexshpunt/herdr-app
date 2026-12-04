@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { collectPending } from './pending.mjs';
 import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import { hasPendingWork } from './sleep-hold.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
@@ -323,20 +324,32 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (handoffReserved) throw new Error('Pi is switching view modes; inspect it again before sending.');
         pi.sendUserMessage(message, { deliverAs: 'steer' });
       },
-      handoff: async () => {
+      handoff: async (disconnected: () => boolean) => {
         const owner = await currentClient.owner();
         currentSession();
         if (owner.pid !== process.pid || handoffReserved) throw new Error('This Pi is not available for another mode switch.');
-        if (openPrompt || inspection?.timeline().pendingQuestion) throw new Error('Answer Pi’s open dialog before switching.');
-        const { stereo, ...plan } = preparePaneHandoff(pi, ctx, handoffSupport);
+        const check = () => {
+          currentSession();
+          if (disconnected()) throw new Error('The pane stopped waiting for the mode switch.');
+          if (openPrompt || inspection?.timeline().pendingQuestion) throw new Error('Answer Pi’s open dialog before switching.');
+          return preparePaneHandoff(pi, ctx, handoffSupport);
+        };
+        check();
         const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
         handoffReserved = true;
+        const fence = paneInputFence(ctx.ui);
         try {
-          const start = stereo(plan, getAgentDir(), currentClient.hc, before);
-          process.once('exit', code => { if (code === 0) start(); });
+          await fence.prepare();
+          const { stereo, ...plan } = check();
+          const staged = stereo(plan, getAgentDir(), currentClient.hc, before, fence.nonce);
+          await fence.commit(staged.recover);
+          check();
+          process.once('exit', code => { if (code === 0) staged.start(); });
           ctx.shutdown();
         } catch (error) {
-          handoffReserved = false;
+          try { await fence.cancel(); }
+          catch { throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error }); }
+          finally { handoffReserved = false; }
           throw error;
         }
       },
@@ -354,6 +367,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       ctx.ui.notify(error!, 'error');
     }
     await publish(ctx);
+    const fence = process.env.PI_HERDR_PANE_FENCE;
+    if (ctx.mode === 'tui' && fence && owner.pid === process.pid) {
+      await acknowledgePaneInput(fence);
+      await currentClient.labels({
+        'herdr.view': process.env.PI_HERDR_PANE_VIEW === 'gui' ? 'gui' : 'tui',
+        'herdr.rpc.transition': '', 'herdr.rpc.error': process.env.PI_HERDR_PANE_ERROR ?? '',
+      });
+      delete process.env.PI_HERDR_PANE_FENCE;
+      delete process.env.PI_HERDR_PANE_VIEW;
+      delete process.env.PI_HERDR_PANE_ERROR;
+    }
   };
   pi.on('session_start', async (_event, ctx) => { try { await initialize(ctx); } catch (value) { report(ctx, value); } });
   pi.on('before_agent_start', async event => { inspection?.event(event); });

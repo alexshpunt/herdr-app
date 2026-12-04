@@ -863,6 +863,9 @@ impl TerminalView {
                             g.core.automatic_input(ch, &replies);
                         }
                     }
+                    Stream::InputRejected(body) => {
+                        cx.emit(TerminalEvent::Notice { title: "Input not sent".into(), body });
+                    }
                     Stream::Closed(why) => {
                         open = false;
                         g.channel = None;
@@ -4046,6 +4049,7 @@ mod tests {
                         assert_eq!(received, payload);
                         ended = true;
                     }
+                    Stream::InputRejected(_) => panic!("unexpected input refusal"),
                     Stream::Lost => panic!("unexpected lost connection"),
                 }
             }

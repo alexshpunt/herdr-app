@@ -38,7 +38,7 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
       if (request.action === 'pane-rpc') {
         try {
           if (!handoff || stopped) throw new Error('GUI v2 needs a compatible managed Pi. Reload this Pi and try again.');
-          await handoff();
+          await handoff(() => stopped || client.destroyed || client.readableEnded);
           send({ outcome: 'switching' });
         } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }
         return;

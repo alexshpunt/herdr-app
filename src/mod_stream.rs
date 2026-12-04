@@ -516,6 +516,7 @@ impl Run {
                         reason = why;
                         return None;
                     }
+                    Ok(crate::hc::Stream::InputRejected(_)) => continue,
                     Ok(crate::hc::Stream::Lost) | Err(_) => {
                         reason = json!({"code": null, "signal": null, "stderr": "", "error": "lost the connection to the core"});
                         return None;

@@ -2,6 +2,7 @@ import { accessSync, constants, readFileSync, realpathSync, statSync } from 'nod
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hasPendingWork } from './sleep-hold.mjs';
+import { supportsPaneInputFence } from './pane-input-fence.mjs';
 
 const SUPPORTED_PI = '1.8.0';
 const HERDR_PERSISTENT_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
@@ -47,6 +48,7 @@ export async function paneHandoffSupport(pi, ctx) {
     process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
   accessSync('/usr/bin/setpriv', constants.X_OK);
   accessSync('/usr/bin/flock', constants.X_OK);
+  if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
   const workflow = HERDR_PERSISTENT_FLAGS.flatMap(name => {
     const value = pi.getFlag(name);
@@ -55,7 +57,7 @@ export async function paneHandoffSupport(pi, ctx) {
   return { ...launch, options: [...launch.options, ...workflow] };
 }
 
-/** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string) => () => never} StagePane */
+/** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
 export function preparePaneHandoff(pi, ctx, launch) {
   if (!launch || ctx.mode !== 'tui') throw new Error('This launch does not support GUI v2.');
   if (!ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) throw new Error('Wait for Pi and its pending work to finish.');

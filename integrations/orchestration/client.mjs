@@ -447,12 +447,13 @@ export class AppClient {
     const terminal = await this.owner();
     return this.bindOrigin(await this.app(['ls'], {}, terminal), terminal, this.pid, this.session);
   }
-  async publish(label) {
+  async publish(label) { return this.labels({ 'herdr.pi': JSON.stringify(label) }); }
+  async labels(labels) {
     const core = this.withCore();
     try {
       await this.owner(core);
       return await core.call('terminal.label', {
-        terminal: process.env.HC_TERMINAL_ID, labels: { 'herdr.pi': JSON.stringify(label) },
+        terminal: process.env.HC_TERMINAL_ID, labels,
         ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),
       });
     } finally { this.releaseCore(core); }
