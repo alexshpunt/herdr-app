@@ -73,6 +73,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.registerFlag('herdr-workflow-thinking', { type: 'string', description: 'Exact thinking level requested by a Herdr workflow launch' });
   pi.registerFlag('herdr-workflow-recovery', { type: 'boolean', description: 'Herdr recovered a workflow Pi that had not completed startup' });
   pi.registerFlag('herdr-depth', { type: 'string', description: 'Nesting depth of a Herdr replica or sub-agent; set by the launch' });
+  pi.registerFlag('herdr-shell-hosted', { type: 'boolean', description: 'Herdr launched Pi in a shell that stays open after Pi exits' });
   // After a reboot or a lost holder, the core reopens this session in the terminal
   // instead of a bare shell. This works whether or not Workflow is turned on.
   let resume: ReturnType<typeof import('./resume.mjs').createResume> | undefined;
@@ -87,7 +88,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         resume = createResume();
       }
       const flags = Object.fromEntries(['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'].map(name => [name, pi.getFlag(name)]));
-      await resume.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx) });
+      await resume.update({
+        sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx),
+        shellHosted: pi.getFlag('herdr-shell-hosted') === true,
+      });
     } catch (value) {
       if (resumeWarned) return;
       resumeWarned = true;

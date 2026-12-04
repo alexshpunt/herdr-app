@@ -3,12 +3,14 @@
 // reopen this Pi's session there instead (`terminal.keep` with `recover`).
 // The core runs that command once, only after a loss; ordinary exits and kills
 // stay final. A deliberate quit forgets it, so a closed Pi does not come back.
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runJson, resolveHc, ownsTerminal } from './client.mjs';
 
 const HERDR_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
 
 /** The command that reopens this Pi's session file with Herdr's own launch flags, never a task message. */
-export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false }) {
+export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
   const herdr = HERDR_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
   const startup = !started && flags['herdr-workflow-model']
@@ -16,7 +18,10 @@ export function resumeArgv({ execPath, script, sessionFile, flags = {}, started 
        ...(flags['herdr-workflow-thinking'] ? ['--thinking', flags['herdr-workflow-thinking']] : []),
        '--herdr-workflow-recovery']
     : [];
-  return [execPath, script, '--session', sessionFile, ...startup, ...herdr];
+  const argv = [execPath, script, '--session', sessionFile, ...startup, ...herdr];
+  if (!shellHosted) return argv;
+  const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
+  return ['sh', '-c', launcher, 'sh', ...argv, '--herdr-shell-hosted'];
 }
 
 // Pi ends the same way on SIGTERM/SIGHUP as on /quit (session_shutdown with
@@ -61,25 +66,32 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   let queue = Promise.resolve();
   const enqueue = work => (queue = queue.catch(() => {}).then(work));
   // Only a terminal the App keeps: setting a recovery command must not make another terminal kept.
-  const eligible = async () => {
-    const record = await call('terminal.get', { terminal });
-    return record?.keep === true && ownsTerminal(record, pid);
+  const eligible = async shellHosted => {
+    // Core samples Unix foreground jobs. The first session event can beat
+    // either that sample or the App's keep update on a newly placed terminal.
+    const retries = shellHosted ? 6 : 0;
+    for (let attempt = 0; attempt <= retries; ++attempt) {
+      const record = await call('terminal.get', { terminal });
+      if (record?.keep === true && ownsTerminal(record, pid)) return true;
+      if (attempt < retries) await delay(250);
+    }
+    return false;
   };
   return {
     /** Point the recovery command at this session; a nested Pi leaves the terminal's own alone. */
-    update({ sessionFile, flags, started }) {
+    update({ sessionFile, flags, started, shellHosted }) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
-      const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started });
+      const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted });
       return enqueue(async () => {
         if (!wanted || JSON.stringify(wanted) === JSON.stringify(current)) return;
-        if (!await eligible()) return;
+        if (!await eligible(shellHosted)) return;
         await call('terminal.keep', { terminal, recover: wanted });
         current = wanted;
       });
     },
     /** Forget it after a deliberate quit; a signal or a session switch keeps it. */
     shutdown(reason) {
-      if (!terminal || !env.HC_TERMINAL_SOCKET || reason !== 'quit' || signals.signalled || !current) return queue;
+      if (!terminal || !env.HC_TERMINAL_SOCKET || reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
         if (!current || signals.signalled) return;
         await call('terminal.keep', { terminal, recover: [] });

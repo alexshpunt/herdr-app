@@ -20,6 +20,14 @@ test('the recovery command reopens the session file with Herdr flags and never t
   assert.equal(resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: undefined }), undefined, 'an unsaved, in-memory session has nothing to reopen');
 });
 
+test('a shell-hosted chat still returns to its shell after recovery', () => {
+  const sessionFile = `/s/a 'quoted' $(name)\nnext.jsonl`;
+  const argv = resumeArgv({ execPath: '/my tools/node', script: '/pi/cli.js', sessionFile, shellHosted: true });
+  assert.deepEqual(argv.slice(0, 2), ['sh', '-c']);
+  assert.equal(argv[3], 'sh');
+  assert.deepEqual(argv.slice(4), ['/my tools/node', '/pi/cli.js', '--session', sessionFile, '--herdr-shell-hosted']);
+});
+
 test('a recovered workflow Pi explicitly selects its model and thinking', () => {
   const argv = resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl', flags });
   assert.equal(argv[argv.indexOf('--model') + 1], 'p/m');
@@ -66,6 +74,26 @@ test('a deliberate quit forgets the command; a reload, a session switch or a sig
   processObject.emit('SIGTERM');
   await signalled.resume.shutdown('quit');
   assert.equal(signalled.keeps().length, 1, 'a shutdown signal keeps it for the coming loss');
+});
+
+test('a chat that quits during startup clears recovery after the foreground report arrives', async () => {
+  const recover = [];
+  let reads = 0;
+  const core = async (method, params) => {
+    if (method === 'terminal.get') {
+      return { pid: 1, keep: true, foreground: ++reads === 1 ? null : { pid: 42 } };
+    }
+    recover.push(params.recover);
+  };
+  const resume = createResume({
+    pid: 42, env, argv: ['/node', '/pi/cli.js'], execPath: '/node',
+    processObject: new EventEmitter(), core,
+  });
+  const ready = resume.update({ sessionFile: '/s/a.jsonl', flags: {}, shellHosted: true });
+  await Promise.all([ready, resume.shutdown('quit')]);
+  assert.equal(reads, 2);
+  assert.deepEqual(recover[0].slice(4), ['/node', '/pi/cli.js', '--session', '/s/a.jsonl', '--herdr-shell-hosted']);
+  assert.deepEqual(recover[1], []);
 });
 
 test('alone, the signal listener lets the signal end the process', () => {
