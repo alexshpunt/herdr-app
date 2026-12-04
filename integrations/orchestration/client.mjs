@@ -187,7 +187,8 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
   const id = randomUUID(), expires = Date.now() + Math.min(timeout, 120000);
   const expired = () => Object.assign(new Error('The Herdr App could not submit this request before its deadline. This request was not submitted. Wait for the App to respond, then retry.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline' });
   await admit(route.mailbox, expires, expired, async () => {
-    const request = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire };
+    const request = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire,
+      ...(identity.processToken ? { processToken: identity.processToken } : {}) };
     const largestRequest = { ...request, sequence: Number.MAX_SAFE_INTEGER, ...(prepareReceipt ? { receipt: receiptName(id) } : {}) };
     if (!fitsMailbox({ version: 1, epoch: route.epoch, requests: { [id]: largestRequest } })) {
       throw Object.assign(new Error('This Herdr request exceeds the single-document size limit. Shorten its input before retrying.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'size' });
@@ -279,16 +280,38 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
   }
   throw new Error('The App did not confirm this request before its deadline; its effect is unknown. Inspect Herdr before retrying.');
 }
-// A nested Pi, such as one behind a wrapper shell, inherits the HC identity of a
-// terminal whose root and foreground processes are someone else.
-export function ownsTerminal(terminal, pid) {
-  if (terminal?.pid === pid || terminal?.foreground?.pid === pid) return true;
-  return pid === process.pid && process.platform === 'linux' && terminal?.pid === process.ppid
-    && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
+function ownsForeground(terminal, pid) {
+  return terminal?.pid === pid || terminal?.foreground?.pid === pid;
 }
+
+function isBrokerChild(terminal, pid) {
+  return process.platform === 'linux' && pid === process.pid && terminal?.state === 'live' && terminal.keep === true
+    && terminal.address === process.env.HC_TERMINAL_ID && terminal.pid === process.ppid
+    && String(process.ppid) === process.env.PI_HERDR_RPC_OWNER;
+}
+
+// Publication happens before the broker announces its current RPC route.
+// The mailbox needs the stronger proof below before it can act for that Pi.
+export function ownsTerminal(terminal, pid, rpc = false) {
+  return rpc ? isBrokerChild(terminal, pid) : ownsForeground(terminal, pid);
+}
+
+function publishedRpcChild(terminal, pid, session) {
+  const labels = terminal.labels;
+  if (labels?.['herdr.view'] !== 'gui-v2' || labels['herdr.rpc.transition']) return false;
+  try {
+    const route = JSON.parse(labels['herdr.rpc']);
+    const pi = JSON.parse(labels['herdr.pi']);
+    return route?.version === 1 && route.owner === terminal.pid && route.pid === pid && route.session === session
+      && typeof route.socket === 'string' && /^\/tmp\/pi-rpc-preview-[a-zA-Z0-9]{6}\/s$/.test(route.socket)
+      && pi?.version === 1 && pi.inspect === 1 && pi.rpcOwner === terminal.pid && pi.pid === pid && pi.session === session;
+  } catch { return false; }
+}
+
 export class AppClient {
-  constructor(bindOrigin, pid, session, { recoveryRoot, coreFactory } = {}) {
-    this.bindOrigin = bindOrigin; this.pid = pid; this.session = session; this.hc = resolveHc();
+  constructor(bindPlacement, pid, session, { recoveryRoot, coreFactory, rpc = false } = {}) {
+    this.bindPlacement = bindPlacement; this.pid = pid; this.session = session; this.hc = resolveHc();
+    this.rpc = rpc;
     this.coreFactory = coreFactory ?? (() => new CoreRpc());
     this.reuseCore = !coreFactory;
     this.tracking = new AsyncLocalStorage();
@@ -395,7 +418,7 @@ export class AppClient {
   async app(args, options = {}, verifiedOwner) {
     const core = this.withCore();
     try {
-      const owner = verifiedOwner ?? await this.owner(core);
+      const { terminal: owner, processToken } = verifiedOwner ?? await this.requestOwner(core);
       let route;
       try { route = JSON.parse(owner.labels?.['herdr.app'] ?? 'null'); } catch { /* Report an invalid route below. */ }
       if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
@@ -412,7 +435,7 @@ export class AppClient {
         return receipt;
       } : undefined;
       try {
-        return await requestViaMailbox(core, route, { pid: this.pid, session: this.session, terminal: process.env.HC_TERMINAL_ID }, wire, { ...options, prepareReceipt, onAdmitted: () => { if (tracker && !readOnly) tracker.admittedMutation++; } });
+        return await requestViaMailbox(core, route, { pid: this.pid, session: this.session, terminal: process.env.HC_TERMINAL_ID, processToken }, wire, { ...options, prepareReceipt, onAdmitted: () => { if (tracker && !readOnly) tracker.admittedMutation++; } });
       } catch (error) {
         if (tracker && error?.refusedRequestId) await this.journal.preserveReceipt(tracker.id, error.refusedRequestId);
         if (tracker && !readOnly && (error?.refusedRequestId || error?.notDispatched)) tracker.admittedMutation--;
@@ -438,20 +461,43 @@ export class AppClient {
       if (!existingCore) this.releaseCore(core);
     }
   }
-  async owner(core) {
-    const terminal = await this.terminal(core);
-    if (!ownsTerminal(terminal, this.pid)) throw new Error('This Pi is not the Herdr terminal foreground process');
+  async localOwner(core) {
+    const terminal = await this.terminal(core, this.rpc ? ['keep'] : []);
+    if (!ownsTerminal(terminal, this.pid, this.rpc)) throw new Error('This Pi does not own its Herdr terminal');
     return terminal;
   }
+  async requestOwner(core) {
+    if (!this.rpc) return { terminal: await this.owner(core) };
+    const terminal = await this.localOwner(core);
+    if (!publishedRpcChild(terminal, this.pid, this.session)) throw new Error('This Pi no longer owns the active GUI v2 session');
+    const params = { terminal: terminal.address, pid: this.pid };
+    // A holder token identifies this process instance even if the numeric PID
+    // is reused. The App checks it again on the initiating terminal's Core.
+    const { token } = await core.call('terminal.process', params);
+    if (typeof token !== 'string' || !/^[0-9a-f]{32}$/.test(token)
+      || (await core.call('terminal.process', { ...params, token })).in_front !== true) {
+      throw new Error('Core could not verify the live GUI v2 Pi on its terminal');
+    }
+    return { terminal, processToken: token };
+  }
+  async owner(existingCore) {
+    if (!this.rpc) return this.localOwner(existingCore);
+    const core = existingCore ?? this.withCore();
+    try { return (await this.requestOwner(core)).terminal; }
+    finally { if (!existingCore) this.releaseCore(core); }
+  }
   async context() {
-    const terminal = await this.owner();
-    return this.bindOrigin(await this.app(['ls'], {}, terminal), terminal, this.pid, this.session);
+    const core = this.withCore();
+    try {
+      const owner = await this.requestOwner(core);
+      return this.bindPlacement(await this.app(['ls'], {}, owner), owner.terminal, this.pid, this.session);
+    } finally { this.releaseCore(core); }
   }
   async publish(label) { return this.labels({ 'herdr.pi': JSON.stringify(label) }); }
   async labels(labels) {
     const core = this.withCore();
     try {
-      await this.owner(core);
+      await this.localOwner(core);
       return await core.call('terminal.label', {
         terminal: process.env.HC_TERMINAL_ID, labels,
         ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),
