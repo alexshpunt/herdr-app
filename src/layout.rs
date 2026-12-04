@@ -204,7 +204,7 @@ pub struct Look {
     /// Any theme color by name, `#rrggbb` or `#rrggbbaa`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<std::collections::BTreeMap<String, String>>,
-    /// The terminals' font and size (px at zoom 1).
+    /// The terminals' font and size (points on Windows, px elsewhere, at zoom 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

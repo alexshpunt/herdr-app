@@ -684,8 +684,10 @@ bottom edge when `top` is larger (and `top` px below the top edge when
   A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
-- `font` / `font_size`: the terminals', the Files preview's and the Changes
-  diff's (px at zoom 1); `ui_font`: the interface font family.
+- `font` / `font_size`: used by terminal panes, the Files preview and the Changes
+  diff. On Windows, terminal panes use points at zoom 1, matching Windows
+  Terminal's default cell metrics. On other platforms, and in Files and Changes,
+  sizes are in px at zoom 1. `ui_font`: the interface font family.
   Optional: without them a layout uses settings.json's,
   else Herdr's (JetBrains Mono 14, Geist).
   Herdr (main) leaves these unset; Terminals sets text size 15, and Herdr 98
