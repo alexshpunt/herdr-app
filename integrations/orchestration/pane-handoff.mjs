@@ -12,9 +12,9 @@ const MODE_FLAGS = new Set(['-c', '--continue', '-r', '--resume']);
 
 async function piArguments(argv) {
   const entry = realpathSync(argv[1]);
-  const dist = path.dirname(entry);
+  const dist = path.join(path.dirname(entry), '..');
   const metadata = JSON.parse(readFileSync(path.join(dist, '..', 'package.json'), 'utf8'));
-  if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== SUPPORTED_PI || path.basename(entry) !== 'cli.js') {
+  if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== SUPPORTED_PI || entry !== path.join(dist, 'bundle', 'cli.js')) {
     throw new Error(`GUI v2 needs the Herdr-managed npm build of Pi ${SUPPORTED_PI}.`);
   }
   const { parseArgs } = await import(pathToFileURL(path.join(dist, 'cli', 'args.js')).href);
