@@ -178,6 +178,19 @@ impl Tab {
         }
     }
 
+    /// Renames the tab and a lone pane that still carries the old tab title.
+    /// A separately named pane keeps its own title.
+    pub fn rename(&mut self, name: &str) {
+        let inherited = match self.root.panes().as_slice() {
+            [pane] if pane.title.as_deref() == Some(self.name.as_str()) => Some(pane.id.clone()),
+            _ => None,
+        };
+        self.name = name.trim().to_owned();
+        if let Some(pane) = inherited.and_then(|id| self.root.find_mut(&id)) {
+            pane.title = (!self.name.is_empty()).then(|| self.name.clone());
+        }
+    }
+
     /// Focuses a pane and remembers the one it leaves. A zoomed tab shows the
     /// pane it focuses, never a hidden one.
     pub fn focus(&mut self, pane: &str) {

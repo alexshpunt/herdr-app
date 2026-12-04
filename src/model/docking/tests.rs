@@ -219,6 +219,37 @@ fn detached_panes_keep_single_tab_names_or_explicit_pane_titles() {
 }
 
 #[test]
+fn renaming_a_lone_pane_tab_does_not_restore_its_previous_name_on_detach() {
+    for (pane_title, new_name, expected) in [
+        (None, " New page ", "New page"),
+        (None, " ", ""),
+        (Some("Pane title"), "New page", "Pane title"),
+    ] {
+        let mut model = fixture();
+        model.select_tab("page");
+        model
+            .tab_mut("page")
+            .unwrap()
+            .root
+            .find_mut("b")
+            .unwrap()
+            .title = pane_title.map(str::to_owned);
+        assert!(model.dock_tab("s", "shell", "page", "b", Edge::Left));
+        let next_to = |anchor: &str| TabInsertion {
+            anchor: anchor.into(),
+            after: true,
+        };
+        assert!(model.detach_pane("s", "page", "c", &next_to("page")));
+
+        model.tab_mut("page").unwrap().rename(new_name);
+        model.select_tab("agent");
+        assert!(model.dock_tab("s", "page", "agent", "a", Edge::Right));
+        assert!(model.detach_pane("s", "agent", "b", &next_to("agent")));
+        assert_eq!(model.active_tab().unwrap().name, expected);
+    }
+}
+
+#[test]
 fn a_docked_pages_origin_does_not_follow_another_agents_focus() {
     let mut model = fixture();
     model.select_tab("shell");
