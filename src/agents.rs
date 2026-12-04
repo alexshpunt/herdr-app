@@ -60,10 +60,25 @@ fn sleeping_pi(record: &Value) -> bool {
     matches!(record["state"].as_str(), Some("asleep" | "waking")) && pi_label(record).is_some()
 }
 
+/// The private broker publishes this only after the direct Pi child has loaded
+/// its matching session and the managed agent IPC.
+pub fn rpc_pane(record: &Value) -> Option<Value> {
+    let pi = pi_label(record)?;
+    let route: Value = serde_json::from_str(record["labels"]["herdr.rpc"].as_str()?).ok()?;
+    let socket = route["socket"].as_str()?.strip_prefix("/tmp/pi-rpc-preview-")?.strip_suffix("/s")?;
+    (record["state"] == "live"
+        && route["version"] == 1
+        && route["owner"].is_u64() && route["owner"] == record["pid"]
+        && pi["rpcOwner"] == route["owner"]
+        && route["pid"] == pi["pid"] && route["session"] == pi["session"]
+        && socket.len() == 6 && socket.bytes().all(|c| c.is_ascii_alphanumeric()))
+    .then_some(route)
+}
+
 pub fn current_pi(record: &Value) -> bool {
     record["state"] == "live"
         && pi_label(record).is_some_and(|label| {
-            label["pid"] == record["pid"] || label["pid"] == record["foreground"]["pid"]
+            label["pid"] == record["pid"] || label["pid"] == record["foreground"]["pid"] || rpc_pane(record).is_some()
         })
 }
 
@@ -304,7 +319,7 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
         _ => Err("screen must be a boolean".into()),
     }
 }
-fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
+pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
     let capability = if renaming { "rename" } else { "inspect" };
     if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
@@ -312,8 +327,8 @@ fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Re
             else { "The Pi integration is unavailable; reload this Pi" };
         return Err(reason.into());
     }
+    let seconds = if renaming || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
     let mut params = exec_params(address, record, envelope)?;
-    let seconds = if renaming { 15 } else { 5 };
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
     let observed = core
@@ -607,6 +622,10 @@ pub fn request(
         validate_identity(&record, args)?;
         record
     };
+    if action == "agent.stop" && rpc_pane(&record).is_some() {
+        let reply = pi_request(core, address, &record, json!({"action":"rpc-stop"}))?;
+        return Ok(json!({"terminal":address,"pid":args["pid"],"session":args["session"],"action":action,"outcome":reply["outcome"],"key":reply["key"]}));
+    }
     let params = match action {
         "agent.send" => {
             let deadline = deadline.unwrap_or_else(|| now_ms().saturating_add(55_000));

@@ -1,0 +1,91 @@
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { hasPendingWork } from './sleep-hold.mjs';
+import { supportsPaneInputFence } from './pane-input-fence.mjs';
+
+const SUPPORTED_PI = '1.8.0';
+const HERDR_PERSISTENT_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
+const HANDLED_FLAGS = [...HERDR_PERSISTENT_FLAGS, 'herdr-workflow-recovery'];
+const CONTINUED_VALUE_FLAGS = new Set(['--session-dir', '--tui-mode', '--use-theme', '--agent-dir']);
+const MODE_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork']);
+const MODE_FLAGS = new Set(['-c', '--continue', '-r', '--resume']);
+
+async function piArguments(argv) {
+  const entry = realpathSync(argv[1]);
+  const dist = path.join(path.dirname(entry), '..');
+  const metadata = JSON.parse(readFileSync(path.join(dist, '..', 'package.json'), 'utf8'));
+  if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== SUPPORTED_PI || entry !== path.join(dist, 'bundle', 'cli.js')) {
+    throw new Error(`GUI v2 needs the Herdr-managed npm build of Pi ${SUPPORTED_PI}.`);
+  }
+  const { parseArgs } = await import(pathToFileURL(path.join(dist, 'cli', 'args.js')).href);
+  const original = argv.slice(2);
+  const separator = original.indexOf('--');
+  const args = separator < 0 ? original : original.slice(0, separator);
+  if (args.some(arg => arg === '--api-key' || arg.startsWith('--api-key='))) {
+    throw new Error('GUI v2 cannot safely resume a launch with --api-key. Configure the credential in Pi and reopen the saved session.');
+  }
+  // --agent-dir only sets Pi's already-effective directory. Do not let the parser mutate this process's environment.
+  const parsed = parseArgs(args.flatMap((arg, i) => arg === '--agent-dir' || args[i - 1] === '--agent-dir' ? [] : [arg]));
+  if (parsed.noSession || parsed.mode || parsed.print || parsed.export || parsed.diagnostics.length ||
+    [...parsed.unknownFlags.keys()].some(flag => !HANDLED_FLAGS.includes(flag))) {
+    throw new Error('This Pi was launched with options GUI v2 cannot safely reproduce. Reopen the saved session using a normal Herdr Pi launch.');
+  }
+  const kept = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (CONTINUED_VALUE_FLAGS.has(arg)) kept.push(arg, args[++i]);
+    else if (MODE_VALUE_FLAGS.has(arg) || HERDR_PERSISTENT_FLAGS.includes(arg.slice(2))) i++;
+    else if (arg === '--offline' || arg === '--verbose') kept.push(arg);
+    else if (MODE_FLAGS.has(arg) || arg === '--herdr-workflow-recovery') continue;
+  }
+  return { entry, options: [...parsed.resumeFlags, ...kept] };
+}
+
+/** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
+export async function paneHandoffSupport(pi, ctx, owner) {
+  if (process.platform !== 'linux' || !process.execve || process.versions.node.split('.')[0] !== '24' || ctx.mode !== 'tui' ||
+    process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
+  if (owner.keep !== true) throw new Error('GUI v2 needs a kept Herdr Pi pane.');
+  // The committed recovery command replaces the launcher, so an exec'd env
+  // wrapper's overrides would not be recreated by Core after sleep or loss.
+  if (path.basename(owner.argv?.[0] ?? '') === 'env') {
+    throw new Error('GUI v2 cannot safely resume a launch with an environment wrapper. Put environment overrides in Herdr launch settings.');
+  }
+  accessSync('/usr/bin/setpriv', constants.X_OK);
+  accessSync('/usr/bin/flock', constants.X_OK);
+  if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
+  const launch = await piArguments(process.argv);
+  const workflow = HERDR_PERSISTENT_FLAGS.flatMap(name => {
+    const value = pi.getFlag(name);
+    return typeof value === 'string' && value ? [`--${name}`, value] : [];
+  });
+  return { ...launch, options: [...launch.options, ...workflow] };
+}
+
+/** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
+export function preparePaneHandoff(pi, ctx, launch) {
+  if (!launch || ctx.mode !== 'tui') throw new Error('This launch does not support GUI v2.');
+  if (!ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) throw new Error('Wait for Pi and its pending work to finish.');
+  if (ctx.ui.getEditorText()) throw new Error('Send or clear the current draft before switching to GUI v2.');
+  const sessionFile = ctx.sessionManager.getSessionFile();
+  const sessionId = ctx.sessionManager.getSessionId();
+  if (!sessionFile || !statSync(sessionFile, { throwIfNoEntry: false })?.isFile()) throw new Error('Send a message before switching an unsaved session.');
+  if (path.resolve(ctx.cwd) !== process.cwd()) throw new Error('Reopen the saved session in its own working directory before switching.');
+  const leafId = ctx.sessionManager.getLeafEntry()?.id ?? null;
+  if (leafId !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
+    throw new Error('Pi has not saved this branch position. Continue the branch or switch to its latest saved entry first.');
+  }
+  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
+  const replies = {};
+  const request = { version: 1, setStereo(value) { replies.stereo = value; }, setPaste() { replies.paste = true; }, refuse(reason) { replies.refusal ??= reason; } };
+  pi.events.emit('herdr:prepare-rpc-pane', request);
+  if (replies.refusal) throw new Error(replies.refusal);
+  const stereo = replies.stereo;
+  if (!stereo || !replies.paste) throw new Error('Reload Pi with compatible Stereo View and Paste Composer before switching.');
+  const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
+  if (!model) throw new Error('Select a model before switching this Pi to GUI v2.');
+  const thinking = pi.getThinkingLevel();
+  return { stereo, sessionId, sessionFile, leafId, model, thinking, entry: launch.entry,
+    args: ['--session', sessionFile, ...launch.options, '--model', model, '--thinking', thinking] };
+}

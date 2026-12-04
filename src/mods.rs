@@ -1349,19 +1349,23 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
 }
 
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
+    run_blocking_at(command, args, cwd, limit, false)
+}
+
+fn run_blocking_at(command: &str, args: &[String], cwd: Option<String>, limit: Duration, host: bool) -> Result<(i32, String, String), String> {
     use std::io::Read;
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
     let mut cmd = if wsl_host {
         wsl_host_command(args, cwd.as_deref())?
-    } else if crate::wsl::active().is_some() {
+    } else if !host && crate::wsl::active().is_some() {
         let mut c = crate::wsl::command(program, cwd.as_deref());
         c.args(args);
         c
     } else {
         let mut c = crate::spawn::detached_command(program);
-        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
+        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(|| if host { os_home() } else { home() }));
         c
     };
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
@@ -1582,11 +1586,15 @@ fn read_remote_with(
 }
 
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+    exec_future_at(command, args, cwd, on, limit, false)
+}
+
+fn exec_future_at(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration, host: bool) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         let r = match on {
             Some(m) => run_remote_with_limit(&m, &command, &args, cwd, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
-            None => run_blocking(&command, &args, cwd, limit),
+            None => run_blocking_at(&command, &args, cwd, limit, host),
         };
         let _ = tx.send_blocking(r);
     };
@@ -1635,7 +1643,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
-            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
+            let on = opt_str(a.get(2), "on");
+            let host = matches!(a.get(2).and_then(|options| options.get("host")), Some(HostValue::Bool(true)));
+            if host && on.is_some() {
+                return Err(HostError::new("host and on select different machines"));
+            }
+            Ok(exec_future_at(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), on, exec_limit(a.get(2))?, host))
         })
         .script(crate::mod_stream::SCRIPT, ["spawnStream"])
         .function("_streamOpen", move |a| {

@@ -59,6 +59,14 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/resume.mjs"),
     ),
     (
+        "pane-handoff.mjs",
+        include_str!("../integrations/orchestration/pane-handoff.mjs"),
+    ),
+    (
+        "pane-input-fence.mjs",
+        include_str!("../integrations/orchestration/pane-input-fence.mjs"),
+    ),
+    (
         "launch-shell.sh",
         include_str!("../integrations/orchestration/launch-shell.sh"),
     ),
