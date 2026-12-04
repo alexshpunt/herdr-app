@@ -10,8 +10,9 @@ export interface ExecResult {
 /** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
+ *  `host`: explicitly run on the App host (e.g. Windows, not WSL). Cannot be combined with `on`.
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
-export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
+export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; host?: boolean }): Promise<ExecResult>;
 
 /** How a program started with `spawnStream` ended. */
 export interface StreamExit {
