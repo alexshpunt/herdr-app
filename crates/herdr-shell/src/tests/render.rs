@@ -359,6 +359,81 @@ export default class InlineCode extends View {
 }
 
 #[gpui::test]
+fn text_view_exact_code_size_controls_native_chip_font_and_padding(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+export default class ExactCode extends View {
+  render() {
+    const chip = (id, body, bg, padding, size) => TextView.markdown(id, "A `token` B")
+      .text_size(body).inline_code_style(bg, padding, undefined, size);
+    return v_flex()
+      .child(chip("small-body", 14, "#123456", 0, 20))
+      .child(chip("large-body", 24, "#234567", 0, 20))
+      .child(chip("padded", 14, "#345678", 0.25, 20))
+      .child(chip("legacy", 14, "#456789", 0));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let width = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            let quad = quads.iter().find(|quad| quad.background == bg).expect("chip");
+            quad.bounds.size.width.0 / window.scale_factor()
+        };
+        let exact = width(0x123456);
+        assert!(exact > width(0x456789), "larger code font must widen the chip");
+        assert!((exact - width(0x234567)).abs() <= 1., "code size followed the body");
+        assert!((width(0x345678) - exact - 10.).abs() <= 1., "padding is not 0.25em per side");
+    });
+}
+
+#[gpui::test]
+fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Typography extends View {
+  render() {
+    const body = 30;
+    const block = (id, markdown, color, unified) => v_flex().w(180).bg(color)
+      .child(TextView.markdown(id, markdown).text_size(body).unified_typography(unified));
+    const fence = (id, color, size) => v_flex().w(180).bg(color)
+      .child(TextView.markdown(id, "```text\ntoken\n```").text_size(body).static_code("panel", size));
+    const heading = "# Heading";
+    const table = "| A | B |\n| --- | --- |\n| a | b |";
+    const row = (...children) => h_flex().items_start().children(children);
+    return v_flex()
+      .child(row(block("native-heading", heading, "#123456", false),
+        block("compact-heading", heading, "#234567", true)))
+      .child(row(block("native-table", table, "#345678", false),
+        block("body-sized-table", table, "#456789", true)))
+      .child(row(fence("native-fence", "#56789a"),
+        fence("matched-fence", "#6789ab", 18)));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let height = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            quads.iter()
+                .find(|quad| quad.background == bg)
+                .expect("container")
+                .bounds
+                .size
+                .height
+        };
+        assert!(height(0x234567) < height(0x123456), "H1 did not become compact");
+        assert!(height(0x456789) > height(0x345678), "table still shrinks body text");
+        assert!(height(0x6789ab) < height(0x56789a), "fence size did not override prose");
+    });
+}
+
+#[gpui::test]
 fn button_focus_visible_styles_follow_native_input_modality(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";

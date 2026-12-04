@@ -7237,6 +7237,7 @@ globalThis.__gpui = (() => {
     // the pass that draws it.
     rem_size: () => __window_rem_size(),
     line_height: () => __window_line_height(),
+    font_metrics: (family) => __window_font_metrics(family),
     viewport_size: () => __window_viewport_size(),
     bounds: () => __window_bounds(),
     mouse_position: () => __window_mouse_position(),
@@ -7788,6 +7789,7 @@ impl ShellRuntime {
                 "raw_html",
                 "static_code",
                 "inline_code_style",
+                "unified_typography",
                 "selected",
                 "checked",
                 "accessibility_label",
@@ -8827,6 +8829,7 @@ impl ShellRuntime {
             | "raw_html"
             | "static_code"
             | "inline_code_style"
+            | "unified_typography"
             | "selected"
             | "checked"
             | "accessibility_label"
@@ -8890,6 +8893,7 @@ impl ShellRuntime {
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
                     "inline_code_style" => "inline_code_style",
+                    "unified_typography" => "unified_typography",
                     "selected" => "selected",
                     "checked" => "checked",
                     "tooltip" => "tooltip",
@@ -8950,7 +8954,16 @@ impl ShellRuntime {
                 {
                     return Err(Exception::throw_type(
                         ctx,
-                        "inline_code_style(background, paddingEm?, foreground?) expects colors and optional padding between 0 and 1 em",
+                        "inline_code_style(background, paddingEm?, foreground?, fontSize?) expects colors, optional padding between 0 and 1 em, and an optional finite positive font size",
+                    ));
+                }
+                if name == "static_code"
+                    && let Some(size) = bridged.get(1).filter(|v| !matches!(v, Bridged::Nil))
+                    && crate::materialize::text_view_font_size(size).is_none()
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "static_code(value?, fontSize?) expects a finite positive font size",
                     ));
                 }
                 if name == "id"

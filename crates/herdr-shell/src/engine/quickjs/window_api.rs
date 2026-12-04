@@ -41,6 +41,7 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
             })
         }),
     )?;
+    globals.set("__window_font_metrics", Func::from(font_metrics))?;
     globals.set("__window_viewport_size", Func::from(viewport_size))?;
     globals.set("__window_bounds", Func::from(bounds))?;
     globals.set("__window_mouse_position", Func::from(mouse_position))?;
@@ -275,11 +276,30 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
     Ok(installed)
 }
 
-/// The three measurements that answer an object.
+/// The measurements that answer an object.
 ///
 /// Free functions rather than closures because each has to name one `'js` for
 /// both the `Ctx` it takes and the `Object` it answers, and a closure cannot
 /// unify the two.
+fn font_metrics<'js>(ctx: Ctx<'js>, family: String) -> JsResult<Object<'js>> {
+    if family.trim().is_empty() {
+        return Err(Exception::throw_type(
+            &ctx,
+            "window.font_metrics(family) expects a non-empty font family",
+        ));
+    }
+    let (cap_height, x_height) = read(&ctx, "window.font_metrics()", |window| {
+        let text = window.text_system();
+        let id = text.resolve_font(&gpui::font(family));
+        let one_em = gpui::px(1.);
+        (text.cap_height(id, one_em), text.x_height(id, one_em))
+    })?;
+    let object = Object::new(ctx)?;
+    object.set("cap_height", f32::from(cap_height))?;
+    object.set("x_height", f32::from(x_height))?;
+    Ok(object)
+}
+
 fn viewport_size<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
     let size = read(&ctx, "window.viewport_size()", |window| {
         window.viewport_size()

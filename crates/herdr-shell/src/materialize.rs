@@ -145,7 +145,7 @@ use crate::{
     snapshot::RenderSnapshot,
     spec::{CallbackId, Component, SpecArena, SpecId, SpecNode, SpecOp},
     style,
-    value::Bridged,
+    value::{Bridged, scaled_px},
 };
 
 /// The children of one node, inline until there are more than a row's worth.
@@ -335,7 +335,9 @@ struct Behavior {
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
     static_code: Option<StaticCode>,
+    static_code_font_size: Option<Pixels>,
     inline_code_style: Option<StyleRefinement>,
+    unified_typography: bool,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
     on_selection_change: Option<CallbackId>,
@@ -1271,13 +1273,14 @@ fn materialize_text_view(
     } = *parts;
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
+    let theme = Theme::global(cx);
+    let mut text_view_style =
+        TextViewStyle::from_theme(&theme).with_unified_typography(behavior.unified_typography);
     let mut view = match spec.format {
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
-    }
-    .style(TextViewStyle::from_theme(&Theme::global(cx)));
+    };
     if let Some(mode) = behavior.static_code {
-        let theme = Theme::global(cx);
         let mut code_style = match mode {
             StaticCode::Bare => StyleRefinement::default()
                 .px(gpui::px(0.0))
@@ -1292,16 +1295,20 @@ fn materialize_text_view(
                 .border_color(gpui::transparent_black())
                 .rounded(theme.tokens.radius.md),
         };
-        code_style.text.font_size = refinement.text.font_size;
+        code_style.text.font_size = behavior
+            .static_code_font_size
+            .map(Into::into)
+            .or(refinement.text.font_size);
         code_style.corner_radii.refine(&refinement.corner_radii);
+        text_view_style = text_view_style.with_code_block(code_style);
         view = view
-            .style(TextViewStyle::from_theme(&theme).with_code_block(code_style))
             .shared_code_block_highlighter(crate::syntax::code_highlighter(
                 theme.appearance == gpui_base::ThemeAppearance::Dark,
             ))
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
     }
+    view = view.style(text_view_style);
     if let Some(style) = behavior.inline_code_style {
         view = view.inline_code_style(style);
     }
@@ -3975,6 +3982,11 @@ pub(crate) fn dock_placement(name: &str) -> Option<gpui_base::dock::DockPlacemen
     }
 }
 
+pub(crate) fn text_view_font_size(size: &Bridged) -> Option<Pixels> {
+    let size = size.as_f32().ok()?;
+    (size.is_finite() && size > 0.).then(|| scaled_px(size))
+}
+
 pub(crate) fn inline_code_refinement(args: &[Bridged]) -> Option<StyleRefinement> {
     let optional = |index| args.get(index).filter(|v| !matches!(v, Bridged::Nil));
     let mut style = StyleRefinement::default().bg(args.first()?.as_color().ok()?);
@@ -3989,6 +4001,9 @@ pub(crate) fn inline_code_refinement(args: &[Bridged]) -> Option<StyleRefinement
     }
     if let Some(foreground) = optional(2) {
         style = style.text_color(foreground.as_color().ok()?);
+    }
+    if let Some(size) = optional(3) {
+        style = style.text_size(text_view_font_size(size)?);
     }
     Some(style)
 }
@@ -4061,7 +4076,9 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
         "inline_code_style" => behavior.inline_code_style = inline_code_refinement(args),
+        "unified_typography" => behavior.unified_typography = flag.unwrap_or(true),
         "static_code" => {
+            behavior.static_code_font_size = args.get(1).and_then(text_view_font_size);
             behavior.static_code = if !flag.unwrap_or(true) {
                 None
             } else if args.first().and_then(|value| value.as_str().ok()) == Some("panel") {
