@@ -10,7 +10,7 @@ import path from 'node:path';
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
 
-export async function startAgentIpc({ pid, session, validate, submit, inspect, history, report = (_error) => {} }) {
+export async function startAgentIpc({ pid, session, validate, submit, inspect, history, validateRename, rename, report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
   const directory = process.platform === 'win32' ? undefined : await mkdtemp(path.join(tmpdir(), 'herdr-agent-'));
   const socket = directory ? path.join(directory, 'agent.sock') : `\\\\.\\pipe\\herdr-agent-${pid}-${token}`;
@@ -34,6 +34,22 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
       catch { send({ error: 'Invalid Pi message request' }); return; }
       if (request?.token !== token || request.pid !== pid || request.session !== session) {
         send({ error: 'The Pi message identity changed; inspect the agent again' }); return;
+      }
+      if (request.action === 'rename') {
+        const name = typeof request.name === 'string' ? request.name.trim() : '';
+        if (!name || name.length > 256 || /[\p{Cc}\u2028\u2029]/u.test(name)) {
+          send({ error: 'Use a single-line Pi session name of at most 256 characters' });
+          return;
+        }
+        try {
+          if (!rename || !validateRename || stopped) throw new Error('Pi rename is unavailable; reload this Pi');
+          await validateRename();
+          if (stopped) throw new Error('The Pi session changed during rename; reopen Rename');
+          // Do not defer the mutation past the last owner/session/deadline check.
+          if (!Number.isSafeInteger(request.deadline) || Date.now() >= request.deadline) throw new Error('The rename deadline expired; the session was not renamed');
+          send({ outcome: 'renamed', name: rename(name) });
+        } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }
+        return;
       }
       if (request.action === 'inspect' || request.action === 'history') {
         try {

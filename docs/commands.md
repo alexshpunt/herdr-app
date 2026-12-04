@@ -621,6 +621,17 @@ Read the current Pi session branch. Page before an exclusive item index (default
 | `before` | no |
 | `limit` | no |
 
+## `agent.rename`
+
+Rename the exact live, saved Pi session and return Pi's confirmed name. Does not type, interrupt or wake the agent.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `pid` | yes |
+| `session` | yes |
+| `name` | yes |
+
 ## `agent.send`
 
 Send a message to the inspected Pi agent. Rejects changed identities, agents still starting, and blocked user questions; never forces input.

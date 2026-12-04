@@ -38,6 +38,40 @@ test('history authenticates and validates read-only requests even while sending 
   } finally { await ipc.stop(); }
 });
 
+test('renaming confirms only the authenticated live session without submitting a message', async () => {
+  const names = [];
+  let live = true;
+  const ipc = await startAgentIpc({ pid: 7, session: 'session',
+    validate: async () => assert.fail('rename validated a message'),
+    submit: () => assert.fail('rename submitted a message'),
+    validateRename: async () => { if (!live) throw new Error('not live'); },
+    rename: name => { names.push(name); return name; },
+  });
+  const request = { action: 'rename', pid: 7, session: 'session', name: 'Updated: café 🎉', deadline: Date.now() + 10_000 };
+  try {
+    assert.ok((await requestAgentMessage({ ...ipc, token: 'wrong' }, request)).error);
+    for (const invalid of [{ pid: 8 }, { session: 'stale' }, { name: '' }, { name: 'x\ny' }, { name: '\x1b]0;title' }, { name: '😀'.repeat(129) }, { deadline: 0 }]) {
+      assert.ok((await requestAgentMessage(ipc, { ...request, ...invalid })).error);
+    }
+    assert.deepEqual(names, []);
+    assert.deepEqual(await requestAgentMessage(ipc, request), { outcome: 'renamed', name: request.name });
+    live = false;
+    assert.ok((await requestAgentMessage(ipc, { ...request, name: 'Wrong terminal' })).error);
+    assert.deepEqual(names, [request.name]);
+  } finally { await ipc.stop(); }
+});
+
+test('a late rename cannot mutate a Pi session after the request deadline', async () => {
+  const ipc = await startAgentIpc({ pid: 7, session: 'session',
+    validateRename: () => new Promise(resolve => setTimeout(resolve, 100)),
+    rename: () => assert.fail('rename ran after the request deadline'),
+  });
+  try {
+    const result = await requestAgentMessage(ipc, { action: 'rename', pid: 7, session: 'session', name: 'Too late', deadline: Date.now() + 50 });
+    assert.match(result.error, /deadline/i);
+  } finally { await ipc.stop(); }
+});
+
 test('native Pi IPC refuses stale identity and submits one exact followup', async () => {
   const submitted = [];
   const ipc = await startAgentIpc({ pid: 7, session: 'session', validate: async () => {}, submit: message => submitted.push(message) });

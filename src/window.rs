@@ -3822,7 +3822,7 @@ impl AppWindow {
             self.restart_terminal_request(&args, None, window, cx);
             return;
         }
-        if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
+        if matches!(name, "agent.inspect" | "agent.history" | "agent.rename" | "agent.send" | "agent.stop" | "agent.remove") {
             self.agent_request(name.into(), args, None, None, None, window, cx);
             return;
         }
@@ -4157,7 +4157,7 @@ impl AppWindow {
                 }
             }
             "agent.list" => { self.answer(self.agent_list(a)); return; }
-            "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove" => {
+            "agent.inspect" | "agent.history" | "agent.rename" | "agent.send" | "agent.stop" | "agent.remove" => {
                 self.agent_request(name.into(), a.clone(), None, None, None, window, cx);
                 return;
             }
@@ -5523,7 +5523,7 @@ impl AppWindow {
             if removing && placement.is_some() {
                 crate::agents::require_dedicated(placement.as_ref())?;
             }
-            if !matches!(name.as_str(), "agent.inspect" | "agent.history") { self.require_document(address.split_once('/').map(|(m, _)| m)) }
+            if !matches!(name.as_str(), "agent.inspect" | "agent.history" | "agent.rename") { self.require_document(address.split_once('/').map(|(m, _)| m)) }
             else { Ok(()) }
         });
         if let Err(error) = validation {
@@ -5707,7 +5707,7 @@ impl AppWindow {
                         self.restart_terminal_request(&args, Some(reply), window, cx);
                         return;
                     }
-                    if matches!(name, "agent.inspect" | "agent.history" | "agent.send" | "agent.stop" | "agent.remove") {
+                    if matches!(name, "agent.inspect" | "agent.history" | "agent.rename" | "agent.send" | "agent.stop" | "agent.remove") {
                         self.agent_request(name.into(), args, Some(reply), None, cmd["_agent_deadline"].as_u64(), window, cx);
                         return;
                     }

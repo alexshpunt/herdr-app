@@ -1145,6 +1145,8 @@ The main ones:
   An unavailable Pi returns an error; update the App and reload that Pi.
   `agent.history {terminal, query?, caseSensitive?, before?, limit?}` reads or searches the active Pi session branch.
   Items have stable indexes; `before` is exclusive, `limit` is 1–50 (default 20). Queries are literal, at most 200 characters.
+  `agent.rename {terminal, pid, session, name}` renames an exact live, saved Pi session and returns Pi's confirmed name.
+  It does not send input or wake the terminal. Use the identity from `agent.inspect` and check the name before retrying an unconfirmed request.
   `agent.send {terminal, pid, session, message}` sends to the inspected Pi, rejecting startup,
   changed identities and blocked user questions. Never force a response to a user's question.
   `agent.stop {terminal, pid, session}` interrupts with the stop key, without killing or escalating.

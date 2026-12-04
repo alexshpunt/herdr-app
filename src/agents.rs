@@ -304,15 +304,24 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
         _ => Err("screen must be a boolean".into()),
     }
 }
-fn pi_read(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
-    if !current_pi(record) || pi_label(record).is_none_or(|label| label["inspect"] != 1) {
-        return Err("The Pi integration is unavailable; reload this Pi".into());
+fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
+    let renaming = envelope["action"] == "rename";
+    let capability = if renaming { "rename" } else { "inspect" };
+    if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
+        let reason = if renaming { "Pi rename is unavailable; reload this Pi with Herdr Workflow enabled" }
+            else { "The Pi integration is unavailable; reload this Pi" };
+        return Err(reason.into());
     }
     let mut params = exec_params(address, record, envelope)?;
-    params["timeout"] = json!(5);
+    let seconds = if renaming { 15 } else { 5 };
+    params["timeout"] = json!(seconds);
+    let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
     let observed = core
-        .call_timeout("machine.exec", params, std::time::Duration::from_secs(7))
-        .map_err(|error| format!("Pi session unavailable: {error:#}"))?;
+        .call_timeout("machine.exec", params, std::time::Duration::from_secs(seconds + 2))
+        .map_err(|error| if renaming { unconfirmed.into() } else { format!("Pi session unavailable: {error:#}") })?;
+    if renaming && observed["timed_out"] == true {
+        return Err(unconfirmed.into());
+    }
     if observed["code"] != 0 || observed["timed_out"] == true {
         let reason = base64::engine::general_purpose::STANDARD
             .decode(observed["stderr"].as_str().unwrap_or_default()).unwrap_or_default();
@@ -327,7 +336,7 @@ fn pi_read(core: &Core, address: &str, record: &Value, envelope: Value) -> Resul
     Ok(confirmation)
 }
 fn pi_snapshot(core: &Core, address: &str, record: &Value) -> Result<Value, String> {
-    let confirmation = pi_read(core, address, record, json!({"action":"inspect"}))?;
+    let confirmation = pi_request(core, address, record, json!({"action":"inspect"}))?;
     let snapshot = &confirmation["snapshot"];
     if confirmation["outcome"] != "inspected"
         || !snapshot["busy"].is_boolean()
@@ -338,6 +347,29 @@ fn pi_snapshot(core: &Core, address: &str, record: &Value) -> Result<Value, Stri
     }
     Ok(snapshot.clone())
 }
+fn rename_name<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> {
+    if matches!(record["state"].as_str(), Some("asleep" | "waking")) {
+        return Err("This Pi is asleep or waking. Rename it once it is running.".into());
+    }
+    validate_identity(record, args)?;
+    let name = args["name"]
+        .as_str()
+        .map(|name| name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+        .filter(|name| !name.is_empty() && name.encode_utf16().count() <= 256
+            && !name.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
+        .ok_or("Use a single-line Pi session name of at most 256 characters")?;
+    Ok(name)
+}
+
+fn rename(core: &Core, address: &str, record: &Value, args: &Value) -> Result<Value, String> {
+    let name = rename_name(record, args)?;
+    let reply = pi_request(core, address, record, json!({"action":"rename", "name":name}))?;
+    if reply["outcome"] != "renamed" || reply["name"] != name {
+        return Err("Pi did not confirm the rename; check the session name before retrying".into());
+    }
+    Ok(json!({"terminal":address, "pid":args["pid"], "session":args["session"], "name":name, "outcome":"renamed"}))
+}
+
 fn history_envelope(args: &Value) -> Result<Value, String> {
     let mut envelope = json!({"action":"history"});
     for key in ["query", "caseSensitive", "before", "limit"] {
@@ -543,7 +575,7 @@ pub fn request(
     }
     if action == "agent.history" {
         let envelope = history_envelope(args)?;
-        let confirmation = pi_read(core, address, &record, envelope.clone())?;
+        let confirmation = pi_request(core, address, &record, envelope.clone())?;
         let key = if envelope.get("query").is_some() { "matches" } else { "items" };
         if confirmation["outcome"] != "history" || !confirmation[key].is_array() || confirmation[key].to_string().len() > 120 * 1024 {
             return Err("Invalid Pi history reply".into());
@@ -553,6 +585,9 @@ pub fn request(
         let mut result = json!({"terminal":address,"pid":label["pid"],"session":label["session"]});
         result[key] = confirmation[key].clone();
         return Ok(result);
+    }
+    if action == "agent.rename" {
+        return rename(core, address, &record, args);
     }
     if action == "agent.remove" {
         return remove(core, address, &record, args, placement, closed_by);
@@ -628,6 +663,30 @@ mod tests {
     fn record() -> Value {
         json!({"address":"remote/t1","state":"live","pid":1,"foreground":{"pid":7,"argv":["pi"]},"status":{"state":"working","app":"pi","msg":"Task"},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string(),"private":"secret"}})
     }
+    #[test]
+    fn rename_refuses_stale_sleeping_and_invalid_targets() {
+        let target = record();
+        let args = json!({"pid":7,"session":"s1","name":"  Café 漢字 🎉  "});
+        assert_eq!(rename_name(&target, &args).unwrap(), "Café 漢字 🎉");
+        for (field, invalid) in [
+            ("pid", json!(1)),
+            ("session", json!("s2")),
+            ("name", json!("")),
+            ("name", json!("a\nb")),
+            ("name", json!("a\u{001b}[0mb")),
+            ("name", json!("😀".repeat(129))),
+        ] {
+            let mut request = args.clone();
+            request[field] = invalid;
+            assert!(rename_name(&target, &request).is_err(), "{field}");
+        }
+        for state in ["asleep", "waking", "finished"] {
+            let mut inactive = target.clone();
+            inactive["state"] = json!(state);
+            assert!(rename_name(&inactive, &args).is_err(), "{state}");
+        }
+    }
+
     #[test]
     fn only_a_finished_root_pi_is_kept_for_its_exit() {
         let mut r = record();
