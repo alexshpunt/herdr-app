@@ -164,3 +164,37 @@ pub(crate) fn tab_dock_component() -> ComponentDescriptor {
             Ok(ComponentPayload::new(Region { space: space.clone(), tab }))
         })])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TabSlot, insertion_line, nearest_slot};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn an_overflowed_strip_marks_only_the_visible_edges() {
+        let rect = |x, w| Bounds::new(point(px(x), px(6.)), size(px(w), px(28.)));
+        let strip = rect(40., 100.);
+        let first = TabSlot {
+            id: "first-visible",
+            index: 4,
+            bounds: rect(40., 36.),
+        };
+        let last = TabSlot {
+            id: "last-visible",
+            index: 5,
+            bounds: rect(80., 60.),
+        };
+        let slots = [first, last];
+        for (x, expected, after) in [
+            (40., first, false),
+            (75., first, true),
+            (81., last, false),
+            (139., last, true),
+        ] {
+            let (slot, side) = nearest_slot(&slots, px(x)).unwrap();
+            assert_eq!((slot.id, side), (expected.id, after));
+            let marker = insertion_line(strip, slot.bounds, side);
+            assert!(marker.left() >= strip.left() && marker.right() <= strip.right());
+        }
+    }
+}

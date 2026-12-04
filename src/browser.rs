@@ -219,8 +219,9 @@ impl Browser {
         if show && let Some(hitbox) = hitbox {
             // Clicking a child HWND need not focus its GPUI pane. Bind links to
             // the pane that is actually drawing this browser, even in a split.
+            let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             let pane = window.root::<crate::window::AppWindow>().flatten()
-                .and_then(|root| root.read(cx).browser_pane_at(hitbox.bounds.center()));
+                .and_then(|root| root.read(cx).browser_pane_at(visible.center()));
             *self.link_pane.borrow_mut() = pane;
         }
         tracing::trace!(geometry = ?hitbox.map(|hitbox| (hitbox.bounds, hitbox.content_mask.bounds)), overlay, unclipped, show, visible = self.visible, "native browser visibility");

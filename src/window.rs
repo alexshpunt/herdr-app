@@ -7960,9 +7960,11 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.pointer = ev.position;
-                if ev.button == MouseButton::Left { this.pane_drag = None; }
+                if ev.button == MouseButton::Left && this.pane_drag.take().is_some() {
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
@@ -10817,7 +10819,7 @@ export default class Probe extends View {
         let (view, cx) = open_window(cx, "probe", strip, json!({
             "id": "root", "type": "column", "children": [
                 {"id": "strip", "type": "block", "size": {"px": 40}, "content": {"mod": "probe"}},
-                {"id": "area", "type": "block", "content": {"context": true}}
+                {"id": "area", "type": "block", "content": {"tab": "active", "pane": {"gap": 8}}}
             ]
         }));
         cx.update(|window, cx| {
@@ -10841,10 +10843,10 @@ export default class Probe extends View {
         };
         let active = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).model.active_tab().unwrap().id.clone());
         let mods = gpui::Modifiers::default();
-        let a = gpui::point(gpui::px(30.), gpui::px(20.));
-        let b = gpui::point(gpui::px(110.), gpui::px(20.));
-
         draw(cx);
+        let strip = pane(cx, "strip");
+        let a = gpui::point(strip.left() + gpui::px(30.), strip.center().y);
+        let b = gpui::point(strip.left() + gpui::px(110.), strip.center().y);
         cx.simulate_mouse_move(b, None, mods);
         cx.simulate_click(b, mods);
         assert_eq!(active(cx), "b");
@@ -10856,6 +10858,11 @@ export default class Probe extends View {
 
         let target = pane(cx, "pa");
         let right = gpui::point(target.right() - gpui::px(10.), target.center().y);
+        let planned = cx.update(|_, cx| {
+            let this = view.read(cx);
+            let (tab, moved) = this.model.plan_tab_dock("s", "b", "a", "pa", crate::layout::Edge::Right, "test-split".into()).unwrap();
+            this.placement_bounds(&tab, &moved).unwrap()
+        });
         cx.simulate_mouse_move(b, None, mods);
         cx.simulate_mouse_down(b, Left, mods);
         cx.simulate_mouse_move(right, Left, mods);
@@ -10880,11 +10887,15 @@ export default class Probe extends View {
         });
 
         let moved = pane(cx, "pb");
+        for (preview, actual) in [(planned.left(), moved.left()), (planned.right(), moved.right()),
+            (planned.top(), moved.top()), (planned.bottom(), moved.bottom())] {
+            assert!((preview - actual).abs() <= gpui::px(1.), "preview {planned:?}, moved pane {moved:?}");
+        }
         let grip = gpui::point(moved.center().x, moved.top() + super::settings::z(9.));
         cx.simulate_mouse_move(grip, None, mods);
         draw(cx);
         cx.simulate_mouse_down(grip, Left, mods);
-        let before_c = gpui::point(gpui::px(161.), gpui::px(20.));
+        let before_c = gpui::point(strip.left() + gpui::px(161.), strip.center().y);
         cx.simulate_mouse_move(before_c, Left, mods);
         draw(cx);
         cx.simulate_mouse_up(before_c, Left, mods);
