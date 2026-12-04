@@ -3579,9 +3579,7 @@ impl AppWindow {
                 {
                     self.reported.remove(&addr);
                     self.model.agents.remove(&addr);
-                    if let Some(cwd) = v["last_cwd"].as_str().filter(|s| !s.is_empty())
-                        .or_else(|| v["cwd"].as_str().filter(|s| !s.is_empty()))
-                    {
+                    if let Some(cwd) = v["cwd"].as_str().filter(|s| !s.is_empty()) {
                         self.cwds.entry(addr.clone()).or_insert_with(|| cwd.to_owned());
                     }
                     self.kept_pi_exits.insert(addr.clone(), exit);

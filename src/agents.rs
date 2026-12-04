@@ -138,7 +138,7 @@ fn exit_details(record: &Value) -> Option<Value> {
 
 /// Facts used to resolve the fate and display of a pane after its stream ends.
 pub const EXIT_FIELDS: &[&str] = &[
-    "state", "reason", "exit_code", "signal", "pid", "labels", "cwd", "last_cwd", "title",
+    "state", "reason", "exit_code", "signal", "pid", "labels", "cwd", "title",
 ];
 
 /// A Pi that was its pane's own program and ended on its own (`/quit`, a crash, a
