@@ -588,6 +588,7 @@ mod tests {
         let mut m = Model::default();
         old.replace(&mut m, None);
         view.apply(&mut m);
+        m.set_word("t1", Some("idle".into()), None, true);
         m.space_mut("s").unwrap().migrate_groups();
         let space = m.space("s").unwrap();
         let root = &space.groups.as_ref().unwrap().root;
