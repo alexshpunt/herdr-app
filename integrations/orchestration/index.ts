@@ -4,7 +4,7 @@ import { Text } from '@earendil-works/pi-tui';
 import { stripVTControlCharacters } from 'node:util';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { collectPending } from './pending.mjs';
@@ -196,7 +196,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
       const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
-      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
+      const naming = ipc && typeof pi.setSessionName === 'function'
+        ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
+      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...naming, ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -260,6 +262,22 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         await currentClient.owner(); currentSession();
         return inspection!.history(params);
       },
+      validateRename: async () => {
+        const current = await currentClient.owner();
+        if (current.state !== 'live') throw new Error('This Pi is no longer running; the session was not renamed');
+        currentSession();
+      },
+      rename: (name: string) => {
+        const file = ctx.sessionManager.getSessionFile();
+        // Pi keeps brand-new sessions in memory until a conversation exists.
+        if (!file || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          throw new Error('Pi has not saved this session yet. Rename it after the first exchange.');
+        }
+        if (ctx.sessionManager.getSessionName() !== name) pi.setSessionName(name);
+        const actual = ctx.sessionManager.getSessionName();
+        if (actual !== name) throw new Error('Pi did not confirm the requested session name');
+        return actual;
+      },
       submit: (message: string) => pi.sendUserMessage(message, { deliverAs: 'steer' }),
       report: (value: unknown) => report(ctx, value),
     });
@@ -301,6 +319,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     try { await publish(ctx); } catch (value) { report(ctx, value); }
     return { action: 'handled' };
   });
+  pi.on('session_info_changed', async (_event, ctx) => { try { await publish(ctx); } catch (value) { report(ctx, value); } });
   pi.on('model_select', async (_event, ctx) => { try { await publish(ctx); } catch (value) { report(ctx, value); } });
   pi.on('before_agent_start', async (event, ctx) => {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return;

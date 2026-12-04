@@ -52,6 +52,8 @@ Replies preserve newlines and both ends when cut (12,000 characters maximum). Re
 
 Set `screen: true` for the unmodified terminal screen and optional history (`lines`: 0–400; command default 80). Set `screen: false` for identity/status metadata only. These explicit modes remain available to the CLI and startup observation.
 
+`agent.rename {terminal, pid, session, name}` uses this route to change the name in the exact running Pi session. Pi writes the name through its session API and confirms the result. It refuses stale identities, sleeping or unreachable Pis, and sessions Pi has not saved yet. A new session becomes renameable once Pi saves its first exchange. The rename sends no user message, keystroke or wake request. An unconfirmed rename should be checked in Pi before retrying.
+
 When the core confirms a Pi exit, `agent.inspect` may return `exit` with `kind: "user" | "agent" | "code" | "signal"`. A close includes the time (`at` in Unix milliseconds) and, for mailbox deletes, the closing agent's terminal and session. A natural exit includes `code` or `signal`. The default inspection no longer queries a dead Pi for a snapshot when the exit cause is known. A successful `agent.remove` also returns this metadata when available. Older or unattributed records may omit it.
 
 ## Resource bridge
