@@ -187,7 +187,7 @@ fn follow_native_focus(
     }).detach();
 }
 
-fn native_has_focus(container: HWND) -> bool {
+pub(super) fn native_has_focus(container: HWND) -> bool {
     unsafe {
         let host = GetParent(container);
         if host.is_null() || GetForegroundWindow() != host { return false; }

@@ -8030,6 +8030,8 @@ impl Render for AppWindow {
             .iter()
             .find(|(_, t)| t.focus.is_focused(window))
             .map(|(id, _)| id.clone());
+        #[cfg(windows)]
+        let clicked = clicked.filter(|_| !crate::browser::native_pane_has_focus(window));
         if clicked.is_some() && self.focused_block.take().is_some() {
             self.publish(cx);
         }

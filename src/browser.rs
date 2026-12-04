@@ -295,6 +295,20 @@ impl Browser {
     }
 }
 
+/// A native child can own the keyboard while GPUI still remembers the last
+/// focused terminal. Do not treat that retained handle as a new terminal click.
+#[cfg(windows)]
+pub(crate) fn native_pane_has_focus(window: &Window) -> bool {
+    let owner = window.window_handle().window_id();
+    VIEWS.with_borrow(|views| {
+        views.iter().filter_map(Weak::upgrade).any(|state| {
+            let state = state.borrow();
+            state.window == owner && state.visible
+                && state.hwnd.is_some_and(|hwnd| windows::native_has_focus(hwnd as _))
+        })
+    })
+}
+
 /// Native children follow cache-aware frame geometry, not render callbacks:
 /// a cached view can still be on screen without executing its canvas again.
 /// Hide children for overlays, clipping, or an absent (inactive-tab) hitbox.
