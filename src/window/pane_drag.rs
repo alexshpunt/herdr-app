@@ -53,7 +53,11 @@ impl DropPreview {
         let bounds = self.bounds;
         let quad = match self.place {
             Placement::Reorder { .. } | Placement::Detach(_) => gpui::fill(bounds, accent),
-            _ => gpui::quad(bounds, gpui::Corners::default(), accent.opacity(0.18), gpui::Edges::all(settings::z(2.)), accent, Default::default()),
+            _ => {
+                #[cfg(windows)]
+                crate::browser::paint_docking_underlay(bounds, c("background"), window);
+                gpui::quad(bounds, gpui::Corners::default(), accent.opacity(0.18), gpui::Edges::all(settings::z(2.)), accent, Default::default())
+            }
         };
         // Browser children are composited above GPUI unless their native clip
         // region leaves this rectangle to the App.

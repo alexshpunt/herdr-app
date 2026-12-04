@@ -51,6 +51,29 @@ pub(crate) fn cover_bounds(bounds: Bounds<Pixels>, window: &Window) {
     COVERS.with_borrow_mut(|covers| covers.push((window.window_handle().window_id(), bounds)));
 }
 
+/// Replace the fallback behind the native clip hole with the pane background.
+/// A live WebView still draws outside the preview; errors and unloaded states
+/// keep their own GPUI content.
+#[cfg(windows)]
+pub(crate) fn paint_docking_underlay(preview: Bounds<Pixels>, background: gpui::Hsla, window: &mut Window) {
+    let owner = window.window_handle().window_id();
+    VIEWS.with_borrow(|views| {
+        for state in views.iter().filter_map(Weak::upgrade) {
+            let state = state.borrow();
+            if state.window != owner || state.native.is_none() || state.error.is_some()
+                || state.live.as_ref().is_some_and(|page| !page.enabled)
+            {
+                continue;
+            }
+            let Some(hitbox) = state.hitbox.and_then(|id| window.prepainted_hitbox(id)) else { continue };
+            let covered = preview.intersect(&hitbox.bounds).intersect(&hitbox.content_mask.bounds);
+            if covered.size.width > gpui::px(0.) && covered.size.height > gpui::px(0.) {
+                window.paint_quad(gpui::fill(covered, gpui::Hsla { a: 1., ..background }));
+            }
+        }
+    });
+}
+
 #[cfg(windows)]
 struct LivePage {
     scheme: String,
