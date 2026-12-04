@@ -5695,6 +5695,31 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_terminal_shapes_text_at_point_size(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let original = crate::settings::get();
+        let window = cx.add_window(|_, _| Empty);
+        let row = [vt::Cell { text: "H".into(), ..Default::default() }];
+        let rendered = window.update(cx, |_, window, _| {
+            [(12.0, 1.0), (12.0, 1.25), (18.0, 1.0)].map(|(font_size, zoom)| {
+                let mut settings = (*original).clone();
+                settings.font_size = font_size;
+                settings.zoom = zoom;
+                crate::settings::set(settings);
+                row_ops(&row, cell_size(window), None, window).into_iter().find_map(|op| match op {
+                    RowOp::Text { line, .. } => Some(line.font_size),
+                    _ => None,
+                })
+            })
+        }).unwrap();
+        crate::settings::set((*original).clone());
+
+        assert_eq!(rendered, [Some(px(16.0)), Some(px(20.0)), Some(px(24.0))]);
+    }
+
     #[gpui::test]
     fn missing_icons_render_as_text_at_every_position(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
