@@ -340,7 +340,11 @@ export default class InlineCode extends View {
             let background: gpui::Background = gpui::rgba(rgba).into();
             let mut matching = quads.iter().filter(|quad| quad.background == background);
             let bounds = matching.next().expect("inline code chip was painted").bounds;
-            assert!(matching.next().is_none(), "styling leaked outside the chip");
+            // GPUI splits a rounded fill into masked quads with the same bounds.
+            assert!(
+                matching.all(|quad| quad.bounds == bounds),
+                "styling leaked outside the chip"
+            );
             bounds.size.map(|scaled| scaled.0 / window.scale_factor())
         };
         let unpadded = chip(0x234567ff);
