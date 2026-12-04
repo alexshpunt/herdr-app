@@ -87,7 +87,7 @@ Remote work keeps running when your local window closes or your laptop sleeps, a
 
 ### Paste images into a remote terminal
 
-Ctrl+V sends clipboard images and copied raster image files to the focused remote terminal. If a single image exceeds Core's 8 MiB limit, Herdr sends a smaller PNG and shows the original's computer and path. In a Pi terminal, that reference also appears alongside the preview attachment in the draft.
+Ctrl+V sends clipboard images and copied raster image files to the focused remote terminal. If an image exceeds Core's 8 MiB limit, Herdr pastes only the path to a smaller PNG. Pi attaches that preview. The original's computer and path appear only in the App notification.
 
 A copied file stays where it was. For a clipboard bitmap without a file, Herdr saves a private full-resolution copy when it reports a preview or an error. Click the notification to open the original on the computer running the App. Saved copies are owner-only on Unix; on Windows, their access list grants access only to the owner and SYSTEM.
 
