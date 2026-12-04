@@ -143,12 +143,14 @@ fn backup_legacy(
     // Another old client can write between this snapshot and the layout CAS.
     // A retry must save that client's version, never reuse the previous one.
     let params = json!({"name":name, "on":on, "version":0, "value":value});
+    // After any document deletion Core can issue a first token greater than 1.
+    let present = |result: &serde_json::Value| result["version"].as_u64().is_some_and(|version| version > 0);
     match call("doc.set", params) {
-        Ok(result) if result["version"].as_u64() == Some(1) => Ok(()),
+        Ok(result) if present(&result) => Ok(()),
         Ok(_) => Err(Outcome::Undecodable(format!("Layout backup {name} returned an unexpected version"))),
         Err(e) if hc::error_kind(&e) == Some("conflict") => {
             let existing = get(&name)?;
-            if existing["version"].as_u64() == Some(1) && existing["value"] == *value {
+            if present(&existing) && existing["value"] == *value {
                 Ok(())
             } else {
                 Err(Outcome::Undecodable(format!("Layout backup {name} does not match layout version {version}")))
@@ -216,6 +218,7 @@ mod tests {
         let concurrent = legacy("Updated by the old App");
         let restored = legacy("Edited after rollback");
         let documents = RefCell::new(HashMap::from([(LAYOUT.to_owned(), (1, first.clone()))]));
+        let first_create_token = 38; // A prior deletion moved Core's global creation floor.
 
         let call = |method: &str, params: Value| {
             assert_eq!(params["on"], "fixture-peer");
@@ -231,7 +234,7 @@ mod tests {
                     "message":"another writer", "data":{"kind":"conflict"}
                 }))));
             }
-            let written = version + 1;
+            let written = if version == 0 { first_create_token } else { version + 1 };
             docs.insert(name.to_owned(), (written, params["value"].clone()));
             if name == "herdr-app-b-1" {
                 // Old App saves after the backup, before the migration CAS.
@@ -247,14 +250,19 @@ mod tests {
             machine: "fixture-peer".into(), version, write: Some(upgraded.clone()), backup_legacy: true,
         };
         assert!(matches!(round_with(work(1), &call), Outcome::Conflict(_, 2)));
-        assert_eq!(documents.borrow()["herdr-app-b-1"], (1, first));
+        assert_eq!(documents.borrow()["herdr-app-b-1"], (first_create_token, first));
         assert_eq!(documents.borrow()[LAYOUT], (2, concurrent.clone()));
+        documents.borrow_mut().insert("herdr-app-b-2".into(), (first_create_token, json!("different")));
+        assert!(matches!(round_with(work(2), &call), Outcome::Undecodable(_)));
+        assert_eq!(documents.borrow()[LAYOUT], (2, concurrent.clone()));
+        // Another App already wrote the exact backup. Its token isn't necessarily 1.
+        documents.borrow_mut().insert("herdr-app-b-2".into(), (first_create_token, concurrent.clone()));
         assert!(matches!(round_with(work(2), &call), Outcome::Written(_, 3)));
         assert_eq!(documents.borrow()["herdr-app-b-2"].1, concurrent);
 
         documents.borrow_mut().insert(LAYOUT.into(), (4, restored.clone()));
         assert!(matches!(round_with(work(4), &call), Outcome::Written(_, 5)));
-        assert_eq!(documents.borrow()["herdr-app-b-4"], (1, restored));
+        assert_eq!(documents.borrow()["herdr-app-b-4"], (first_create_token, restored));
     }
 
     #[test]
