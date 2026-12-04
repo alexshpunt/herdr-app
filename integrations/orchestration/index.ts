@@ -265,9 +265,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       validateRename: async () => {
         const current = await currentClient.owner();
         if (current.state !== 'live') throw new Error('This Pi is no longer running; the session was not renamed');
-        currentSession();
       },
       rename: (name: string) => {
+        currentSession();
         const file = ctx.sessionManager.getSessionFile();
         // Pi keeps brand-new sessions in memory until a conversation exists.
         if (!file || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
