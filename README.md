@@ -85,6 +85,14 @@ Spaces on that machine run their terminals there, not on your computer.
 Each machine keeps its spaces, tabs and splits in its core. Connected screens share that structure and the live terminals, but keep their own focus and zoom.
 Remote work keeps running when your local window closes or your laptop sleeps, as long as the remote machine and core stay up.
 
+### Paste images into a remote terminal
+
+Ctrl+V sends clipboard images and copied raster image files to the focused remote terminal. If a single image exceeds Core's 8 MiB limit, Herdr sends a smaller PNG and shows the original's computer and path. In a Pi terminal, that reference also appears alongside the preview attachment in the draft.
+
+A copied file stays where it was. For a clipboard bitmap without a file, Herdr saves a private full-resolution copy when it reports a preview or an error. Click the notification to open the original on the computer running the App. Saved copies are owner-only on Unix; on Windows, their access list grants access only to the owner and SYSTEM.
+
+Herdr does not delete retained originals automatically. Delete copies you no longer need from `%USERPROFILE%\.config\herdr-app\clipboard-images` on Windows or `~/.config/herdr-app/clipboard-images` on Unix. If you set `HERDR_APP_HOME` or `XDG_CONFIG_HOME`, use the `clipboard-images` folder inside the configured App home.
+
 ### Pi orchestration extension
 
 Herdr carries its Pi orchestration extension in the app executable. When a machine connects, Herdr installs or updates the managed extension in `~/.pi/agent/extensions/herdr-orchestration/` on that machine, not on the viewing computer. It checks the installation again before launching Pi. Install Node.js and Pi on each machine first; Herdr does not install either runtime.
