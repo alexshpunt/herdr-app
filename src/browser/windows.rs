@@ -3,6 +3,18 @@
 use super::{Browser, State};
 use gpui::{App, Window};
 use std::rc::Rc;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::{
+        Input::KeyboardAndMouse::{GetFocus, SetFocus},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GetForegroundWindow, GetParent, IsChild, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+            WM_NCDESTROY, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+        },
+    },
+};
+use wry::WebViewExtWindows;
 use wry::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
@@ -31,8 +43,6 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
         let mut context = wry::WebContext::new(Some(crate::mods::app_dir().join("browser")));
         let mut container = None;
         let built = parent.and_then(|parent| {
-            let host = parent.0.hwnd.get() as windows_sys::Win32::Foundation::HWND;
-            let before = super::win32::children_of_class(host, "WRY_WEBVIEW");
             let view = if let Some((scheme, html, key, messages, live_theme)) = live {
                 let origin = super::live_protocol::webview_origin(&scheme);
                 let document = super::live_protocol::document_url(&origin);
@@ -70,8 +80,13 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             } else {
                 Browser::builder(&url, &mut context).build_as_child(&parent)?
             };
-            // Wry's own container window: overlays are cut out of it.
-            container = super::win32::children_of_class(host, "WRY_WEBVIEW").into_iter().find(|h| !before.contains(h)).map(|h| h as isize);
+            // Wry gives the controller its own child container as parent.
+            // Comparing the host's children before and after the build could
+            // pick a different view if creation reentered the message pump.
+            let mut hwnd = windows::Win32::Foundation::HWND::default();
+            if unsafe { view.controller().ParentWindow(&mut hwnd) }.is_ok() && !hwnd.0.is_null() {
+                container = Some(hwnd.0 as isize);
+            }
             Ok(view)
         });
         // The pane may have gone away or navigated while the build pumped
@@ -86,6 +101,9 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
             if latest_url != url { view.load_url(&latest_url)?; }
             Ok(view)
         }));
+        if matches!(built, Some(Ok(_))) {
+            install_focus_handoff(container);
+        }
         let mut context = Some(context);
         let _ = cx.update(|window, _| {
             if let Some(state) = weak.upgrade() {
@@ -113,6 +131,9 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
         });
         // Teardown can reenter GPUI, so drop the view and then its context
         // outside the App update if creation was superseded or the window closed.
+        if matches!(built, Some(Ok(_))) {
+            remove_focus_handoff(container);
+        }
         drop(built);
         drop(context);
         if let Some(state) = restart {
@@ -121,21 +142,52 @@ pub(super) fn create(state: &State, window: &Window, cx: &App) {
     }).detach();
 }
 
-pub(super) fn return_focus(container: Option<isize>) {
-    use windows_sys::Win32::{
-        Foundation::HWND,
-        UI::{
-            Input::KeyboardAndMouse::{GetFocus, SetFocus},
-            WindowsAndMessaging::{GetForegroundWindow, GetParent, IsChild},
-        },
-    };
+fn install_focus_handoff(container: Option<isize>) {
     let Some(container) = container else { return };
-    let container = container as HWND;
-    // Hiding or destroying WebView2 while it owns focus can leave the active
-    // Herdr window with no focused HWND. Leave focus alone if it moved away.
+    // This runs on the GPUI window thread. The container HWND identifies
+    // this registration when a host has more than one inline page.
     unsafe {
-        let host = GetParent(container);
-        if host.is_null() || GetForegroundWindow() != host {
+        let host = GetParent(container as HWND);
+        if !host.is_null() && SetWindowSubclass(host, Some(focus_proc), container as usize, 0) == 0 {
+            tracing::warn!("WebView2 keyboard focus handoff unavailable");
+        }
+    }
+}
+
+fn remove_focus_handoff(container: Option<isize>) {
+    let Some(container) = container else { return };
+    unsafe {
+        let host = GetParent(container as HWND);
+        if !host.is_null() {
+            RemoveWindowSubclass(host, Some(focus_proc), container as usize);
+        }
+    }
+}
+
+unsafe extern "system" fn focus_proc(
+    host: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    match msg {
+        // Clicks within WebView2 go to its child HWNDs, not here. For clicks
+        // on the GPUI surface, restore OS focus before GPUI handles the click.
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_XBUTTONDOWN => {
+            handoff_focus(host, id as HWND);
+        }
+        WM_NCDESTROY => unsafe { RemoveWindowSubclass(host, Some(focus_proc), id); },
+        _ => {}
+    }
+    unsafe { DefSubclassProc(host, msg, wparam, lparam) }
+}
+
+fn handoff_focus(host: HWND, container: HWND) {
+    // Don't activate a background window or take focus from any other child.
+    unsafe {
+        if host.is_null() || GetForegroundWindow() != host || GetParent(container) != host {
             return;
         }
         let focused = GetFocus();
@@ -143,6 +195,12 @@ pub(super) fn return_focus(container: Option<isize>) {
             SetFocus(host);
         }
     }
+}
+
+pub(super) fn return_focus(container: Option<isize>) {
+    let Some(container) = container.map(|container| container as HWND) else { return };
+    // Hiding or destroying a focused child can leave Herdr with no focused HWND.
+    handoff_focus(unsafe { GetParent(container) }, container);
 }
 
 pub(super) fn close(
@@ -154,6 +212,7 @@ pub(super) fn close(
 ) {
     // Like creation, native teardown can dispatch messages back to GPUI.
     host.spawn(async move |host| {
+        remove_focus_handoff(container);
         return_focus(container);
         drop(view);
         drop(context);
