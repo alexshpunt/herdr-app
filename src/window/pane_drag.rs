@@ -49,7 +49,7 @@ impl Placement {
         let group = match self {
             Self::Join { group } | Self::Split { group, .. } => group,
             Self::Insert { group, anchor } => {
-                if space.group_of(&anchor.anchor) != Some(group) || !selectable(space, &anchor.anchor) { return false; }
+                if space.group_of(&anchor.anchor) != Some(group) { return false; }
                 group
             }
         };
@@ -105,30 +105,31 @@ fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> 
     Some((distance < 0.25).then_some(edge))
 }
 
-fn selectable(space: &model::Space, tab: &str) -> bool {
-    space.tab(tab).is_some_and(|t| t.settled.is_none() || space.selected_in_group(tab))
-}
-
 fn crossed_threshold(down: Point<Pixels>, at: Point<Pixels>) -> bool {
     (at.x - down.x).abs().max((at.y - down.y).abs()) >= settings::z(DRAG_THRESHOLD)
 }
 
 impl AppWindow {
-    fn editor_press(&mut self, space: &str, group: Option<&str>, tab: Option<&str>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(space) = self.model.active_space().filter(|s| s.id == space && self.shows_tab()) else { return false };
-        let (source, label) = if let Some(id) = tab {
-            let Some(tab) = space.tab(id).filter(|_| selectable(space, id)) else { return false };
+    fn editor_press(&mut self, target: &strip::Region, rendered_label: Option<&str>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(space) = self.model.active_space().filter(|s| s.id == target.space && self.shows_tab()) else { return false };
+        let group = target.group.as_deref();
+        let name = |tab| rendered_label.filter(|label| !label.is_empty())
+            .map_or_else(|| Model::tab_name(space, tab), str::to_owned);
+        let (source, label) = if let Some(id) = target.tab.as_deref() {
+            let Some(tab) = space.tab(id) else { return false };
             let Some(actual) = space.group_of(id).filter(|actual| group.is_none_or(|group| *actual == group)) else { return false };
             if event.click_count == 2 {
                 self.pane_drag = None;
                 self.run_key("tab.rename", json!({"id":id}), window, cx);
                 return true;
             }
-            (Source::Tab { id: id.into(), group: actual.into(), legacy_region: group.is_none() }, format!("Tab · {}", Model::tab_name(space, tab)))
+            (Source::Tab { id: id.into(), group: actual.into(), legacy_region: group.is_none() }, format!("Tab · {}", name(tab)))
         } else {
             let Some(group) = group else { return false };
             let Some(tab) = space.group_selected(group) else { return false };
-            (Source::Group(group.into()), format!("Group · {} ({} tabs)", Model::tab_name(space, tab), space.group_tabs(group).count()))
+            let count = space.group_tabs(group).count();
+            let noun = if count == 1 { "tab" } else { "tabs" };
+            (Source::Group(group.into()), format!("Group · {} ({count} {noun})", name(tab)))
         };
         self.pane_drag = Some(PaneDrag { source, space: space.id.clone(), label, down: event.position, stage: Stage::Pressed });
         cx.notify();
@@ -138,7 +139,7 @@ impl AppWindow {
     fn drag_space(&self, drag: &PaneDrag) -> Option<&model::Space> {
         let space = self.model.active_space().filter(|s| s.id == drag.space && self.shows_tab())?;
         let valid = match &drag.source {
-            Source::Tab { id, group, .. } => selectable(space, id) && space.group_of(id) == Some(group),
+            Source::Tab { id, group, .. } => space.tab(id).is_some() && space.group_of(id) == Some(group),
             Source::Group(id) => space.group_ids().any(|g| g == id),
         };
         valid.then_some(space)
@@ -147,7 +148,7 @@ impl AppWindow {
     fn strip_drop(&self, drag: &PaneDrag, space: &model::Space, group: &str, at: Point<Pixels>, viewport: Bounds<Pixels>) -> Option<DropPreview> {
         let Source::Tab { id, .. } = &drag.source else { return None };
         if self.tab_dock_regions.tab(&space.id, Some(group), id).is_some_and(|b| b.contains(&at)) { return None; }
-        let slots: Vec<_> = space.group_tabs(group).filter(|t| t.id != *id && selectable(space, &t.id)).filter_map(|tab| {
+        let slots: Vec<_> = space.group_tabs(group).filter(|t| t.id != *id).filter_map(|tab| {
             Some(TabSlot { id: tab.id.as_str(), bounds: self.tab_dock_regions.tab(&space.id, Some(group), &tab.id)? })
         }).collect();
         let (slot, after) = nearest_slot(&slots, at.x)?;

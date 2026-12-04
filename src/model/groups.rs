@@ -193,7 +193,7 @@ impl Space {
             .map(|n| n.id.as_str())
     }
 
-    pub fn group_tabs<'a>(&'a self, group: &'a str) -> impl Iterator<Item = &'a Tab> {
+    pub fn group_tabs<'a>(&'a self, group: &str) -> impl Iterator<Item = &'a Tab> {
         self.tabs
             .iter()
             .filter(move |t| self.group_of(&t.id) == Some(group))
@@ -384,13 +384,13 @@ impl Space {
             .as_deref()
             .and_then(|t| groups.membership.get(t))
             .filter(|g| groups_here.contains(g.as_str()))
-            .map(String::as_str)
-            .or_else(|| root.visible_blocks().first().map(|n| n.id.as_str()))
+            .cloned()
+            .or_else(|| root.visible_blocks().first().map(|n| n.id.clone()))
             .unwrap();
         for tab in &self.tabs {
             let group = groups.membership.entry(tab.id.clone()).or_default();
             if !groups_here.contains(group.as_str()) {
-                *group = fallback.into();
+                group.clone_from(&fallback);
             }
         }
         groups.root = root;

@@ -7,10 +7,10 @@ use herdr_shell::{
 };
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct Region {
-    space: String,
-    group: Option<String>,
-    tab: Option<String>,
+pub(super) struct Region {
+    pub(super) space: String,
+    pub(super) group: Option<String>,
+    pub(super) tab: Option<String>,
 }
 
 #[derive(Default)]
@@ -105,13 +105,26 @@ pub(super) fn insertion_line(
 
 pub(in crate::window) fn region_element(
     space: String,
-    group: Option<String>,
+    group: String,
     tab: Option<String>,
+    label: String,
 ) -> Div {
-    region(Region { space, group, tab }, false)
+    region(
+        Region {
+            space,
+            group: Some(group),
+            tab,
+        },
+        false,
+        Some(label),
+    )
 }
 
-pub(in crate::window) fn region_handle(space: String, group: String) -> Div {
+pub(in crate::window) fn region_handle(
+    space: String,
+    group: String,
+    selected_label: String,
+) -> Div {
     region(
         Region {
             space,
@@ -119,10 +132,11 @@ pub(in crate::window) fn region_handle(space: String, group: String) -> Div {
             tab: None,
         },
         true,
+        Some(selected_label),
     )
 }
 
-fn region(region: Region, handle: bool) -> Div {
+fn region(region: Region, handle: bool, label: Option<String>) -> Div {
     let marker = region.clone();
     div()
         .absolute()
@@ -138,14 +152,7 @@ fn region(region: Region, handle: bool) -> Div {
                     return;
                 };
                 if root.update(cx, |this, cx| {
-                    this.editor_press(
-                        &region.space,
-                        region.group.as_deref(),
-                        region.tab.as_deref(),
-                        event,
-                        window,
-                        cx,
-                    )
+                    this.editor_press(&region, label.as_deref(), event, window, cx)
                 }) {
                     cx.stop_propagation();
                 }
@@ -177,12 +184,12 @@ struct TabDockRegion;
 
 impl ComponentMaterializer for TabDockRegion {
     fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-        let (target, handle) = request
+        let (target, handle, label) = request
             .payload()
-            .downcast_ref::<(Region, bool)>()
+            .downcast_ref::<(Region, bool, Option<String>)>()
             .expect("tab dock region payload")
             .clone();
-        request.finish(region(target, handle))
+        request.finish(region(target, handle, label))
     }
 }
 
@@ -215,6 +222,7 @@ pub(crate) fn tab_dock_component() -> ComponentDescriptor {
                         tab: string(args.get(1)),
                     },
                     false,
+                    None::<String>,
                 )))
             },
         )])
@@ -222,18 +230,19 @@ pub(crate) fn tab_dock_component() -> ComponentDescriptor {
 
 pub(crate) fn group_dock_component() -> ComponentDescriptor {
     ComponentDescriptor::new("GroupDockRegion", Arc::new(TabDockRegion))
-        .with_documentation("Place first in a positioned editor tab (space, group, tab), clipped strip viewport (space, group), or separate group grip (space, group, null, true). The App handles click, rename and drag. Later controls can consume left mouse-down.")
+        .with_documentation("Register an editor tab, clipped viewport, or separate grip (handle=true). Pass the displayed tab label, or the selected tab's label for a viewport or grip, for the drag ghost. Later controls can consume left mouse-down.")
         .with_constructors(vec![ConstructorDescriptor::new("GroupDockRegion", vec![
             ArgumentDescriptor::new("space", ArgumentSchema::String),
             ArgumentDescriptor::new("group", ArgumentSchema::String),
             ArgumentDescriptor::new("tab", ArgumentSchema::Optional(Box::new(ArgumentSchema::String))),
             ArgumentDescriptor::new("handle", ArgumentSchema::Optional(Box::new(ArgumentSchema::Boolean))),
+            ArgumentDescriptor::new("label", ArgumentSchema::Optional(Box::new(ArgumentSchema::String))),
         ], |args| {
             let space = string(args.first()).ok_or("Expected a space ID")?;
             let group = string(args.get(1)).ok_or("Expected an editor group ID")?;
             let tab = string(args.get(2));
             let handle = matches!(args.get(3), Some(ComponentArgument::Optional(Some(v))) if matches!(v.as_ref(), ComponentArgument::Boolean(true)));
-            Ok(ComponentPayload::new((Region { space, group: Some(group), tab }, handle)))
+            Ok(ComponentPayload::new((Region { space, group: Some(group), tab }, handle, string(args.get(4)))))
         })])
 }
 

@@ -124,6 +124,7 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = json!({"space": space.id, "group": group});
+        let selected_label = Model::tab_name(space, selected);
         let row = div()
             .id(SharedString::from(format!("editor-strip-{group}")))
             .relative()
@@ -135,13 +136,14 @@ impl AppWindow {
             .overflow_x_scroll()
             .child(pane_drag::region_element(
                 space.id.clone(),
-                Some(group.into()),
+                group.into(),
                 None,
+                selected_label.clone(),
             ));
         div().relative().size_full().flex().items_center().px(settings::z(5.)).gap(settings::z(4.))
             .bg(c("chrome")).border_b_1().border_color(c("border"))
             .child(div().relative().flex_none().w(settings::z(15.)).h(settings::z(24.)).flex().items_center().justify_center()
-                .text_color(c("dim")).child("⠿").child(pane_drag::region_handle(space.id.clone(), group.into())))
+                .text_color(c("dim")).child("⠿").child(pane_drag::region_handle(space.id.clone(), group.into(), selected_label)))
             .child(row.children(space.group_tabs(group).filter(|tab| tab.settled.is_none() || tab.id == selected.id).map(|tab| {
                 let selected = tab.id == selected.id;
                 let name = Model::tab_name(space, tab);
@@ -152,7 +154,7 @@ impl AppWindow {
                     .text_color(if selected { c("foreground") } else { c("muted") })
                     .when(selected, |d| d.bg(c("raised")))
                     .hover(|d| d.bg(c("hover")))
-                    .child(pane_drag::region_element(space.id.clone(), Some(group.into()), Some(tab_id)))
+                    .child(pane_drag::region_element(space.id.clone(), group.into(), Some(tab_id), name.clone()))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, w, cx| {
                         this.run_key("tab.close", json!({"id": close_id}), w, cx);
                         cx.stop_propagation();

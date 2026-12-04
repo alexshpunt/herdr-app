@@ -107,12 +107,6 @@ fn rpc_error(error: anyhow::Error) -> Outcome {
     }
 }
 
-fn read(core: &Core, machine: &str, timeout: Duration) -> Result<(Document, u64), Outcome> {
-    let on = (!machine.is_empty()).then_some(machine);
-    let result = core.call_timeout("doc.get", json!({"name":"herdr-app", "on":on}), timeout).map_err(rpc_error)?;
-    decode(&result)
-}
-
 fn decode(result: &serde_json::Value) -> Result<(Document, u64), Outcome> {
     let document = if result["value"].is_null() {
         Document::default()
@@ -123,32 +117,42 @@ fn decode(result: &serde_json::Value) -> Result<(Document, u64), Outcome> {
     Ok((document, version))
 }
 
-const BEFORE_GROUPS: &str = "herdr-app-before-tab-groups";
+const LAYOUT: &str = "herdr-app";
 
-fn backup_legacy(core: &Core, on: Option<&str>, version: u64, deadline: std::time::Instant) -> Result<(), Outcome> {
-    let time = || deadline.saturating_duration_since(std::time::Instant::now());
-    let get = |name| core.call_timeout("doc.get", json!({"name":name, "on":on}), time()).map_err(rpc_error);
-    let original = get("herdr-app")?;
+fn backup_name(version: u64) -> String {
+    // Core permits 32 characters: leave room for all 20 decimal digits.
+    format!("herdr-app-b-{version}")
+}
+
+fn backup_legacy(
+    call: &impl Fn(&str, serde_json::Value) -> anyhow::Result<serde_json::Value>,
+    on: Option<&str>,
+    version: u64,
+) -> Result<(), Outcome> {
+    let get = |name| call("doc.get", json!({"name":name, "on":on})).map_err(rpc_error);
+    let original = get(LAYOUT)?;
     if original["version"].as_u64() != Some(version) {
         let (doc, current) = decode(&original)?;
         return Err(Outcome::Conflict(doc, current));
     }
-    let backup = get(BEFORE_GROUPS)?;
-    if backup["version"].as_u64() != Some(0) {
-        return if backup["version"].as_u64().is_some() && backup["value"]["version"].is_u64() && !backup["value"]["value"].is_null() {
-            Ok(())
-        } else {
-            Err(Outcome::Undecodable("Existing pre-group layout backup is invalid".into()))
-        };
+    let name = backup_name(version);
+    let value = &original["value"];
+    if value.is_null() {
+        return Err(Outcome::Undecodable("Pre-group layout has no value".into()));
     }
-    let params = json!({"name":BEFORE_GROUPS, "on":on, "version":0,
-        "value":{"version":version, "value":original["value"]}});
-    match core.call_timeout("doc.set", params, time()) {
-        Ok(result) if result["version"].as_u64().is_some() => Ok(()),
-        Ok(_) => Err(Outcome::Undecodable("Layout backup returned no version".into())),
+    // Another old client can write between this snapshot and the layout CAS.
+    // A retry must save that client's version, never reuse the previous one.
+    let params = json!({"name":name, "on":on, "version":0, "value":value});
+    match call("doc.set", params) {
+        Ok(result) if result["version"].as_u64() == Some(1) => Ok(()),
+        Ok(_) => Err(Outcome::Undecodable(format!("Layout backup {name} returned an unexpected version"))),
         Err(e) if hc::error_kind(&e) == Some("conflict") => {
-            let (doc, current) = read(core, on.unwrap_or(""), time())?;
-            Err(Outcome::Conflict(doc, current))
+            let existing = get(&name)?;
+            if existing["version"].as_u64() == Some(1) && existing["value"] == *value {
+                Ok(())
+            } else {
+                Err(Outcome::Undecodable(format!("Layout backup {name} does not match layout version {version}")))
+            }
         }
         Err(e) => Err(rpc_error(e)),
     }
@@ -159,36 +163,99 @@ pub fn round(core: &Core, work: Work) -> (String, Outcome) {
 }
 
 pub fn round_timeout(core: &Core, work: Work, timeout: Duration) -> (String, Outcome) {
-    let on = (!work.machine.is_empty()).then_some(work.machine.as_str());
     let deadline = std::time::Instant::now() + timeout;
-    if work.backup_legacy && work.version > 0 && work.write.as_ref().is_some_and(Document::has_groups)
-        && let Err(outcome) = backup_legacy(core, on, work.version, deadline)
-    {
-        return (work.machine, outcome);
+    let machine = work.machine.clone();
+    let outcome = round_with(work, |method, params| {
+        core.call_timeout(method, params, deadline.saturating_duration_since(std::time::Instant::now()))
+    });
+    (machine, outcome)
+}
+
+fn round_with(work: Work, call: impl Fn(&str, serde_json::Value) -> anyhow::Result<serde_json::Value>) -> Outcome {
+    let on = (!work.machine.is_empty()).then_some(work.machine.as_str());
+    let read = || call("doc.get", json!({"name":LAYOUT, "on":on})).map_err(rpc_error).and_then(|result| decode(&result));
+    let migration = work.backup_legacy && work.version > 0 && work.write.as_ref().is_some_and(Document::has_groups);
+    if migration && let Err(outcome) = backup_legacy(&call, on, work.version) {
+        return outcome;
     }
-    let result = match work.write {
-        Some(document) => match core.call_timeout("doc.set", json!({"name":"herdr-app", "on":on, "version":work.version, "value":document}), deadline.saturating_duration_since(std::time::Instant::now())) {
+    match work.write {
+        Some(document) => match call("doc.set", json!({"name":LAYOUT, "on":on, "version":work.version, "value":document})) {
             Ok(v) => match v["version"].as_u64() {
-                Some(version) => Outcome::Written(document, version),
+                Some(version) => {
+                    if migration {
+                        tracing::info!(machine = %work.machine, backup = %backup_name(work.version), version, "migrated layout to editor groups");
+                    }
+                    Outcome::Written(document, version)
+                }
                 None => Outcome::Undecodable("Layout write returned no version".into()),
             },
-            Err(e) if hc::error_kind(&e) == Some("conflict") => match read(core, &work.machine, deadline.saturating_duration_since(std::time::Instant::now())) {
+            Err(e) if hc::error_kind(&e) == Some("conflict") => match read() {
                 Ok((d, v)) => Outcome::Conflict(d, v),
                 Err(e) => e,
             },
             Err(e) => rpc_error(e),
         },
-        None => match read(core, &work.machine, timeout) {
+        None => match read() {
             Ok((d, v)) => Outcome::Read(d, v),
             Err(e) => e,
         },
-    };
-    (work.machine, result)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_groups_back_up_each_legacy_version_before_replacing_it() {
+        use serde_json::Value;
+        use std::{cell::RefCell, collections::HashMap};
+
+        let legacy = |name| json!({"spaces":[{"id":"s","name":name}], "unknown":"keep verbatim"});
+        let first = legacy("First");
+        let concurrent = legacy("Updated by the old App");
+        let restored = legacy("Edited after rollback");
+        let documents = RefCell::new(HashMap::from([(LAYOUT.to_owned(), (1, first.clone()))]));
+
+        let call = |method: &str, params: Value| {
+            assert_eq!(params["on"], "fixture-peer");
+            let name = params["name"].as_str().unwrap();
+            let mut docs = documents.borrow_mut();
+            let (version, value) = docs.get(name).cloned().unwrap_or_default();
+            if method == "doc.get" {
+                return Ok(json!({"version":version, "value":value}));
+            }
+            assert_eq!(method, "doc.set");
+            if params["version"].as_u64() != Some(version) {
+                return Err(anyhow::Error::new(hc::RpcError(json!({
+                    "message":"another writer", "data":{"kind":"conflict"}
+                }))));
+            }
+            let written = version + 1;
+            docs.insert(name.to_owned(), (written, params["value"].clone()));
+            if name == "herdr-app-b-1" {
+                // Old App saves after the backup, before the migration CAS.
+                docs.insert(LAYOUT.into(), (2, concurrent.clone()));
+            }
+            Ok(json!({"version":written}))
+        };
+        let mut model = crate::model::Model::default();
+        model.add_space("s", "Space", ".", crate::model::Tab::new("tab", "", "pane", "t1"));
+        let upgraded = Document::capture(&model, None);
+        assert!(upgraded.has_groups());
+        let work = |version| Work {
+            machine: "fixture-peer".into(), version, write: Some(upgraded.clone()), backup_legacy: true,
+        };
+        assert!(matches!(round_with(work(1), &call), Outcome::Conflict(_, 2)));
+        assert_eq!(documents.borrow()["herdr-app-b-1"], (1, first));
+        assert_eq!(documents.borrow()[LAYOUT], (2, concurrent.clone()));
+        assert!(matches!(round_with(work(2), &call), Outcome::Written(_, 3)));
+        assert_eq!(documents.borrow()["herdr-app-b-2"], (1, concurrent));
+
+        documents.borrow_mut().insert(LAYOUT.into(), (4, restored.clone()));
+        assert!(matches!(round_with(work(4), &call), Outcome::Written(_, 5)));
+        assert_eq!(documents.borrow()["herdr-app-b-4"], (1, restored));
+    }
 
     #[test]
     fn layout_loading_ends_on_read_failure_and_restarts_on_reconnect() {
