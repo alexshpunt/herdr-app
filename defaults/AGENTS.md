@@ -1265,7 +1265,7 @@ What's about the user, never a look:
 - `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
   clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
   in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
-  Change it in Settings → Appearance → Interface font. Reset clears just the size.
+  Change it in Settings → Look → Size and fonts → Interface font. Reset clears just the size.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
