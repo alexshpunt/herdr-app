@@ -284,6 +284,8 @@ impl EventLines {
             "slept" => {
                 t["state"] = "asleep".into();
                 t["slept_at"] = data["at"].clone();
+                // The sleep operation has finished; snapshots can carry the in-flight flag.
+                t.as_object_mut().map(|r| r.remove("sleeping"));
                 t["pid"] = Value::Null;
                 t.as_object_mut().map(|r| r.remove("wake_attempt_id"));
                 t.as_object_mut().map(|r| r.remove("foreground"));
@@ -319,13 +321,30 @@ impl EventLines {
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
             "labels" => set(&["labels"]),
-            "keep" => set(&["keep"]),
+            "keep" => {
+                t["keep"] = data["keep"].clone();
+                if let Some(recover) = data.get("recover") { t["recover"] = recover.clone(); }
+            }
             "size" => set(&["cols", "rows"]),
             "foreground" => t["foreground"] = data.clone(),
             _ => return false,
         }
+        if matches!(kind, "keep" | "slept" | "waking" | "woke" | "wake_failed" | "finished" | "lost") {
+            refresh_restartable(t);
+        }
         true
     }
+}
+
+/// Events don't carry `restartable`, so it follows the record's other fields.
+/// Only a core that supports `terminal.restart` sends the key at all.
+fn refresh_restartable(t: &mut Value) {
+    if t.get("restartable").is_none() { return; }
+    t["restartable"] = (t["keep"] == true
+        && t["recover"].as_array().is_some_and(|argv| !argv.is_empty())
+        && matches!(t["state"].as_str(), Some("live" | "asleep"))
+        && t["sleeping"] != true)
+    .into();
 }
 
 #[derive(Default)]
@@ -981,6 +1000,30 @@ mod tests {
             if kind == "wake_failed" { assert_eq!(terminals[0]["wake_error"], "spawn failed"); }
             else { assert!(terminals[0]["wake_error"].is_null()); }
         }
+    }
+
+    #[test]
+    fn restart_support_follows_eligibility_without_inventing_support_on_old_cores() {
+        let mut lines = EventLines::new(&json!({"terminals":[
+            {"address":"new/t1","state":"live","keep":true,"recover":["pi"],"sleeping":true,"restartable":false},
+            {"address":"old/t1","state":"live","keep":true,"recover":["pi"]}
+        ]}));
+        let apply = |lines: &mut EventLines, kind, data, expected| {
+            for address in ["new/t1", "old/t1"] {
+                assert!(lines.apply(&json!({"type":kind,"terminal":address,"data":data})));
+            }
+            assert_eq!(lines.terminals[0]["restartable"], expected);
+            assert!(lines.terminals[1].get("restartable").is_none());
+        };
+        apply(&mut lines, "keep", json!({"keep":true}), false);
+        apply(&mut lines, "slept", json!({"at":123}), true);
+        apply(&mut lines, "waking", json!({}), false);
+        apply(&mut lines, "wake_failed", json!({"reason":"program missing"}), true);
+        apply(&mut lines, "waking", json!({}), false);
+        apply(&mut lines, "woke", json!({"pid":42}), true);
+        apply(&mut lines, "keep", json!({"keep":false,"recover":[]}), false);
+        apply(&mut lines, "keep", json!({"keep":true,"recover":["pi"]}), true);
+        apply(&mut lines, "finished", json!({}), false);
     }
 
     #[test]

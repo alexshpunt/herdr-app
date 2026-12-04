@@ -227,6 +227,9 @@ pub struct TerminalView {
     sleep_spinner_task: Option<Task<()>>,
     wake_pending: bool,
     wake_generation: u64,
+    /// A fast restart can skip the asleep projection. Remember the PID of
+    /// this stream so a stale live record cannot trigger an early attach.
+    shown_pid: Option<u64>,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -455,6 +458,7 @@ impl TerminalView {
             sleep_spinner_task: None,
             wake_pending: false,
             wake_generation: 0,
+            shown_pid: None,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -523,16 +527,30 @@ impl TerminalView {
         }
         self.ended = None;
         self.lost = false;
+        // The next live record names the program this stream shows.
+        self.shown_pid = None;
         self.connect(core, cx);
         cx.notify();
     }
 
     /// A kept terminal can restart without its core connection changing.
-    pub fn reattach_if_needed(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+    /// `pid` is the program PID of the live record.
+    pub fn reattach_if_needed(&mut self, pid: u64, core: Arc<Core>, cx: &mut Context<Self>) {
         // Sleep closes its stream before Core publishes the state change, so the
         // projection can still contain the old PID. Wait for `woke` instead of
         // clearing the frozen grid and attaching to that stale live record.
-        if self.lost || self.ended.as_deref().is_some_and(|reason| !matches!(reason, "slept" | "woke")) {
+        let paused = self.ended.as_deref().is_some_and(|reason| matches!(reason, "slept" | "woke"));
+        if self.lost || (self.ended.is_some() && !paused) {
+            self.reattach(core, cx);
+            return;
+        }
+        if !paused {
+            self.shown_pid.get_or_insert(pid);
+            return;
+        }
+        // A restart that the projection never showed asleep: its new program
+        // is up, so the frozen grid belongs to the old one.
+        if self.sleep.is_none() && self.shown_pid.is_some_and(|shown| shown != pid) {
             self.reattach(core, cx);
         }
     }
@@ -4027,15 +4045,48 @@ mod tests {
         });
         for reason in ["slept", "woke"] {
             view.update(cx, |view, cx| {
+                view.ended = None;
+                view.reattach_if_needed(7, crate::hc::offline(), cx);
                 assert!(!view.ingest(std::iter::once(crate::hc::Stream::Closed(json!({"reason":reason}))), cx));
                 assert_eq!(view.ended.as_deref(), Some(reason));
                 // A stale live projection still carries the old PID until `slept`.
-                view.reattach_if_needed(crate::hc::offline(), cx);
+                view.reattach_if_needed(7, crate::hc::offline(), cx);
                 assert_eq!(view.ended.as_deref(), Some(reason));
             });
         }
         cx.run_until_parked();
         assert_eq!(ends.read_with(cx, |count, _| *count), 0);
+    }
+
+    #[gpui::test]
+    fn a_restart_the_projection_never_showed_asleep_reattaches_to_the_new_program(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        let slept = || std::iter::once(crate::hc::Stream::Closed(json!({"reason":"slept"})));
+        view.update(cx, |view, cx| {
+            // The stream closes first, then the projection jumps from the old PID to the new one.
+            view.reattach_if_needed(7, crate::hc::offline(), cx);
+            view.ingest(slept(), cx);
+            view.reattach_if_needed(7, crate::hc::offline(), cx);
+            assert_eq!(view.ended.as_deref(), Some("slept"));
+            view.reattach_if_needed(8, crate::hc::offline(), cx);
+            assert_eq!(view.ended, None, "a new PID reattaches");
+
+            // The projection shows the new PID before the old stream's close arrives.
+            view.reattach_if_needed(8, crate::hc::offline(), cx);
+            view.reattach_if_needed(9, crate::hc::offline(), cx);
+            assert_eq!(view.ended, None);
+            view.ingest(slept(), cx);
+            view.reattach_if_needed(9, crate::hc::offline(), cx);
+            assert_eq!(view.ended, None, "the close after the new PID reattaches");
+
+            // A sleep the projection shows waits for the wake, as before.
+            view.reattach_if_needed(9, crate::hc::offline(), cx);
+            view.ingest(slept(), cx);
+            view.sleep_state(&json!({"state":"asleep"}), crate::hc::offline(), cx);
+            view.reattach_if_needed(10, crate::hc::offline(), cx);
+            assert_eq!(view.ended.as_deref(), Some("slept"));
+        });
     }
 
     #[gpui::test]
