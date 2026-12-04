@@ -354,6 +354,32 @@ mod tests {
         Source::Clipboard(Image { id: 1, format, bytes })
     }
 
+    #[gpui::test]
+    fn oversized_image_pastes_only_the_preview_on_the_original_stream(cx: &mut gpui::TestAppContext) {
+        use super::super::{TerminalView, Uploaded};
+        use gpui::AppContext;
+
+        let (core, take_input) = crate::hc::offline_with_input();
+        let terminal = cx.new(|cx| TerminalView::attach(core, "remote/t1".into(), (40, 6), cx));
+        terminal.update(cx, |terminal, cx| {
+            let channel = 7;
+            let mut grid = terminal.grid.borrow_mut();
+            grid.channel = Some(channel);
+            grid.vt.write(b"\x1b[?2004h");
+            drop(grid);
+
+            let uploaded = || vec![Uploaded::Image(Ok(Sent {
+                path: "/remote/preview.png".into(),
+                original: Some(Original("/source/original.bmp".into())),
+            }))];
+            terminal.finish_sends(uploaded(), "source-host", true, cx);
+            assert_eq!(take_input(), [(channel, b"\x1b[200~/remote/preview.png \x1b[201~".to_vec())]);
+
+            terminal.finish_sends(uploaded(), "source-host", false, cx);
+            assert!(take_input().is_empty(), "a stale transfer must not type into the new stream");
+        });
+    }
+
     #[test]
     fn fitting_images_are_sent_byte_for_byte_including_the_exact_limit() {
         let home = test_home();

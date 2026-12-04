@@ -234,8 +234,6 @@ pub struct TerminalView {
     /// A fast restart can skip the asleep projection. Remember the PID of
     /// this stream so a stale live record cannot trigger an early attach.
     shown_pid: Option<u64>,
-    /// A source reference may go in the same live Pi session's draft.
-    pub live_pi_session: Option<String>,
     /// A left-button selection drag is in progress.
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
@@ -466,7 +464,6 @@ impl TerminalView {
             wake_pending: false,
             wake_generation: 0,
             shown_pid: None,
-            live_pi_session: None,
             selecting: false,
             extending: false,
             published_selection: None,
@@ -1128,7 +1125,6 @@ impl TerminalView {
     /// Sends files off the UI thread, then pastes paths from this terminal's machine.
     fn send_there(&self, uploads: Vec<Upload>, cx: &mut Context<Self>) {
         let addr = self.address.clone();
-        let pi_session = self.live_pi_session.clone();
         let (core, channel) = {
             let grid = self.grid.borrow();
             (grid.core.clone(), grid.channel)
@@ -1170,14 +1166,13 @@ impl TerminalView {
                     let grid = this.grid.borrow();
                     channel.is_some() && grid.channel == channel && Arc::ptr_eq(&core, &grid.core) && this.sleep.is_none()
                 };
-                let same_pi = same_stream && pi_session.is_some() && this.live_pi_session == pi_session;
-                this.finish_sends(results, host.as_deref().unwrap_or_default(), same_stream, same_pi, cx);
+                this.finish_sends(results, host.as_deref().unwrap_or_default(), same_stream, cx);
             });
         }).detach();
     }
 
     fn finish_sends(
-        &self, results: Vec<Uploaded>, host: &str, same_stream: bool, same_pi: bool, cx: &mut Context<Self>,
+        &self, results: Vec<Uploaded>, host: &str, same_stream: bool, cx: &mut Context<Self>,
     ) {
         let (mut paths, mut refused) = (Vec::new(), Vec::new());
         for result in results {
@@ -1194,7 +1189,7 @@ impl TerminalView {
                         if !paths.is_empty() {
                             self.paste_paths(std::mem::take(&mut paths));
                         }
-                        self.paste_preview(image.path, &original, host, same_pi);
+                        self.paste_preview(image.path, &original, host);
                     } else {
                         paths.push(image.path);
                     }
@@ -1209,23 +1204,15 @@ impl TerminalView {
         }
     }
 
-    fn paste_preview(&self, path: String, original: &image_paste::Original, host: &str, same_pi: bool) {
+    fn paste_preview(&self, path: String, original: &image_paste::Original, host: &str) {
         let text = match drag_paths::quote_paths([path], &self.address, false) {
             Ok(text) => text,
             Err(reason) => return image_notice("Couldn't paste image", reason, Some(original), host, true),
         };
-        let (preview, note) = {
-            let grid = self.grid.borrow();
-            // The whole first bracketed paste must be a local path for Pi to attach it.
-            // A second paste is ordinary draft text, and never goes to a shell prompt.
-            let note = (same_pi && grid.vt.bracketed_paste())
-                .then(|| grid.vt.paste_bytes(&format!(" {} ", original.note(host))));
-            (grid.vt.paste_bytes(&text), note)
-        };
+        // Pi attaches the preview when the whole paste is a path. Keep source
+        // details in the notification so they never become terminal input.
+        let preview = self.grid.borrow().vt.paste_bytes(&text);
         self.send(&preview);
-        if let Some(note) = note {
-            self.send(&note);
-        }
         image_notice("Image preview sent", "", Some(original), host, false);
     }
 
