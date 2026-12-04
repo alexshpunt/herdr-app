@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Orchestrator, startupOutcome, bindOrigin } from '../orchestration.mjs';
+import { Orchestrator, startupOutcome, bindPlacement } from '../orchestration.mjs';
 
 const origin = { pid: 12, session: 'caller', terminal: 'm/t1', machine: 'm', space: 'm/sp1' };
 const config = { version: 1, profiles: [{ id: 'feature', name: 'Features', model: 'p/main', fallbackModel: 'p/backup', thinking: 'high' }] };
@@ -22,13 +22,12 @@ async function fixture(run) {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-orchestration-unit-'));
   try { await run(root); } finally { await rm(root, { recursive: true, force: true }); }
 }
-test('origin requires this foreground PID and an unambiguous stable placement', () => {
-  const terminal = { address: 't1', foreground: { pid: 12 }, labels: { 'herdr.space': 'sp1' } };
+test('a verified caller still needs an unambiguous live App placement', () => {
+  const terminal = { address: 't1', state: 'live', labels: { 'herdr.space': 'sp1' } };
   const snapshot = { spaces: [{ id: 'm/sp1', machine: 'm', tabs: [{ id: 'm/tb1', terminals: [{ terminal: 'm/t1', pane: 'm/p1' }] }] }] };
-  assert.equal(bindOrigin(snapshot, terminal, 12, 's').terminal, 'm/t1');
-  assert.equal(bindOrigin(snapshot, { ...terminal, pid: 12, foreground: undefined }, 12, 's').terminal, 'm/t1');
-  assert.throws(() => bindOrigin(snapshot, terminal, 13, 's'), /foreground/);
-  assert.throws(() => bindOrigin({ spaces: [...snapshot.spaces, ...snapshot.spaces] }, terminal, 12, 's'), /unambiguous/);
+  assert.equal(bindPlacement(snapshot, terminal, 12, 's').terminal, 'm/t1');
+  assert.throws(() => bindPlacement(snapshot, { ...terminal, state: 'finished' }, 12, 's'), /not live/);
+  assert.throws(() => bindPlacement({ spaces: [...snapshot.spaces, ...snapshot.spaces] }, terminal, 12, 's'), /unambiguous/);
 });
 test('first successful response is a permanent startup boundary', () => {
   assert.equal(startupOutcome({ state: 'live', startup: 'started', status: 'error' }), 'started');

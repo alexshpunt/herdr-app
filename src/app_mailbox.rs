@@ -291,6 +291,18 @@ pub fn sweep_legacy_receipts(core: std::sync::Arc<Core>, machine: Option<(&str, 
     });
 }
 
+fn rpc_launch(request: &Value, record: &Value, label: &Value) -> bool {
+    matches!(request["wire"]["do"].as_str(), Some("space.new" | "tab.new"))
+        && label["pid"] != record["pid"]
+        && (label.get("rpcOwner").is_some() || record["labels"]["herdr.view"] == "gui-v2")
+}
+
+fn process_token(request: &Value) -> Option<&str> {
+    request["processToken"].as_str().filter(|token| {
+        token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    })
+}
+
 fn valid_request(id: &str, request: &Value, record: &Value, now: u64) -> bool {
     let label = crate::agents::pi_label(record);
     let Some(label) = label else { return false };
@@ -300,6 +312,14 @@ fn valid_request(id: &str, request: &Value, record: &Value, now: u64) -> bool {
         && crate::agents::current_pi(record)
         && request["pid"] == label["pid"]
         && request["session"] == label["session"]
+        && (request.get("processToken").is_none() || process_token(request).is_some())
+        && (!rpc_launch(request, record, &label)
+            || (record["keep"] == true
+                && record["labels"]["herdr.view"] == "gui-v2"
+                && record["labels"]["herdr.rpc.transition"].as_str().is_none_or(str::is_empty)
+                && label["inspect"] == 1
+                && crate::agents::rpc_pane(record).is_some()
+                && process_token(request).is_some()))
         && (request.get("receipt").is_none()
             || request["receipt"].as_str() == Some(receipt_name(id).as_str()))
         && request["expires"]
@@ -410,6 +430,28 @@ fn ensure_receipt(core: &Core, address: &str, claim: &Claim) -> anyhow::Result<(
     );
     Ok(())
 }
+fn ensure_caller_process(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    claim: &Claim,
+) -> anyhow::Result<()> {
+    // Older Workflow can still read/control a live RPC pane. Launches require
+    // proof, because a queued request may outlive the process in the route.
+    let Some(token) = process_token(&claim.accepted) else {
+        return Ok(());
+    };
+    let pid = claim.accepted["pid"].as_u64().ok_or_else(|| anyhow::anyhow!("Missing caller PID"))?;
+    anyhow::ensure!(crate::agents::rpc_pane(record).is_some(), "The GUI v2 route changed");
+    let result = core.call_timeout(
+        "terminal.process",
+        json!({"terminal":address,"pid":pid,"token":token}),
+        Duration::from_secs(3),
+    )?;
+    anyhow::ensure!(result["in_front"] == true, "The GUI v2 caller is no longer on this terminal");
+    Ok(())
+}
+
 fn validate_claims(
     value: &mut Value,
     claims: Vec<Claim>,
@@ -420,9 +462,9 @@ fn validate_claims(
         .filter(|claim| match validate(claim) {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!("App receipt for {} cannot be verified: {error:#}", claim.id);
+                tracing::warn!("App request {} cannot be verified: {error:#}", claim.id);
                 value["requests"][&claim.id]["state"] = json!("done");
-                value["requests"][&claim.id]["result"] = json!({"error":"App could not verify this request's receipt; this request was not dispatched.","code":"HERDR_RECEIPT_REFUSED","effect":"not-applied"});
+                value["requests"][&claim.id]["result"] = json!({"error":"App could not verify this request's caller or receipt; this request was not dispatched.","code":"HERDR_RECEIPT_REFUSED","effect":"not-applied"});
                 false
             }
         })
@@ -442,14 +484,17 @@ pub fn claim(core: &Core, address: &str, expected: &Value) -> anyhow::Result<Nex
         if !has_ready_requests(&value) {
             return Ok(NextClaim::Empty);
         }
-        let record = core.terminal_get(address, &["labels", "state", "pid", "foreground"])?;
+        let record = core.terminal_get(address, &["labels", "state", "pid", "foreground", "keep"])?;
         anyhow::ensure!(
             route(&record).as_ref() == Some(expected),
             "The App route changed"
         );
         let before = value.clone();
         let (claims, changed) = claim_document(&mut value, expected, &record, now_ms(), 1)?;
-        let claims = validate_claims(&mut value, claims, |claim| ensure_receipt(core, address, claim));
+        let claims = validate_claims(&mut value, claims, |claim| {
+            ensure_receipt(core, address, claim)?;
+            ensure_caller_process(core, address, &record, claim)
+        });
         anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIMIT, "Mailbox needs space for receipt refusals");
         // Claim refusals before writing their receipts. A concurrent claimant
         // must not dispatch while a pre-claim refusal is being published.
@@ -665,6 +710,48 @@ mod tests {
         let (claims, _) = claim_document(&mut invalid, &route, &record(), 1000).unwrap();
         assert!(claims[0].helper_launch("workstation/t1").is_err());
     }
+    #[test]
+    fn rpc_launches_require_a_current_kept_route_and_holder_token() {
+        let route = new_route();
+        let pi = json!({"version":1,"pid":7,"session":"s1","rpcOwner":6,"inspect":1});
+        let rpc = json!({"version":1,"owner":6,"pid":7,"session":"s1","socket":"/tmp/pi-rpc-preview-aBc012/s"});
+        let current = json!({"state":"live","keep":true,"pid":6,"foreground":{"pid":6},"labels":{
+            "herdr.pi":pi.to_string(),"herdr.rpc":rpc.to_string(),"herdr.view":"gui-v2"
+        }});
+        for (command, helper) in [("space.new", None), ("tab.new", Some("subagent"))] {
+            let mut mailbox = document(&route);
+            let request = &mut mailbox["requests"]["request-1"];
+            request["wire"] = json!({"do":command,"args":{}});
+            if let Some(helper) = helper {
+                request["wire"]["args"]["helper"] = json!(helper);
+            }
+            assert!(claim_document(&mut mailbox.clone(), &route, &current, 1000).unwrap().0.is_empty());
+            mailbox["requests"]["request-1"]["processToken"] = json!("c".repeat(32));
+            let (claims, _) = claim_document(&mut mailbox.clone(), &route, &current, 1000).unwrap();
+            assert_eq!(claims.len(), 1);
+            let owner = claims[0].helper_launch("wsl/t1").unwrap().map(|(_, owner)| owner);
+            assert_eq!(owner, helper.map(|relation| json!({"terminal":"wsl/t1","session":"s1","relation":relation})));
+
+            let mut ended = current.clone();
+            ended["state"] = json!("finished");
+            let mut moved = current.clone();
+            moved["pid"] = json!(8);
+            let mut switching = current.clone();
+            switching["labels"]["herdr.rpc.transition"] = json!("Returning to Pi");
+            for stale in [ended, moved, switching] {
+                assert!(claim_document(&mut mailbox.clone(), &route, &stale, 1000).unwrap().0.is_empty());
+            }
+            for (field, invalid) in [("pid", json!(8)), ("session", json!("s2")), ("processToken", json!("not a token"))] {
+                let mut stale = mailbox.clone();
+                stale["requests"]["request-1"][field] = invalid;
+                assert!(claim_document(&mut stale, &route, &current, 1000).unwrap().0.is_empty());
+            }
+            // A foreground TUI still launches with the original protocol.
+            mailbox["requests"]["request-1"].as_object_mut().unwrap().remove("processToken");
+            assert_eq!(claim_document(&mut mailbox, &route, &record(), 1000).unwrap().0.len(), 1);
+        }
+    }
+
     #[test]
     fn a_remote_caller_cannot_mutate_its_own_agent() {
         for action in ["agent.send", "agent.stop", "agent.remove"] {

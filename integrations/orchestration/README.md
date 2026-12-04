@@ -110,6 +110,10 @@ Create observes startup for up to 90 seconds. Only a verified first-response fai
 
 Workflow settings open from the toolbar button and dock beside the active-tab workspace, below the global App header. Their compact controls follow the Spaces sidebar style. Primary model, fallback model and thinking level save on selection, without a Refresh button or footer. Each profile's name and description edit in place, and the user adds and removes profiles there. `workflow.get` returns those persisted profiles, and agents read them as `herdr:profiles` to choose one by its description. Create uses the selected profile unless explicit overrides are supplied; an unknown profile refuses with the current profile IDs.
 
+### Agent launch from GUI v2
+
+The managed RPC Pi can start independent agents and helpers with the same Workflow profiles as TUI Pi. Its saved session and live broker must match the current pane route. Core verifies the requesting Pi's process instance on that terminal, and the App checks it again before dispatching a launch. A stale connection cannot start an agent. The helper keeps the initiating terminal and saved session as its owner when the pane changes modes.
+
 ## Checks
 
 ```sh

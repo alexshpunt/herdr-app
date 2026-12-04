@@ -12,9 +12,9 @@ export function hasPendingWork(events) {
 
 /**
  * Reconcile the terminal's durable hold with this Pi's current work.
- * @param {{events: {emit: Function}, terminal: string, pid?: number, coreFactory?: Function, report?: (error: unknown) => void}} options
+ * @param {{events: {emit: Function}, terminal: string, pid?: number, rpc?: boolean, coreFactory?: Function, report?: (error: unknown) => void}} options
  */
-export function createSleepHold({ events, terminal, pid = process.pid, coreFactory = () => new CoreRpc(), report = (_error) => {} }) {
+export function createSleepHold({ events, terminal, pid = process.pid, rpc = false, coreFactory = () => new CoreRpc(), report = (_error) => {} }) {
   let busy = false, closed = false, current, queue = Promise.resolve();
   const update = () => {
     queue = queue.catch(() => {}).then(async () => {
@@ -29,7 +29,7 @@ export function createSleepHold({ events, terminal, pid = process.pid, coreFacto
       const core = coreFactory();
       try {
         const record = await core.call('terminal.get', { terminal });
-        if (!ownsTerminal(record, pid)) return;
+        if (!ownsTerminal(record, pid, rpc)) return;
         await core.call('terminal.sleep_options', { terminal, hold: wanted });
         current = wanted;
       } finally { core.close(); }
@@ -46,7 +46,7 @@ export function createSleepHold({ events, terminal, pid = process.pid, coreFacto
       const core = coreFactory();
       try {
         const record = await core.call('terminal.get', { terminal });
-        if (ownsTerminal(record, pid)) await core.call('terminal.sleep_options', { terminal, hold: false });
+        if (ownsTerminal(record, pid, rpc)) await core.call('terminal.sleep_options', { terminal, hold: false });
       } catch (error) { report(error); }
       finally { core.close(); }
     },
