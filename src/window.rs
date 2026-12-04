@@ -2130,11 +2130,13 @@ impl AppWindow {
                     let available = transition.is_none() && (crate::agents::rpc_pane(record).is_some() ||
                         (crate::agents::current_pi(record) && record["keep"] == true && pi["pid"] == record["pid"] && pi["rpcCapable"] == 1));
                     let reason = transition.or_else(|| (!available).then(|| {
-                        if record["keep"] != true || pi["pid"] != record["pid"] {
-                            "GUI v2 needs a Pi launched directly by Herdr in a kept pane."
-                        } else {
-                            pi["rpcRefusal"].as_str().unwrap_or("Reload this saved Pi with compatible GUI v2 extensions.")
-                        }
+                        pi["rpcRefusal"].as_str().unwrap_or_else(|| {
+                            if record["keep"] != true || pi["pid"] != record["pid"] {
+                                "GUI v2 needs a Pi launched directly by Herdr in a kept pane."
+                            } else {
+                                "Reload this saved Pi with compatible GUI v2 extensions."
+                            }
+                        })
                     }));
                     views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": available, "reason": reason}));
                 }

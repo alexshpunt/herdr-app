@@ -285,7 +285,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     client = candidate;
     handoffSupport = undefined;
     handoffRefusal = undefined;
-    if (ctx.mode === 'tui' && owner.pid === process.pid) {
+    if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
+      handoffRefusal = 'GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.';
+    } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
       try { handoffSupport = await paneHandoffSupport(pi, ctx, owner); }
       catch (value) {
         const message = value instanceof Error ? value.message : '';

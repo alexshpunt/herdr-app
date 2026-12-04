@@ -25,7 +25,7 @@ function rpcOwner(record, label, pid, session) {
   } catch { return false; }
 }
 
-function rpcRequest(record, identity, op, mode) {
+function stopViaBroker(record, identity) {
   let route;
   try { route = JSON.parse(record?.labels?.['herdr.rpc'] ?? 'null'); } catch { /* malformed route */ }
   if (route?.version !== 1 || route.owner !== record?.pid || route.pid !== identity.pid || route.session !== identity.session ||
@@ -39,7 +39,7 @@ function rpcRequest(record, identity, op, mode) {
     socket.setTimeout(8000, () => socket.destroy(new Error('Pi did not confirm the action; check the pane before retrying.')));
     socket.once('error', reject);
     socket.once('close', () => reject(new Error('The Pi RPC connection closed before confirmation.')));
-    socket.once('connect', () => socket.write(JSON.stringify({ op, rq: 1, mode, owner: route.owner, session: identity.session }) + '\n'));
+    socket.once('connect', () => socket.write(JSON.stringify({ op: 'herdr-stop', rq: 1, owner: route.owner, session: identity.session }) + '\n'));
     socket.on('data', chunk => {
       response += chunk;
       if (response.length > 64 * 1024) return socket.destroy(new Error('Invalid Pi RPC reply.'));
@@ -67,9 +67,9 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']
   const reading = envelope.action === 'inspect' || envelope.action === 'history';
   const renaming = envelope.action === 'rename';
   const handingOff = envelope.action === 'pane-rpc';
-  const usingBroker = envelope.action === 'pane-return' || envelope.action === 'rpc-stop';
-  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !usingBroker) throw new Error('Unsupported Pi request action');
-  if (!reading && !renaming && !handingOff && !usingBroker && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
+  const stopping = envelope.action === 'rpc-stop';
+  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping) throw new Error('Unsupported Pi request action');
+  if (!reading && !renaming && !handingOff && !stopping && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
   // The target machine's clock governs the IPC deadline, including its identity checks.
   const renameDeadline = Date.now() + 8_000;
   let record;
@@ -80,8 +80,8 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']
     throw new Error(renaming ? 'The Pi identity or rename route changed; reopen Rename or reload Pi' : 'The Pi identity or message route changed; inspect the agent and reload Pi');
   }
   const identity = { pid, session };
-  if (usingBroker) {
-    const result = await rpcRequest(record, identity, envelope.action === 'pane-return' ? 'handoff' : 'herdr-stop', envelope.mode);
+  if (stopping) {
+    const result = await stopViaBroker(record, identity);
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
