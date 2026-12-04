@@ -48,16 +48,21 @@ impl Model {
             return None;
         }
         let focused = from.focused_pane()?;
-        let (mut group, name) = match from.root.panes().as_slice() {
-            [pane] => ((*pane).clone(), Some(from.name.as_str())),
-            _ => (from.root.clone(), None),
+        let mut group = match from.root.panes().as_slice() {
+            [pane] => {
+                let mut pane = (*pane).clone();
+                inherit_tab_title(&mut pane, &from.name);
+                pane
+            }
+            _ => from.root.clone(),
         };
-        if let Some(name) = name.filter(|name| !name.is_empty()) {
-            group.title = Some(name.to_owned());
-        }
         let moved = group.id.clone();
+        let was_single_pane = to.root.panes().len() == 1;
         let slot = to.root.find_mut(target)?;
         let mut old = std::mem::replace(slot, Node::new(split, Kind::Row { children: vec![] }));
+        if was_single_pane {
+            inherit_tab_title(&mut old, &to.name);
+        }
         let order_before = matches!(edge, Edge::Left | Edge::Top);
         let axis = if edge.vertical() {
             Axis::Row
@@ -150,6 +155,13 @@ impl Model {
         space.tabs.insert(index, Tab::with_pane(&id, &name, node));
         space.select(&id);
         true
+    }
+}
+
+// A pane that could be detached again carries the name it had as a tab.
+fn inherit_tab_title(pane: &mut Node, name: &str) {
+    if pane.title.is_none() && !name.is_empty() {
+        pane.title = Some(name.to_owned());
     }
 }
 

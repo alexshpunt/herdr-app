@@ -143,6 +143,82 @@ fn a_split_tab_docks_as_a_group_and_a_pane_leaves_at_the_strip_marker() {
 }
 
 #[test]
+fn detached_panes_keep_single_tab_names_or_explicit_pane_titles() {
+    for (pane_titles, expected_names) in [
+        ([None, None], ["Page", "Shell"]),
+        (
+            [Some("Named browser pane"), Some("Named shell pane")],
+            ["Named browser pane", "Named shell pane"],
+        ),
+    ] {
+        let mut model = fixture();
+        for (tab, pane, title) in [
+            ("page", "b", pane_titles[0]),
+            ("shell", "c", pane_titles[1]),
+        ] {
+            model
+                .tab_mut(tab)
+                .unwrap()
+                .root
+                .find_mut(pane)
+                .unwrap()
+                .title = title.map(str::to_owned);
+        }
+        model.select_tab("page");
+        assert!(model.dock_tab("s", "shell", "page", "b", Edge::Left));
+        for (pane, expected) in [("b", expected_names[0]), ("c", expected_names[1])] {
+            assert_eq!(
+                model
+                    .active_tab()
+                    .unwrap()
+                    .root
+                    .find(pane)
+                    .unwrap()
+                    .title
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+
+        // The compound tab's internal titles must survive when it docks as a group.
+        model.select_tab("agent");
+        assert!(model.dock_tab("s", "page", "agent", "a", Edge::Right));
+        for (pane, expected) in [
+            ("b", expected_names[0]),
+            ("c", expected_names[1]),
+            ("a", "Agent"),
+        ] {
+            assert_eq!(
+                model
+                    .active_tab()
+                    .unwrap()
+                    .root
+                    .find(pane)
+                    .unwrap()
+                    .title
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        for (pane, expected) in [("b", expected_names[0]), ("c", expected_names[1])] {
+            model.select_tab("agent");
+            assert!(model.detach_pane(
+                "s",
+                "agent",
+                pane,
+                &TabInsertion {
+                    anchor: "agent".into(),
+                    after: true
+                }
+            ));
+            assert_eq!(model.active_tab().unwrap().name, expected);
+        }
+        assert_eq!(model.address_of("a").as_deref(), Some("t1"));
+        assert_eq!(model.address_of("c").as_deref(), Some("t2"));
+    }
+}
+
+#[test]
 fn a_docked_pages_origin_does_not_follow_another_agents_focus() {
     let mut model = fixture();
     model.select_tab("shell");

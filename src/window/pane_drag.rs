@@ -35,7 +35,7 @@ pub(super) struct PaneDrag {
 
 #[derive(PartialEq, Eq)]
 enum Placement {
-    Reorder { anchor: String, index: usize },
+    Reorder { anchor: String, after: bool },
     Detach(TabInsertion),
     Dock { target: String, edge: Edge },
     Move { target: String, edge: Option<Edge> },
@@ -194,7 +194,8 @@ impl AppWindow {
             Source::Tab(id) => {
                 let slot = slots.iter().find(|slot| slot.id != id && slot.bounds.contains(&at))?;
                 let from = space.tabs.iter().position(|tab| tab.id == *id)?;
-                (Placement::Reorder { anchor: slot.id.to_owned(), index: slot.index + 1 }, *slot, slot.index > from)
+                let after = slot.index > from;
+                (Placement::Reorder { anchor: slot.id.to_owned(), after }, *slot, after)
             }
         };
         Some(DropPreview { place, bounds: insertion_line(viewport, slot.bounds, after) })
@@ -235,6 +236,19 @@ impl AppWindow {
         has_area(bounds).then_some(DropPreview { place, bounds })
     }
 
+    fn sampled_target_is_live(&self, drag: &PaneDrag, place: &Placement) -> bool {
+        let Some(space) = self.drag_space(drag) else { return false };
+        match place {
+            Placement::Reorder { anchor, .. } | Placement::Detach(TabInsertion { anchor, .. }) => {
+                space.tab(anchor).is_some_and(|tab| tab.settled.is_none())
+            }
+            Placement::Dock { target, .. } | Placement::Move { target, .. } => {
+                space.active_tab().is_some_and(|tab| tab.shown().visible_blocks().into_iter()
+                    .any(|pane| pane.id == *target && pane.is_pane()))
+            }
+        }
+    }
+
     fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, viewport: Size<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.pane_drag.as_ref() else { return };
         if !pressed {
@@ -242,9 +256,16 @@ impl AppWindow {
             cx.notify();
             return;
         }
-        match drag.stage {
+        match &drag.stage {
             Stage::Canceled => return,
             Stage::Pressed if (at.x - drag.down.x).abs().max((at.y - drag.down.y).abs()) < settings::z(DRAG_THRESHOLD) => return,
+            Stage::Moving { sampled: Some(sampled), .. } if !self.sampled_target_is_live(drag, &sampled.place) => {
+                self.cancel_pane_drag(cx);
+                return;
+            }
+            // Native input can repeat a stationary pointer position. A changed
+            // layout under it is not a new placement picked by the person.
+            Stage::Moving { at: previous, .. } if *previous == at => return,
             _ => {}
         }
         let sampled = self.drop_at(drag, at, viewport);
@@ -300,7 +321,9 @@ impl AppWindow {
             return;
         }
         let changed = match (&drag.source, place) {
-            (Source::Tab(id), Placement::Reorder { index, .. }) => self.model.move_tab(id, *index),
+            (Source::Tab(id), Placement::Reorder { anchor, .. }) => space.tabs.iter()
+                .position(|tab| tab.id == *anchor)
+                .is_some_and(|index| self.model.move_tab(id, index + 1)),
             (Source::Tab(id), Placement::Dock { target, edge }) => self.model.dock_tab(&drag.space, id, &drag.shown_tab, target, *edge),
             (Source::Pane(id), Placement::Detach(at)) => self.model.detach_pane(&drag.space, &drag.shown_tab, id, at),
             (Source::Pane(id), Placement::Move { target, edge }) => self.model.move_pane(id, target, *edge),

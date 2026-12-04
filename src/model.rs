@@ -781,7 +781,7 @@ mod tests {
     use super::*;
 
     fn review_tab(tab: &str, origin: &str, review: &str) -> Tab {
-        Tab::with_pane(tab, "", Node::block(tab, Content::Mod {
+        Tab::with_pane(tab, "", Node::block(format!("{tab}-pane"), Content::Mod {
             name: "plannotator-browser".into(),
             props: json!({ "origin": origin, "review": review }),
         }))

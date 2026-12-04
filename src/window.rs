@@ -10858,10 +10858,12 @@ export default class TestSettings extends Settings {
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { TabDockRegion } from "herdr-browser";
+import { spaces } from "herdr";
 export default class Probe extends View {
   render() {
+    const tabs = spaces().find(space => space.id === "s")?.tabs ?? [];
     return h_flex().relative().size_full().overflow_hidden().child(TabDockRegion("s"))
-      .children(["a", "b", "c"].map(id => div().relative().w(80).h_full().child(TabDockRegion("s", id))));
+      .children(tabs.map(({ id }) => div().relative().w(80).h_full().child(TabDockRegion("s", id))));
   }
 }
 "#;
@@ -10905,6 +10907,60 @@ export default class Probe extends View {
         assert_eq!(active(cx), "a");
         draw(cx);
 
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_tab_unselected("s", crate::model::Tab::new("d", "D", "pd", "t4"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let c = gpui::point(strip.left() + gpui::px(190.), strip.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(c, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.remove_tab("c");
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        // The next tab occupies the same coordinates. Pointer events at the
+        // old position (including one before button-up) must not reorder it.
+        cx.simulate_mouse_move(c, Left, mods);
+        cx.simulate_mouse_up(c, Left, mods);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let ids = this.model.active_space().unwrap().tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+            assert_eq!(ids, ["a", "b", "d"], "a removed strip anchor cancels the gesture");
+            this.model.remove_tab("d");
+            this.model.add_tab_unselected("s", crate::model::Tab::new("c", "C", "pc", "t3"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert!(this.model.split("pa", crate::layout::Axis::Row, "gone", "t5"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let gone = pane(cx, "gone");
+        let edge = gpui::point(gone.right() - gpui::px(10.), gone.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(edge, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.model.remove_pane("gone"), (false, false));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let moved_over_replacement = gpui::point(edge.x - gpui::px(1.), edge.y);
+        cx.simulate_mouse_move(moved_over_replacement, Left, mods);
+        cx.simulate_mouse_up(moved_over_replacement, Left, mods);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            assert!(model.tab("b").is_some(), "a removed pane cancels even with a replacement under the pointer");
+            assert_eq!(model.active_tab().unwrap().root.panes().len(), 1);
+        });
+        draw(cx);
+
         let target = pane(cx, "pa");
         let right = gpui::point(target.right() - gpui::px(10.), target.center().y);
         let planned = cx.update(|_, cx| {
@@ -10940,12 +10996,22 @@ export default class Probe extends View {
             (planned.top(), moved.top()), (planned.bottom(), moved.bottom())] {
             assert!((preview - actual).abs() <= gpui::px(1.), "preview {planned:?}, moved pane {moved:?}");
         }
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_tab_unselected("s", crate::model::Tab::new("other", "Other", "other-pane", "t6"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
         let grip = gpui::point(moved.center().x, moved.top() + super::settings::z(9.));
         cx.simulate_mouse_move(grip, None, mods);
         draw(cx);
         cx.simulate_mouse_down(grip, Left, mods);
-        let before_c = gpui::point(strip.left() + gpui::px(161.), strip.center().y);
+        let before_c = gpui::point(strip.left() + gpui::px(81.), strip.center().y);
         cx.simulate_mouse_move(before_c, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.remove_tab("other");
+            this.sync(window, cx);
+        }));
         draw(cx);
         cx.simulate_mouse_up(before_c, Left, mods);
         cx.update(|_, cx| {
