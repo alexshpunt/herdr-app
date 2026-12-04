@@ -22,13 +22,13 @@ mod windows;
 #[cfg(windows)]
 use windows::create;
 
-#[cfg(not(windows))]
-use gpui::App;
-use gpui::{HitboxId, HitboxBehavior, AnyElement, Bounds, IntoElement, ParentElement, Pixels, Styled, Window, WindowId, canvas, div};
+use gpui::{App, HitboxId, HitboxBehavior, AnyElement, Bounds, IntoElement, ParentElement, Pixels, Styled, Window, WindowId, canvas, div};
 use herdr_shell::{ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDataValue, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, FrozenComponentRegistry, MaterializeRequest, StateDescriptor, StateMethodDescriptor, COMPONENT_REGISTRY_API_VERSION};
-use std::{cell::RefCell, rc::{Rc, Weak}, sync::Arc};
+use std::{cell::RefCell, rc::{Rc, Weak}, sync::{Arc, Mutex}};
 
 type State = Rc<RefCell<Browser>>;
+// Only the pane id crosses the native new-window callback's Send + Sync boundary.
+type LinkPane = Arc<Mutex<Option<String>>>;
 thread_local! {
     static VIEWS: RefCell<Vec<Weak<RefCell<Browser>>>> = const { RefCell::new(Vec::new()) };
     /// What overlays cover this frame, collected by `cover()` during prepaint.
@@ -39,11 +39,39 @@ thread_local! {
 /// a menu, a dialog's backdrop. Native views leave that area to GPUI.
 pub fn cover() -> impl IntoElement {
     canvas(
-        |bounds, window, _| COVERS.with_borrow_mut(|covers| covers.push((window.window_handle().window_id(), bounds))),
+        |bounds, window, _| cover_bounds(bounds, window),
         |_, _, _, _| {},
     )
     .absolute()
     .size_full()
+}
+
+/// Register an overlay drawn directly by a GPUI canvas before `end_frame`.
+pub(crate) fn cover_bounds(bounds: Bounds<Pixels>, window: &Window) {
+    COVERS.with_borrow_mut(|covers| covers.push((window.window_handle().window_id(), bounds)));
+}
+
+/// Replace the fallback behind the native clip hole with the pane background.
+/// A live WebView still draws outside the preview; errors and unloaded states
+/// keep their own GPUI content.
+#[cfg(windows)]
+pub(crate) fn paint_docking_underlay(preview: Bounds<Pixels>, background: gpui::Hsla, window: &mut Window) {
+    let owner = window.window_handle().window_id();
+    VIEWS.with_borrow(|views| {
+        for state in views.iter().filter_map(Weak::upgrade) {
+            let state = state.borrow();
+            if state.window != owner || state.native.is_none() || state.error.is_some()
+                || state.live.as_ref().is_some_and(|page| !page.enabled)
+            {
+                continue;
+            }
+            let Some(hitbox) = state.hitbox.and_then(|id| window.prepainted_hitbox(id)) else { continue };
+            let covered = preview.intersect(&hitbox.bounds).intersect(&hitbox.content_mask.bounds);
+            if covered.size.width > gpui::px(0.) && covered.size.height > gpui::px(0.) {
+                window.paint_quad(gpui::fill(covered, gpui::Hsla { a: 1., ..background }));
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -63,6 +91,7 @@ struct LivePage {
 struct Browser {
     window: WindowId,
     url: String,
+    link_pane: LinkPane,
     #[cfg(windows)]
     live: Option<LivePage>,
     native: Option<wry::WebView>,
@@ -107,7 +136,7 @@ fn create(state: &State, window: &mut Window, cx: &mut App) {
 }
 
 impl Browser {
-    fn builder<'a>(url: &str, context: &'a mut wry::WebContext) -> wry::WebViewBuilder<'a> {
+    fn builder<'a>(url: &str, context: &'a mut wry::WebContext, link_pane: LinkPane) -> wry::WebViewBuilder<'a> {
         wry::WebViewBuilder::new_with_web_context(context)
             .with_url(url)
             .with_visible(false)
@@ -115,9 +144,10 @@ impl Browser {
             // No popups, downloads, custom protocols, initialization scripts or
             // native IPC. A link that asks for a new window opens as a terminal
             // link does: in the Herdr tab that shows it, else the system browser.
-            .with_new_window_req_handler(|url, _| {
+            .with_new_window_req_handler(move |url, _| {
                 if policy::allows_navigation(&url) {
-                    crate::mods::request(crate::mods::Request::BrowserLink { url });
+                    let pane = link_pane.lock().unwrap().clone();
+                    crate::mods::request(crate::mods::Request::BrowserLink { url, pane });
                 }
                 wry::NewWindowResponse::Deny
             })
@@ -128,11 +158,11 @@ impl Browser {
     fn create(&mut self, window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
         if self.native.is_some() || self.error.is_some() { return Ok(()); }
         #[cfg(target_os = "linux")]
-        let view = linux::build(&self.url, window, cx)?;
+        let view = linux::build(&self.url, window, cx, self.link_pane.clone())?;
         #[cfg(not(target_os = "linux"))]
         let view = {
             let mut context = wry::WebContext::new(Some(crate::mods::app_dir().join("browser")));
-            let view = Self::builder(&self.url, &mut context).build_as_child(window)?;
+            let view = Self::builder(&self.url, &mut context, self.link_pane.clone()).build_as_child(window)?;
             self.context = Some(context);
             view
         };
@@ -171,7 +201,7 @@ impl Browser {
         }
     }
 
-    fn show(&mut self, window: &Window, dragging: bool, covers: &[Bounds<Pixels>]) {
+    fn show(&mut self, window: &Window, dragging: bool, covers: &[Bounds<Pixels>], cx: &App) {
         let hitbox = self.hitbox.and_then(|id| window.prepainted_hitbox(id));
         #[cfg(windows)]
         if let Some(live) = &mut self.live {
@@ -210,6 +240,14 @@ impl Browser {
             }
         });
         let show = policy::should_show(hitbox.is_some(), unclipped, overlay) && self.error.is_none();
+        if show && let Some(hitbox) = hitbox {
+            // Clicking a child HWND need not focus its GPUI pane. Bind links to
+            // the pane that is actually drawing this browser, even in a split.
+            let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+            let pane = window.root::<crate::window::AppWindow>().flatten()
+                .and_then(|root| root.read(cx).browser_pane_at(visible.center()));
+            *self.link_pane.lock().unwrap() = pane;
+        }
         tracing::trace!(geometry = ?hitbox.map(|hitbox| (hitbox.bounds, hitbox.content_mask.bounds)), overlay, unclipped, show, visible = self.visible, "native browser visibility");
         if show == self.visible {
             #[cfg(windows)]
@@ -275,7 +313,7 @@ pub fn end_frame(dragging: bool) -> impl IntoElement {
             views.retain(|weak| {
                 let Some(view) = weak.upgrade() else { return false };
                 let mut view = view.borrow_mut();
-                if view.window == id { view.show(window, dragging, &covers); }
+                if view.window == id { view.show(window, dragging, &covers, cx); }
                 true
             });
         });
@@ -450,7 +488,7 @@ pub fn components() -> FrozenComponentRegistry {
         |args, window, _cx| {
             let ComponentArgument::String(url) = &args[0] else { unreachable!() };
             if !policy::allows_navigation(url) { return Err("Expected an HTTP(S) URL without credentials".into()); }
-            let state = Rc::new(RefCell::new(Browser { window: window.window_handle().window_id(), url: url.clone(), #[cfg(windows)] live: None, native: None, #[cfg(not(target_os = "linux"))] context: None, error: None, hitbox: None, bounds: None, visible: false,
+            let state = Rc::new(RefCell::new(Browser { window: window.window_handle().window_id(), url: url.clone(), link_pane: Default::default(), #[cfg(windows)] live: None, native: None, #[cfg(not(target_os = "linux"))] context: None, error: None, hitbox: None, bounds: None, visible: false,
                 #[cfg(windows)] creating: false, #[cfg(windows)] host: window.to_async(_cx), #[cfg(windows)] hwnd: None, #[cfg(windows)] holes: Vec::new() }));
             VIEWS.with_borrow_mut(|views| views.push(Rc::downgrade(&state)));
             Ok(Box::new(state))
@@ -502,6 +540,7 @@ pub fn components() -> FrozenComponentRegistry {
                 let (scheme, storage_key) = live_ids(session, entry, page);
                 let state = Rc::new(RefCell::new(Browser {
                     window: window.window_handle().window_id(), url: format!("{scheme}://localhost/index.html"),
+                    link_pane: Default::default(),
                     live: Some(LivePage { scheme, html: html.clone(), storage_key, height: None, geometry: None, enabled: true, near: false, generation: 0, messages: Rc::new(RefCell::new(Vec::new())), suspension: suspend::Suspension::new(), theme: Rc::new(live_theme::LiveTheme::default()) }),
                     native: None, context: None, error: None, hitbox: None, bounds: None, visible: false,
                     creating: false, host: window.to_async(cx), hwnd: None, holes: Vec::new(),
@@ -563,5 +602,6 @@ pub fn components() -> FrozenComponentRegistry {
             .with_methods(vec![])).unwrap();
     }
     embed::register(&mut registry);
+    registry.register(crate::window::tab_dock_component()).unwrap();
     registry.freeze().unwrap()
 }

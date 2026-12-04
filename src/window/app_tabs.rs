@@ -509,9 +509,15 @@ impl AppWindow {
         else {
             return false;
         };
-        // For the agent the link's terminal works for, else the focused pane's.
+        // A browser has no source terminal. Its own origin takes precedence
+        // over keyboard focus, which may still be in another split pane.
         let from = link["terminal"]
             .as_str()
+            .or_else(|| {
+                (link["from"] == "browser")
+                    .then(|| link["origin"].as_str())
+                    .flatten()
+            })
             .filter(|t| self.model.pane_of(t).is_some());
         let reuse = if rule.reuse {
             app.reg.reuse

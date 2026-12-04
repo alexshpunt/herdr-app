@@ -644,7 +644,7 @@ pub enum Request {
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// A browser pane asked for a new window: a link clicked in the shown tab.
-    BrowserLink { url: String },
+    BrowserLink { url: String, pane: Option<String> },
     /// A link resolved off the UI thread (a file on another machine), to open
     /// as `link.open` does.
     OpenLink { link: Value, system: bool },

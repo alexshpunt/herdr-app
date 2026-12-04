@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 mod app_tabs;
+mod docking;
+pub(crate) use docking::TabInsertion;
 pub use app_tabs::{AppQuery, app_of, app_project};
 
 /// A named piece of work in a space: its terminals and how they're split.
@@ -141,19 +143,19 @@ fn origin_address(space: &Space, props: &Value) -> Option<String> {
     }
 }
 
-/// The agent a tab was opened for, as a full address: the first terminal that a
-/// mod pane's `origin` prop names (`app.open`, `tab.new {mod, props: {origin}}`,
-/// see `origin_address`). An agent's own tab, with an app moved beside it
-/// (`app.beside`), is nobody's.
+fn pane_origin(space: &Space, pane: &Node) -> Option<String> {
+    match pane.content() {
+        Some(Content::Mod { props, .. }) => origin_address(space, props),
+        _ => None,
+    }
+}
+
+/// A whole tab is owned only if every pane is a mod opened for the same
+/// agent. In a mixed split only the individual mods carry their origins.
 pub fn tab_origin(space: &Space, tab: &Tab) -> Option<String> {
-    tab.root
-        .panes()
-        .into_iter()
-        .find_map(|pane| match pane.content() {
-            Some(Content::Mod { props, .. }) => origin_address(space, props),
-            _ => None,
-        })
-        .filter(|origin| !tab.root.terminals().iter().any(|n| n.terminal() == Some(origin.as_str())))
+    let mut panes = tab.root.panes().into_iter();
+    let owner = pane_origin(space, panes.next()?)?;
+    panes.all(|pane| pane_origin(space, pane).as_deref() == Some(&owner)).then_some(owner)
 }
 
 impl Tab {
@@ -173,6 +175,19 @@ impl Tab {
             zoomed: None,
             settled: None,
             rest: Default::default(),
+        }
+    }
+
+    /// Renames the tab and a lone pane that still carries the old tab title.
+    /// A separately named pane keeps its own title.
+    pub fn rename(&mut self, name: &str) {
+        let inherited = match self.root.panes().as_slice() {
+            [pane] if pane.title.as_deref() == Some(self.name.as_str()) => Some(pane.id.clone()),
+            _ => None,
+        };
+        self.name = name.trim().to_owned();
+        if let Some(pane) = inherited.and_then(|id| self.root.find_mut(&id)) {
+            pane.title = (!self.name.is_empty()).then(|| self.name.clone());
         }
     }
 
@@ -417,33 +432,11 @@ impl Model {
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
     pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
-        if source == target {
-            return false;
-        }
-        let Some(tab) = self.tab_of(source) else { return false };
-        if !tab.root.find(source).is_some_and(Node::is_pane) || !tab.root.find(target).is_some_and(Node::is_pane) {
-            return false;
-        }
-        let mut root = tab.root.clone();
-        if let Some(edge) = edge {
-            use crate::layout::Edge;
-            let mut pane = root.remove(source).unwrap();
-            pane.size = None;
-            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
-            let machine = self.space_of(source).and_then(|s| s.machine.clone());
-            let container = self.fresh_id_on("s", machine.as_deref());
-            if !root.split(target, axis, pane, container) {
-                return false;
-            }
-            if matches!(edge, Edge::Left | Edge::Top) {
-                root.swap(source, target);
-            }
-        } else if !root.swap(source, target) {
-            return false;
-        }
-        let tab = self.tab_of_mut(source).unwrap();
-        tab.root = root;
-        tab.focus(source);
+        let machine = self.space_of(source).and_then(|s| s.machine.clone());
+        let split = self.fresh_id_on("s", machine.as_deref());
+        let Some(tab) = self.tab_of_mut(source) else { return false };
+        let Some(placed) = tab.plan_pane_move(source, target, edge, split) else { return false };
+        *tab = placed;
         true
     }
 
@@ -592,12 +585,17 @@ impl Model {
         tab_origin(space, space.active_tab()?).filter(|a| self.status(a).is_some())
     }
 
-    /// The agent a focused mod pane (a review, a browser, an editor) belongs to:
-    /// its tab's origin, or none. `None` outside a mod pane, where the focused
-    /// pane's own terminal decides.
+    /// The owner named by a mod pane, independent of what it shares a tab with.
+    pub(crate) fn mod_pane_origin(&self, id: &str) -> Option<String> {
+        let space = self.space_of(id)?;
+        let pane = space.tabs.iter().find_map(|tab| tab.root.find(id))?;
+        pane_origin(space, pane)
+    }
+
+    /// The focused nonterminal pane's living agent, if any. None outside such a pane.
     pub fn mod_pane_agent(&self) -> Option<Option<String>> {
         let pane = self.focused_pane()?;
-        self.address_of(&pane).is_none().then(|| self.shown_tab_origin())
+        self.address_of(&pane).is_none().then(|| self.mod_pane_origin(&pane).filter(|a| self.status(a).is_some()))
     }
 
     /// The address shown in a pane block.
@@ -796,7 +794,7 @@ mod tests {
     use super::*;
 
     fn review_tab(tab: &str, origin: &str, review: &str) -> Tab {
-        Tab::with_pane(tab, "", Node::block(tab, Content::Mod {
+        Tab::with_pane(tab, "", Node::block(format!("{tab}-pane"), Content::Mod {
             name: "plannotator-browser".into(),
             props: json!({ "origin": origin, "review": review }),
         }))

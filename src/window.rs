@@ -10,6 +10,7 @@ mod floats;
 mod core_events;
 mod movable;
 mod pane_drag;
+pub(crate) use pane_drag::tab_dock_component;
 mod app_tabs;
 mod pane_size;
 mod side_panel;
@@ -556,6 +557,7 @@ pub struct AppWindow {
     footer_heights: HashMap<String, f32>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
+    tab_dock_regions: pane_drag::TabRegions,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -729,6 +731,7 @@ impl AppWindow {
             footer_heights: HashMap::new(),
             float_drag: None,
             pane_drag: None,
+            tab_dock_regions: Default::default(),
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             side_scroll: RefCell::default(),
@@ -1708,6 +1711,17 @@ impl AppWindow {
     fn agent_order(&self) -> Vec<String> {
         let m = &self.model;
         mods::agent_order(m.all_addresses().into_iter().filter(|a| m.status(a).is_some()).collect())
+    }
+
+    /// The pane containing a native browser's center in the drawn work area.
+    pub(crate) fn browser_pane_at(&self, at: Point<Pixels>) -> Option<String> {
+        let bounds = self.bounds.borrow();
+        if !self.shows_tab() || self.overlays.iter().any(|o| bounds.get(&o.slot).is_some_and(|b| b.contains(&at))) {
+            return None;
+        }
+        self.model.active_tab()?.shown().visible_blocks().into_iter()
+            .find(|pane| pane.is_pane() && bounds.get(&pane.id).is_some_and(|b| b.contains(&at)))
+            .map(|pane| pane.id.clone())
     }
 
     /// The agent an agent block shows: the chosen one while it lives, else the
@@ -4274,7 +4288,7 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
                 let Some(name) = Self::arg(a, "name") else { return self.fail("tab.rename needs name (empty: its number)") };
                 let Some(c) = self.model.tab_mut(&id) else { return self.fail(format!("no tab {id:?}")) };
-                c.name = name.trim().to_owned();
+                c.rename(name);
             }
             "tab.move" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
@@ -5824,12 +5838,14 @@ impl AppWindow {
                 }
                 let _ = reply.send(self.control(cmd, window, cx));
             }
-            // A click in a browser pane happens in the shown tab: what it opens
-            // is for the agent that tab was opened for.
-            Request::BrowserLink { url } => {
-                let space = self.model.active_space();
-                let origin = space.and_then(|s| model::tab_origin(s, s.active_tab()?));
-                let space = space.map(|s| s.id.clone());
+            Request::BrowserLink { url, pane } => {
+                let (space, origin) = if let Some(pane) = pane {
+                    let Some(space) = self.model.space_of(&pane) else { return };
+                    (Some(space.id.clone()), self.model.mod_pane_origin(&pane))
+                } else {
+                    let space = self.model.active_space();
+                    (space.map(|s| s.id.clone()), space.and_then(|s| model::tab_origin(s, s.active_tab()?)))
+                };
                 self.route_link(links::Target::Url(url), None, space, origin, None, "browser", false, window, cx);
             }
             Request::OpenLink { link, system } => self.deliver_link(link, system, window, cx),
@@ -8049,15 +8065,19 @@ impl Render for AppWindow {
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    if this.pane_drag.is_some() {
-                        this.cancel_pane_drag(cx);
+                    if this.cancel_pane_drag(cx) {
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
                         cx.stop_propagation();
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.pointer = ev.position;
+                if ev.button == MouseButton::Left && this.pane_drag.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -8082,7 +8102,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
-            .child(crate::browser::end_frame(self.pane_drag.is_some()))
+            .child(crate::browser::end_frame(!cfg!(windows) && self.pane_drag_moving()))
             .child(crate::bench::frame_end())
     }
 }
@@ -10918,6 +10938,187 @@ export default class TestSettings extends Settings {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn strip_and_grip_move_the_same_panes_without_lifecycle_commands() {
+        in_own_process("pointer_placement_round_trip");
+    }
+
+    #[gpui::test]
+    fn pointer_placement_round_trip(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton::Left;
+        use serde_json::json;
+        if !running_alone("pointer_placement_round_trip") { return; }
+        let strip = r#"
+import { View, div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { TabDockRegion } from "herdr-browser";
+import { spaces } from "herdr";
+export default class Probe extends View {
+  render() {
+    const tabs = spaces().find(space => space.id === "s")?.tabs ?? [];
+    return h_flex().relative().size_full().overflow_hidden().child(TabDockRegion("s"))
+      .children(tabs.map(({ id }) => div().relative().w(80).h_full().child(TabDockRegion("s", id))));
+  }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", strip, json!({
+            "id": "root", "type": "column", "children": [
+                {"id": "strip", "type": "block", "size": {"px": 40}, "content": {"mod": "probe"}},
+                {"id": "area", "type": "block", "content": {"tab": "active", "pane": {"gap": 8}}}
+            ]
+        }));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s", "Space", ".", crate::model::Tab::new("a", "A", "pa", "t1"));
+                this.model.add_tab("s", crate::model::Tab::new("b", "B", "pb", "t2"));
+                this.model.add_tab("s", crate::model::Tab::new("c", "C", "pc", "t3"));
+                this.model.select_tab("a");
+                this.sync(window, cx);
+                this.focus.focus(window, cx);
+            });
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let pane = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.update(|_, cx| view.read(cx).bounds.borrow()[id])
+        };
+        let active = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).model.active_tab().unwrap().id.clone());
+        let mods = gpui::Modifiers::default();
+        draw(cx);
+        let strip = pane(cx, "strip");
+        let a = gpui::point(strip.left() + gpui::px(30.), strip.center().y);
+        let b = gpui::point(strip.left() + gpui::px(110.), strip.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_click(b, mods);
+        assert_eq!(active(cx), "b");
+        draw(cx);
+        cx.simulate_mouse_move(a, None, mods);
+        cx.simulate_click(a, mods);
+        assert_eq!(active(cx), "a");
+        draw(cx);
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_tab_unselected("s", crate::model::Tab::new("d", "D", "pd", "t4"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let c = gpui::point(strip.left() + gpui::px(190.), strip.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(c, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.remove_tab("c");
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        // The next tab occupies the same coordinates. Pointer events at the
+        // old position (including one before button-up) must not reorder it.
+        cx.simulate_mouse_move(c, Left, mods);
+        cx.simulate_mouse_up(c, Left, mods);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let ids = this.model.active_space().unwrap().tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+            assert_eq!(ids, ["a", "b", "d"], "a removed strip anchor cancels the gesture");
+            this.model.remove_tab("d");
+            this.model.add_tab_unselected("s", crate::model::Tab::new("c", "C", "pc", "t3"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert!(this.model.split("pa", crate::layout::Axis::Row, "gone", "t5"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let gone = pane(cx, "gone");
+        let edge = gpui::point(gone.right() - gpui::px(10.), gone.center().y);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(edge, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.model.remove_pane("gone"), (false, false));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let moved_over_replacement = gpui::point(edge.x - gpui::px(1.), edge.y);
+        cx.simulate_mouse_move(moved_over_replacement, Left, mods);
+        cx.simulate_mouse_up(moved_over_replacement, Left, mods);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            assert!(model.tab("b").is_some(), "a removed pane cancels even with a replacement under the pointer");
+            assert_eq!(model.active_tab().unwrap().root.panes().len(), 1);
+        });
+        draw(cx);
+
+        let target = pane(cx, "pa");
+        let right = gpui::point(target.right() - gpui::px(10.), target.center().y);
+        let planned = cx.update(|_, cx| {
+            let this = view.read(cx);
+            let (tab, moved) = this.model.plan_tab_dock("s", "b", "a", "pa", crate::layout::Edge::Right, "test-split".into()).unwrap();
+            this.placement_bounds(&tab, &moved).unwrap()
+        });
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        cx.simulate_mouse_move(right, Left, mods);
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(right, Left, mods);
+        cx.update(|_, cx| assert!(view.read(cx).model.tab("b").is_some()));
+
+        draw(cx);
+        cx.simulate_mouse_move(b, None, mods);
+        cx.simulate_mouse_down(b, Left, mods);
+        // A fast move and release can both arrive before the next frame.
+        cx.simulate_mouse_move(right, Left, mods);
+        cx.simulate_mouse_up(right, Left, mods);
+        draw(cx);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            assert!(model.tab("b").is_none());
+            assert_eq!(model.active_tab().unwrap().id, "a");
+            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
+            assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
+        });
+
+        let moved = pane(cx, "pb");
+        for (preview, actual) in [(planned.left(), moved.left()), (planned.right(), moved.right()),
+            (planned.top(), moved.top()), (planned.bottom(), moved.bottom())] {
+            assert!((preview - actual).abs() <= gpui::px(1.), "preview {planned:?}, moved pane {moved:?}");
+        }
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_tab_unselected("s", crate::model::Tab::new("other", "Other", "other-pane", "t6"));
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        let grip = gpui::point(moved.center().x, moved.top() + super::settings::z(9.));
+        cx.simulate_mouse_move(grip, None, mods);
+        draw(cx);
+        cx.simulate_mouse_down(grip, Left, mods);
+        let before_c = gpui::point(strip.left() + gpui::px(81.), strip.center().y);
+        cx.simulate_mouse_move(before_c, Left, mods);
+        draw(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.remove_tab("other");
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        cx.simulate_mouse_up(before_c, Left, mods);
+        cx.update(|_, cx| {
+            let model = &view.read(cx).model;
+            let space = model.active_space().unwrap();
+            let extracted = space.active_tab().unwrap();
+            assert_eq!(space.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", extracted.id.as_str(), "c"]);
+            assert_eq!(model.focused_pane().as_deref(), Some("pb"));
+            assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
+            assert_eq!(model.tab("a").unwrap().root.panes().len(), 1);
+        });
     }
 
     #[test]

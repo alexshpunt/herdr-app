@@ -47,10 +47,11 @@ impl Model {
         if let Some(a) = agent(pane) {
             return Some(a);
         }
-        let own = match tab.root.find(pane).and_then(Node::content) {
-            Some(Content::Mod { props, .. }) => origin_address(space, props).filter(alive),
-            _ => None,
-        };
+        let own = tab
+            .root
+            .find(pane)
+            .and_then(|pane| pane_origin(space, pane))
+            .filter(alive);
         own.or_else(|| tab_origin(space, tab).filter(alive))
             .or_else(|| {
                 tab.focused
