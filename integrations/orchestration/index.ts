@@ -164,7 +164,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET || !ctx.hasUI) return;
     const url = new URL('./sleep-hold.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
     const { createSleepHold } = await importFresh(url.href) as typeof import('./sleep-hold.mjs');
-    sleepHold = createSleepHold({ events: pi.events, terminal: process.env.HC_TERMINAL_ID, report: (error: unknown) => {
+    sleepHold = createSleepHold({ events: pi.events, terminal: process.env.HC_TERMINAL_ID, rpc: ctx.mode === 'rpc', report: (error: unknown) => {
       if (sleepWarned) return;
       sleepWarned = true;
       ctx.ui.notify(`Herdr sleep hold failed: ${error instanceof Error ? error.message : String(error)}`, 'warning');
@@ -275,13 +275,14 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const suffix = randomUUID();
     const clientUrl = new URL('./client.mjs', import.meta.url); clientUrl.searchParams.set('load', suffix);
     const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
-    const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindOrigin }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
-    const candidate = new AppClient(bindOrigin, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery') });
-    const owner = await candidate.terminal(undefined, ctx.mode === 'tui' ? ['keep', 'argv'] : [])
+    const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindPlacement }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
+    const rpc = ctx.mode === 'rpc';
+    const candidate = new AppClient(bindPlacement, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery'), rpc });
+    const owner = await candidate.terminal(undefined, rpc ? ['keep'] : ['keep', 'argv'])
       .catch((error: unknown) => { candidate.close(); throw error; });
     // A nested Pi, such as a replicate copy behind a wrapper shell, does not own
     // the terminal it inherited. It stays inactive instead of warning on every publication.
-    if (!ownsTerminal(owner, process.pid)) { candidate.close(); return; }
+    if (!ownsTerminal(owner, process.pid, rpc)) { candidate.close(); return; }
     client = candidate;
     handoffSupport = undefined;
     handoffRefusal = undefined;

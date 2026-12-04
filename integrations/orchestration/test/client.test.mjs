@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AppClient, ownsTerminal, requestViaMailbox, resolveHc, workflowSelectionError } from '../client.mjs';
+import { bindPlacement } from '../orchestration.mjs';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -41,6 +42,80 @@ test('a skinny caller record still reports when Pi is blocked on a question', as
     }
   }
 });
+test('a GUI v2 launch uses the exact managed child and a current holder proof', { skip: process.platform !== 'linux' }, async t => {
+  const pid = process.pid, broker = process.ppid, session = 'saved-session';
+  const token = '0'.repeat(32);
+  const keys = { HC_TERMINAL_ID: 't1', HC_TERMINAL_SOCKET: 'fixture', PI_HERDR_RPC_OWNER: String(broker) };
+  const old = Object.fromEntries(Object.keys(keys).map(key => [key, process.env[key]]));
+  Object.assign(process.env, keys);
+  t.after(() => { for (const [key, value] of Object.entries(old)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } });
+  const pi = { version: 1, pid, session, rpcOwner: broker, inspect: 1 };
+  const rpc = { version: 1, pid, session, owner: broker, socket: '/tmp/pi-rpc-preview-aBc012/s' };
+  const base = { address: 't1', keep: true, state: 'live', pid: broker, foreground: { pid: broker } };
+  const valid = { ...base, labels: {
+    'herdr.view': 'gui-v2', 'herdr.pi': JSON.stringify(pi), 'herdr.rpc': JSON.stringify(rpc),
+    'herdr.space': 'sp1', 'herdr.app': JSON.stringify({ ...route, mailbox: 'mailbox' }),
+  } };
+  const snapshot = { spaces: [{ id: 'm/sp1', machine: 'm', tabs: [{ id: 'm/tb1', terminals: [{ terminal: 'm/t1' }] }] }] };
+  const calls = [];
+  let record = valid, registered = token, observed = true;
+  let stored = null, version = 0;
+  const core = { close() {}, ready: Promise.resolve({ features: ['terminal_get_fields'] }), async call(method, params) {
+    calls.push([method, structuredClone(params)]);
+    if (method === 'terminal.get') return record;
+    if (method === 'terminal.process') {
+      assert.equal(params.terminal, 't1');
+      assert.equal(params.pid, pid);
+      if (!params.token) return { token: registered };
+      assert.equal(params.token, token);
+      return { in_front: observed };
+    }
+    if (method === 'doc.get') return { version, value: structuredClone(stored) };
+    if (method === 'doc.set') { assert.equal(params.version, version); stored = structuredClone(params.value); version++; return {}; }
+    if (method === 'terminal.label') {
+      const request = Object.values(stored.requests).find(entry => entry.state === 'ready');
+      assert.equal(request.processToken, token);
+      assert.equal(request.pid, pid);
+      assert.equal(request.session, session);
+      request.state = 'done';
+      request.result = request.wire.ls ? snapshot : { terminal: 'm/t2', space: 'm/sp2', tab: 'm/tb2' };
+      version++;
+      return {};
+    }
+    throw new Error(`Unexpected ${method}`);
+  } };
+  const app = new AppClient(bindPlacement, pid, session, { coreFactory: () => core, rpc: true });
+  assert.deepEqual(await app.context(), { pid, session, terminal: 'm/t1', space: 'm/sp1', tab: 'm/tb1', machine: 'm' });
+  assert.equal((await app.launch({ name: 'child', folder: '/work', model: 'offline/test', thinking: 'off', message: 'Test' })).terminal, 'm/t2');
+  assert.equal(calls.filter(([method]) => method === 'terminal.process').length, 6);
+  const rejected = async (target, client = app) => {
+    record = target;
+    calls.length = 0;
+    await assert.rejects(client.context());
+    assert.ok(!calls.some(([method]) => method.startsWith('doc.') || method === 'terminal.label'));
+  };
+  await rejected({ ...valid, address: 't9' });
+  await rejected({ ...valid, pid: broker + 1 });
+  await rejected({ ...valid, keep: false });
+  await rejected({ ...valid, state: 'finished' });
+  for (const fields of [
+    { 'herdr.rpc': '' }, { 'herdr.rpc': '{' }, { 'herdr.rpc.transition': 'Returning to Pi' },
+    { 'herdr.rpc': JSON.stringify({ ...rpc, pid: pid + 1 }) },
+    { 'herdr.rpc': JSON.stringify({ ...rpc, session: 'old-session' }) },
+    { 'herdr.rpc': JSON.stringify({ ...rpc, owner: broker + 1 }) },
+    { 'herdr.pi': JSON.stringify({ ...pi, rpcOwner: broker + 1 }) },
+    { 'herdr.pi': JSON.stringify({ ...pi, session: 'old-session' }) },
+  ]) await rejected({ ...valid, labels: { ...valid.labels, ...fields } });
+  await rejected(valid, new AppClient(bindPlacement, pid, session, { coreFactory: () => core }));
+  registered = null;
+  await rejected(valid);
+  registered = token;
+  observed = false;
+  await rejected(valid);
+});
+
 test('message delivery has time for wake and Pi startup', async () => {
   const client = new AppClient(() => {}, 1, 'session');
   const calls = [];

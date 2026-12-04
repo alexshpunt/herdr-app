@@ -4,9 +4,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 
-export function bindOrigin(snapshot, terminal, pid, session) {
+// AppClient checks the caller process and session before reading placement.
+export function bindPlacement(snapshot, terminal, pid, session) {
   if (terminal.state && terminal.state !== 'live') throw new Error('This Herdr terminal is not live');
-  if (terminal.pid !== pid && terminal.foreground?.pid !== pid) throw new Error('This Pi is not the terminal foreground process; inherited HC context is not sufficient');
   const matches = [];
   const spaceId = terminal.labels?.['herdr.space'];
   for (const space of snapshot.spaces ?? []) {
