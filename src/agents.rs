@@ -136,6 +136,35 @@ fn exit_details(record: &Value) -> Option<Value> {
     }
 }
 
+/// Facts used to resolve the fate and display of a pane after its stream ends.
+pub const EXIT_FIELDS: &[&str] = &[
+    "state", "reason", "exit_code", "signal", "pid", "labels", "cwd", "last_cwd", "title",
+];
+
+/// A Pi that was its pane's own program and ended on its own (`/quit`, a crash, a
+/// signal from outside) keeps its pane, so the person sees how it ended and closes
+/// it themselves. Returns what the pane says about the exit. Helpers still close
+/// with their program, and a kill (the person's Close, an agent's `delete`) closes
+/// as before. A shell that outlived its Pi is not a Pi exit: its own pid differs
+/// from the Pi label's.
+pub fn kept_exit(record: &Value) -> Option<String> {
+    if record["state"] != "finished" || !matches!(record["reason"].as_str(), Some("exited" | "signaled" | "exit")) {
+        return None;
+    }
+    if record["labels"]["herdr.helper-owner"].as_str().is_some_and(|owner| !owner.is_empty()) {
+        return None;
+    }
+    let pi = pi_label(record)?;
+    if record["pid"].as_u64().is_none() || pi["pid"] != record["pid"] {
+        return None;
+    }
+    Some(match (record["signal"].as_i64(), record["exit_code"].as_i64()) {
+        (Some(signal), _) => format!("Pi stopped by signal {signal}"),
+        (None, Some(code)) => format!("Pi exited with code {code}"),
+        (None, None) => "Pi exited".to_owned(),
+    })
+}
+
 pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Value {
     let current = current_pi(record);
     let sleeping = sleeping_pi(record);
@@ -599,6 +628,28 @@ mod tests {
     fn record() -> Value {
         json!({"address":"remote/t1","state":"live","pid":1,"foreground":{"pid":7,"argv":["pi"]},"status":{"state":"working","app":"pi","msg":"Task"},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string(),"private":"secret"}})
     }
+    #[test]
+    fn only_a_finished_root_pi_is_kept_for_its_exit() {
+        let mut r = record();
+        r["pid"] = json!(7);
+        r["reason"] = json!("exited");
+        r["exit_code"] = json!(23);
+        assert!(kept_exit(&r).is_none(), "a live shell can have an exit reason");
+        r["state"] = json!("finished");
+        assert_eq!(kept_exit(&r).as_deref(), Some("Pi exited with code 23"));
+        r["reason"] = json!("signaled");
+        r["signal"] = json!(9);
+        assert_eq!(kept_exit(&r).as_deref(), Some("Pi stopped by signal 9"));
+        r["reason"] = json!("killed");
+        assert!(kept_exit(&r).is_none(), "an explicit kill still closes");
+        r["reason"] = json!("exited");
+        r["labels"]["herdr.helper-owner"] = json!("owner");
+        assert!(kept_exit(&r).is_none(), "helpers still close");
+        r["labels"]["herdr.helper-owner"] = Value::Null;
+        r["pid"] = json!(1);
+        assert!(kept_exit(&r).is_none(), "Pi was not the pane's own program");
+    }
+
     #[test]
     fn exit_metadata_requires_the_core_to_confirm_how_the_terminal_ended() {
         let mut r = record();
