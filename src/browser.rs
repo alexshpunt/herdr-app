@@ -24,10 +24,11 @@ use windows::create;
 
 use gpui::{App, HitboxId, HitboxBehavior, AnyElement, Bounds, IntoElement, ParentElement, Pixels, Styled, Window, WindowId, canvas, div};
 use herdr_shell::{ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDataValue, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, FrozenComponentRegistry, MaterializeRequest, StateDescriptor, StateMethodDescriptor, COMPONENT_REGISTRY_API_VERSION};
-use std::{cell::RefCell, rc::{Rc, Weak}, sync::Arc};
+use std::{cell::RefCell, rc::{Rc, Weak}, sync::{Arc, Mutex}};
 
 type State = Rc<RefCell<Browser>>;
-type LinkPane = Rc<RefCell<Option<String>>>;
+// Only the pane id crosses the native new-window callback's Send + Sync boundary.
+type LinkPane = Arc<Mutex<Option<String>>>;
 thread_local! {
     static VIEWS: RefCell<Vec<Weak<RefCell<Browser>>>> = const { RefCell::new(Vec::new()) };
     /// What overlays cover this frame, collected by `cover()` during prepaint.
@@ -122,7 +123,7 @@ impl Browser {
             // link does: in the Herdr tab that shows it, else the system browser.
             .with_new_window_req_handler(move |url, _| {
                 if policy::allows_navigation(&url) {
-                    let pane = link_pane.borrow().clone();
+                    let pane = link_pane.lock().unwrap().clone();
                     crate::mods::request(crate::mods::Request::BrowserLink { url, pane });
                 }
                 wry::NewWindowResponse::Deny
@@ -222,7 +223,7 @@ impl Browser {
             let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             let pane = window.root::<crate::window::AppWindow>().flatten()
                 .and_then(|root| root.read(cx).browser_pane_at(visible.center()));
-            *self.link_pane.borrow_mut() = pane;
+            *self.link_pane.lock().unwrap() = pane;
         }
         tracing::trace!(geometry = ?hitbox.map(|hitbox| (hitbox.bounds, hitbox.content_mask.bounds)), overlay, unclipped, show, visible = self.visible, "native browser visibility");
         if show == self.visible {
