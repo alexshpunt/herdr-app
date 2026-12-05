@@ -169,6 +169,15 @@ fn apply(profile: &mut Profile, args: &Value, command: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn save_error(error: std::io::Error) -> String {
+    let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        "access denied: "
+    } else {
+        ""
+    };
+    format!("Cannot save workflow.json: {reason}{error}")
+}
+
 /// Load, change and save the configuration under the write lock; nothing is written when `change` fails.
 fn update_at(path: &Path, change: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<Config, String> {
     let _guard = WRITES.lock().map_err(|e| e.to_string())?;
@@ -179,10 +188,9 @@ fn update_at(path: &Path, change: impl FnOnce(&mut Config) -> Result<(), String>
         path.parent()
             .ok_or("Workflow file needs a parent directory")?,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(save_error)?;
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())? + "\n";
-    crate::persist::write_atomic(path, text)
-        .map_err(|e| format!("Cannot save workflow.json: {e}"))?;
+    crate::persist::write_atomic(path, text).map_err(save_error)?;
     Ok(config)
 }
 
@@ -553,6 +561,19 @@ mod tests {
             original["profiles"][1]
         ]}));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn save_errors_mark_permission_denials_without_relying_on_os_text() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            save_error(Error::new(ErrorKind::PermissionDenied, "system detail")),
+            "Cannot save workflow.json: access denied: system detail",
+        );
+        assert_eq!(
+            save_error(Error::new(ErrorKind::StorageFull, "system detail")),
+            "Cannot save workflow.json: system detail",
+        );
     }
 
     #[cfg(windows)]

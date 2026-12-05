@@ -17,7 +17,7 @@ export class WorkflowSettings {
     this.config = null;
     this.draft = null;
     this.original = null;
-    this.confirmRemove = false;
+    this.confirmation = null;
     this.busy = false;
     this.loading = false;
     this.error = null;
@@ -68,9 +68,10 @@ export class WorkflowSettings {
     this.original = profile;
     this.draft = profile ? { ...profile } : { name: "", description: "", model: "", fallbackModel: null, thinking: "high" };
     this.error = null;
-    this.confirmRemove = false;
+    this.confirmation = null;
     this.picking = null;
     for (const [field, input] of Object.entries(this.inputs)) input.set_value(this.draft[field] ?? "");
+    this.initialFields = this.fields();
     if (!profile) this.inputs.name.focus();
     else this.settings.handle.focus();
     this.settings.bodyScroll.scroll_to_item(0);
@@ -78,10 +79,37 @@ export class WorkflowSettings {
     cx.notify();
   }
 
+  fields() {
+    return {
+      name: this.inputs.name.value(),
+      description: this.inputs.description.value() || null,
+      model: this.draft.model,
+      fallbackModel: this.draft.fallbackModel ?? null,
+      thinking: this.draft.thinking,
+    };
+  }
+
+  changes(fields) {
+    return Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== this.initialFields[field]));
+  }
+
   back(cx) {
     if (this.busy) return;
-    this.draft = this.original = null;
-    this.confirmRemove = false;
+    if (!Object.keys(this.changes(this.fields())).length) return this.leaveEditor(cx);
+    this.confirmation = "discard";
+    this.settings.bodyScroll.scroll_to_item(0);
+    this.closePicker(cx);
+  }
+
+  cancelConfirmation(cx) {
+    this.confirmation = null;
+    this.settings.handle.focus();
+    cx.notify();
+  }
+
+  leaveEditor(cx) {
+    this.draft = this.original = this.initialFields = null;
+    this.confirmation = null;
     this.error = null;
     this.closePicker(cx);
     this.catalogGeneration++;
@@ -90,20 +118,18 @@ export class WorkflowSettings {
   // Keep the draft and controls intact on failure. Only update fields the
   // person changed, so other callers' unrelated edits aren't overwritten.
   save(cx) {
-    if (this.busy || !this.draft) return;
-    const { model, fallbackModel, thinking } = this.draft;
-    const name = this.inputs.name.value();
-    const description = this.inputs.description.value() || null;
+    if (this.busy || this.confirmation || !this.draft) return;
+    const fields = this.fields();
+    const { name, model } = fields;
     if (!name.trim() || !model) {
-      this.error = !name.trim() ? "Enter a name for this role." : "Choose a primary model or enter a provider/model ID.";
+      this.error = { message: !name.trim() ? "Enter a name for this role." : "Choose a primary model or enter a provider/model ID." };
       if (!name.trim()) this.inputs.name.focus();
       cx.notify();
       return;
     }
-    const fields = { name, description, model, fallbackModel: fallbackModel ?? null, thinking };
     if (this.original) {
-      const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== (this.original[field] ?? null)));
-      if (!Object.keys(changes).length) return this.back(cx);
+      const changes = this.changes(fields);
+      if (!Object.keys(changes).length) return this.leaveEditor(cx);
       this.commit("set", { profile: this.original.id, ...changes }, cx);
     } else {
       const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "role";
@@ -121,11 +147,29 @@ export class WorkflowSettings {
     this.closePicker(cx);
     cx.spawn(async cx => {
       try { this.config = await workflow(action, args); }
-      catch (error) { this.error = errorText(error); }
-      finally { this.busy = false; }
-      if (!this.error) this.back(cx);
-      else cx.notify();
+      catch (error) {
+        const denied = "Cannot save workflow.json: access denied: ";
+        const detail = errorText(error);
+        const title = action === "remove" ? "Couldn't remove the role" : "Couldn't save roles";
+        this.error = detail.startsWith(denied)
+          ? { message: `${title}: access to workflow.json was denied.`, detail: detail.slice(denied.length) }
+          : { message: `${title}.`, detail };
+      } finally { this.busy = false; }
+      if (!this.error) this.leaveEditor(cx);
+      else {
+        this.settings.bodyScroll.scroll_to_item(0);
+        cx.notify();
+      }
     });
+  }
+
+  canCancel() {
+    return Boolean(this.picking || (this.confirmation && !this.busy));
+  }
+
+  cancel(cx) {
+    if (this.picking) this.closePicker(cx);
+    else this.cancelConfirmation(cx);
   }
 
   closePicker(cx) {
@@ -163,8 +207,7 @@ export class WorkflowSettings {
 
   keyDown(event, cx) {
     if (!this.picking) return;
-    if (event.key === "escape") this.closePicker(cx);
-    else if (event.key === "enter" && ["machine", "thinking"].includes(this.picking)) this.chooseSelected(cx);
+    if (event.key === "enter" && ["machine", "thinking"].includes(this.picking)) this.chooseSelected(cx);
     else if (["up", "down"].includes(event.key)) {
       const count = this.choices().length;
       if (count) this.selected = (this.selected + (event.key === "down" ? 1 : count - 1)) % count;
@@ -219,14 +262,21 @@ export class WorkflowSettings {
         .child(Scrollbar.vertical(list).mode("always").absolute().inset_0()));
   }
 
-  notice(t, id, message, action) {
+  notice(t, id, message, action, errorDetail) {
     return h_flex().id(id).w_full().gap(uiSize(12)).items_center().px(uiSize(14)).py(uiSize(10))
       .rounded(uiSize(8)).border_1().border_color(t.border).bg(t.surface)
-      .child(div().flex_1().min_w(0).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.foreground).child(message))
-      .when(Boolean(action), el => el.child(action));
+      .child(v_flex().flex_1().min_w(0).gap(uiSize(3))
+        .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(errorDetail === undefined ? t.foreground : t.blocked).child(message))
+        .when(Boolean(errorDetail), el => el.child(this.caption(t, errorDetail))))
+      .when(Boolean(action), el => el.child(action.flex_none()));
   }
 
-  list(t) {
+  disabledNotice(t) {
+    return this.notice(t, "wf-disabled", "Workflow is off. You can still edit and save roles.",
+      this.button(t, "wf-open-integrations", "Open Integrations", (_e, cx) => this.settings.showSection("integrations", cx)));
+  }
+
+  list(t, enabled) {
     const profiles = this.config?.profiles ?? [];
     const roles = profiles.map(role => this.settings.row(t, role.name, role.description,
       svg(icon("chevron-right")).size(uiSize(14)).text_color(t.muted))
@@ -237,15 +287,16 @@ export class WorkflowSettings {
         .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Workflow"))
         .child(this.button(t, "wf-add", "Add role", this.config && !this.loading ? (_e, cx) => this.edit(null, cx) : null)))
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model and thinking level to use for different kinds of work."))
+      .when(!enabled, el => el.child(this.disabledNotice(t)))
       .when(this.loading && !this.config, el => el.child(this.caption(t, "Loading roles…")))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-load-error", this.error,
-        this.button(t, "wf-retry", "Retry", (_e, cx) => this.refresh(cx)))))
+        this.button(t, "wf-retry", "Retry", (_e, cx) => this.refresh(cx)), "")))
       .when(Boolean(this.config), el => el.child(this.card(t, roles.length ? roles : [
         div().px(uiSize(16)).py(uiSize(14)).text_size(uiText.body).text_color(t.muted).child("No roles yet. Add one to let agents start other agents."),
       ])));
   }
 
-  editor(t) {
+  editor(t, enabled) {
     const role = this.draft;
     const inputRow = (field, label, about) => v_flex().id(`wf-${field}`).w_full().gap(uiSize(5)).px(uiSize(16)).py(uiSize(10))
       .child(div().text_size(uiText.body).text_color(t.foreground).child(label))
@@ -261,16 +312,21 @@ export class WorkflowSettings {
       ...(this.catalog?.diagnostics ?? []).map(item => item.message),
       this.catalog?.installation?.error ? `Extension installation failed: ${this.catalog.installation.error}` : null,
     ].filter(Boolean);
-    const canSave = !this.busy && !this.confirmRemove;
-    const save = this.button(t, "wf-save", this.busy && !this.confirmRemove ? "Saving…" : "Save role",
+    const canSave = !this.busy && !this.confirmation;
+    const save = this.button(t, "wf-save", this.busy && !this.confirmation ? "Saving…" : "Save role",
       canSave ? (_e, cx) => this.save(cx) : null)
       .when(canSave, el => el.bg(t.accent).text_color(t.accent_foreground).hover(s => s.border_color(t.foreground)));
     return v_flex().id("wf-editor").w_full().gap(uiSize(10))
       .child(h_flex().items_center().gap(uiSize(10))
-        .child(this.button(t, "wf-back", "← Back", !this.busy ? (_e, cx) => this.back(cx) : null))
+        .child(this.button(t, "wf-back", "← Back", !this.busy && this.confirmation !== "discard" ? (_e, cx) => this.back(cx) : null))
         .child(div().flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(this.original?.name ?? "Add role"))
         .child(save.flex_none()))
-      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error)))
+      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error.message, null, this.error.detail ?? "")))
+      .when(this.confirmation === "discard", el => el.child(this.notice(t, "wf-discard-confirmation", "Discard changes?",
+        h_flex().gap(uiSize(8))
+          .child(this.button(t, "wf-keep-editing", "Keep editing", (_e, cx) => this.cancelConfirmation(cx)))
+          .child(this.button(t, "wf-discard", "Discard changes", (_e, cx) => this.leaveEditor(cx)).text_color(t.blocked)))))
+      .when(!enabled, el => el.child(this.disabledNotice(t)))
       .child(this.card(t, [
         inputRow("name", "Name"),
         inputRow("description", "Description", "Agents read this to decide when to use the role."),
@@ -284,19 +340,18 @@ export class WorkflowSettings {
           thinkingLevels.find(level => level.id === role.thinking)?.name ?? role.thinking)),
       ]))
       .when(catalogNotes.length > 0, el => el.child(this.caption(t, catalogNotes.join("\n"))))
-      .when(this.confirmRemove, el => el.child(this.notice(t, "wf-remove-confirmation",
+      .when(this.confirmation === "remove", el => el.child(this.notice(t, "wf-remove-confirmation",
         `Remove ${this.original.name}? Running agents keep their model.`,
         h_flex().gap(uiSize(8))
-          .child(this.button(t, "wf-remove-cancel", "Cancel", this.busy ? null : (_e, cx) => { this.confirmRemove = false; cx.notify(); }))
+          .child(this.button(t, "wf-remove-cancel", "Cancel", this.busy ? null : (_e, cx) => this.cancelConfirmation(cx)))
           .child(this.button(t, "wf-remove-confirm", "Remove role", this.busy ? null : (_e, cx) => this.commit("remove", { profile: this.original.id }, cx))
             .text_color(t.blocked)))))
-      .when(Boolean(this.original && !this.confirmRemove), el => el.child(
-        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmRemove = true; cx.notify(); }).self_start()));
+      .when(Boolean(this.original && !this.confirmation), el => el.child(
+        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); }).self_start()));
   }
 
   render(t, enabled) {
-    return v_flex().id("workflow-settings").w_full().gap(uiSize(12))
-      .when(!enabled, el => el.child(this.notice(t, "wf-disabled", "Workflow is off in Integrations. You can still edit and save roles.")))
-      .child(this.draft ? this.editor(t) : this.list(t));
+    return v_flex().id("workflow-settings").w_full()
+      .child(this.draft ? this.editor(t, enabled) : this.list(t, enabled));
   }
 }

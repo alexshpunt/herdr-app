@@ -1354,6 +1354,21 @@ export default class Settings extends View {
 
   // ----------------------------------------------------------------------
 
+  showSection(section, cx) {
+    if (this.section === section) return;
+    if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
+    this.section = section;
+    this.picking = null;
+    this.machineEdit = null;
+    this.handle.focus();
+    if (section === "workflow") {
+      if (this.workflow.draft) this.workflow.refreshCatalog(cx);
+      else this.workflow.refresh(cx);
+    }
+    if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    cx.notify();
+  }
+
   render(cx) {
     const t = theme();
     const u = updates();
@@ -1387,17 +1402,7 @@ export default class Settings extends View {
             .cursor_pointer()
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
-            .on_click((_e, cx) => {
-              if (this.section === s.id) return;
-              if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
-              this.section = s.id;
-              this.picking = null;
-              this.machineEdit = null;
-              this.handle.focus();
-              if (s.id === "workflow") this.workflow.refresh(cx);
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
-              cx.notify();
-            })
+            .on_click((_e, cx) => this.showSection(s.id, cx))
             .child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim))
             .child(div().flex_1().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
@@ -1406,9 +1411,9 @@ export default class Settings extends View {
     return h_flex()
       .id("settings")
       .track_focus(this.handle)
-      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.picking)), (el) => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel())), (el) => el.on_action("overlay.close", (_e, cx) => {
         if (this.numberEdit) this.cancelNumber(cx);
-        else if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
+        else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
         else {
           this.picking = null;
           this.handle.focus();
@@ -1421,8 +1426,15 @@ export default class Settings extends View {
       .min_h(0)
       .items_start()
       .on_key_down((e, cx) => {
-        if (this.section === "workflow" && this.workflow.picking) return this.workflow.keyDown(e, cx);
         const k = e.key;
+        if (this.section === "workflow") {
+          if (k === "escape" && this.workflow.canCancel()) {
+            this.workflow.cancel(cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (this.workflow.picking) return this.workflow.keyDown(e, cx);
+        }
         if (this.numberEdit && k === "escape") {
           this.cancelNumber(cx);
           cx.stop_propagation();
