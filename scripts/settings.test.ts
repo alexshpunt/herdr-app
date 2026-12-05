@@ -1,8 +1,10 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { modelChoices, currentModelLabel } from "../defaults/frame/settings/models.js";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
+const workflowSource = await readFile(new URL("../defaults/frame/settings/workflow.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;
@@ -170,9 +172,15 @@ const values: Record<string, any> = {
     disk.raw = text;
   },
 };
-const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
-const args = names.map(name => values[name] ?? (() => undefined));
-const Settings = new Function(...names, source.replace(/^import .*;\n/gm, "").replace("export default class Settings", "return class Settings"))(...args);
+function loadWithStubs(source: string, exportedClass: string, bindings: Record<string, unknown> = {}) {
+  const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
+  const args = names.map(name => bindings[name] ?? values[name] ?? (() => undefined));
+  const body = source.replace(/^import .*;\n/gm, "").replace(exportedClass, "return class");
+  return new Function(...names, body)(...args);
+}
+
+const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelChoices, currentModelLabel });
+const Settings = loadWithStubs(source, "export default class", { WorkflowSettings });
 
 function settled(invoke: (cx: unknown) => void) {
   return new Promise<void>((done) => {
