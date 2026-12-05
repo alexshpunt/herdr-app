@@ -1,8 +1,10 @@
-// App-owned settings mod. Writes changes immediately; no Save step.
+// App-owned settings mod. Preferences apply immediately; Workflow roles have a Save step.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
 import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
+
+import { WorkflowSettings } from "./workflow.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -11,6 +13,7 @@ const SECTIONS = [
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: "Machines", icon: "server" },
   { id: "integrations", title: "Integrations", icon: "integrations" },
+  { id: "workflow", title: "Workflow", icon: "layers" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
@@ -107,6 +110,8 @@ export default class Settings extends View {
     this.wslListError = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.workflow = new WorkflowSettings(this);
+    if (this.section === "workflow") this.workflow.refresh(cx);
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines(cx);
@@ -121,6 +126,7 @@ export default class Settings extends View {
       cx.notify();
     });
     cx.timer.every(3000, (cx) => {
+      if (this.section === "workflow" && this.workflow.draft) this.workflow.refreshCatalog(cx);
       if (this.section !== "machines") return;
       cx.spawn(async (cx) => {
         await this.loadMachines(cx);
@@ -1307,7 +1313,7 @@ export default class Settings extends View {
     const usage = this.person.usage_enabled !== false;
     return v_flex().w_full()
       .child(this.heading(t, "Integrations"))
-      .child(this.row(t, "Workflow", "Agent tools, Herdr prompt context, and the Workflow panel. Reload running Pi sessions to apply changes.", this.toggle(t, "st-workflow", workflow, (_e, cx) => this.change(p => { p.workflow_enabled = !workflow; }, cx))))
+      .child(this.row(t, "Workflow", "Agent tools and Herdr prompt context. Edit roles in Workflow. Reload running Pi sessions to apply changes.", this.toggle(t, "st-workflow", workflow, (_e, cx) => this.change(p => { p.workflow_enabled = !workflow; }, cx))))
       .child(this.row(t, "Usage", "Record model tokens and costs locally and show the Usage panel. Turning this off keeps existing records and stops new recording; disabled periods are not imported later.", this.toggle(t, "st-usage", usage, (_e, cx) => this.change(p => { p.usage_enabled = !usage; }, cx))))
       .child(div().pt(uiSize(14)).text_size(uiText.body).text_color(t.dim).child("Applies to every connected machine and to other machines when they reconnect. Usage recording is separate from anonymous usage sharing in Privacy."));
   }
@@ -1348,6 +1354,21 @@ export default class Settings extends View {
 
   // ----------------------------------------------------------------------
 
+  showSection(section, cx) {
+    if (this.section === section) return;
+    if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
+    this.section = section;
+    this.picking = null;
+    this.machineEdit = null;
+    this.handle.focus();
+    if (section === "workflow") {
+      if (this.workflow.draft) this.workflow.refreshCatalog(cx);
+      else this.workflow.refresh(cx);
+    }
+    if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    cx.notify();
+  }
+
   render(cx) {
     const t = theme();
     const u = updates();
@@ -1359,6 +1380,7 @@ export default class Settings extends View {
       : this.section === "machines" ? this.machines(t)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
+        : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false)
         : this.section === "alerts" ? this.alerts(t)
         : this.section === "privacy" ? this.privacy(t)
         : this.updates(t)];
@@ -1380,14 +1402,7 @@ export default class Settings extends View {
             .cursor_pointer()
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
-            .on_click((_e, cx) => {
-              this.section = s.id;
-              this.picking = null;
-              this.machineEdit = null;
-              this.handle.focus();
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
-              cx.notify();
-            })
+            .on_click((_e, cx) => this.showSection(s.id, cx))
             .child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim))
             .child(div().flex_1().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
@@ -1396,8 +1411,9 @@ export default class Settings extends View {
     return h_flex()
       .id("settings")
       .track_focus(this.handle)
-      .when(Boolean(this.picking || this.numberEdit), (el) => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel())), (el) => el.on_action("overlay.close", (_e, cx) => {
         if (this.numberEdit) this.cancelNumber(cx);
+        else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
         else {
           this.picking = null;
           this.handle.focus();
@@ -1411,6 +1427,14 @@ export default class Settings extends View {
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (this.section === "workflow") {
+          if (k === "escape" && this.workflow.canCancel()) {
+            this.workflow.cancel(cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (this.workflow.picking) return this.workflow.keyDown(e, cx);
+        }
         if (this.numberEdit && k === "escape") {
           this.cancelNumber(cx);
           cx.stop_propagation();
@@ -1473,6 +1497,7 @@ export default class Settings extends View {
                 .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
                 .when(index === page.length - 1, el => el.pb(uiSize(compact ? 16 : 22)))
                 .child(item))),
+
           )
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
       );

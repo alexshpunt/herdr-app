@@ -60,12 +60,13 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's; empty string: the space's machine's home), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space (a tab opened for an agent: after that agent's tabs) and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the selected one) and optional editor group (default: the selected or owning agent's group; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's; empty string: the space's machine's home), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space (a tab opened for an agent: after that agent's tabs) and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
 | `name` | no |
 | `space` | no |
+| `group` | no |
 | `folder` | no |
 | `argv` | no |
 | `task` | no |
@@ -138,7 +139,7 @@ Open a mod as an app in a tab of its own (title: its name; default: the app's la
 
 ## `app.beside`
 
-Move an app's tab (default: the selected one) into the tab of the agent it was opened for, right of the agent's pane. The app keeps running.
+Move an app's tab (default: the selected one) into an editor group to the right of its agent's group. The app keeps running.
 
 | Argument | Required |
 |---|---|
@@ -146,7 +147,7 @@ Move an app's tab (default: the selected one) into the tab of the agent it was o
 
 ## `app.apart`
 
-Move an app beside its agent (default: the focused pane) back into a tab of its own after the agent's tab. The app keeps running.
+Move an app beside its agent (default: the focused pane) back into the agent's group after the agent's tab. The app keeps running.
 
 | Argument | Required |
 |---|---|
@@ -301,7 +302,7 @@ Focus a pane (or the pane showing a terminal).
 
 ## `pane.view`
 
-Show a pane's GUI or terminal view: view is "gui", "tui" or "toggle". Target a pane or terminal; default: the focused pane. The choice is kept in the terminal label herdr.view; an unavailable GUI falls back to the terminal.
+Show a pane's view: "gui", "tui", "gui-v2" or "toggle". Target a pane or terminal; default: the focused pane. GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged.
 
 | Argument | Required |
 |---|---|
@@ -713,7 +714,7 @@ Read Pi's configured model scope on one machine without a running Pi (default: t
 
 ## `workflow.open`
 
-Toggle the right side panel with the Workflow settings section. Layouts without a side panel toggle a Workflow dock instead.
+Open Settings → Workflow.
 
 No arguments.
 
@@ -752,7 +753,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|

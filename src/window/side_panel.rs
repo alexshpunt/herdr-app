@@ -8,9 +8,6 @@
 use super::*;
 use gpui_base::{Scrollbar, ScrollbarMode};
 
-/// The node the layout shows and hides as the side panel (its toggle).
-pub(super) const PANEL: &str = "side-panel";
-
 fn folds_path() -> PathBuf {
     file("side-panel.json")
 }

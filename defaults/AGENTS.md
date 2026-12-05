@@ -1165,10 +1165,9 @@ The main ones:
   space's; empty string: this computer), without a running Pi. It returns a cached snapshot with `loading`,
   diagnostics and errors, supplemented by current live Pi catalogs, and extension installation status.
   Scope resolution includes configured models without credentials; selection does not prove launch availability.
-  The pickers also accept a manual `provider/model` id when the catalog is unavailable. Its settings are the Workflow section of the right side panel; `workflow.open`
-  toggles that panel, or a Workflow dock beside the active-tab workspace in layouts without one.
-  Primary, fallback and all six thinking levels save automatically, independently of model capabilities.
-  Each profile's name and description edit in place; Add profile and each profile's Remove change the table.
+  The pickers also accept a manual `provider/model` ID when the catalog is unavailable. `workflow.open`
+  opens Settings → Workflow. Choose a role or add one, then save its name, description, models and thinking.
+  The editor stays available when Workflow is off under Settings → Integrations.
   The profiles (Features and Bugs by default) choose primary and startup-only fallback models for new agents;
   an agent that produced a successful assistant response never switches models automatically.
   Replicas and sub-agents can launch their own replicas and sub-agents at any depth.
@@ -1181,7 +1180,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `machines`, `integrations`, `workflow`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,

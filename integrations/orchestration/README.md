@@ -145,14 +145,14 @@ After it passes, copy `test/fixtures/live-provider.ts` into the isolated test pr
 
 ### Workflow UI regression check
 
-In an isolated installed App, open Workflow for a machine with scoped models configured and no running Pi:
+Use an isolated App with scoped models configured and no running Pi:
 
-1. Use the toolbar button to open and close Workflow. Confirm the terminal workspace narrows beside the dock and regains its width on close. The global header, its actions and window controls keep their width above the dock; the dock aligns with the workspace's top and bottom.
-2. Open a primary model picker. Confirm model names and IDs are visible, then scroll to the last choice. Its scrollbar stays visible while the list overflows.
-3. Confirm every scoped model appears in both pickers. Search by name or ID, then enter an uncatalogued `provider/model` and select it. Repeat manual selection with the catalog unavailable.
-4. Click every thinking level for each profile, including an uncatalogued model. Close and reopen Workflow, then restart only the test App and confirm the choices persist.
-5. Open a fallback picker. Confirm the no-fallback choice and model choices are visible.
-6. Edit a profile's name and description; Enter and leaving the field save, Esc cancels. Add a profile, pick its model, then remove it through its confirmation. Remove all profiles and confirm the empty state offers Add profile. Check each change with `workflow.get`.
-7. Reduce the window height until the profiles no longer fit. Confirm the body scrollbar appears and stays visible, then scroll to the final field. The header remains visible; there is no footer. Scroll an open picker independently of the body.
+1. Open Settings → Workflow. Confirm the role list keeps file order and shows names and descriptions. Open a role; Back returns to the list. Confirm `workflow.open` opens the same Settings tab without changing the right side panel.
+2. Select a machine and open a primary model picker. Confirm model names and IDs are visible. Scroll through the picker independently of the Settings page.
+3. Confirm the scoped models appear in both pickers. Search by name or ID, then enter an uncatalogued `provider/model` and select it. Repeat manual selection with the catalog unavailable.
+4. Set one of the six thinking levels and a fallback model, or select No fallback. Confirm `workflow.get` shows the previous selections until Save role, then reopen the role and check the new selections.
+5. Edit a role's name and description. Add and remove a role; confirm that existing role IDs and order are unchanged. Check each change with `workflow.get`.
+6. Make the isolated role file temporarily unwritable. Confirm a failed save reports an error and keeps all edits in the editor, then retry after restoring writes.
+7. Turn Workflow off in Integrations. Confirm Settings → Workflow shows a notice and the editor still opens and saves.
 
 These checks exercise native layout and input; catalog and model-filter tests do not replace them.

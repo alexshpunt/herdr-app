@@ -154,9 +154,8 @@ export default class Tabs extends View {
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       // The side panel's header takes its toggle and the window buttons while it is open.
-      .when(!sideOpen && (side || settings().workflow_enabled !== false), el => el.child(side
-        ? button("side-panel-toggle", svg("mods/workspace-chrome/sidebar-right.svg").size(uiSize(15)), () => run("layout.toggle", { id: "side-panel" })).tooltip("Side panel")
-        : button("workflow-toggle", svg("mods/workspace-chrome/layers.svg").size(uiSize(14)), () => run("workflow.open")).tooltip("Workflow")))
+      .when(Boolean(side && !sideOpen), el => el.child(
+        button("side-panel-toggle", svg("mods/workspace-chrome/sidebar-right.svg").size(uiSize(15)), () => run("layout.toggle", { id: "side-panel" })).tooltip("Side panel")))
       .when(w?.buttons && !sideOpen, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(uiSize(16)) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(uiSize(16)) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(uiSize(16)) : svg("mods/pane/close.svg").size(uiSize(13)), () => run("window.close"))));

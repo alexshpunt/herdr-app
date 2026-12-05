@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelChoices, currentModelLabel } from '../defaults/frame/workflow/models.js';
+import { modelChoices, currentModelLabel } from '../defaults/frame/settings/models.js';
 
 const catalog = { models: [
   { id: 'provider/model-a', name: 'Model A' },
@@ -35,8 +35,18 @@ test('manual provider/model entry works without a Pi catalog in either picker', 
     assert.deepEqual(modelChoices(null, query), []);
   }
 });
+test('saved primary and fallback show the catalog display names when available', () => {
+  const configured = { models: [
+    { id: 'openai-codex/gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+    { id: 'provider/model-a', name: 'Model A' },
+  ] };
+  assert.equal(currentModelLabel(configured, 'openai-codex/gpt-6.2-sol'), 'GPT-6.2 Sol');
+  assert.equal(currentModelLabel(configured, 'provider/model-a', true), 'Model A');
+  assert.equal(modelChoices(configured, 'gpt-6.2-sol')[0].name, 'GPT-6.2 Sol');
+});
+
 test('missing configured models stay visible without claiming availability', () => {
-  assert.equal(currentModelLabel(catalog, 'provider/model-a'), 'Model A');
   assert.equal(currentModelLabel(catalog, 'provider/old-model'), 'provider/old-model');
+  assert.equal(currentModelLabel(null, 'provider/old-model', true), 'provider/old-model');
   assert.equal(currentModelLabel(null, null, true), 'No fallback');
 });
