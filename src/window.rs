@@ -9722,6 +9722,103 @@ export default class Probe extends View {
     }
 
     #[test]
+    fn settings_stepper_pointer_edits_the_number() {
+        in_own_process("settings_stepper_pointer");
+    }
+
+    #[gpui::test]
+    fn settings_stepper_pointer(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext};
+        use serde_json::json;
+        if !running_alone("settings_stepper_pointer") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "row", "children": []
+        }));
+        crate::settings::set(crate::settings::Settings {
+            zoom: 1.0,
+            font_size: 9.0,
+            ui_font_size: 9.5,
+            ..(*crate::settings::get()).clone()
+        });
+        let frame = crate::mods::frame_dir().join("settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        // Keep the shipped Settings focus tree but isolate the stepper from
+        // unrelated controls, I/O and scrolling.
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from './settings.js';
+import { div } from 'gpui-kit';
+import { setShared } from 'herdr';
+export default class Probe extends Settings {
+  async load() {}
+  look(t) {
+    const editor = this.lookNumbers.ui_font_size;
+    const selection = this.numberEdit?.editor === editor ? editor.input.selected_range() : null;
+    const stepper = this.stepper(t, 'interface-font', editor,
+      () => setShared('probe.step', -1), () => setShared('probe.step', 1));
+    return [div().flex().child(stepper.on_mouse_move(event => setShared('probe.bounds', event.bounds))),
+      div().child(selection ? `selected:${editor.input.value()}:${selection.start}:${selection.end}` : 'display')];
+  }
+}
+"#).unwrap();
+        cx.simulate_resize(size(px(2560.), px(1658.)));
+        cx.simulate_scale_factor_change(1.5);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.run("app.settings", json!({"section": "look"}), window, cx);
+            });
+        });
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.read(cx).copies["overlay:settings"].root.as_ref().unwrap()
+                    .read(cx).content().clone().downcast::<herdr_shell::ScriptView>().unwrap()
+                    .read(cx).snapshot().unwrap().debug_tree()
+            })
+        };
+        assert!(tree(cx).contains("text \"display\""));
+
+        // Find the isolated first row at the top of the centered dialog, then
+        // use the actual control bounds rather than absolute click positions.
+        use crate::ui_scale::length;
+        let sample = cx.update(|window, _| {
+            let viewport = window.viewport_size();
+            point(
+                (viewport.width - length(880.)) / 2. + length(190. + 28. + 55.),
+                (viewport.height - length(620.)) / 2. + length(22. + 14.),
+            )
+        });
+        cx.simulate_mouse_move(sample, None, Modifiers::none());
+        let bounds = crate::mods::shared("probe.bounds").expect("first Settings control did not receive mouse movement");
+        let coord = |key: &str| px(bounds[key].as_f64().unwrap() as f32);
+        let left = coord("x") + px(1.) + length(28.);
+        let right = coord("x") + coord("width") - px(1.) - length(28.);
+        let y = coord("y") + coord("height") / 2.;
+        let full_selection = "text \"selected:9.5:0:3\"";
+        for (target, x) in [
+            ("digits", left + (right - left) * 0.30),
+            ("pt", left + (right - left) * 0.75),
+            ("left padding", left + length(2.)),
+            ("right padding", right - length(2.)),
+        ] {
+            cx.simulate_click(point(x, y), Modifiers::none());
+            assert!(tree(cx).contains(full_selection), "clicking {target} must select 9.5");
+            cx.simulate_keystrokes("escape");
+            assert!(tree(cx).contains("text \"display\""), "Escape must end editing");
+        }
+        cx.simulate_keystrokes("tab");
+        assert!(tree(cx).contains(full_selection), "Tab must still select 9.5");
+        for (x, delta) in [(left - length(14.), -1), (right + length(14.), 1)] {
+            cx.simulate_click(point(x, y), Modifiers::none());
+            assert!(tree(cx).contains("text \"display\""), "step buttons must not open the editor");
+            assert_eq!(crate::mods::shared("probe.step"), Some(json!(delta)));
+        }
+    }
+
+    #[test]
     fn changing_options_keeps_the_mod_copy() {
         in_own_process("layout_option_changes");
     }
