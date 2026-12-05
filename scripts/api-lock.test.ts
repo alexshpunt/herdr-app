@@ -27,6 +27,11 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   // Process spawning/termination and external I/O covered by dedicated herdr-shell test suites.
   ["process::run", "spawns a real child process; covered by herdr-shell process tests"],
   ["process::exit", "requests host process termination"],
+  // Internal bindings run through spawnStream in the runtime fixture.
+  ["herdr::_streamOpen", "internal to spawnStream"],
+  ["herdr::_streamNext", "internal to spawnStream"],
+  ["herdr::_streamWrite", "internal to Stream.write"],
+  ["herdr::_streamKill", "internal to Stream.kill"],
   ["net::connect", "opens a real TCP socket; covered by herdr-shell network tests"],
   ["net::default", "default export wrapping net.connect; covered by herdr-shell network tests"],
   ["net::Socket.read", "TCP socket instance method; covered by herdr-shell network tests"],
@@ -581,11 +586,14 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
 
 describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () => {
   const fixturePath = "tests/fixtures/kitchen-sink/main.js";
+  // Check the declarations the headless runtime actually registers. The API
+  // compatibility test above still compares the checked-in snapshots.
+  const runtimeHerdr = readFileSync("defaults/herdr.d.ts", "utf8");
 
   test("kitchen-sink fixture type-checks and covers the entire API baseline", () => {
     const report = checkKitchenSinkCoverage(
       currentKit,
-      currentHerdr,
+      runtimeHerdr,
       fixturePath,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -621,7 +629,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
     const report = checkKitchenSinkCoverageSource(
       currentKit,
-      currentHerdr,
+      runtimeHerdr,
       mutated,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -632,7 +640,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
   test("automatically catches new herdr functions, non-style NativeElement methods, interfaces, default exports, object type aliases, and View methods", () => {
     const source = readFileSync(fixturePath, "utf8");
-    const extraHerdr = `${currentHerdr}\nexport function experimentalPing(): boolean;\n`;
+    const extraHerdr = `${runtimeHerdr}\nexport function experimentalPing(): boolean;\n`;
     const extraKit = `${currentKit
       .replace(
         "    // Style methods that take an argument.",

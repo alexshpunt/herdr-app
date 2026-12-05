@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { herdrUi } from "./herdr-ui-fixture";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -27,6 +28,7 @@ const home = "/home/app";
 let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 const values = {
+  ...herdrUi,
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },
@@ -36,7 +38,7 @@ const values = {
     { name: "layout.resize", args: [{ name: "id", required: true }, { name: "px", required: false }], about: "Resize." },
     { name: "tab.new", args: [{ name: "name", required: false }], about: "New tab." },
   ], layouts: () => ["main", "win98"], shared: () => "main",
-  themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
+  themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark, zoom: 1 }),
   appHome: () => home,
   readdir: async (path: string) => {
     if (path !== `${home}/mods`) throw new Error("no such folder");

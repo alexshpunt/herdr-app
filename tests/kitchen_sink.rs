@@ -307,8 +307,36 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("_streamKill", Value::Null),
     ];
 
-    let mut module = HostModule::new("herdr").declarations(declarations);
-    module = module.script(include_str!("../src/mod_stream.js"), ["spawnStream"]);
+    // Match the default UI scale; the sizing calls still go through the
+    // host bridge so the runtime test can count them with the other exports.
+    const DEFAULT_UI_FONT_PIXELS: f64 = 14.0;
+    let mut module = HostModule::new("herdr").declarations(declarations).script(
+        concat!(
+            include_str!("../src/mod_stream.js"),
+            r#"
+export const uiText = Object.freeze({
+    caption: "0.75rem", secondary: "0.875rem", body: "1rem", heading: "1.125rem", title: "1.375rem",
+});
+"#,
+        ),
+        ["spawnStream", "uiText"],
+    );
+    {
+        let state = state.clone();
+        module = module.function("uiSize", move |args| {
+            let design_px = args.number(0)?;
+            state.borrow_mut().called.insert("uiSize".into());
+            Ok(format!("{}rem", design_px / DEFAULT_UI_FONT_PIXELS).into())
+        });
+    }
+    {
+        let state = state.clone();
+        module = module.function("uiPixels", move |args| {
+            let design_px = args.number(0)?;
+            state.borrow_mut().called.insert("uiPixels".into());
+            Ok(HostValue::Number(design_px))
+        });
+    }
     {
         let state = state.clone();
         module = module.function("_streamOpen", move |_| {
