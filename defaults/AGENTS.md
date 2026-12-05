@@ -1266,10 +1266,20 @@ What's about the user, never a look:
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset.
-- `ui_font_size`: the interface's base text size in px at zoom 1 (default 13,
-  clamped to 8..22). It doesn't change terminal text or zoom. Mods that size text
-  in `rem` follow this setting and zoom; sizes in `px` follow only zoom.
-  Change it in Settings → Look → Size and fonts → Interface font. Reset clears just the size.
+- `ui_font_size`: the interface's base text size in points (pt) at zoom 1.
+  The default is 9.75 pt (13 logical px); the range is 6–16.5 pt. Fractional
+  points are allowed. On Windows, `font_size` also uses pt in terminal panes:
+  both convert at 96 logical px per 72 pt before display scaling. Linux and
+  macOS keep `font_size` in px. Mods that size text in `rem` follow the
+  interface size and zoom; sizes in `px` follow only zoom.
+  Change the size in Settings → Look → Size and fonts → Interface font.
+  Reset clears the size without changing the family, terminal size or zoom.
+- `ui_font_size_unit: "pt"`: keep this marker with a point value. On the first
+  load without the marker, Herdr multiplies an existing `ui_font_size` by 0.75
+  and writes the result and marker together (14 px becomes 10.5 pt). To start
+  a settings file by hand with a point value, include the marker. Older
+  versions preserve the marker but draw the stored value in px while
+  downgraded. On upgrading again, Herdr reads the marked value in pt.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
@@ -1678,9 +1688,11 @@ Use `uiText.body` for names, items and controls, `uiText.secondary` for
 supporting text, `uiText.caption` for small counts and hints, and
 `uiText.heading` or `uiText.title` for headings. They are rem values, so they
 follow the UI font size and zoom. Use `uiSize(24)` for a 24 px icon, row or
-padding at the 14 px reference size. For math that needs a number, such as an
-array of virtual row heights, use `uiPixels(24)`: it applies the UI font size,
-but not zoom. Don't pass that result through `uiSize` again.
+padding at the 10.5 pt (14 logical px) reference size. For math that needs a
+number, such as an array of virtual row heights, use `uiPixels(24)`: it
+applies the UI font size without zoom. Don't pass that result through
+`uiSize` again. For a raw value, `settings().ui_font_size` remains in
+logical px before zoom; `settings().ui_font_size_pt` is in pt.
 
 Chained builders with GPUI's snake_case names: `div()`, `h_flex()`,
 `v_flex()`; `.size_full()`, `.flex_1()`, `.gap(n)`, `.p(n)`, `.px(n)`,

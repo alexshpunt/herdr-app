@@ -37,7 +37,7 @@ pub(crate) fn logical(design_px: f32) -> f32 {
 }
 
 fn scale() -> f32 {
-    settings::get().ui_font_size / REFERENCE
+    settings::get().ui_font_pixels() / REFERENCE
 }
 
 /// A chrome dimension at the current UI font size and zoom.
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn interface_size_and_zoom_compose_without_changing_terminal_font() {
         let saved = settings::get();
-        for ui_font_size in [12., 14., 18.] {
+        for (ui_font_size, logical_px) in [(9.75, 13.), (10.5, 14.), (12., 16.)] {
             let zoom = 1.25;
             settings::set(settings::Settings {
                 ui_font_size,
@@ -103,7 +103,10 @@ mod tests {
                 font_size: 10.,
                 ..(*saved).clone()
             });
-            assert_eq!(Text::Body.size(), px(ui_font_size * zoom));
+            let for_mod = settings::get().mod_settings().unwrap();
+            assert_eq!(for_mod["ui_font_size"], logical_px as f64);
+            assert_eq!(for_mod["ui_font_size_pt"], ui_font_size as f64);
+            assert_eq!(Text::Body.size(), px(logical_px * zoom));
             assert_eq!(Text::Secondary.size(), Text::Body.size() * 0.875);
             assert_eq!(Text::Caption.size(), Text::Body.size() * 0.75);
             assert_eq!(length(28.), Text::Body.size() * 2.);

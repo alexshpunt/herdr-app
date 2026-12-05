@@ -10,7 +10,7 @@ use gpui::{Hsla, Pixels, Rgba, px};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 
@@ -403,7 +403,7 @@ pub struct Person {
     /// The panels' font family.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
-    /// Base interface text size in pixels at zoom 1, clamped to 8..22.
+    /// Base interface text size in points at zoom 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_font_size: Option<f32>,
     /// Anonymous usage data (telemetry.rs). On unless set to false.
@@ -550,6 +550,7 @@ pub struct Settings {
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
     pub ui_font_family: String,
+    /// Effective interface size in points, before zoom.
     pub ui_font_size: f32,
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
@@ -611,7 +612,7 @@ impl Default for Settings {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             ui_font_family: "Geist".into(),
-            ui_font_size: 13.0,
+            ui_font_size: 9.75,
             zoom: 1.0,
             theme: DEFAULT_DARK.into(),
             theme_light: DEFAULT_LIGHT.into(),
@@ -659,7 +660,7 @@ impl Settings {
             terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
             ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
-            ui_font_size: person.ui_font_size.unwrap_or(d.ui_font_size).clamp(8.0, 22.0),
+            ui_font_size: person.ui_font_size.unwrap_or(d.ui_font_size).clamp(6.0, 16.5),
             zoom: person.zoom,
             theme: if dark { theme_dark.clone() } else { theme_light.clone() },
             theme_light,
@@ -771,14 +772,38 @@ pub(crate) fn try_color(v: &str) -> Option<Hsla> {
     parse_hex(v).or_else(|| theme().get(v).and_then(|value| parse_hex(value)))
 }
 
-/// Reads settings.json (writing the defaults if it's missing), or says why it can't be used.
+const UI_FONT_SIZE_UNIT: &str = "ui_font_size_unit";
+const POINT_UNIT: &str = "pt";
+
+/// Reads settings.json, writing the defaults or migrating its interface font size if needed.
 pub fn load_person() -> Result<Person, String> {
-    let p = path();
-    if !p.exists() {
-        let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&Person::default()).unwrap() + "\n");
-    }
-    let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    parse_person(&text)
+    load_person_file(&path())
+}
+
+fn load_person_file(path: &Path) -> Result<Person, String> {
+    let mut person = Person::default();
+    edit_person_file(path, |previous| {
+        let Some(previous) = previous else {
+            person = Person::default();
+            return person_text(&person, "{}").map(Some);
+        };
+        person = parse_person(previous).map_err(std::io::Error::other)?;
+        let mut raw = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(previous)?;
+        match raw.get(UI_FONT_SIZE_UNIT) {
+            Some(unit) if unit == POINT_UNIT => return Ok(None),
+            Some(unit) => return Err(std::io::Error::other(format!("Unsupported {UI_FONT_SIZE_UNIT}: {unit}"))),
+            None => {}
+        }
+
+        // Save the value and marker together. Older releases preserve the marker as an unknown key.
+        if let Some(size) = &mut person.ui_font_size {
+            *size *= 72.0 / 96.0;
+            raw.insert("ui_font_size".into(), serde_json::json!(*size));
+        }
+        raw.insert(UI_FONT_SIZE_UNIT.into(), POINT_UNIT.into());
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    }).map_err(|error| error.to_string())?;
+    Ok(person)
 }
 
 #[derive(Default, Deserialize)]
@@ -912,6 +937,7 @@ fn person_text(person: &Person, previous: &str) -> std::io::Result<String> {
         owned.remove("layouts");
         raw.extend(owned);
     }
+    raw.insert(UI_FONT_SIZE_UNIT.into(), POINT_UNIT.into());
     Ok(serde_json::to_string_pretty(&raw)? + "\n")
 }
 
@@ -1002,8 +1028,28 @@ pub fn font_size() -> f32 {
     get().font_size * zoom()
 }
 
+const POINTS_TO_PIXELS: f32 = 96.0 / 72.0;
+
+pub(crate) fn points_to_pixels(size: f32) -> f32 {
+    size * POINTS_TO_PIXELS
+}
+
+impl Settings {
+    pub(crate) fn ui_font_pixels(&self) -> f32 {
+        points_to_pixels(self.ui_font_size)
+    }
+
+    /// Keep the logical pixel size available to mods written before the point setting.
+    pub(crate) fn mod_settings(&self) -> Result<serde_json::Value, serde_json::Error> {
+        let mut value = serde_json::to_value(self)?;
+        value["ui_font_size"] = self.ui_font_pixels().into();
+        value["ui_font_size_pt"] = self.ui_font_size.into();
+        Ok(value)
+    }
+}
+
 pub fn ui_font_size() -> f32 {
-    get().ui_font_size * zoom()
+    get().ui_font_pixels() * zoom()
 }
 
 /// Font families on this machine (the bundled ones and the home's included).
@@ -1205,14 +1251,59 @@ mod tests {
     }
 
     #[test]
+    fn interface_size_migrates_pixels_once() {
+        let path = crate::test_tmp().join(format!("herdr-settings-points-{}.json", std::process::id()));
+        let legacy = serde_json::json!({
+            "font_size": 12,
+            "ui_font_size": 14,
+            "appearance": "dark",
+            "layouts": { "main": { "sidebar_button": false } },
+            "mod_preference": 42
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+
+        let person = load_person_file(&path).unwrap();
+        let effective = Settings::compose(&person, &crate::layout::Look::default(), true);
+        assert_eq!(effective.font_size, 12.0);
+        assert_eq!(effective.ui_font_size, 10.5);
+        assert_eq!(effective.ui_font_pixels(), 14.0);
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&migrated).unwrap();
+        let mut expected = legacy;
+        expected["ui_font_size"] = 10.5.into();
+        expected["ui_font_size_unit"] = "pt".into();
+        assert_eq!(saved, expected);
+
+        assert_eq!(load_person_file(&path).unwrap().ui_font_size, Some(10.5));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fresh_settings_default_to_the_same_interface_size_as_before() {
+        let path = crate::test_tmp().join(format!("herdr-settings-fresh-points-{}.json", std::process::id()));
+        let person = load_person_file(&path).unwrap();
+        let effective = Settings::compose(&person, &crate::layout::Look::default(), true);
+        assert_eq!(effective.ui_font_size, 9.75);
+        assert_eq!(effective.ui_font_pixels(), 13.0);
+        let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["ui_font_size_unit"], "pt");
+
+        saved["ui_font_size"] = 12.375.into();
+        std::fs::write(&path, saved.to_string()).unwrap();
+        assert_eq!(load_person_file(&path).unwrap().ui_font_size, Some(12.375));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn interface_size_persists_and_resets_independently_of_the_terminal_and_zoom() {
-        let saved = r#"{"ui_font":"Segoe UI","ui_font_size":17,"font":"JetBrains Mono","font_size":12,"terminal_line_height":1.2,"terminal_cell_width":0.95,"zoom":1.25,"mod_preference":42}"#;
+        let saved = r#"{"ui_font":"Segoe UI","ui_font_size":10.5,"ui_font_size_unit":"pt","font":"JetBrains Mono","font_size":12,"terminal_line_height":1.2,"terminal_cell_width":0.95,"zoom":1.25,"mod_preference":42}"#;
         let look = crate::layout::Look::default();
         let mut person = parse_person(saved).unwrap();
         let roundtrip = person_text(&person, saved).unwrap();
         let effective = Settings::compose(&parse_person(&roundtrip).unwrap(), &look, true);
-        assert_eq!(effective.ui_font_size, 17.0);
-        assert_eq!(effective.ui_font_size * effective.zoom, 21.25);
+        assert_eq!(effective.ui_font_size, 10.5);
+        assert_eq!(effective.ui_font_pixels() * effective.zoom, 17.5);
 
         person.ui_font_size = None;
         let reset = person_text(&person, &roundtrip).unwrap();
@@ -1220,13 +1311,14 @@ mod tests {
         assert!(raw.get("ui_font_size").is_none());
         assert_eq!(raw["mod_preference"], 42);
         let reset = Settings::compose(&parse_person(&reset).unwrap(), &look, true);
-        assert_eq!(reset.ui_font_size, 13.0);
+        assert_eq!(raw["ui_font_size_unit"], "pt");
+        assert_eq!(reset.ui_font_size, 9.75);
         let metrics = |s: &Settings| (s.font_size, s.terminal_line_height, s.terminal_cell_width, s.zoom);
         assert_eq!(metrics(&reset), metrics(&effective));
         assert_eq!(reset.font_family, effective.font_family);
         assert_eq!(reset.ui_font_family, effective.ui_font_family);
 
-        for (size, expected) in [(0.0, 8.0), (12.0, 12.0), (100.0, 22.0)] {
+        for (size, expected) in [(0.0, 6.0), (12.0, 12.0), (100.0, 16.5)] {
             person.ui_font_size = Some(size);
             assert_eq!(Settings::compose(&person, &look, true).ui_font_size, expected);
         }
