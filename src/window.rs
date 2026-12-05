@@ -5057,20 +5057,17 @@ impl AppWindow {
                 self.write_person(|p| p.zoom = zoom, window, cx);
             }
             "app.quit" => cx.quit(),
-            "app.update" | "app.restart" => {
-                let updating = name == "app.update";
-                if updating {
-                    match crate::update::apply() {
-                        Ok(true) => {}
-                        Ok(false) => return self.fail("no update is ready yet"),
-                        Err(error) => {
-                            let reason = format!("Couldn't replace Herdr's files: {error}.");
-                            return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
-                        }
-                    }
-                    self.drain_documents(window, cx);
+            "app.update" => {
+                self.drain_documents(window, cx);
+                match crate::update::apply_and_relaunch() {
+                    Ok(true) => self.reply = Some(json!({ "ok": true, "status": "relaunch scheduled" })),
+                    Ok(false) => return self.fail("no update is ready yet"),
+                    Err(error) => return self.fail(format!("Couldn't update Herdr: {error}")),
                 }
-                if !crate::update::relaunch() && !updating {
+                cx.quit();
+            }
+            "app.restart" => {
+                if !crate::update::relaunch() {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
                 }
                 cx.quit();
@@ -5957,6 +5954,7 @@ impl AppWindow {
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
             return json!({
+                "pid": std::process::id(),
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
                 "ui_font_size": round(settings::ui_font_size()),
