@@ -10553,6 +10553,9 @@ export default class TestSettings extends Settings {
         assert!(super::side_panel::folded_sections().is_empty());
 
         // The compatibility command opens Settings without changing the open panel.
+        // The real Settings view starts background I/O; this test checks the overlay and panel geometry.
+        std::fs::write(crate::mods::frame_dir().join("settings/main.js"),
+            "import { View, div } from 'gpui-kit'; export default class S extends View { render() { return div(); } }").unwrap();
         view.update_in(cx, |this, window, cx| {
             this.person.workflow_enabled = false;
             this.dispatch("workflow.open", &json!({}), true, window, cx);
