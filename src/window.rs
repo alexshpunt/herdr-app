@@ -1136,7 +1136,7 @@ impl AppWindow {
         }
     }
 
-    fn read_config(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (bool, bool) {
+    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
@@ -1154,7 +1154,6 @@ impl AppWindow {
                     }
                     self.option_projection_dirty = true;
                     self.person = p;
-                    if !self.person.workflow_enabled { self.close_overlay("workflow", window, cx); }
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
                 Err(e) => self.report("settings", &e),
@@ -1192,7 +1191,7 @@ impl AppWindow {
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (settings_changed, programs_changed) = self.read_config(window, cx);
+        let (settings_changed, programs_changed) = self.read_config(cx);
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -1215,7 +1214,7 @@ impl AppWindow {
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
-        self.read_config(window, cx);
+        self.read_config(cx);
         self.apply_look(window, cx);
         name.filter(|_| !gone.is_empty()).map(|name| (name, gone))
     }
@@ -4234,21 +4233,7 @@ impl AppWindow {
                 self.reply = Some(catalog);
                 return;
             }
-            // Workflow is a side panel section; layouts without a side panel dock it.
-            "workflow.open" => {
-                if !self.person.workflow_enabled { return; }
-                if let Some(n) = self.chrome.find_mut(side_panel::PANEL) {
-                    n.hidden = !n.hidden;
-                } else {
-                    if self.overlays.iter().any(|o| o.id == "workflow") { self.close_overlay("workflow", window, cx); }
-                    else {
-                        let machine = self.model.active_space().and_then(|s| s.machine.as_deref());
-                        let spec = json!({"mod":"frame-workflow","kind":"dock","width":300,"height":1,"frame":"none","props":{"machine":machine}});
-                        self.open_overlay("workflow".into(), spec, window, cx);
-                    }
-                    return;
-                }
-            }
+            "workflow.open" => return self.dispatch("app.settings", &json!({ "section": "workflow" }), person, window, cx),
             "agent.list" => { self.answer(self.agent_list(a)); return; }
             "agent.inspect" | "agent.history" | "agent.rename" | "agent.send" | "agent.stop" | "agent.remove" => {
                 self.agent_request(name.into(), a.clone(), None, None, None, window, cx);
@@ -10415,14 +10400,14 @@ export default class TestSettings extends Settings {
         });
     }
     #[test]
-    fn a_workflow_dock_reserves_width_and_restores_the_layout() {
-        in_own_process("workflow_dock_layout");
+    fn a_dock_reserves_width_and_restores_the_layout() {
+        in_own_process("dock_layout");
     }
 
     #[gpui::test]
-    fn workflow_dock_layout(cx: &mut gpui::TestAppContext) {
+    fn dock_layout(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("workflow_dock_layout") {
+        if !running_alone("dock_layout") {
             return;
         }
         let (view, cx) = open_window(cx, "probe", "", json!({
@@ -10445,12 +10430,12 @@ export default class TestSettings extends Settings {
             (bounds["toolbar"], bounds["status"])
         });
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.open_overlay("workflow".into(), json!({
+            this.open_overlay("probe-dock".into(), json!({
                 "mod": "probe", "kind": "dock", "width": 300, "height": 1, "frame": "none"
             }), window, cx);
         }));
         cx.run_until_parked();
-        let dock = cx.debug_bounds("dock-workflow").expect("the Workflow dock is part of the layout");
+        let dock = cx.debug_bounds("dock-probe-dock").expect("the dock is part of the layout");
         let after = view.update(cx, |this, _| {
             let bounds = this.bounds.borrow();
             (bounds["toolbar"], bounds["status"])
@@ -10466,9 +10451,9 @@ export default class TestSettings extends Settings {
         assert_eq!(main.size.height, dock.size.height);
         assert_eq!(view.update(cx, |this, _| serde_json::to_value(&this.chrome).unwrap()), original);
         assert!(!view.update(cx, |this, _| this.overlays.last().unwrap().kind.modal_keys()));
-        cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("workflow", window, cx)));
+        cx.update(|window, cx| view.update(cx, |this, cx| this.close_overlay("probe-dock", window, cx)));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("dock-workflow").is_none());
+        assert!(cx.debug_bounds("dock-probe-dock").is_none());
         assert_eq!(cx.debug_bounds("herdr-workspace").unwrap().size.width, viewport.width - crate::settings::z(100.0));
     }
 
@@ -10515,16 +10500,11 @@ export default class TestSettings extends Settings {
         }));
         assert!(view.update(cx, |this, _| this.layout_file_ok), "the fixture layout must load without a default fallback");
         let sections = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.side_sections());
-        let expected: Vec<(String, String)> = [("sec-early", "Alpha"), ("frame-workflow", "Workflow"), ("sec-late", "Builds")]
+        let expected: Vec<(String, String)> = [("sec-early", "Alpha"), ("sec-late", "Builds")]
             .iter().map(|(name, title)| (name.to_string(), title.to_string())).collect();
-        assert_eq!(sections(cx), expected,
-            "registered sections in order and title order; Workflow is a shipped section");
+        assert_eq!(sections(cx), expected, "only the registered fixture sections are present");
         assert!(view.update(cx, |this, _| !this.chrome.walk().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::Mod { name, .. }) if name.starts_with("sec-")))),
             "a section is not also docked into the layout");
-        // The shipped Workflow section loads the live catalog; a stand-in keeps the test on its executor.
-        std::fs::write(crate::mods::frame_dir().join("workflow/main.js"),
-            "import { View, div } from 'gpui-kit'; export default class S extends View { render() { return div().w_full().h(60).child('workflow'); } }").unwrap();
-        view.update_in(cx, |this, window, cx| this.sync_folders(window, cx));
         cx.run_until_parked();
         let viewport = cx.update(|window, _| window.viewport_size());
         let bounds = |cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.bounds.borrow().get(id).copied());
@@ -10544,14 +10524,14 @@ export default class TestSettings extends Settings {
         assert_eq!(status.right(), viewport.width, "the status bar keeps the full width below the panel");
         assert_eq!(status.left(), closed_toolbar.left());
         // Debug selectors are looked up by static name.
-        let shown: Vec<_> = ["side-section-sec-early", "side-section-frame-workflow", "side-section-sec-late"].into_iter()
+        let shown: Vec<_> = ["side-section-sec-early", "side-section-sec-late"].into_iter()
             .map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is shown")))
             .collect();
-        assert!(shown[0].bottom() <= shown[1].top() && shown[1].bottom() <= shown[2].top(), "sections stack in order: {shown:?}");
+        assert!(shown[0].bottom() <= shown[1].top(), "sections stack in order: {shown:?}");
         assert_eq!(shown[1].top() - shown[0].bottom(), crate::settings::z(14.0), "open sections keep a gap between them");
         let heading = crate::settings::z(31.0);
         assert_eq!(shown[0].size.height, heading + crate::settings::z(80.0), "a section is its heading plus its content's height");
-        assert_eq!(shown[2].size.height, heading + crate::settings::z(120.0));
+        assert_eq!(shown[1].size.height, heading + crate::settings::z(120.0));
         assert!(shown.iter().all(|s| s.left() >= panel.left() && s.right() <= panel.right()));
         assert!(cx.debug_bounds("side-section-plain").is_none(), "only registered mods are sections");
         assert!(view.update(cx, |this, _| this.copies.contains_key("side-panel-body/sec-late")));
@@ -10561,7 +10541,7 @@ export default class TestSettings extends Settings {
         cx.simulate_click(heading_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("side-section-sec-early").unwrap().size.height, heading, "a folded section is its heading");
-        assert_eq!(cx.debug_bounds("side-section-sec-early").unwrap().bottom(), cx.debug_bounds("side-section-frame-workflow").unwrap().top(),
+        assert_eq!(cx.debug_bounds("side-section-sec-early").unwrap().bottom(), cx.debug_bounds("side-section-sec-late").unwrap().top(),
             "a folded section adds no spacing below its heading");
         assert_eq!(cx.debug_bounds("side-section-sec-late").unwrap().size.height, heading + crate::settings::z(120.0), "other sections stay open");
         assert!(view.update(cx, |this, _| this.copies.contains_key("side-panel-body/sec-early")), "a folded section keeps its copy");
@@ -10572,15 +10552,25 @@ export default class TestSettings extends Settings {
         assert_eq!(cx.debug_bounds("side-section-sec-early").unwrap().size.height, heading + crate::settings::z(80.0));
         assert!(super::side_panel::folded_sections().is_empty());
 
-        // workflow.open toggles the panel where the layout has one, without a dock.
-        view.update_in(cx, |this, window, cx| this.dispatch("workflow.open", &json!({}), true, window, cx));
+        // The compatibility command opens Settings without changing the open panel.
+        view.update_in(cx, |this, window, cx| {
+            this.person.workflow_enabled = false;
+            this.dispatch("workflow.open", &json!({}), true, window, cx);
+            assert!(!this.chrome.find("side-panel").unwrap().hidden);
+            assert!(this.overlays.iter().any(|o| o.id == "settings" && o.kind.modal_keys()));
+            assert!(!this.overlays.iter().any(|o| o.id == "workflow"));
+            this.close_overlay("settings", window, cx);
+            this.dispatch("layout.toggle", &json!({"id": "side-panel"}), true, window, cx);
+            this.dispatch("workflow.open", &json!({}), true, window, cx);
+            assert!(this.chrome.find("side-panel").unwrap().hidden);
+            assert!(this.overlays.iter().any(|o| o.id == "settings"));
+            this.close_overlay("settings", window, cx);
+        });
         cx.run_until_parked();
-        assert!(view.update(cx, |this, _| this.chrome.find("side-panel").unwrap().hidden && !this.overlays.iter().any(|o| o.id == "workflow")));
         assert_eq!(bounds(cx, "toolbar").unwrap().right(), viewport.width);
         assert!(view.update(cx, |this, _| this.copies.contains_key("side-panel-body/sec-late")), "closed sections keep their state");
-        view.update_in(cx, |this, window, cx| this.dispatch("workflow.open", &json!({}), true, window, cx));
+        view.update_in(cx, |this, window, cx| this.dispatch("layout.toggle", &json!({"id": "side-panel"}), true, window, cx));
         cx.run_until_parked();
-        assert!(view.update(cx, |this, _| !this.chrome.find("side-panel").unwrap().hidden));
 
         // Open or closed is a layout click: it survives reloading the layout.
         view.update_in(cx, |this, window, cx| {

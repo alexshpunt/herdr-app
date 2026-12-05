@@ -861,7 +861,7 @@ fn the_open_side_panel_takes_the_toggle_and_window_buttons_from_the_tabs(cx: &mu
         let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
         assert_eq!(tree.contains("side-panel-toggle"), state == "closed", "{state}: {tree}");
         assert_eq!(tree.contains("sidebar-right.svg"), state == "closed", "{state}: {tree}");
-        assert_eq!(tree.contains("workflow-toggle"), state == "absent", "{state}: {tree}");
+        assert!(!tree.contains("workflow-toggle"), "{state}: {tree}");
         assert_eq!(tree.contains("win-min.svg"), state != "open", "{state}: {tree}");
         assert_eq!(tree.contains("win-close.svg"), state != "open", "{state}: {tree}");
     }
@@ -885,47 +885,46 @@ fn the_side_panel_header_mirrors_the_sidebar_toggle_beside_the_window_buttons(cx
 }
 
 #[gpui::test]
-fn workflow_is_an_untitled_section_in_the_side_panel_and_a_closable_dock_elsewhere(cx: &mut TestAppContext) {
+fn workflow_settings_lists_roles_in_file_order_even_when_disabled(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    let section = describe(cx, &staged, "frame/workflow", true, Value::Null, updates("current", "current"), None).unwrap();
-    assert!(!section.contains("wf-close") && !section.contains("Workflow"), "no title or close button in the side panel: {section}");
-    assert!(!section.contains("workflow-content") && !section.contains(".size_full"), "the side panel scrolls the section: {section}");
-    assert!(section.contains("wf-machine"), "{section}");
-    // Without a dock's props, the section starts on the selected space's machine.
-    let mut values = fixture(true, Value::Null, updates("current", "current"));
-    for space in values.get_mut("spaces").unwrap().as_array_mut().unwrap() {
-        space["active"] = json!(space["id"] == "s2");
-    }
-    let remote = describe_with_values(cx, &staged, "frame/workflow", values, None).unwrap();
-    let machine: Vec<&str> = remote.lines().skip_while(|l| !l.contains("wf-machine")).take(5).collect();
-    assert!(machine.iter().any(|l| l.trim() == "text \"remote\""), "{remote}");
-    let dock = describe(cx, &staged, "frame/workflow", true, props(), updates("current", "current"), None).unwrap();
-    assert!(dock.contains("wf-close") && dock.contains("Workflow") && dock.contains("workflow-content"), "{dock}");
+    assert!(!staged.entries().iter().any(|entry| entry == "frame/workflow"));
+    let mut p = props();
+    p["section"] = json!("workflow");
+    let config = serde_json::to_string(&crate::workflow::Config::default()).unwrap();
+    let setup = format!("this.workflow.config = {config}; this.workflow.loading = false; this.person.workflow_enabled = false;");
+    let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&setup)).unwrap();
+    assert!(tree.contains("st-s-workflow") && tree.contains("wf-disabled") && tree.contains("wf-add"), "{tree}");
+    assert!(tree.find("wf-role-feature").unwrap() < tree.find("wf-role-bug").unwrap(), "{tree}");
+    assert!(tree.contains("New features and changes.") && tree.contains("Bug fixes."), "{tree}");
+    assert!(!tree.contains("wf-editor"), "{tree}");
 }
 
 #[gpui::test]
-fn workflow_profiles_show_name_description_removal_and_addition(cx: &mut TestAppContext) {
+fn workflow_settings_editor_keeps_saved_and_draft_roles_separate(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("workflow");
     let config = serde_json::to_string(&crate::workflow::Config::default()).unwrap();
-    let loaded = format!("this.config = {config}; this.loading = false;");
-    let plain = describe(cx, &staged, "frame/workflow", true, Value::Null, updates("current", "current"), Some(&loaded)).unwrap();
-    for id in ["wf-feature-name", "wf-feature-description", "wf-feature-remove", "wf-bug-name", "wf-add"] {
-        assert!(plain.contains(id), "{id}: {plain}");
+    let setup = format!("{{
+        const wf = this.workflow;
+        wf.config = {config};
+        wf.loading = false;
+        wf.edit(wf.config.profiles[0], cx);
+        wf.draft.model = 'fixture/not-in-catalog';
+        wf.error = 'Injected write failure';
+    }}");
+    let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
+    for id in ["wf-editor", "wf-back", "wf-name", "wf-description", "wf-model", "wf-fallbackModel", "wf-thinking", "wf-save", "wf-remove", "wf-save-error"] {
+        assert!(tree.contains(id), "missing {id}: {tree}");
     }
-    assert!(plain.contains("New features and changes.") && plain.contains("Add profile"), "{plain}");
-    assert!(!plain.contains("wf-feature-remove-confirm") && !plain.contains("wf-new"), "{plain}");
-    let removing = describe(cx, &staged, "frame/workflow", true, Value::Null, updates("current", "current"),
-        Some(&format!("{loaded} this.removing = 'feature';"))).unwrap();
-    assert!(removing.contains("wf-feature-remove-confirm") && removing.contains("wf-feature-remove-cancel"), "{removing}");
-    assert!(!removing.contains("wf-bug-remove-confirm"), "only the chosen profile asks: {removing}");
-    let adding = describe(cx, &staged, "frame/workflow", true, Value::Null, updates("current", "current"),
-        Some(&format!("{loaded} this.editing = {{ field: 'new' }};"))).unwrap();
-    assert!(adding.contains("wf-new") && !adding.contains("wf-add"), "{adding}");
-    let renaming = describe(cx, &staged, "frame/workflow", true, Value::Null, updates("current", "current"),
-        Some(&format!("{loaded} this.editing = {{ profile: 'bug', field: 'description' }};"))).unwrap();
-    assert!(renaming.contains("wf-bug-description-input") && !renaming.contains("wf-bug-description\""), "{renaming}");
+    assert!(tree.contains("fixture/not-in-catalog"), "{tree}");
+    assert!(!tree.contains("wf-role-feature"), "{tree}");
+
+    let adding = format!("this.workflow.config = {config}; this.workflow.loading = false; this.workflow.edit(null, cx);");
+    let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&adding)).unwrap();
+    assert!(tree.contains("wf-editor") && tree.contains("wf-save") && !tree.contains("wf-remove"), "{tree}");
 }
 
 #[gpui::test]

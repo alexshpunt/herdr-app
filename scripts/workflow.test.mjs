@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelChoices, currentModelLabel } from '../defaults/frame/workflow/models.js';
+import { modelChoices, currentModelLabel } from '../defaults/frame/settings/models.js';
 
 const catalog = { models: [
   { id: 'provider/model-a', name: 'Model A' },

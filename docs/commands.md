@@ -713,7 +713,7 @@ Read Pi's configured model scope on one machine without a running Pi (default: t
 
 ## `workflow.open`
 
-Toggle the right side panel with the Workflow settings section. Layouts without a side panel toggle a Workflow dock instead.
+Open Settings → Workflow.
 
 No arguments.
 
@@ -752,7 +752,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|

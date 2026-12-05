@@ -534,6 +534,48 @@ mod tests {
     }
 
     #[test]
+    fn editing_all_fields_round_trips_a_legacy_file_without_reordering_roles() {
+        let path = scratch();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = json!({"version":1,"profiles":[
+            {"id":"legacy-review","name":"Review","description":"When unsure","model":"provider/old","fallbackModel":"provider/spare","thinking":"low"},
+            {"id":"build","name":"Build","model":"provider/build","thinking":"high"}
+        ]});
+        std::fs::write(&path, original.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(load_at(&path).unwrap()).unwrap(), original);
+        let edited = set_at(&path, &json!({
+            "profile":"legacy-review","name":"Quick review","description":"Check the diff",
+            "model":"other/new","fallbackModel":"other/backup","thinking":"xhigh"
+        })).unwrap();
+        assert_eq!(edited, load_at(&path).unwrap());
+        assert_eq!(serde_json::to_value(edited).unwrap(), json!({"version":1,"profiles":[
+            {"id":"legacy-review","name":"Quick review","description":"Check the diff","model":"other/new","fallbackModel":"other/backup","thinking":"xhigh"},
+            original["profiles"][1]
+        ]}));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_replacement_preserves_the_saved_roles() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let path = scratch();
+        let original = set_at(&path, &json!({"profile":"bug","name":"Saved"})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        // FILE_SHARE_READ allows load_at to read the file, but forbids replacing it.
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let change = json!({"profile":"bug","name":"Draft"});
+        let error = set_at(&path, &change).unwrap_err();
+        assert!(error.starts_with("Cannot save workflow.json: "), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(load_at(&path).unwrap(), original);
+        drop(hold);
+        assert_eq!(set_at(&path, &change).unwrap().profiles[1].name, "Draft");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn files_written_before_descriptions_keep_loading() {
         let path = scratch();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
