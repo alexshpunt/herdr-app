@@ -135,6 +135,9 @@ import {
   feedbackClearImages,
   sendFeedback,
   settings,
+  uiText,
+  uiSize,
+  uiPixels,
   keys,
   openOverlay,
   closeOverlay,
@@ -978,15 +981,16 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
+          .child(div().text_size(uiText.caption).child("ANSI"))
           .child(
             AnsiRows(["\x1b[1mANSI row\x1b[0m"], {
               foreground: "#eeeeee",
               palette: Array(16).fill("#eeeeee"),
               inverseBackground: "#222222",
               fontFamily: "monospace",
-              fontSize: 12,
-              lineHeight: 16,
-            }).w(100).h(16),
+              fontSize: uiPixels(12),
+              lineHeight: uiPixels(16),
+            }).w(100).h(uiSize(16)),
           ),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker
