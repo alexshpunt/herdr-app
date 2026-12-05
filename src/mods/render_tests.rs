@@ -897,7 +897,11 @@ fn workflow_settings_lists_roles_in_file_order_even_when_disabled(cx: &mut TestA
     let config = serde_json::to_string(&crate::workflow::Config::default()).unwrap();
     let setup = format!("this.workflow.config = {config}; this.workflow.loading = false; this.person.workflow_enabled = false;");
     let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&setup)).unwrap();
-    assert!(tree.contains("st-s-workflow") && tree.contains("wf-disabled") && tree.contains("wf-add"), "{tree}");
+    assert!(tree.contains("st-s-workflow") && tree.contains("wf-add"), "{tree}");
+    let description = tree.find("Roles tell agents").unwrap();
+    let notice = tree.find("wf-disabled").unwrap();
+    assert!(description < notice && notice < tree.find("wf-role-feature").unwrap(), "{tree}");
+    assert!(tree.contains("wf-open-integrations"), "{tree}");
     assert!(tree.find("wf-role-feature").unwrap() < tree.find("wf-role-bug").unwrap(), "{tree}");
     assert!(tree.contains("New features and changes.") && tree.contains("Bug fixes."), "{tree}");
     assert!(!tree.contains("wf-editor"), "{tree}");
@@ -916,18 +920,54 @@ fn workflow_settings_editor_keeps_saved_and_draft_roles_separate(cx: &mut TestAp
         wf.loading = false;
         wf.edit(wf.config.profiles[0], cx);
         wf.draft.model = 'fixture/not-in-catalog';
-        wf.error = 'Injected write failure';
+        wf.draft.fallbackModel = 'provider/backup';
+        wf.catalog = {{ models: [{{ id: 'provider/backup', name: 'Named backup' }}] }};
+        wf.error = {{ message: `Couldn't save roles: access to workflow.json was denied.`, detail: 'Injected OS detail' }};
     }}");
     let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
     for id in ["wf-editor", "wf-back", "wf-name", "wf-description", "wf-model", "wf-fallbackModel", "wf-thinking", "wf-save", "wf-remove", "wf-save-error"] {
         assert!(tree.contains(id), "missing {id}: {tree}");
     }
     assert!(tree.contains("fixture/not-in-catalog"), "{tree}");
+    assert!(tree.contains("Named backup") && tree.contains("Injected OS detail"), "{tree}");
+    assert!(tree.contains("access to workflow.json was denied."), "{tree}");
     assert!(!tree.contains("wf-role-feature"), "{tree}");
 
     let adding = format!("this.workflow.config = {config}; this.workflow.loading = false; this.workflow.edit(null, cx);");
     let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&adding)).unwrap();
     assert!(tree.contains("wf-editor") && tree.contains("wf-save") && !tree.contains("wf-remove"), "{tree}");
+}
+
+#[gpui::test]
+fn workflow_settings_back_confirms_edits_and_integrations_keeps_them(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("workflow");
+    let config = serde_json::to_string(&crate::workflow::Config::default()).unwrap();
+
+    for (action, editor, confirmation) in [
+        ("wf.back(cx);", false, false),
+        ("wf.edit(null, cx); wf.back(cx);", false, false),
+        ("wf.inputs.name.set_value('A draft'); wf.back(cx);", true, true),
+        ("wf.draft.thinking = 'low'; wf.back(cx); wf.cancelConfirmation(cx);", true, false),
+        ("wf.inputs.description.set_value('A draft'); wf.back(cx); wf.leaveEditor(cx);", false, false),
+        ("this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", false, false),
+        ("wf.inputs.description.set_value('A draft'); this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", true, true),
+    ] {
+        let setup = format!("{{
+            const wf = this.workflow;
+            wf.config = {config};
+            wf.loading = false;
+            wf.edit(wf.config.profiles[0], cx);
+            {action}
+        }}");
+        let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
+        assert_eq!(tree.contains("wf-editor"), editor, "{action}: {tree}");
+        for control in ["wf-discard-confirmation", "Keep editing", "Discard changes?"] {
+            assert_eq!(tree.contains(control), confirmation, "{action}: {tree}");
+        }
+    }
 }
 
 #[gpui::test]
