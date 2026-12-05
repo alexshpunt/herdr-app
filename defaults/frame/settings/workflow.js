@@ -6,7 +6,7 @@ import { modelChoices, currentModelLabel } from "./models.js";
 const icon = name => `frame/settings/${name}.svg`;
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
   .map(id => ({ id, name: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1) }));
-const errorText = error => String(error?.message ?? error);
+const errorText = error => String(error?.message ?? error).replace(/^`herdr\.workflow`:\s*/, "");
 
 export class WorkflowSettings {
   constructor(settings) {
@@ -261,10 +261,16 @@ export class WorkflowSettings {
       ...(this.catalog?.diagnostics ?? []).map(item => item.message),
       this.catalog?.installation?.error ? `Extension installation failed: ${this.catalog.installation.error}` : null,
     ].filter(Boolean);
+    const canSave = !this.busy && !this.confirmRemove;
+    const save = this.button(t, "wf-save", this.busy && !this.confirmRemove ? "Saving…" : "Save role",
+      canSave ? (_e, cx) => this.save(cx) : null)
+      .when(canSave, el => el.bg(t.accent).text_color(t.accent_foreground).hover(s => s.border_color(t.foreground)));
     return v_flex().id("wf-editor").w_full().gap(uiSize(10))
       .child(h_flex().items_center().gap(uiSize(10))
         .child(this.button(t, "wf-back", "← Back", !this.busy ? (_e, cx) => this.back(cx) : null))
-        .child(div().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(this.original?.name ?? "Add role")))
+        .child(div().flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(this.original?.name ?? "Add role"))
+        .child(save.flex_none()))
+      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error)))
       .child(this.card(t, [
         inputRow("name", "Name"),
         inputRow("description", "Description", "Agents read this to decide when to use the role."),
@@ -278,20 +284,14 @@ export class WorkflowSettings {
           thinkingLevels.find(level => level.id === role.thinking)?.name ?? role.thinking)),
       ]))
       .when(catalogNotes.length > 0, el => el.child(this.caption(t, catalogNotes.join("\n"))))
-      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error)))
       .when(this.confirmRemove, el => el.child(this.notice(t, "wf-remove-confirmation",
         `Remove ${this.original.name}? Running agents keep their model.`,
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-remove-cancel", "Cancel", this.busy ? null : (_e, cx) => { this.confirmRemove = false; cx.notify(); }))
           .child(this.button(t, "wf-remove-confirm", "Remove role", this.busy ? null : (_e, cx) => this.commit("remove", { profile: this.original.id }, cx))
             .text_color(t.blocked)))))
-      .child(h_flex().items_center().justify_between().gap(uiSize(10))
-        .child(this.original && !this.confirmRemove
-          ? this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmRemove = true; cx.notify(); })
-          : div())
-        .child(this.button(t, "wf-save", this.busy && !this.confirmRemove ? "Saving…" : "Save role",
-          this.busy || this.confirmRemove ? null : (_e, cx) => this.save(cx))
-          .when(!this.busy && !this.confirmRemove, el => el.bg(t.accent).text_color(t.accent_foreground).hover(s => s.border_color(t.foreground)))));
+      .when(Boolean(this.original && !this.confirmRemove), el => el.child(
+        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmRemove = true; cx.notify(); }).self_start()));
   }
 
   render(t, enabled) {

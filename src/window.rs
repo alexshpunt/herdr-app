@@ -10528,8 +10528,8 @@ export default class TestSettings extends Settings {
             .map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is shown")))
             .collect();
         assert!(shown[0].bottom() <= shown[1].top(), "sections stack in order: {shown:?}");
-        assert_eq!(shown[1].top() - shown[0].bottom(), crate::settings::z(14.0), "open sections keep a gap between them");
-        let heading = crate::settings::z(31.0);
+        assert_eq!(shown[1].top() - shown[0].bottom(), crate::ui_scale::length(14.0), "open sections keep a gap between them");
+        let heading = crate::ui_scale::length(31.0);
         assert_eq!(shown[0].size.height, heading + crate::settings::z(80.0), "a section is its heading plus its content's height");
         assert_eq!(shown[1].size.height, heading + crate::settings::z(120.0));
         assert!(shown.iter().all(|s| s.left() >= panel.left() && s.right() <= panel.right()));
@@ -10558,6 +10558,7 @@ export default class TestSettings extends Settings {
             this.dispatch("workflow.open", &json!({}), true, window, cx);
             assert!(!this.chrome.find("side-panel").unwrap().hidden);
             assert!(this.overlays.iter().any(|o| o.id == "settings" && o.kind.modal_keys()));
+            assert_eq!(this.copies["overlay:settings"].inst.props["section"], "workflow");
             assert!(!this.overlays.iter().any(|o| o.id == "workflow"));
             this.close_overlay("settings", window, cx);
             this.dispatch("layout.toggle", &json!({"id": "side-panel"}), true, window, cx);
