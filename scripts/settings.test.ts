@@ -127,6 +127,7 @@ const values: Record<string, any> = {
   InputState: { new: () => new TestInput() },
   Input: { new: (state: TestInput) => record ? recordElement(state) : element },
   Scrollbar: { vertical: makeElement },
+  ScrollHandle: { new: () => ({ scroll_to_item: (_index: number) => {} }) },
   props: () => ({}),
   theme: () => ({}),
   settings: () => numericDefaults,
@@ -397,7 +398,7 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
   record = true;
   platform = "windows";
   try {
-    const restart = control(view.machines({}), "st-wsl-restart");
+    const restart = control(makeElement().children(view.machines({})), "st-wsl-restart");
     expect(restart?.click).toBeFunction();
     restart!.click!(null, {});
     expect(commands).toEqual(["app.restart"]);
@@ -445,7 +446,7 @@ function settingsEditor() {
   view.layoutPicker = makeElement;
   view.themePicker = makeElement;
   view.close = () => { closed++; };
-  const render = (make = () => view.look({}, cx)): Rendered => {
+  const render = (make = () => makeElement().children(view.look({}, cx))): Rendered => {
     record = true;
     try { return make(); }
     finally { record = false; }
@@ -459,6 +460,21 @@ function settingsEditor() {
   }
   return { view, cx, drain, field, render, focusChanges: () => focusChanges, closed: () => closed };
 }
+
+test("focusing each number requests its own direct scroll child", () => {
+  const editor = settingsEditor();
+  const positions: number[] = [];
+  editor.view.bodyScroll = { scroll_to_item: (index: number) => positions.push(index) };
+  const page = editor.render();
+  for (const id of ["zoom", "font_size", "font_weight", "terminal_line_height", "terminal_cell_width", "terminal_scroll_speed", "ui_font_size"]) {
+    const field = editor.field(id, page);
+    field.emit("focus", editor.cx);
+    const child = page.items[positions.at(-1)!];
+    expect(control(child, `st-${id}-value`)).toBeDefined();
+    field.emit("blur", editor.cx);
+  }
+  expect(positions).toEqual([3, 4, 5, 6, 7, 8, 9]);
+});
 
 test("all seven Look numbers select their displayed number without the unit and save only once", async () => {
   const cases = [

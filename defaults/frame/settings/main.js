@@ -1,7 +1,7 @@
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
 import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
@@ -92,6 +92,7 @@ export default class Settings extends View {
     this.sleep = Object.create(null); // machine name (empty for local) -> loading, value, or error
     this.sleepNumbers = new Map();
     this.numberEdit = null;
+    this.bodyScroll = ScrollHandle.new();
     this.lookNumbers = Object.fromEntries(Object.entries(LOOK_NUMBERS).map(([key, spec]) => [
       key,
       this.numberEditor(
@@ -226,6 +227,19 @@ export default class Settings extends View {
     return this.rows(t, rows).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface);
   }
 
+  // A scroll handle reveals direct children. Give each focusable row its own
+  // child, but preserve the enclosing card's border, corners and separators.
+  scrollCardRows(t, rows) {
+    return rows.map((row, i) => div()
+      .w_full()
+      .border_x(1)
+      .border_color(t.border)
+      .bg(t.surface)
+      .when(i === 0, (el) => el.border_t(1).rounded_t(uiSize(11)))
+      .when(i === rows.length - 1, (el) => el.border_b(1).rounded_b(uiSize(11)))
+      .child(i ? row.border_t(1).border_color(t.border) : row));
+  }
+
   group(t, title, rows, caption) {
     return v_flex().w_full()
       .child(this.heading(t, title))
@@ -271,7 +285,7 @@ export default class Settings extends View {
   }
 
   numberEditor(read, save) {
-    const input = InputState.new();
+    const input = InputState.new({ text_align: "right" });
     const editor = { input, read, save, rejected: null };
     input.on("focus", (_e, cx) => {
       if (this.numberEdit?.editor === editor) return;
@@ -282,6 +296,7 @@ export default class Settings extends View {
       const text = String(shown.value);
       input.set_value(text);
       input.set_selected_range({ start: 0, end: text.length });
+      if (editor.scrollIndex !== undefined) this.bodyScroll.scroll_to_item(editor.scrollIndex);
       cx.notify();
     });
     input.on("blur", (_e, cx) => this.finishNumber(editor, cx));
@@ -385,7 +400,8 @@ export default class Settings extends View {
         .child(h_flex()
           .absolute().inset_0()
           .items_center()
-          .px(uiSize(3))
+          .px(uiSize(2))
+          .gap(uiSize(2))
           .rounded(uiSize(4))
           .border_1()
           .border_color(t.accent)
@@ -393,7 +409,7 @@ export default class Settings extends View {
           .opacity(editing ? 1 : 0)
           .cursor_text()
           .child(Input.new(editor.input).h_full().flex_1().min_w(0).cursor_text().text_color(t.foreground))
-          .when(Boolean(shown.unit), (el) => el.child(div().flex_none().text_color(t.muted).child(shown.unit))))
+          .when(Boolean(shown.unit), (el) => el.child(div().flex_none().text_size(uiText.secondary).text_color(t.muted).child(shown.unit.trimStart()))))
         .when(Boolean(editor.rejected), (el) => el.child(div()
           .absolute().right_0().top_0()
           .text_size(uiText.secondary)
@@ -821,16 +837,17 @@ export default class Settings extends View {
       }),
       fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt),
     ];
-    return v_flex()
-      .w_full()
-      .gap(uiSize(26))
-      .child(this.layoutPicker(t, cx))
-      .child(this.group(t, "Theme", [
+    Object.values(numbers).forEach((editor, index) => { editor.scrollIndex = index + 3; });
+    return [
+      this.layoutPicker(t, cx).mb(uiSize(26)),
+      this.group(t, "Theme", [
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
-      ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      ], "For the layout you're in: each layout keeps its own light and dark theme.").mb(uiSize(26)),
+      this.heading(t, "Size and fonts"),
+      ...this.scrollCardRows(t, typography),
+    ];
   }
 
   keyboard(t) {
@@ -1166,7 +1183,18 @@ export default class Settings extends View {
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(uiText.secondary).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(uiText.secondary).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
-    return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
+    const localSleep = this.sleepNumbers.get("");
+    if (localSleep) localSleep.scrollIndex = 2;
+    const remoteStart = rows.length - (this.machineList?.length ?? 0) + 1;
+    this.machineList?.forEach((machine, index) => {
+      const editor = this.sleepNumbers.get(machine.name);
+      if (editor) editor.scrollIndex = remoteStart + index;
+    });
+    return [
+      this.heading(t, "Machines"),
+      ...this.scrollCardRows(t, [...rows, footer]),
+      this.caption(t, "Your computers, reached over ssh. Their terminals keep running when you disconnect."),
+    ];
   }
 
   // Alerts ---------------------------------------------------------------
@@ -1325,6 +1353,13 @@ export default class Settings extends View {
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
+    const page = this.section === "look" ? this.look(t, cx)
+      : this.section === "machines" ? this.machines(t)
+      : [this.section === "keyboard" ? this.keyboard(t)
+        : this.section === "integrations" ? this.integrations(t)
+        : this.section === "alerts" ? this.alerts(t)
+        : this.section === "privacy" ? this.privacy(t)
+        : this.updates(t)];
     const nav = v_flex()
       .min_h_full()
       .p(uiSize(10))
@@ -1425,29 +1460,17 @@ export default class Settings extends View {
             div()
               .id("st-body")
               .size_full()
+              .flex()
+              .flex_col()
               .overflow_y_scroll()
-              // Padding inside, not on the scroll area: there it counts as
-              // content and a page that fits still shows a bar.
-              .child(
-                div()
-                  .px(uiSize(compact ? 14 : 28))
-                  .py(uiSize(compact ? 16 : 22))
-                  .child(
-                    this.section === "look"
-                      ? this.look(t, cx)
-                      : this.section === "keyboard"
-                        ? this.keyboard(t)
-                      : this.section === "machines"
-                        ? this.machines(t)
-                      : this.section === "integrations"
-                        ? this.integrations(t)
-                      : this.section === "alerts"
-                        ? this.alerts(t)
-                        : this.section === "privacy"
-                          ? this.privacy(t)
-                          : this.updates(t),
-                  ),
-              ),
+              .track_scroll(this.bodyScroll)
+              // Padding belongs to the content and counts towards its height.
+              .children(page.map((item, index) => div()
+                .flex_none()
+                .px(uiSize(compact ? 14 : 28))
+                .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
+                .when(index === page.length - 1, el => el.pb(uiSize(compact ? 16 : 22)))
+                .child(item))),
           )
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
       );
