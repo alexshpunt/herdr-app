@@ -34,6 +34,7 @@ export class WorkflowSettings {
       name: InputState.new({ placeholder: "Role name" }),
       description: InputState.new({ placeholder: "When to use this role" }),
     };
+    this.inputs.name.on("change", (_e, cx) => cx.notify());
   }
 
   refresh(cx) {
@@ -298,6 +299,8 @@ export class WorkflowSettings {
 
   editor(t, enabled) {
     const role = this.draft;
+    const name = this.inputs.name.value();
+    const title = name.trim() ? name : this.original ? "Edit role" : "Add role";
     const inputRow = (field, label, about) => v_flex().id(`wf-${field}`).w_full().gap(uiSize(5)).px(uiSize(16)).py(uiSize(10))
       .child(div().text_size(uiText.body).text_color(t.foreground).child(label))
       .child(Input.new(this.inputs[field]).w_full().h(uiSize(32)).px(uiSize(10)).rounded(uiSize(7)).border_1()
@@ -319,7 +322,7 @@ export class WorkflowSettings {
     return v_flex().id("wf-editor").w_full().gap(uiSize(10))
       .child(h_flex().items_center().gap(uiSize(10))
         .child(this.button(t, "wf-back", "← Back", !this.busy && this.confirmation !== "discard" ? (_e, cx) => this.back(cx) : null))
-        .child(div().flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(this.original?.name ?? "Add role"))
+        .child(div().id("wf-editor-title").flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
         .child(save.flex_none()))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error.message, null, this.error.detail ?? "")))
       .when(this.confirmation === "discard", el => el.child(this.notice(t, "wf-discard-confirmation", "Discard changes?",

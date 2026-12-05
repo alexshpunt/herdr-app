@@ -946,14 +946,16 @@ fn workflow_settings_back_confirms_edits_and_integrations_keeps_them(cx: &mut Te
     p["section"] = json!("workflow");
     let config = serde_json::to_string(&crate::workflow::Config::default()).unwrap();
 
-    for (action, editor, confirmation) in [
-        ("wf.back(cx);", false, false),
-        ("wf.edit(null, cx); wf.back(cx);", false, false),
-        ("wf.inputs.name.set_value('A draft'); wf.back(cx);", true, true),
-        ("wf.draft.thinking = 'low'; wf.back(cx); wf.cancelConfirmation(cx);", true, false),
-        ("wf.inputs.description.set_value('A draft'); wf.back(cx); wf.leaveEditor(cx);", false, false),
-        ("this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", false, false),
-        ("wf.inputs.description.set_value('A draft'); this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", true, true),
+    for (action, title, confirmation) in [
+        ("wf.back(cx);", None, false),
+        ("wf.edit(null, cx); wf.back(cx);", None, false),
+        ("wf.inputs.name.set_value('A draft');", Some("A draft"), false),
+        ("wf.inputs.name.set_value('A draft'); wf.back(cx);", Some("A draft"), true),
+        ("wf.inputs.name.set_value('A draft'); wf.back(cx); wf.cancelConfirmation(cx);", Some("A draft"), false),
+        ("wf.inputs.name.set_value('A draft'); wf.back(cx); wf.leaveEditor(cx);", None, false),
+        ("wf.draft.thinking = 'low'; wf.back(cx); wf.cancelConfirmation(cx);", Some("Features"), false),
+        ("this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", None, false),
+        ("wf.inputs.description.set_value('A draft'); this.showSection('integrations', cx); this.showSection('workflow', cx); wf.back(cx);", Some("Features"), true),
     ] {
         let setup = format!("{{
             const wf = this.workflow;
@@ -963,7 +965,14 @@ fn workflow_settings_back_confirms_edits_and_integrations_keeps_them(cx: &mut Te
             {action}
         }}");
         let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
-        assert_eq!(tree.contains("wf-editor"), editor, "{action}: {tree}");
+        assert_eq!(tree.contains("wf-editor"), title.is_some(), "{action}: {tree}");
+        if let Some(title) = title {
+            let start = tree.find("wf-editor-title").unwrap();
+            let end = tree.find("wf-save").unwrap();
+            assert!(tree[start..end].contains(title), "{action}: {tree}");
+        } else {
+            assert!(tree.contains("Features") && !tree.contains("A draft"), "{action}: {tree}");
+        }
         for control in ["wf-discard-confirmation", "Keep editing", "Discard changes?"] {
             assert_eq!(tree.contains(control), confirmation, "{action}: {tree}");
         }
