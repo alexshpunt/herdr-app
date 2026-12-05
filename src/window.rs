@@ -9811,8 +9811,12 @@ export default class Probe extends Settings {
         }
         cx.simulate_keystrokes("tab");
         assert!(tree(cx).contains(full_selection), "Tab must still select 9.5");
+        cx.simulate_keystrokes("escape");
+        assert!(tree(cx).contains("text \"display\""));
         for (x, delta) in [(left - length(14.), -1), (right + length(14.), 1)] {
-            cx.simulate_click(point(x, y), Modifiers::none());
+            let at = point(x, y);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.simulate_click(at, Modifiers::none());
             assert!(tree(cx).contains("text \"display\""), "step buttons must not open the editor");
             assert_eq!(crate::mods::shared("probe.step"), Some(json!(delta)));
         }
