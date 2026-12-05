@@ -16,7 +16,7 @@ use uds_windows::{UnixListener, UnixStream};
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
     let seconds = match cmd["do"].as_str() {
-        Some("space.new" | "tab.new" | "pane.split" | "terminal.open") => 90,
+        Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
         Some("agent.inspect" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove") => 30,

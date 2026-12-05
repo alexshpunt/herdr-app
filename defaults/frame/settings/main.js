@@ -1383,9 +1383,9 @@ export default class Settings extends View {
     const compact = viewport.width / zoom < 700;
     const page = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
+      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
-        : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false)
         : this.section === "alerts" ? this.alerts(t)
         : this.section === "privacy" ? this.privacy(t)
         : this.updates(t)];

@@ -4,9 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { hasPendingWork } from './sleep-hold.mjs';
 import { supportsPaneInputFence } from './pane-input-fence.mjs';
 
+import { HERDR_SESSION_FLAGS, PROMPT_FLAG } from './workflow-prompt.mjs';
+
 const SUPPORTED_PI = '1.8.0';
-const HERDR_PERSISTENT_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
-const HANDLED_FLAGS = [...HERDR_PERSISTENT_FLAGS, 'herdr-workflow-recovery'];
+const HANDLED_FLAGS = [...HERDR_SESSION_FLAGS, 'herdr-workflow-recovery'];
 const CONTINUED_VALUE_FLAGS = new Set(['--session-dir', '--tui-mode', '--use-theme', '--agent-dir']);
 const MODE_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork']);
 const MODE_FLAGS = new Set(['-c', '--continue', '-r', '--resume']);
@@ -35,7 +36,7 @@ async function piArguments(argv) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (CONTINUED_VALUE_FLAGS.has(arg)) kept.push(arg, args[++i]);
-    else if (MODE_VALUE_FLAGS.has(arg) || HERDR_PERSISTENT_FLAGS.includes(arg.slice(2))) i++;
+    else if (MODE_VALUE_FLAGS.has(arg) || HERDR_SESSION_FLAGS.includes(arg.slice(2))) i++;
     else if (arg === '--offline' || arg === '--verbose') kept.push(arg);
     else if (MODE_FLAGS.has(arg) || arg === '--herdr-workflow-recovery') continue;
   }
@@ -43,7 +44,7 @@ async function piArguments(argv) {
 }
 
 /** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
-export async function paneHandoffSupport(pi, ctx, owner) {
+export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
   if (process.platform !== 'linux' || !process.execve || process.versions.node.split('.')[0] !== '24' || ctx.mode !== 'tui' ||
     process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
   if (owner.keep !== true) throw new Error('GUI v2 needs a kept Herdr Pi pane.');
@@ -56,8 +57,8 @@ export async function paneHandoffSupport(pi, ctx, owner) {
   accessSync('/usr/bin/flock', constants.X_OK);
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
-  const workflow = HERDR_PERSISTENT_FLAGS.flatMap(name => {
-    const value = pi.getFlag(name);
+  const workflow = HERDR_SESSION_FLAGS.flatMap(name => {
+    const value = name === PROMPT_FLAG ? promptReference : pi.getFlag(name);
     return typeof value === 'string' && value ? [`--${name}`, value] : [];
   });
   return { ...launch, options: [...launch.options, ...workflow] };

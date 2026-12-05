@@ -1,11 +1,21 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Popup, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import { workflow, machines, spaces, uiText, uiSize } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
 const icon = name => `frame/settings/${name}.svg`;
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
   .map(id => ({ id, name: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1) }));
+// Height of the multiline field and spacing between editor sections, in UI pixels.
+const PROMPT_HEIGHT = 184;
+const EDITOR_GAP = 10;
+const PROMPT_SCROLL_ITEM = 1;
+const blankPrompt = text => /^[\s\u0085]*$/u.test(text ?? "");
+const promptModes = [
+  { id: "none", name: "None", help: "Use Pi’s normal system prompt. Saved text is not sent." },
+  { id: "append", name: "Append", help: "Add the role text without removing Pi’s existing instructions." },
+  { id: "replace", name: "Replace", help: "Replace Pi’s base instructions. Project instructions, skills, Herdr context, and tools still apply." },
+];
 const errorText = error => String(error?.message ?? error).replace(/^`herdr\.workflow`:\s*/, "");
 
 export class WorkflowSettings {
@@ -35,6 +45,14 @@ export class WorkflowSettings {
       description: InputState.new({ placeholder: "When to use this role" }),
     };
     this.inputs.name.on("change", (_e, cx) => cx.notify());
+    this.prompt = TextareaState.new({ placeholder: "Write instructions for this role…", rows: 8 });
+    this.promptFocused = false;
+    this.prompt.on("focus", (_e, cx) => { this.promptFocused = true; cx.notify(); });
+    this.prompt.on("blur", (_e, cx) => { this.promptFocused = false; cx.notify(); });
+    this.prompt.on("change", (_e, cx) => {
+      if (this.promptError && !blankPrompt(this.prompt.value())) this.promptError = null;
+      cx.notify();
+    });
   }
 
   refresh(cx) {
@@ -42,7 +60,7 @@ export class WorkflowSettings {
     this.loading = true;
     this.error = null;
     cx.spawn(async cx => {
-      try { this.config = await workflow("get"); }
+      try { this.config = await workflow("get", null, true); }
       catch (error) { this.error = errorText(error); }
       finally { this.loading = false; cx.notify(); }
     });
@@ -67,7 +85,9 @@ export class WorkflowSettings {
 
   edit(profile, cx) {
     this.original = profile;
-    this.draft = profile ? { ...profile } : { name: "", description: "", model: "", fallbackModel: null, thinking: "high" };
+    this.draft = { systemPromptMode: "none", ...(profile ?? { name: "", description: "", model: "", fallbackModel: null, thinking: "high" }) };
+    this.promptError = null;
+    this.prompt.set_value(this.draft.systemPrompt ?? "");
     this.error = null;
     this.confirmation = null;
     this.picking = null;
@@ -87,6 +107,8 @@ export class WorkflowSettings {
       model: this.draft.model,
       fallbackModel: this.draft.fallbackModel ?? null,
       thinking: this.draft.thinking,
+      systemPromptMode: this.draft.systemPromptMode,
+      systemPrompt: this.prompt.value() || null,
     };
   }
 
@@ -128,6 +150,13 @@ export class WorkflowSettings {
       cx.notify();
       return;
     }
+    if (fields.systemPromptMode !== "none" && blankPrompt(fields.systemPrompt)) {
+      this.promptError = "Enter a system prompt for Append or Replace.";
+      this.settings.bodyScroll.scroll_to_item(PROMPT_SCROLL_ITEM);
+      this.prompt.focus();
+      cx.notify();
+      return;
+    }
     if (this.original) {
       const changes = this.changes(fields);
       if (!Object.keys(changes).length) return this.leaveEditor(cx);
@@ -147,7 +176,7 @@ export class WorkflowSettings {
     this.error = null;
     this.closePicker(cx);
     cx.spawn(async cx => {
-      try { this.config = await workflow(action, args); }
+      try { this.config = await workflow(action, args, true); }
       catch (error) {
         const denied = "Cannot save workflow.json: access denied: ";
         const detail = errorText(error);
@@ -189,6 +218,7 @@ export class WorkflowSettings {
       })),
     ];
     if (this.picking === "thinking") return thinkingLevels;
+    if (this.picking === "systemPromptMode") return promptModes;
     return modelChoices(this.catalog, this.query, this.picking === "fallbackModel");
   }
 
@@ -197,7 +227,10 @@ export class WorkflowSettings {
     if (this.picking === "machine") {
       this.machine = choice.id;
       this.refreshCatalog(cx);
-    } else this.draft[this.picking] = choice.id;
+    } else {
+      this.draft[this.picking] = choice.id;
+      if (this.picking === "systemPromptMode") this.promptError = null;
+    }
     this.closePicker(cx);
   }
 
@@ -208,7 +241,7 @@ export class WorkflowSettings {
 
   keyDown(event, cx) {
     if (!this.picking) return;
-    if (event.key === "enter" && ["machine", "thinking"].includes(this.picking)) this.chooseSelected(cx);
+    if (event.key === "enter" && ["machine", "thinking", "systemPromptMode"].includes(this.picking)) this.chooseSelected(cx);
     else if (["up", "down"].includes(event.key)) {
       const count = this.choices().length;
       if (count) this.selected = (this.selected + (event.key === "down" ? 1 : count - 1)) % count;
@@ -297,6 +330,21 @@ export class WorkflowSettings {
       ])));
   }
 
+  promptEditor(t) {
+    const mode = promptModes.find(({ id }) => id === this.draft.systemPromptMode) ?? promptModes[0];
+    return this.card(t, [
+      this.settings.row(t, "System prompt", mode.help,
+        this.picker(t, "systemPromptMode", mode.id, mode.name)),
+      v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
+        .child(Textarea.new(this.prompt).w_full().h(uiSize(PROMPT_HEIGHT)).p(uiSize(10)).rounded(uiSize(7)).border_1()
+          .border_color(this.promptError ? t.blocked : this.promptFocused ? t.accent : t.border)
+          .bg(t.raised).text_size(uiText.body).text_color(t.foreground))
+        .when(Boolean(this.promptError), el => el.child(div().id("wf-prompt-error").text_size(uiText.secondary)
+          .text_color(t.blocked).child(this.promptError)))
+        .child(this.caption(t, "Changes apply to new sessions only.")),
+    ]);
+  }
+
   editor(t, enabled) {
     const role = this.draft;
     const name = this.inputs.name.value();
@@ -319,7 +367,7 @@ export class WorkflowSettings {
     const save = this.button(t, "wf-save", this.busy && !this.confirmation ? "Saving…" : "Save role",
       canSave ? (_e, cx) => this.save(cx) : null)
       .when(canSave, el => el.bg(t.accent).text_color(t.accent_foreground).hover(s => s.border_color(t.foreground)));
-    return v_flex().id("wf-editor").w_full().gap(uiSize(10))
+    const header = v_flex().id("wf-editor").w_full().gap(uiSize(EDITOR_GAP))
       .child(h_flex().items_center().gap(uiSize(10))
         .child(this.button(t, "wf-back", "← Back", !this.busy && this.confirmation !== "discard" ? (_e, cx) => this.back(cx) : null))
         .child(div().id("wf-editor-title").flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
@@ -342,19 +390,22 @@ export class WorkflowSettings {
         this.settings.row(t, "Thinking", null, this.picker(t, "thinking", role.thinking,
           thinkingLevels.find(level => level.id === role.thinking)?.name ?? role.thinking)),
       ]))
-      .when(catalogNotes.length > 0, el => el.child(this.caption(t, catalogNotes.join("\n"))))
+      .when(catalogNotes.length > 0, el => el.child(this.caption(t, catalogNotes.join("\n"))));
+    // The Settings scroll handle can only reveal direct children.
+    const sections = [header, div().pt(uiSize(EDITOR_GAP)).child(this.promptEditor(t))];
+    if (this.original) sections.push(v_flex().pt(uiSize(EDITOR_GAP))
       .when(this.confirmation === "remove", el => el.child(this.notice(t, "wf-remove-confirmation",
-        `Remove ${this.original.name}? Running agents keep their model.`,
+        `Remove ${this.original.name}? Running sessions keep their model and system prompt.`,
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-remove-cancel", "Cancel", this.busy ? null : (_e, cx) => this.cancelConfirmation(cx)))
           .child(this.button(t, "wf-remove-confirm", "Remove role", this.busy ? null : (_e, cx) => this.commit("remove", { profile: this.original.id }, cx))
             .text_color(t.blocked)))))
       .when(Boolean(this.original && !this.confirmation), el => el.child(
-        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); }).self_start()));
+        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); }).self_start())));
+    return sections;
   }
 
   render(t, enabled) {
-    return v_flex().id("workflow-settings").w_full()
-      .child(this.draft ? this.editor(t, enabled) : this.list(t, enabled));
+    return this.draft ? this.editor(t, enabled) : [this.list(t, enabled)];
   }
 }

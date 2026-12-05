@@ -111,6 +111,10 @@ class TestInput {
   set_selected_range(range: typeof this.selection) { this.selection = range; }
 }
 
+class TestTextarea extends TestInput {
+  focused = false;
+  focus() { this.focused = true; }
+}
 const makeElement = () => record ? recordElement() : element;
 const numericDefaults = {
   zoom: 1, font_size: 12, font_weight: 500, font_family: "JetBrains Mono",
@@ -130,6 +134,10 @@ const values: Record<string, any> = {
   Popup: { new: makeElement },
   InputState: { new: () => new TestInput() },
   Input: { new: (state: TestInput) => record ? recordElement(state) : element },
+  TextareaState: { new: () => new TestTextarea() },
+  Textarea: { new: (state: TestTextarea) => record ? recordElement(state) : element },
+  spaces: () => [],
+  machines: () => [],
   Scrollbar: { vertical: makeElement },
   ScrollHandle: { new: () => ({ scroll_to_item: (_index: number) => {} }) },
   props: () => ({}),
@@ -470,6 +478,54 @@ function settingsEditor() {
   }
   return { view, cx, drain, field, render, focusChanges: () => focusChanges, closed: () => closed };
 }
+
+test("the role editor saves exact prompt text, rejects blank active text, and keeps text in None", async () => {
+  const ui = settingsEditor();
+  const role = { id: "feature", name: "Features", model: "fixture/test", thinking: "off" };
+  const writes: object[] = [];
+  const ProfileEditor = loadWithStubs(workflowSource, "export class", {
+    modelChoices, currentModelLabel,
+    workflow: async (action: string, args: object, editor?: true) => {
+      if (action === "models") return { models: [] };
+      expect(editor).toBe(true);
+      if (action === "set") writes.push(args);
+      return { profiles: [{ ...role, ...args }] };
+    },
+  });
+  const profile = new ProfileEditor(ui.view);
+  profile.edit(role, ui.cx);
+  await ui.drain();
+  const render = () => ui.render(() => makeElement().children(profile.render({}, true)));
+  const field = [...renderedItems(control(render(), "wf-system-prompt")!)].find(item => typeof item !== "string" && item.input);
+  const input = (field as Rendered).input as TestTextarea;
+  const choose = (id: string) => {
+    profile.picking = "systemPromptMode";
+    profile.choose(profile.choices().find((item: { id: string }) => item.id === id), ui.cx);
+  };
+  const save = () => control(render(), "wf-save")!.click!(null, ui.cx);
+  choose("append");
+  input.set_value("\t\r\n\u0085\uFEFF");
+  save();
+  expect(input.focused).toBe(true);
+  expect(control(render(), "wf-prompt-error")).toBeDefined();
+  expect(writes).toEqual([]);
+
+  const text = "  First line\n\tC:\\literal\\path • 雪\n  ";
+  input.set_value(text);
+  input.emit("change", ui.cx);
+  expect(control(render(), "wf-prompt-error")).toBeUndefined();
+  expect(writes).toEqual([]);
+  save();
+  await ui.drain();
+  expect(writes).toEqual([{ profile: role.id, systemPromptMode: "append", systemPrompt: text }]);
+
+  profile.edit({ ...role, systemPromptMode: "append", systemPrompt: text }, ui.cx);
+  choose("none");
+  expect(input.value()).toBe(text);
+  save();
+  await ui.drain();
+  expect(writes[1]).toEqual({ profile: role.id, systemPromptMode: "none" });
+});
 
 test("focusing each number requests its own direct scroll child", () => {
   const editor = settingsEditor();

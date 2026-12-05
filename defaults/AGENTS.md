@@ -1003,7 +1003,7 @@ With no prior selection, the first new item is shown.
 
 The main ones:
 
-- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
+- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?, profile?}`
   (machine: another machine from `hc machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its tabs and splits stay there, and `spaces()` gives
@@ -1166,7 +1166,10 @@ The main ones:
   diagnostics and errors, supplemented by current live Pi catalogs, and extension installation status.
   Scope resolution includes configured models without credentials; selection does not prove launch availability.
   The pickers also accept a manual `provider/model` ID when the catalog is unavailable. `workflow.open`
-  opens Settings → Workflow. Choose a role or add one, then save its name, description, models and thinking.
+  opens Settings → Workflow. Choose a role or add one, then save its name, description, models, thinking and
+  optional system prompt. The text is only editable in Settings; it is not part of `workflow.get`.
+  `workflow.snapshot {profile, machine?}` prepares a launch from one saved role (empty string or omitted:
+  this computer). It returns model settings and, when needed, an opaque prompt reference, never the text.
   The editor stays available when Workflow is off under Settings → Integrations.
   The profiles (Features and Bugs by default) choose primary and startup-only fallback models for new agents;
   an agent that produced a successful assistant response never switches models automatically.

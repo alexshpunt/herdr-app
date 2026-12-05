@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { RecoveryJournal, receiptName } from './recovery.mjs';
+import { PROMPT_FLAG } from './workflow-prompt.mjs';
 
 // Pi normally clamps unsupported thinking and may fuzzy-resolve model ids.
 // A workflow must either launch its saved selection exactly or fail startup.
@@ -158,7 +159,9 @@ function fitsMailbox(value) {
 
 function readOnlyRequest(wire) {
   return wire.ls === true
-    || ['workflow.get', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do)
+    // A snapshot only writes an inert file. It cannot launch Pi and is not
+    // evidence of an admitted agent launch in the recovery journal.
+    || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do)
     || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'doc.get'].includes(wire.args?.method));
 }
 
@@ -444,7 +447,7 @@ export class AppClient {
     } finally { this.releaseCore(core); }
   }
   async command(name, args = {}) {
-    const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open'].includes(name);
+    const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open', 'workflow.snapshot'].includes(name);
     // Sending can include a sleeping Pi's wake and startup as well as delivery.
     return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
   }
@@ -504,7 +507,7 @@ export class AppClient {
       });
     } finally { this.releaseCore(core); }
   }
-  async workflow() { return this.command('workflow.get'); }
+  async workflowSnapshot(profile, machine) { return this.command('workflow.snapshot', { profile, machine }); }
   async ownershipCall(kind, input) {
     const origin = await this.context();
     const core = { call: async (method, params) => {
@@ -528,7 +531,8 @@ export class AppClient {
   // the caller's tab bar. Only a startup fallback joins its primary's space.
   async launch(input) {
     const depth = input.depth ? ['--herdr-depth', String(input.depth)] : [];
-    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth], task: input.message, focus: false, ...(input.depth ? { helper: 'subagent' } : {}) };
+    const prompt = input.promptRef === undefined ? [] : [`--${PROMPT_FLAG}`, input.promptRef];
+    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt], task: input.message, focus: false, ...(input.depth ? { helper: 'subagent' } : {}) };
     if (input.space) {
       const result = await this.command('tab.new', { ...common, space: input.space, name: input.name });
       return { ...result, space: result.space || input.space };

@@ -108,7 +108,11 @@ Create saves a write-ahead receipt under the Pi agent directory's `herdr-orchest
 
 Create observes startup for up to 90 seconds. Only a verified first-response failure or early exit permits one configured fallback attempt. A blocked, cancelled, disconnected or timed-out observation leaves the existing agent intact and reports its state. The primary is rechecked before fallback. A recovered primary is not replaced. A fallback joins a live primary's space; after an early exit it opens a new space because the primary's last tab may already have closed. A failed primary stays available for inspection rather than being removed automatically: the user may resume it while fallback starts. Leave removal to the user in the App's UI or CLI.
 
-Workflow settings open from the toolbar button and dock beside the active-tab workspace, below the global App header. Their compact controls follow the Spaces sidebar style. Primary model, fallback model and thinking level save on selection, without a Refresh button or footer. Each profile's name and description edit in place, and the user adds and removes profiles there. `workflow.get` returns those persisted profiles, and agents read them as `herdr:profiles` to choose one by its description. Create uses the selected profile unless explicit overrides are supplied; an unknown profile refuses with the current profile IDs.
+Open **Settings → Workflow** to add, edit or remove a role. **Save role** commits the name, description, models, thinking and optional system prompt together. With **None**, Pi uses its normal system prompt and the role retains the saved text without sending it. **Append** adds the role text without removing existing instructions. **Replace** replaces Pi’s base instructions; project instructions, skills, Herdr context and tools remain available. Append and Replace require nonblank text.
+
+A change affects only new sessions. The primary and any startup fallback use the same saved prompt, and the session retains it across reload, same-machine pane handoff and recovery. Moving a session to a different machine does not copy its snapshot. The App stores active snapshots in `herdr-workflow-prompts/` inside the target's Pi agent directory (normally `~/.pi/agent/`, in the user's profile on Windows). The snapshot files are retained indefinitely so old sessions can resume. Remove a snapshot manually only when none of its sessions need to resume; an unreadable snapshot prevents Pi from sending a request. The editor is not a secret store: Pi or the provider can record the model context.
+
+`workflow.get` and `herdr:profiles` list role metadata only. A launch uses the selected profile unless explicit model or thinking overrides are supplied. An unknown profile is refused with the current profile IDs.
 
 ### Agent launch from GUI v2
 
@@ -142,6 +146,12 @@ Set `$hc` to the absolute path of your test `hc.exe`. The JSON must include `hc`
 The preflight checks that the machine registry is empty and that a local `machine.exec` (`hc exec`, no `--env`) sees the exact scratch path. An empty registry does not prove that the local Core has the scratch environment: the App can write its managed extension on connect, before launching Pi. If the variable is missing or different, stop **only** the test Core with `hc server stop`, set the scratch variable in the launch environment, explicitly start the test Core again, and rerun the preflight.
 
 After it passes, copy `test/fixtures/live-provider.ts` into the isolated test project's `.pi/extensions/` to verify without paid inference. It registers `herdr-fixture/{controller,success,primary-error,fallback-error,late-error,slow}`. Load `pi-agent-ide` and `pi-agent-herdr` for resource checks. The controller's first user message is JSON `{ "name": "read", "arguments": { "path": "herdr:" } }`; it calls the actual shared resource tool and prints its result. Never install the fixture in personal extension settings. Remove the test App, its own core holder and project after verification.
+
+To exercise role prompts through the real App, run
+`node test/live-workflow-prompts.mjs <fixture.json> <absolute path to pi-ai/dist/index.js>`.
+Use a fresh fixture: this check seeds its Workflow profile repeatedly and kills one fixture Pi on Linux to test recovery.
+In addition to the preflight fields, supply `home` (the runner's scratch home), `exe` (the App), `folder` (the fixture project), `trace` (the path in `HERDR_FIXTURE_LOG`) and `results` (the report path).
+Trust only the fixture project in the scratch Pi profile. Give its `AGENTS.md` the marker `WORKFLOW_FIXTURE_PROJECT_INSTRUCTIONS`, and put `WORKFLOW_FIXTURE_BASE_INSTRUCTIONS` and `WORKFLOW_FIXTURE_DISCOVERED_ADDENDUM` in the scratch agent directory's `SYSTEM.md` and `APPEND_SYSTEM.md`. Add a valid fixture skill with `WORKFLOW_FIXTURE_SKILL` in its description. The script starts its own controller.
 
 ### Workflow UI regression check
 

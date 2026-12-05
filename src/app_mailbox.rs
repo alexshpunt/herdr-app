@@ -191,6 +191,7 @@ fn valid_wire(wire: &Value) -> bool {
             wire["do"].as_str(),
             Some(
                 "workflow.get"
+                    | "workflow.snapshot"
                     | "machine.list"
                     | "agent.list"
                     | "agent.inspect"

@@ -9,6 +9,27 @@ use std::time::{Duration, Instant};
 
 static WRITES: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptMode {
+    #[default]
+    None,
+    Append,
+    Replace,
+}
+
+impl PromptMode {
+    fn is_none(&self) -> bool { *self == Self::None }
+
+    fn active(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Append => Some("append"),
+            Self::Replace => Some("replace"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -21,6 +42,10 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
     pub thinking: String,
+    #[serde(default, skip_serializing_if = "PromptMode::is_none")]
+    pub system_prompt_mode: PromptMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +66,8 @@ impl Default for Config {
                     model: "anthropic/claude-opus-5-5".into(),
                     fallback_model: Some("openai-codex/gpt-6.1-sol".into()),
                     thinking: "high".into(),
+                    system_prompt_mode: PromptMode::None,
+                    system_prompt: None,
                 },
                 Profile {
                     id: "bug".into(),
@@ -49,6 +76,8 @@ impl Default for Config {
                     model: "anthropic/claude-sonnet-5-5".into(),
                     fallback_model: Some("openai-codex/gpt-6.1-terra".into()),
                     thinking: "high".into(),
+                    system_prompt_mode: PromptMode::None,
+                    system_prompt: None,
                 },
             ],
         }
@@ -105,6 +134,13 @@ fn validate(config: &Config) -> Result<(), String> {
         if !thinking(&profile.thinking) {
             return Err("Unknown workflow thinking level".into());
         }
+        if profile.system_prompt_mode.active().is_some()
+            && profile.system_prompt.as_deref().is_none_or(|text| {
+                text.chars().all(|ch| ch.is_whitespace() || ch == '\u{feff}')
+            })
+        {
+            return Err("Enter a system prompt for Append or Replace.".into());
+        }
     }
     Ok(())
 }
@@ -155,6 +191,21 @@ fn apply(profile: &mut Profile, args: &Value, command: &str) -> Result<(), Strin
                     "{command} fallbackModel must be provider/model, or null to disable it"
                 ))
             }
+        };
+    }
+    if let Some(mode) = args.get("systemPromptMode") {
+        profile.system_prompt_mode = match mode.as_str() {
+            Some("none") => PromptMode::None,
+            Some("append") => PromptMode::Append,
+            Some("replace") => PromptMode::Replace,
+            _ => return Err(format!("{command} systemPromptMode must be none, append, or replace")),
+        };
+    }
+    if let Some(prompt) = args.get("systemPrompt") {
+        profile.system_prompt = match prompt {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            _ => return Err(format!("{command} systemPrompt must be a string, or null to clear it")),
         };
     }
     if let Some(level) = args.get("thinking") {
@@ -231,6 +282,8 @@ fn add_at(path: &Path, args: &Value) -> Result<Config, String> {
             model: String::new(),
             fallback_model: None,
             thinking: "high".into(),
+            system_prompt_mode: PromptMode::None,
+            system_prompt: None,
         };
         apply(&mut profile, args, "workflow.add")?;
         config.profiles.push(profile);
@@ -248,24 +301,89 @@ fn remove_at(path: &Path, args: &Value) -> Result<Config, String> {
     })
 }
 
-pub fn get() -> Result<Value, String> {
-    serde_json::to_value(load_at(&crate::mods::app_dir().join("workflow.json"))?)
-        .map_err(|e| e.to_string())
+fn config_path() -> std::path::PathBuf {
+    crate::mods::app_dir().join("workflow.json")
 }
 
-pub fn set(args: &Value) -> Result<Value, String> {
-    serde_json::to_value(set_at(&crate::mods::app_dir().join("workflow.json"), args)?)
-        .map_err(|e| e.to_string())
+/// Allow-list the metadata crossing the App command and agent bridge boundary.
+fn metadata(profile: &Profile) -> Value {
+    let mut value = json!({"id":profile.id, "name":profile.name, "model":profile.model, "thinking":profile.thinking});
+    if let Some(description) = &profile.description { value["description"] = json!(description); }
+    if let Some(fallback) = &profile.fallback_model { value["fallbackModel"] = json!(fallback); }
+    value
 }
 
-pub fn add(args: &Value) -> Result<Value, String> {
-    serde_json::to_value(add_at(&crate::mods::app_dir().join("workflow.json"), args)?)
-        .map_err(|e| e.to_string())
+pub fn command(action: &str, args: &Value, editor: bool) -> Result<Value, String> {
+    command_at(&config_path(), action, args, editor)
 }
 
-pub fn remove(args: &Value) -> Result<Value, String> {
-    serde_json::to_value(remove_at(&crate::mods::app_dir().join("workflow.json"), args)?)
-        .map_err(|e| e.to_string())
+fn command_at(path: &Path, action: &str, args: &Value, editor: bool) -> Result<Value, String> {
+    if !editor && (args.get("systemPrompt").is_some() || args.get("systemPromptMode").is_some()) {
+        return Err("Edit system prompts in Settings → Workflow.".into());
+    }
+    let config = match action {
+        "get" => load_at(path),
+        "set" => set_at(path, args),
+        "add" => add_at(path, args),
+        "remove" => remove_at(path, args),
+        _ => return Err("Unknown workflow action".into()),
+    }?;
+    if editor {
+        serde_json::to_value(config).map_err(|e| e.to_string())
+    } else {
+        Ok(json!({"version":config.version, "profiles":config.profiles.iter().map(metadata).collect::<Vec<_>>()}))
+    }
+}
+
+/// Read exactly one committed role for the whole launch, before doing any
+/// target-side work. Neither its text nor its staging input leaves this call.
+pub fn profile(id: &str) -> Result<Profile, String> {
+    let config = load_at(&config_path())?;
+    let ids = config.profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ");
+    config.profiles.into_iter().find(|p| p.id == id).ok_or_else(|| {
+        let ids = if ids.is_empty() { "none; the user adds them in Herdr App's Workflow settings" } else { &ids };
+        format!("Unknown workflow profile {id}. Current profiles: {ids}. Read herdr:profiles for what each is for.")
+    })
+}
+
+fn stage(profile: &Profile, write: impl FnOnce(&[u8]) -> Result<String, String>) -> Result<Option<String>, String> {
+    let Some(mode) = profile.system_prompt_mode.active() else { return Ok(None); };
+    let text = profile.system_prompt.as_deref().ok_or("Missing workflow system prompt")?;
+    let id = write(text.as_bytes())?;
+    Ok(Some(format!("{mode}:{id}")))
+}
+
+pub const PROMPT_FLAG: &str = "--herdr-workflow-prompt";
+
+pub fn snapshot(core: &crate::hc::Core, args: &Value) -> Result<Value, String> {
+    let profile = profile(profile_arg(args, "workflow.snapshot")?)?;
+    let target = match &args["machine"] {
+        Value::Null => None,
+        Value::String(machine) => Some(machine.as_str()).filter(|m| !m.is_empty()),
+        _ => return Err("workflow.snapshot machine must be a string (empty for local)".into()),
+    };
+    let reference = stage(&profile, |bytes| {
+        let runtime = crate::pi_install::launch(core, target)?;
+        crate::pi_install::stage_workflow_prompt(core, target, &runtime[0], bytes)
+    })?;
+    let mut snapshot = metadata(&profile);
+    if let Some(reference) = reference { snapshot["promptRef"] = json!(reference); }
+    Ok(snapshot)
+}
+
+/// A caller with only a profile id (the Inbox) uses the same snapshot writer.
+/// It has one launch attempt, preserving the Inbox's no-fallback behavior.
+pub fn launch_args(core: &crate::hc::Core, target: Option<&str>, node: &str, id: &str) -> Result<Vec<String>, String> {
+    let profile = profile(id)?;
+    let reference = stage(&profile, |bytes| crate::pi_install::stage_workflow_prompt(core, target, node, bytes))?;
+    let mut args = vec![
+        "--model".into(), profile.model.clone(), "--thinking".into(), profile.thinking.clone(),
+        "--herdr-workflow-model".into(), profile.model, "--herdr-workflow-thinking".into(), profile.thinking,
+    ];
+    if let Some(reference) = reference {
+        args.extend([PROMPT_FLAG.into(), reference]);
+    }
+    Ok(args)
 }
 
 #[derive(Default)]
@@ -379,6 +497,55 @@ mod tests {
     }
 
     #[test]
+    fn workflow_editor_preserves_literal_prompt_and_public_commands_return_only_metadata() {
+        let path = scratch();
+        let body = "  --flags\nC:\\literal\\path\r\nquote: \"雪 ☃\"\n\n";
+        let initial = command_at(&path, "get", &Value::Null, true).unwrap();
+        assert!(initial["profiles"][0].get("systemPromptMode").is_none());
+        assert!(!path.exists());
+        let fields = json!({"profile":"feature", "systemPromptMode":"append", "systemPrompt":body});
+        assert!(command_at(&path, "set", &fields, false).is_err());
+        assert!(!path.exists());
+        let saved = command_at(&path, "set", &fields, true).unwrap();
+        assert_eq!(saved["profiles"][0]["systemPrompt"], body);
+        let bytes = std::fs::read(&path).unwrap();
+        for args in [
+            json!({"profile":"feature","systemPrompt":" \t\r\n"}),
+            json!({"profile":"feature","systemPrompt":null}),
+            json!({"profile":"feature","systemPromptMode":"invalid"}),
+        ] {
+            assert!(command_at(&path, "set", &args, true).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let public = command_at(&path, "get", &Value::Null, false).unwrap();
+        let renamed = command_at(&path, "set", &json!({"profile":"feature","name":"Edited"}), false).unwrap();
+        for reply in [public, renamed] {
+            assert_eq!(reply["profiles"][0]["id"], "feature");
+            assert!(reply["profiles"][0].get("systemPrompt").is_none());
+            assert!(reply["profiles"][0].get("systemPromptMode").is_none());
+        }
+        let profile = load_at(&path).unwrap().profiles.remove(0);
+        let ref_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(
+            stage(&profile, |bytes| { assert_eq!(bytes, body.as_bytes()); Ok(ref_id.into()) }).unwrap(),
+            Some(format!("append:{ref_id}"))
+        );
+        let off = json!({"profile":"feature","systemPromptMode":"none"});
+        command_at(&path, "set", &off, true).unwrap();
+        let profile = load_at(&path).unwrap().profiles.remove(0);
+        assert_eq!(profile.system_prompt.as_deref(), Some(body));
+        assert_eq!(stage(&profile, |_| panic!("None must not write a snapshot")).unwrap(), None);
+        let replace = json!({"profile":"feature","systemPromptMode":"replace"});
+        command_at(&path, "set", &replace, true).unwrap();
+        let profile = load_at(&path).unwrap().profiles.remove(0);
+        assert_eq!(
+            stage(&profile, |bytes| { assert_eq!(bytes, body.as_bytes()); Ok(ref_id.into()) }).unwrap(),
+            Some(format!("replace:{ref_id}"))
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn profiles_persist_independently_and_null_removes_fallback() {
         let path = scratch();
         let original = load_at(&path).unwrap();
@@ -456,6 +623,8 @@ mod tests {
             model: "provider/reviewer".into(),
             fallback_model: None,
             thinking: "high".into(),
+            system_prompt_mode: PromptMode::None,
+            system_prompt: None,
         });
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         crate::persist::write_atomic(&path, serde_json::to_string(&config).unwrap()).unwrap();

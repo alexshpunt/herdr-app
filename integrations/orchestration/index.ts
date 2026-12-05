@@ -4,13 +4,14 @@ import { Text } from '@earendil-works/pi-tui';
 import { stripVTControlCharacters } from 'node:util';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { collectPending } from './pending.mjs';
 import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import { hasPendingWork } from './sleep-hold.mjs';
+import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
 const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'agent.helper-locate', 'machine.list', 'workflow.get'];
@@ -64,6 +65,10 @@ export async function startSubagent(service: Service | undefined, args: Record<s
   }
 }
 
+const herdrPlacement = (origin: { terminal: string; space: string }) =>
+  `${formatOrigin(origin)}\nYour replicas and sub-agents are yours to steer and close. Agents started with the Herdr agent tool belong to the user: do not supervise, message or close them as your helpers unless the user asks.`;
+const missingPlacement = 'Herdr placement is unavailable. Discover the Herdr agent tools only when the user asks to manage agents; inspect and resolve their context error before changing anything.';
+
 function hasStarted(ctx: ExtensionContext): boolean {
   return ctx.sessionManager.getBranch().some(entry => entry.type === 'message'
     && entry.message.role === 'assistant' && entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted');
@@ -77,6 +82,33 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.registerFlag('herdr-workflow-recovery', { type: 'boolean', description: 'Herdr recovered a workflow Pi that had not completed startup' });
   pi.registerFlag('herdr-depth', { type: 'string', description: 'Nesting depth of a Herdr replica or sub-agent; set by the launch' });
   pi.registerFlag('herdr-shell-hosted', { type: 'boolean', description: 'Herdr launched Pi in a shell that stays open after Pi exits' });
+  pi.registerFlag(PROMPT_FLAG, { type: 'string', description: 'Opaque Herdr workflow system prompt snapshot' });
+  let promptReference: string | undefined;
+  let rolePrompt: ReturnType<typeof readWorkflowPrompt> | undefined;
+  pi.on('session_start', (event, ctx) => {
+    const saved = ctx.sessionManager.getEntries().find(entry => entry.type === 'custom' && entry.customType === PROMPT_ENTRY);
+    const flag = event.reason === 'startup' ? pi.getFlag(PROMPT_FLAG) : undefined;
+    const reference = saved?.type === 'custom' ? saved.data : flag;
+    promptReference = undefined;
+    rolePrompt = undefined;
+    if (!saved && reference === undefined) return;
+    try {
+      if (flag !== undefined && flag !== reference) throw new Error('Snapshot differs from saved session');
+      if (typeof reference !== 'string') throw new Error('Invalid snapshot reference');
+      rolePrompt = readWorkflowPrompt(reference, getAgentDir());
+      promptReference = reference;
+      if (!saved) pi.appendEntry(PROMPT_ENTRY, reference);
+    } catch {
+      // Session hooks report exceptions and continue. Fail closed before Pi
+      // can make its first request, including in RPC and on recovery.
+      try { writeSync(2, 'Herdr: Cannot read this session’s workflow system prompt snapshot. Restore it on this machine or start a new session.\n'); }
+      finally { process.exit(1); }
+    }
+  });
+  pi.on('before_agent_start', event => {
+    if (rolePrompt?.mode === 'append') event.systemPromptOptions.sections.workflow_role = rolePrompt.text;
+    else if (rolePrompt?.mode === 'replace') event.systemPromptOptions.customPrompt = rolePrompt.text;
+  });
   // After a reboot or a lost holder, the core reopens this session in the terminal
   // instead of a bare shell. This works whether or not Workflow is turned on.
   let resume: Promise<ReturnType<typeof import('./resume.mjs').createResume>> | undefined;
@@ -139,7 +171,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     }
     try {
       const tracker = await (resume ??= loadResume());
-      const flags = Object.fromEntries(['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'].map(name => [name, pi.getFlag(name)]));
+      const flags = Object.fromEntries(HERDR_SESSION_FLAGS.map(name => [name, name === PROMPT_FLAG ? promptReference : pi.getFlag(name)]));
       await tracker.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx) });
     } catch (value) {
       if (resumeWarned) return;
@@ -181,11 +213,26 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     sleepHold = undefined;
   });
   // Read on every reload, not through a cached helper module.
+  let workflowEnabled = true;
   try {
     const features = JSON.parse(readFileSync(path.join(getAgentDir(), 'herdr-features.json'), 'utf8'));
-    if (features.version !== 1 || features.workflow !== true) return;
+    workflowEnabled = features.version === 1 && features.workflow === true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    workflowEnabled = (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  if (!workflowEnabled) {
+    // No orchestration tools or bridge when disabled, but an existing profiled
+    // session still gets its snapshot and Herdr placement on resume.
+    pi.on('before_agent_start', async (event, ctx) => {
+      if (!rolePrompt || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return;
+      const { AppClient } = await import('./client.mjs');
+      const { bindPlacement } = await import('./orchestration.mjs');
+      const placement = new AppClient(bindPlacement, process.pid, ctx.sessionManager.getSessionId(), { rpc: ctx.mode === 'rpc' });
+      try { event.systemPromptOptions.sections.herdr = herdrPlacement(await placement.context()); }
+      catch { event.systemPromptOptions.sections.herdr = missingPlacement; }
+      finally { placement.close(); }
+    });
+    return;
   }
   // Agents the user starts are depth 0. Each replica or sub-agent is one level deeper than its caller.
   const depth = () => { const value = Number(pi.getFlag('herdr-depth') ?? 0); return Number.isSafeInteger(value) && value > 0 ? value : 0; };
@@ -289,7 +336,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
       handoffRefusal = 'GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.';
     } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
-      try { handoffSupport = await paneHandoffSupport(pi, ctx, owner); }
+      try { handoffSupport = await paneHandoffSupport(pi, ctx, owner, promptReference); }
       catch (value) {
         const message = value instanceof Error ? value.message : '';
         handoffRefusal = message.startsWith('GUI v2 ') || message.startsWith('This Pi ') ? message : 'GUI v2 needs Node 24, Pi 1.8.0 and Linux setpriv/flock.';
@@ -444,9 +491,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (!client) return;
       const origin = await client.context();
       await publish(ctx);
-      event.systemPromptOptions.sections.herdr = `${formatOrigin(origin)}\nYour replicas and sub-agents are yours to steer and close. Agents started with the Herdr agent tool belong to the user: do not supervise, message or close them as your helpers unless the user asks.`;
+      event.systemPromptOptions.sections.herdr = herdrPlacement(origin);
     } catch (value) {
-      event.systemPromptOptions.sections.herdr = 'Herdr placement is unavailable. Discover the Herdr agent tools only when the user asks to manage agents; inspect and resolve their context error before changing anything.';
+      event.systemPromptOptions.sections.herdr = missingPlacement;
     }
   });
   pi.on('message_end', async (event, ctx) => {
