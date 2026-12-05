@@ -3811,24 +3811,46 @@ impl AppWindow {
         }
     }
 
-    /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
-    fn kill_tree(&mut self, address: &str, cx: &mut Context<Self>) {
-        let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
-        self.kill(doomed, false, cx);
+    fn terminal_error_name(&self, address: &str) -> String {
+        if let Some(record) = self.live.get(address) {
+            if (crate::agents::current_pi(record) || matches!(record["state"].as_str(), Some("asleep" | "waking")))
+                && let Some(label) = crate::agents::pi_label(record)
+                && let Some(name) = label["sessionName"].as_str().filter(|name| !name.trim().is_empty())
+            {
+                return name.trim().to_owned();
+            }
+            if let Some(name) = record["labels"]["herdr.helper-name"].as_str().or(record["name"].as_str())
+                .map(str::trim).filter(|name| !name.is_empty())
+            {
+                return name.to_owned();
+            }
+        }
+        address.to_owned()
     }
 
-    fn close_terminals(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    /// An explicit terminal.kill follows sub-agents until it reaches one placed in the window.
+    fn kill_tree(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed = kill_targets(vec![address.to_owned()], &self.model, &self.live, |_| true);
+        self.kill(doomed, false, window, cx);
+    }
+
+    fn close_terminals(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let legacy = |address: &str| legacy_terminal_core(address, &self.core.hello, &self.documents);
         let doomed = kill_targets(addresses, &self.model, &self.live, legacy);
-        self.kill(doomed, true, cx);
+        self.kill(doomed, true, window, cx);
     }
 
-    fn kill(&mut self, addresses: Vec<String>, user_close: bool, cx: &mut Context<Self>) {
+    fn kill(&mut self, addresses: Vec<String>, user_close: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.closing_terminals.extend(addresses.iter().cloned().map(|a| (a, false)));
+        // Pin the labels before the requests race the live snapshot and remove the rows.
+        let targets: Vec<_> = addresses.into_iter().map(|address| {
+            let name = self.terminal_error_name(&address);
+            (address, name)
+        }).collect();
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
-        cx.spawn(async move |this, cx| {
-            for address in addresses {
+        cx.spawn_in(window, async move |this, cx| {
+            for (address, name) in targets {
                 let core = core.clone();
                 let addr = address.clone();
                 let result = cx.background_executor().spawn(async move {
@@ -3837,16 +3859,27 @@ impl AppWindow {
                     }
                     core.call("terminal.kill", json!({ "terminal": addr }))
                 }).await;
-                let _ = this.update(cx, |this, _| {
-                    if result.is_ok() && this.live.contains_key(&address) {
-                        // The live snapshot may still predate the kill's reply.
-                        this.closing_terminals.insert(address, true);
-                    } else {
-                        this.closing_terminals.remove(&address);
-                    }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.finish_kill(address, name, result, window, cx);
                 });
             }
         }).detach();
+    }
+
+    fn finish_kill(&mut self, address: String, name: String, result: anyhow::Result<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let still_live = self.live.get(&address).is_some_and(|record| record["state"] != "finished");
+        if result.is_ok() && still_live {
+            // The live snapshot may still predate the kill's reply.
+            self.closing_terminals.insert(address, true);
+            return;
+        }
+        self.closing_terminals.remove(&address);
+        if let Err(error) = result
+            && !self.draining
+            && (still_live || crate::hc::error_kind(&error) != Some("not_found"))
+        {
+            self.terminal_error_notice(format!("Could not close {name}"), "close", &error, window, cx);
+        }
     }
 
     // ---- commands ----------------------------------------------------------
@@ -4259,7 +4292,7 @@ impl AppWindow {
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -4321,7 +4354,7 @@ impl AppWindow {
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_owned(&addrs);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -4403,7 +4436,7 @@ impl AppWindow {
                 let addrs: Vec<String> = self.model.address_of(&pane).into_iter().collect();
                 self.model.remove_pane(&pane);
                 self.close_owned(&addrs);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -4572,7 +4605,7 @@ impl AppWindow {
                 if !self.live.contains_key(t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                self.kill_tree(t, cx);
+                self.kill_tree(t, window, cx);
             }
             "link.open" => {
                 let target = Self::arg(a, "target").unwrap_or_default().trim().to_owned();
@@ -5241,6 +5274,16 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
+    fn terminal_error_notice(&mut self, title: String, operation: &str, error: &anyhow::Error, window: &mut Window, cx: &mut Context<Self>) {
+        let diagnostic = error.downcast_ref::<crate::hc::RpcError>().map(|rpc| rpc.0.to_string())
+            .unwrap_or_else(|| format!("{error:#}"));
+        let spec = json!({"kind":"toast", "notification":{
+            "title":title, "operation":operation, "body":error.root_cause().to_string(),
+            "diagnostic":diagnostic, "level":"error"
+        }});
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+
     fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
         let kind = match spec.get("kind").and_then(Value::as_str) {
             Some("popup") => OverlayKind::Popup,
@@ -5755,39 +5798,31 @@ impl AppWindow {
             }
             Ok((address, None))
         })();
+        let name = Self::arg(args, "terminal").filter(|s| !s.trim().is_empty())
+            .map_or_else(|| "terminal".to_owned(), |address| self.terminal_error_name(address));
+        let title = format!("Could not restart {name}");
         let address = match validation {
             Ok((address, Some(detail))) => {
                 let args = json!({"terminal":address,"confirmed":true});
-                self.confirm("Restart agent?", detail, NAME, args, window, cx);
+                self.confirm(&format!("Restart {name}?"), detail, NAME, args, window, cx);
                 return;
             }
             Ok((address, None)) => address.to_owned(),
             Err(error) => {
                 if let Some(reply) = reply { let _ = reply.send(json!({"error":error})); }
-                else { self.error_notice("Could not restart agent", &error, window, cx); }
+                else { self.error_notice(&title, &error, window, cx); }
                 return;
             }
         };
         let core = self.core.clone();
-        let interactive = reply.is_none();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move {
-                match core.call_timeout(NAME, json!({"terminal":address}), Duration::from_secs(15)) {
-                    Ok(record) => Ok(record),
-                    Err(error) => {
-                        // Don't duplicate a failure already shown in the pane and row.
-                        let persisted = interactive && error.downcast_ref::<crate::hc::RpcError>()
-                            .and_then(|rpc| rpc.0["message"].as_str())
-                            .is_some_and(|message| core.terminal_get_timeout(&address, &["state", "wake_error"], Duration::from_secs(2))
-                                .is_ok_and(|record| record["state"] == "asleep" && record["wake_error"] == message));
-                        Err((format!("{error:#}"), persisted))
-                    }
-                }
+                core.call_timeout(NAME, json!({"terminal":address}), Duration::from_secs(15))
             }).await;
             if let Some(reply) = reply {
-                let _ = reply.send(result.unwrap_or_else(|(error, _)| json!({"error":error})));
-            } else if let Err((error, false)) = result {
-                let _ = this.update_in(cx, |this, window, cx| this.error_notice("Could not restart agent", &error, window, cx));
+                let _ = reply.send(result.unwrap_or_else(|error| json!({"error":format!("{error:#}")})));
+            } else if let Err(error) = result {
+                let _ = this.update_in(cx, |this, window, cx| this.terminal_error_notice(title, "restart", &error, window, cx));
             }
         }).detach();
     }
@@ -12138,6 +12173,45 @@ export default class SystemToast extends View {
         let (id, name) = notify(cx);
         assert_eq!(name, "toast");
         assert!(shown(&id, cx), "an unknown mod falls back to the shipped toast, which stays");
+    }
+
+    #[test]
+    fn failed_close_is_reported_to_the_active_toast() {
+        in_own_process("close_failure_notice");
+    }
+
+    #[gpui::test]
+    fn close_failure_notice(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_failure_notice") { return; }
+        let fixture = r#"import { View, div } from "gpui-kit";
+import { props, setShared } from "herdr";
+export default class Fixture extends View {
+  init() { setShared("last-toast", props()); }
+  render() { return div(); }
+}
+"#;
+        let layout = json!({ "id":"root", "type":"row", "toast":"close-fixture", "children":[] });
+        let (view, cx) = open_window(cx, "close-fixture", fixture, layout);
+        let rpc = json!({"code":-32000,"message":"machine disconnected",
+            "data":{"kind":"unavailable","hint":"reconnect this machine"}});
+        view.update_in(cx, |this, window, cx| {
+            this.closing_terminals.insert("t7".into(), false);
+            let failure = crate::hc::RpcError(rpc.clone());
+            this.finish_kill("t7".into(), "build-helper".into(), Err(failure.into()), window, cx);
+            assert!(!this.closing_terminals.contains_key("t7"));
+        });
+        cx.run_until_parked();
+        let notice = crate::mods::shared("last-toast").unwrap();
+        assert_eq!(notice["operation"], "close");
+        assert!(notice["title"].as_str().unwrap().contains("build-helper"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(notice["diagnostic"].as_str().unwrap()).unwrap(), rpc);
+        view.update_in(cx, |this, window, cx| {
+            let count = this.overlays.len();
+            let gone = crate::hc::RpcError(json!({"message":"no terminal","data":{"kind":"not_found"}}));
+            this.finish_kill("t8".into(), "t8".into(), Err(gone.into()), window, cx);
+            assert_eq!(this.overlays.len(), count, "a terminal already gone needs no toast");
+        });
     }
 
     #[test]
