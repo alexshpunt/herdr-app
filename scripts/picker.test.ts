@@ -25,12 +25,13 @@ const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
 let closed = 0;
+const zoom = 1.2;
 const values: Record<string, any> = {
   ...herdrUi,
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
   agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
-  settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
+  settings: () => ({ zoom }), props: () => ({}), shared: () => ({}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
 const Picker = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
@@ -54,7 +55,7 @@ function find(root: Element, id: string): Element {
 function measure(view: any, height: number) {
   const list = find(view.render(), "pk-list");
   expect(list).toBeDefined();
-  list.calls.on_size_change[0]({ width: 500, height: height * 1.2 }, cx);
+  list.calls.on_size_change[0]({ width: 500, height: height * zoom }, cx);
 }
 
 function designPixels(length: string) {
@@ -70,7 +71,7 @@ test("picker reveals keyboard selection in its measured, constrained list", () =
     tree.calls.on_key_down[0]({ key: "up" }, cx);
     tree = view.render();
     const selected = find(tree, machines ? `pk-space-machine-${machines - 1}` : "pk-space-here");
-    expect(designPixels(selected.calls.top[0])).toBeCloseTo(height - 32);
+    expect(designPixels(selected.calls.top[0])).toBeCloseTo(height - 32, 8);
     expect(designPixels(selected.calls.bottom[0])).toBe(0);
     const list = find(tree, "pk-list");
     expect(list.calls.h[0]).toBeLessThanOrEqual(320);
@@ -193,7 +194,7 @@ test("picker preserves small pixel touchpad deltas", () => {
   for (const delta of [-1, -3.9, -4]) {
     view.scroll = 0;
     list.calls.on_scroll_wheel[0]({ delta: { y: delta } }, cx);
-    expect(view.scroll).toBe(-delta);
+    expect(view.scroll).toBe(-delta / zoom);
   }
 });
 
