@@ -114,6 +114,8 @@ class TestInput {
 class TestTextarea extends TestInput {
   focused = false;
   focus() { this.focused = true; }
+  rows: [number, number] | undefined;
+  set_auto_grow(min: number, max: number) { this.rows = [min, max]; }
 }
 const makeElement = () => record ? recordElement() : element;
 const numericDefaults = {
@@ -456,6 +458,7 @@ function settingsEditor() {
     notify() {},
     focus_handle: () => ({ focus() { focusChanges++; } }),
     stop_propagation() {},
+    async sleep() {},
     timer: { every() {} },
   };
   const drain = async () => { while (pending.length) await pending.shift(); };
@@ -495,9 +498,16 @@ test("the role editor saves exact prompt text, rejects blank active text, and ke
   const profile = new ProfileEditor(ui.view);
   profile.edit(role, ui.cx);
   await ui.drain();
-  const render = () => ui.render(() => makeElement().children(profile.render({}, true)));
+  const render = (height = 620) => ui.render(() => makeElement().children(profile.render({}, true, height, ui.cx)));
   const field = [...renderedItems(control(render(), "wf-system-prompt")!)].find(item => typeof item !== "string" && item.input);
   const input = (field as Rendered).input as TestTextarea;
+  await ui.drain();
+  expect(input.rows?.[0]).toBe(16);
+  expect(input.rows?.[1]).toBeGreaterThan(16);
+  render(340);
+  await ui.drain();
+  expect(input.rows?.[0]).toBe(input.rows?.[1]);
+  expect(input.rows?.[1]).toBeLessThan(16);
   const choose = (id: string) => {
     profile.picking = "systemPromptMode";
     profile.choose(profile.choices().find((item: { id: string }) => item.id === id), ui.cx);

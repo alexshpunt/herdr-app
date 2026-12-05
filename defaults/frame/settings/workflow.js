@@ -1,13 +1,15 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
-import { workflow, machines, spaces, uiText, uiSize } from "herdr";
+import { workflow, machines, spaces, uiText, uiSize, uiPixels } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
 const icon = name => `frame/settings/${name}.svg`;
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
   .map(id => ({ id, name: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1) }));
-// Height of the multiline field and spacing between editor sections, in UI pixels.
-const PROMPT_HEIGHT = 184;
+// Prompt line height and room for the mode row, caption, and field padding.
+const PROMPT_MIN_ROWS = 16;
+const PROMPT_LINE_HEIGHT = 20;
+const PROMPT_CHROME_HEIGHT = 108;
 const EDITOR_GAP = 10;
 const PROMPT_SCROLL_ITEM = 1;
 const blankPrompt = text => /^[\s\u0085]*$/u.test(text ?? "");
@@ -45,7 +47,8 @@ export class WorkflowSettings {
       description: InputState.new({ placeholder: "When to use this role" }),
     };
     this.inputs.name.on("change", (_e, cx) => cx.notify());
-    this.prompt = TextareaState.new({ placeholder: "Write instructions for this role…", rows: 8 });
+    this.prompt = TextareaState.new({ placeholder: "Write instructions for this role…", rows: PROMPT_MIN_ROWS });
+    this.promptRows = PROMPT_MIN_ROWS;
     this.promptFocused = false;
     this.prompt.on("focus", (_e, cx) => { this.promptFocused = true; cx.notify(); });
     this.prompt.on("blur", (_e, cx) => { this.promptFocused = false; cx.notify(); });
@@ -88,6 +91,7 @@ export class WorkflowSettings {
     this.draft = { systemPromptMode: "none", ...(profile ?? { name: "", description: "", model: "", fallbackModel: null, thinking: "high" }) };
     this.promptError = null;
     this.prompt.set_value(this.draft.systemPrompt ?? "");
+    this.prompt.set_selected_range({ start: 0, end: 0 });
     this.error = null;
     this.confirmation = null;
     this.picking = null;
@@ -332,13 +336,15 @@ export class WorkflowSettings {
 
   promptEditor(t) {
     const mode = promptModes.find(({ id }) => id === this.draft.systemPromptMode) ?? promptModes[0];
+    const inactive = mode.id === "none" && !this.promptFocused;
     return this.card(t, [
       this.settings.row(t, "System prompt", mode.help,
         this.picker(t, "systemPromptMode", mode.id, mode.name)),
       v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
-        .child(Textarea.new(this.prompt).w_full().h(uiSize(PROMPT_HEIGHT)).p(uiSize(10)).rounded(uiSize(7)).border_1()
+        .child(Textarea.new(this.prompt).w_full().p(uiSize(10)).rounded(uiSize(7)).border_1()
           .border_color(this.promptError ? t.blocked : this.promptFocused ? t.accent : t.border)
-          .bg(t.raised).text_size(uiText.body).text_color(t.foreground))
+          .bg(inactive ? t.surface : t.raised).text_size(uiText.body).line_height(uiSize(PROMPT_LINE_HEIGHT))
+          .text_color(inactive ? t.muted : t.foreground))
         .when(Boolean(this.promptError), el => el.child(div().id("wf-prompt-error").text_size(uiText.secondary)
           .text_color(t.blocked).child(this.promptError)))
         .child(this.caption(t, "Changes apply to new sessions only.")),
@@ -405,7 +411,19 @@ export class WorkflowSettings {
     return sections;
   }
 
-  render(t, enabled) {
-    return this.draft ? this.editor(t, enabled) : [this.list(t, enabled)];
+  render(t, enabled, height, cx) {
+    if (!this.draft) return [this.list(t, enabled)];
+    const rows = Math.max(1, Math.floor((height - uiPixels(PROMPT_CHROME_HEIGHT)) / uiPixels(PROMPT_LINE_HEIGHT)));
+    if (this.promptRows !== rows) {
+      this.promptRows = rows;
+      // Apply the native editor size after render. The display map counts soft-wrapped rows.
+      cx.spawn(async cx => {
+        await cx.sleep(0);
+        if (this.promptRows !== rows) return;
+        this.prompt.set_auto_grow(Math.min(PROMPT_MIN_ROWS, rows), rows);
+        cx.notify();
+      });
+    }
+    return this.editor(t, enabled);
   }
 }
