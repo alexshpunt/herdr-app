@@ -519,12 +519,13 @@ test("blur commits a changed number; malformed, out-of-range and unchanged draft
     await editor.drain();
     expect(disk.writes).toBe(0);
     const rejected = editor.render();
-    expect(control(rejected, "st-font_size-value")?.tooltipText).toContain("8");
-    expect(control(rejected, "st-font_size-value")?.tooltipText).toContain("32");
+    expect([...renderedItems(rejected)].some((item) =>
+      typeof item === "string" && item.includes("8") && item.includes("32 px"))).toBe(true);
     expect([...renderedItems(rejected)]).not.toContain("!");
   }
   input.emit("focus", editor.cx);
-  expect(control(editor.render(), "st-font_size-value")?.tooltipText).toBeUndefined();
+  expect([...renderedItems(editor.render())].some((item) =>
+    typeof item === "string" && item.includes("32 px"))).toBe(false);
   expect(input.text).toBe("12");
   input.text = "12,0";
   input.emit("blur", editor.cx);

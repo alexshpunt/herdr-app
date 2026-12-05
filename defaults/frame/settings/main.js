@@ -248,7 +248,9 @@ export default class Settings extends View {
   }
 
   // One setting: what it is on the left, the control on the right.
-  row(t, title, about, control) {
+  row(t, title, about, control, numberEditor) {
+    const rejection = numberEditor?.rejected;
+    const detail = rejection ?? about;
     return h_flex()
       .w_full()
       .min_h(uiSize(52))
@@ -264,7 +266,8 @@ export default class Settings extends View {
           .min_w(0)
           .gap(uiSize(3))
           .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
-          .when(Boolean(about), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about))),
+          .when(Boolean(detail), (el) => el.child(div()
+            .text_size(uiText.secondary).line_height(uiSize(17)).text_color(rejection ? t.blocked : t.muted).child(detail))),
       )
       .child(div().flex_none().max_w_full().child(control));
   }
@@ -379,8 +382,11 @@ export default class Settings extends View {
     const off = editing ? null : shown.label;
     // Each half grows from its own text width, adding the same free space on
     // both sides. The display number and the input share that right edge.
-    const digits = div().relative().flex().flex_grow(1).flex_shrink_0().self_stretch().items_center().justify_end()
-      .child(div().opacity(editing || off ? 0 : 1).child(String(shown.value)))
+    const digitText = String(shown.value);
+    const digits = div().relative().flex().flex_grow(1).flex_shrink_0().self_stretch().items_center()
+      .child(div().opacity(0).child(digitText))
+      .when(!editing && !off, (el) => el.child(h_flex().absolute().inset_0().items_center()
+        .child(div().w_full().text_right().child(digitText))))
       .child(Input.new(editor.input).absolute().inset_0().opacity(editing ? 1 : 0).cursor_text());
     const unit = div().flex_grow(1).flex_shrink_0().opacity(off ? 0 : 1);
     if (shown.unit) unit.child(shown.unit);
@@ -404,7 +410,6 @@ export default class Settings extends View {
         .text_color(t.foreground)
         .cursor_text()
         .on_mouse_down("left", () => { if (!editing) editor.input.focus(); })
-        .when(Boolean(editor.rejected), (el) => el.tooltip(editor.rejected))
         .when(editing, (el) => el.child(div().absolute().inset_0().rounded(uiSize(4)).border_1().border_color(t.accent)))
         .child(digits)
         .child(unit)
@@ -792,6 +797,7 @@ export default class Settings extends View {
           .when(isInterface, (el) => el.child(this.button(t, "st-ui-font-size-reset", "Reset",
             p.ui_font_size == null ? null : this.numberButton(editor,
               (_e, cx) => this.change((q) => { delete q.ui_font_size; }, cx))))), editor),
+        editor,
       );
     };
     const weight = LOOK_NUMBERS.font_weight;
@@ -805,6 +811,7 @@ export default class Settings extends View {
           .items_center()
           .child(this.stepper(t, "st-zoom", numbers.zoom, () => run("app.zoom_out"), () => run("app.zoom_in")))
           .child(this.button(t, "st-zoom-reset", "Reset", this.numberButton(numbers.zoom, () => run("app.zoom_reset")))), numbers.zoom),
+        numbers.zoom,
       ),
       fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
       this.row(
@@ -814,6 +821,7 @@ export default class Settings extends View {
         this.numberArea(this.stepper(t, "st-font_weight", numbers.font_weight,
           (_e, cx) => step("font_weight", s.font_weight, -100, weight.min, weight.max, cx),
           (_e, cx) => step("font_weight", s.font_weight, 100, weight.min, weight.max, cx)), numbers.font_weight),
+        numbers.font_weight,
       ),
       ...[
         ["terminal_line_height", "Terminal line height"],
@@ -826,6 +834,7 @@ export default class Settings extends View {
           t, title,
           own(key, s[key], 1) ? "This layout sets its own; yours shows in the others." : null,
           this.numberArea(this.stepper(t, `st-${key}`, numbers[key], by(-step), by(step)), numbers[key]),
+          numbers[key],
         );
       }),
       fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt),
@@ -942,7 +951,7 @@ export default class Settings extends View {
           (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
           (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60)))), editor);
     }
-    return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control);
+    return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control, this.sleepNumbers.get(machine));
   }
 
   machineAction(machine, action, cx, name) {
