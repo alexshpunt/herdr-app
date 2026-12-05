@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { defaultUiFontPixels, herdrUi } from "./herdr-ui-fixture";
 
 // Exercise the shipped view and its event handlers without a window or a core.
-// Size callbacks use physical pixels, while element dimensions use zoomed units.
+// Size callbacks use physical pixels, while row offsets are styled in rem.
 class Element {
   nodes: Element[] = [];
   calls: Record<string, any[]> = {};
@@ -25,6 +26,7 @@ const commands: unknown[][] = [];
 let testSpaces: any[] = [];
 let closed = 0;
 const values: Record<string, any> = {
+  ...herdrUi,
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
   agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
@@ -55,6 +57,11 @@ function measure(view: any, height: number) {
   list.calls.on_size_change[0]({ width: 500, height: height * 1.2 }, cx);
 }
 
+function designPixels(length: string) {
+  expect(length).toMatch(/rem$/);
+  return Number(length.slice(0, -3)) * defaultUiFontPixels;
+}
+
 test("picker reveals keyboard selection in its measured, constrained list", () => {
   for (const [machines, height] of [[12, 144], [0, 48]]) {
     const view = picker(machines);
@@ -63,16 +70,16 @@ test("picker reveals keyboard selection in its measured, constrained list", () =
     tree.calls.on_key_down[0]({ key: "up" }, cx);
     tree = view.render();
     const selected = find(tree, machines ? `pk-space-machine-${machines - 1}` : "pk-space-here");
-    expect(selected.calls.top[0]).toBe(height - 32);
-    expect(selected.calls.bottom[0]).toBe(0);
+    expect(designPixels(selected.calls.top[0])).toBeCloseTo(height - 32);
+    expect(designPixels(selected.calls.bottom[0])).toBe(0);
     const list = find(tree, "pk-list");
     expect(list.calls.h[0]).toBeLessThanOrEqual(320);
     list.calls.on_scroll_wheel[0]({ delta: { y: -1000 } }, cx);
     expect(find(view.render(), selected.calls.id[0])).toBeDefined();
     tree.calls.on_key_down[0]({ key: "down" }, cx);
     const first = find(view.render(), "pk-new");
-    expect(first.calls.top[0]).toBeGreaterThanOrEqual(0);
-    expect(first.calls.bottom[0]).toBeGreaterThanOrEqual(0);
+    expect(designPixels(first.calls.top[0])).toBeGreaterThanOrEqual(0);
+    expect(designPixels(first.calls.bottom[0])).toBeGreaterThanOrEqual(0);
   }
 });
 

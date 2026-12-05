@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { herdrUi } from "./herdr-ui-fixture";
 
 // Exercise the shipped tab bar's wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -31,6 +32,7 @@ const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
 const values: Record<string, unknown> = {
+  ...herdrUi,
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],

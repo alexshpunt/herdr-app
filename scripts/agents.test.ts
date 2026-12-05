@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { herdrUi } from "./herdr-ui-fixture";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
@@ -8,9 +9,10 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
-  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${source}; return Agents;`)(
+  const bindings = { ...herdrUi, ...globals };
+  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(bindings), `${source}; return Agents;`)(
     class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args),
-    ...Object.values(globals),
+    ...Object.values(bindings),
   );
   const agents = new Agents();
   agents.init({}, { timer: { every() {} } });
@@ -128,6 +130,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
+      ...herdrUi,
       View: class {}, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       // The fork's Linear and GitHub targets resolve beside the agent check; neither is under test here.

@@ -27,6 +27,11 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   // Process spawning/termination and external I/O covered by dedicated herdr-shell test suites.
   ["process::run", "spawns a real child process; covered by herdr-shell process tests"],
   ["process::exit", "requests host process termination"],
+  // Internal bindings run through spawnStream in the runtime fixture.
+  ["herdr::_streamOpen", "internal to spawnStream"],
+  ["herdr::_streamNext", "internal to spawnStream"],
+  ["herdr::_streamWrite", "internal to Stream.write"],
+  ["herdr::_streamKill", "internal to Stream.kill"],
   ["net::connect", "opens a real TCP socket; covered by herdr-shell network tests"],
   ["net::default", "default export wrapping net.connect; covered by herdr-shell network tests"],
   ["net::Socket.read", "TCP socket instance method; covered by herdr-shell network tests"],

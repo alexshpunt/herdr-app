@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { herdrUi } from "./herdr-ui-fixture";
 import { modelChoices, currentModelLabel } from "../defaults/frame/settings/models.js";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
@@ -120,6 +121,7 @@ let sleepSeconds = 120;
 const sleepCalls: { on?: string; sleep_after?: number }[] = [];
 let unavailable: Record<string, unknown> = {};
 const values: Record<string, any> = {
+  ...herdrUi,
   View: class {},
   div: makeElement,
   h_flex: makeElement,

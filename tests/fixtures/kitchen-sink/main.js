@@ -16,6 +16,7 @@ import {
   Link,
   Checkbox,
   Switch,
+  AnsiRows,
   TextView,
   Tabs,
   Tab,
@@ -566,6 +567,7 @@ export default class KitchenSink extends View {
     this.scrollHandle.content_size();
     this.scrollHandle.viewport_size();
     this.vListHandle.offset();
+    this.vListHandle.scroll_to_offset(18);
 
     this.asyncTask.cancel();
     // Let pending dock edits settle before releasing handles.
@@ -970,11 +972,22 @@ export default class KitchenSink extends View {
               .selectable(true)
               .scrollable(false)
               .raw_html(false)
+              .static_code(true)
               .highlight_range(0, 8, "#334155")
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
-          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false)),
+          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
+          .child(
+            AnsiRows(["\x1b[1mANSI row\x1b[0m"], {
+              foreground: "#eeeeee",
+              palette: Array(16).fill("#eeeeee"),
+              inverseBackground: "#222222",
+              fontFamily: "monospace",
+              fontSize: 12,
+              lineHeight: 16,
+            }).w(100).h(16),
+          ),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker
       .child(
