@@ -147,8 +147,9 @@ then the current environment stays active. If the selected distribution lacks
 herdr-core, Setup offers to install it there. Herdr keeps WSL running after
 closing the window. Switching environments lets the old distro stop.
 `app.restart` saves layout
-documents before relaunching and keeps terminals running; `app.update` requires
-a downloaded update. Local folders, shells, and commands use that distribution,
+documents before relaunching and keeps terminals running. `app.update` requires
+a downloaded update. Its `ok` reply means relaunch scheduled; confirm startup with
+`herdr-app status`. Local folders, shells, and commands use that distribution,
 while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.

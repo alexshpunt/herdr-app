@@ -134,7 +134,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),
-    cmd("app.update", &[], "Restart into the update Herdr downloaded (your terminals keep running)."),
+    cmd("app.update", &[], "Schedule a relaunch into the downloaded update. An ok reply means the relaunch was scheduled, not that the new App is running. Terminals keep running."),
     cmd("app.restart", &[], "Restart Herdr without requiring a downloaded update (your terminals keep running)."),
     cmd("app.quit", &[], "Quit (macOS)."),
     cmd("app.hide", &[], "Hide the app (macOS)."),

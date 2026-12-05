@@ -17,6 +17,9 @@
 //! FORK: the fork's Windows release builds read the fork's GitHub releases
 //! instead (see `fork_feed`) and also install a newer core by themselves.
 
+#[cfg(windows)]
+mod windows_relaunch;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -535,23 +538,53 @@ pub fn apply_on_startup() -> bool {
     let Some(root) = checks_app() else { return false };
     let staged = staged_version(&root);
     let Some(version) = startup_target(VERSION, staged.as_deref(), expected.as_deref()) else { return false };
-    if swap(&root).is_err() {
-        return false;
+    match install_and_relaunch(&root, version) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!("update: cannot install and relaunch: {error}");
+            false
+        }
     }
-    relaunch_expected(Some(version))
 }
 
-/// Puts the downloaded version in place of this one. The running app keeps
-/// its files open, so it can go on until it quits. Ok(false) means nothing is ready.
-/// Windows lets a running program's folder be renamed, not deleted: the old
-/// one goes on the next start (`after_update`).
-pub fn apply() -> std::io::Result<bool> {
-    let Some(root) = root() else { return Ok(false) };
-    let staged = staged_version(&root);
-    if ready().as_deref() != staged.as_deref() || !staged.as_deref().is_some_and(|version| newer(version, VERSION)) {
-        return Ok(false);
+/// Replaces the install on a normal quit without starting a new window.
+pub fn apply() -> std::io::Result<()> {
+    if let Some((root, _)) = ready_install() {
+        swap(&root)?;
+        finish_swap(&root, true);
     }
-    swap(&root).map(|()| true)
+    Ok(())
+}
+
+/// Returns true once the relaunch has been scheduled, not once the new app is ready.
+pub fn apply_and_relaunch() -> std::io::Result<bool> {
+    let Some((root, version)) = ready_install() else { return Ok(false) };
+    install_and_relaunch(&root, &version)?;
+    Ok(true)
+}
+
+fn ready_install() -> Option<(PathBuf, String)> {
+    let ready = ready()?;
+    let root = root()?;
+    if staged_version(&root).as_deref() != Some(ready.as_str()) || !newer(&ready, VERSION) {
+        return None;
+    }
+    Some((root, ready))
+}
+
+#[cfg(unix)]
+fn install_and_relaunch(root: &Path, version: &str) -> std::io::Result<()> {
+    swap(root)?;
+    finish_swap(root, true);
+    if !relaunch_expected(Some(version)) {
+        return Err(std::io::Error::other("cannot schedule a relaunch; close and reopen Herdr to switch"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_and_relaunch(root: &Path, version: &str) -> std::io::Result<()> {
+    windows_relaunch::install_and_schedule(root, version)
 }
 
 fn swap(root: &Path) -> std::io::Result<()> {
@@ -569,15 +602,25 @@ fn swap(root: &Path) -> std::io::Result<()> {
         }
         return Err(e);
     }
+    Ok(())
+}
+
+fn finish_swap(root: &Path, update_core: bool) {
     let _ = std::fs::remove_file(beside(root, ".new.json"));
     *READY.lock().unwrap() = None;
-    let _ = std::fs::write(marker(), "");
-    Ok(())
+    // The supervised Windows update is App-only. Do not start a Core update
+    // or let its completion remove the backup while the helper may need it.
+    if update_core {
+        let _ = std::fs::write(marker(), "");
+    }
 }
 
 /// Opens the app again once this process has exited (after `apply`).
 pub fn relaunch() -> bool {
-    relaunch_expected(None)
+    #[cfg(windows)]
+    { windows_relaunch::restart() }
+    #[cfg(unix)]
+    { relaunch_expected(None) }
 }
 
 fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf> {
@@ -585,30 +628,6 @@ fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf
         (Some(root), _) => Some(exe_in(&root)),
         (None, None) => std::env::current_exe().ok(),
         (None, Some(_)) => None,
-    }
-}
-
-#[cfg(windows)]
-fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(exe) = relaunch_exe(root(), expected) else { return false };
-    let exe = exe.to_string_lossy().replace('\'', "''");
-    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
-    let mut command = crate::spawn::command("powershell");
-    if let Some(expected) = expected {
-        command.env("HERDR_APP_UPDATE_EXPECTED", expected);
-    }
-    let spawned = command
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    match spawned {
-        Ok(_) => true,
-        Err(e) => {
-            tracing::warn!("update: cannot reopen the app: {e}");
-            false
-        }
     }
 }
 
@@ -674,6 +693,8 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         core.updating = false;
         match result {
             Ok(now) => {
+                // On Windows a relaunch helper may still need this backup.
+                #[cfg(not(windows))]
                 if let Some(root) = root() {
                     let _ = std::fs::remove_dir_all(beside(&root, ".old"));
                 }

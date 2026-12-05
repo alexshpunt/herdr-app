@@ -805,7 +805,7 @@ No arguments.
 
 ## `app.update`
 
-Restart into the update Herdr downloaded (your terminals keep running).
+Schedule a relaunch into the downloaded update. An ok reply means the relaunch was scheduled, not that the new App is running. Terminals keep running.
 
 No arguments.
 

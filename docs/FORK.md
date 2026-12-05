@@ -40,6 +40,14 @@ anything. It installs the core or updates the core the app uses, keeping running
 terminals alive. It replaces `%LOCALAPPDATA%\Programs\herdr-app`; an open app
 keeps running until it quits.
 
+When you update from inside Herdr, `app.update` reports that it scheduled the
+relaunch. Run `herdr-app status` to check that the App is responding. If a
+Windows update cannot start, the relaunch helper retries and tries to restore
+the previous installation. The log for the last update is
+`update-relaunch.log` in the App home (`$HERDR_APP_HOME` if set). On rollback,
+the failed installation remains beside the restored one in a
+`herdr-app.failed-*` folder.
+
 ## Install a local fork build
 
 Use this path for a verified change already merged to `master` when the fork
