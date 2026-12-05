@@ -29,6 +29,37 @@ const APPEARANCES = [
 const DEFAULT_FONT = "JetBrains Mono";
 const DEFAULT_UI_FONT = "Geist";
 
+// Use the displayed units and bounds here, before converting to the file's units.
+const LOOK_NUMBERS = {
+  zoom: { read: (s) => Math.round(s.zoom * 100), min: 50, max: 300, unit: "%", percent: true },
+  font_size: { read: (s) => roundedFontSize(s.font_size), min: 8, max: 32, unit: () => window()?.platform === "windows" ? " pt" : " px", fractional: true },
+  font_weight: { read: (s) => s.font_weight, min: 100, max: 900 },
+  terminal_line_height: { read: (s) => Math.round(s.terminal_line_height * 100), min: 80, max: 200, unit: "%", percent: true, step: 0.1 },
+  terminal_cell_width: { read: (s) => Math.round(s.terminal_cell_width * 100), min: 80, max: 200, unit: "%", percent: true, step: 0.05 },
+  terminal_scroll_speed: { read: (s) => Math.round(s.terminal_scroll_speed * 100), min: 10, max: 500, unit: "%", percent: true, step: 0.1 },
+  ui_font_size: { read: (s) => roundedFontSize(s.ui_font_size_pt), min: 6, max: 16.5, unit: " pt", fractional: true },
+};
+
+function roundedFontSize(value) {
+  return Number(value.toFixed(2));
+}
+
+function sleepNumber(seconds) {
+  const scale = seconds > 0 && seconds % 60 === 0 ? 60 : 1;
+  return { value: seconds / scale, unit: scale === 60 ? " min" : " sec", min: 0, max: Number.MAX_SAFE_INTEGER / scale, scale,
+    label: seconds === 0 ? "Off" : null };
+}
+
+function parseNumber(draft, { min, max, fractional, scale = 1 }) {
+  const text = draft.trim();
+  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return null;
+  const value = Number(text.replace(",", "."));
+  if (!Number.isFinite(value) || value < min || value > max) return null;
+  if (fractional) return value;
+  const integer = Math.round(value * scale);
+  return Number.isSafeInteger(integer) ? integer : null;
+}
+
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
@@ -59,6 +90,18 @@ export default class Settings extends View {
     this.machineEdit = null;
     this.machineNotice = null;
     this.sleep = Object.create(null); // machine name (empty for local) -> loading, value, or error
+    this.sleepNumbers = new Map();
+    this.numberEdit = null;
+    this.lookNumbers = Object.fromEntries(Object.entries(LOOK_NUMBERS).map(([key, spec]) => [
+      key,
+      this.numberEditor(
+        () => ({ ...spec, value: spec.read(settings()), unit: typeof spec.unit === "function" ? spec.unit() : spec.unit ?? "" }),
+        (value, cx) => this.change((q) => {
+          q[key] = spec.percent ? value / 100 : value;
+          if (key === "ui_font_size") q.ui_font_size_unit = "pt";
+        }, cx),
+      ),
+    ]));
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -227,9 +270,80 @@ export default class Settings extends View {
       .child(label);
   }
 
-  // − value +
-  stepper(t, id, value, onMinus, onPlus) {
-    const b = (k, label, f) =>
+  numberEditor(read, save) {
+    const input = InputState.new();
+    const editor = { input, read, save, rejected: null };
+    input.on("focus", (_e, cx) => {
+      if (this.numberEdit?.editor === editor) return;
+      if (this.numberEdit) this.finishNumber(this.numberEdit.editor, cx);
+      const shown = read();
+      this.numberEdit = { editor, shown };
+      editor.rejected = null;
+      const text = String(shown.value);
+      input.set_value(text);
+      input.set_selected_range({ start: 0, end: text.length });
+      cx.notify();
+    });
+    input.on("blur", (_e, cx) => this.finishNumber(editor, cx));
+    input.on("submit", (_e, cx) => {
+      if (this.numberEdit?.editor !== editor) return;
+      this.finishNumber(editor, cx);
+      this.handle.focus();
+    });
+    return editor;
+  }
+
+  finishNumber(editor, cx, cancel = false) {
+    const edit = this.numberEdit;
+    if (edit?.editor !== editor) return;
+    this.numberEdit = null;
+    if (!cancel) {
+      const shown = edit.shown;
+      const draft = editor.input.value();
+      if (draft.trim() !== String(shown.value)) {
+        const value = parseNumber(draft, shown);
+        if (value === null) {
+          editor.rejected = `Enter a number from ${shown.min} to ${shown.max}${shown.unit}.`;
+        } else if (value !== shown.value * (shown.scale ?? 1)) {
+          editor.save(value, cx);
+        }
+      }
+    }
+    cx.notify();
+  }
+
+  cancelNumber(cx) {
+    if (!this.numberEdit) return;
+    this.finishNumber(this.numberEdit.editor, cx, true);
+    this.handle.focus();
+  }
+
+  // Plain Settings controls don't take focus on a click. Treat an outside press
+  // like a blur without preventing the next control from receiving the click.
+  numberArea(el, editor) {
+    return el.when(this.numberEdit?.editor === editor, (el) => el.on_mouse_down_out((_e, cx) => {
+      if (this.numberEdit?.editor !== editor) return;
+      this.finishNumber(editor, cx);
+      editor.input.blur();
+    }));
+  }
+
+  // An explicit step/reset acts on the stored value, not on an uncommitted draft.
+  numberButton(editor, action) {
+    return (event, cx) => {
+      if (this.numberEdit?.editor === editor) this.cancelNumber(cx);
+      if (editor.rejected) {
+        editor.rejected = null;
+        cx.notify();
+      }
+      action(event, cx);
+    };
+  }
+
+  // Keep the label in the layout so showing the editor doesn't move the buttons.
+  // Leave the native input mounted so Tab can reach it even when the label shows.
+  stepper(t, id, editor, onMinus, onPlus) {
+    const b = (k, label, action) =>
       div()
         .id(`${id}-${k}`)
         .w(uiSize(28))
@@ -243,17 +357,49 @@ export default class Settings extends View {
         .text_size(uiText.heading)
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(f)
+        .on_click(this.numberButton(editor, action))
         .child(label);
+    const editing = this.numberEdit?.editor === editor;
+    const shown = editing ? this.numberEdit.shown : editor.read();
+    const value = shown.label ?? `${shown.value}${shown.unit}`;
     return h_flex()
       .items_center()
       .rounded(uiSize(7))
       .border_1()
-      .border_color(t.border)
+      .border_color(editor.rejected ? t.blocked : t.border)
       .bg(t.raised)
       .overflow_hidden()
       .child(b("minus", "\u2212", onMinus))
-      .child(div().min_w(uiSize(54)).px(uiSize(4)).text_size(uiText.body).text_color(t.foreground).flex().justify_center().child(value))
+      .child(div()
+        .id(`${id}-value`)
+        .relative()
+        .min_w(uiSize(54))
+        .self_stretch()
+        .items_center()
+        .px(uiSize(4))
+        .text_size(uiText.body)
+        .text_color(t.foreground)
+        .flex()
+        .justify_center()
+        .child(div().opacity(editing ? 0 : 1).child(value))
+        .child(h_flex()
+          .absolute().inset_0()
+          .items_center()
+          .px(uiSize(3))
+          .rounded(uiSize(4))
+          .border_1()
+          .border_color(t.accent)
+          .bg(t.background)
+          .opacity(editing ? 1 : 0)
+          .cursor_text()
+          .child(Input.new(editor.input).h_full().flex_1().min_w(0).cursor_text().text_color(t.foreground))
+          .when(Boolean(shown.unit), (el) => el.child(div().flex_none().text_color(t.muted).child(shown.unit))))
+        .when(Boolean(editor.rejected), (el) => el.child(div()
+          .absolute().right_0().top_0()
+          .text_size(uiText.secondary)
+          .text_color(t.blocked)
+          .tooltip(editor.rejected)
+          .child("!"))))
       .child(b("plus", "+", onPlus));
   }
 
@@ -615,59 +761,65 @@ export default class Settings extends View {
     const own = (key, composed, def) => !same(p[key] ?? def, composed);
     const size = (key, value, d, min, max, cx) => this.change((q) => (q[key] = Math.max(min, Math.min(max, (q[key] ?? value) + d))), cx);
     const step = (key, value, d, lo, hi, cx) => this.change((q) => (q[key] = Math.round(Math.max(lo, Math.min(hi, (q[key] ?? value) + d)) * 100) / 100), cx);
-    const fontRow = (which, title, family, def, sizeNow, minSize, maxSize) => {
+    const numbers = this.lookNumbers;
+    const fontRow = (which, title, family, def, sizeNow) => {
       const sizeKey = `${which}_size`;
       const isInterface = which === "ui_font";
-      const unit = isInterface || window()?.platform === "windows" ? "pt" : "px";
-      const sizeLabel = Number(sizeNow.toFixed(2));
+      const editor = numbers[sizeKey];
+      const { min, max } = LOOK_NUMBERS[sizeKey];
       return this.row(
         t,
         title,
         own(which, family, def) ? "This layout sets its own family; yours shows in the others." : null,
-        h_flex()
+        this.numberArea(h_flex()
           .max_w_full()
           .flex_wrap()
           .gap(uiSize(8))
           .items_center()
           .child(this.fontButton(t, which, family, def))
-          .child(this.stepper(t, `st-${sizeKey}`, `${sizeLabel} ${unit}`,
-            (_e, cx) => size(sizeKey, sizeNow, -1, minSize, maxSize, cx),
-            (_e, cx) => size(sizeKey, sizeNow, 1, minSize, maxSize, cx)))
+          .child(this.stepper(t, `st-${sizeKey}`, editor,
+            (_e, cx) => size(sizeKey, sizeNow, -1, min, max, cx),
+            (_e, cx) => size(sizeKey, sizeNow, 1, min, max, cx)))
           .when(isInterface, (el) => el.child(this.button(t, "st-ui-font-size-reset", "Reset",
-            p.ui_font_size == null ? null : (_e, cx) => this.change((q) => { delete q.ui_font_size; }, cx)))),
+            p.ui_font_size == null ? null : this.numberButton(editor,
+              (_e, cx) => this.change((q) => { delete q.ui_font_size; }, cx))))), editor),
       );
     };
+    const weight = LOOK_NUMBERS.font_weight;
     const typography = [
       this.row(
         t,
         "Zoom",
         "Everything: terminals, panels, text.",
-        h_flex()
+        this.numberArea(h_flex()
           .gap(uiSize(8))
           .items_center()
-          .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
-          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
+          .child(this.stepper(t, "st-zoom", numbers.zoom, () => run("app.zoom_out"), () => run("app.zoom_in")))
+          .child(this.button(t, "st-zoom-reset", "Reset", this.numberButton(numbers.zoom, () => run("app.zoom_reset")))), numbers.zoom),
       ),
-      fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size, 8, 32),
+      fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
       this.row(
         t,
         "Terminal font weight",
         own("font_weight", s.font_weight, 500) ? "This layout sets its own; yours shows in the others." : `Bold text is ${s.font_weight_bold ?? 700} (font_weight_bold in settings.json).`,
-        this.stepper(t, "st-font_weight", `${s.font_weight}`, (_e, cx) => step("font_weight", s.font_weight, -100, 100, 900, cx), (_e, cx) => step("font_weight", s.font_weight, 100, 100, 900, cx)),
+        this.numberArea(this.stepper(t, "st-font_weight", numbers.font_weight,
+          (_e, cx) => step("font_weight", s.font_weight, -100, weight.min, weight.max, cx),
+          (_e, cx) => step("font_weight", s.font_weight, 100, weight.min, weight.max, cx)), numbers.font_weight),
       ),
       ...[
-        ["terminal_line_height", "Terminal line height", 0.8, 2, 0.1],
-        ["terminal_cell_width", "Terminal cell width", 0.8, 2, 0.05],
-        ["terminal_scroll_speed", "Terminal scroll speed", 0.1, 5, 0.1],
-      ].map(([key, title, min, max, step]) => {
-        const by = (d) => (_e, cx) => this.change((q) => (q[key] = Math.max(min, Math.min(max, Math.round(Math.round(((q[key] ?? s[key]) + d) / step) * step * 100) / 100))), cx);
+        ["terminal_line_height", "Terminal line height"],
+        ["terminal_cell_width", "Terminal cell width"],
+        ["terminal_scroll_speed", "Terminal scroll speed"],
+      ].map(([key, title]) => {
+        const { min, max, step } = LOOK_NUMBERS[key];
+        const by = (d) => (_e, cx) => this.change((q) => (q[key] = Math.max(min / 100, Math.min(max / 100, Math.round(Math.round(((q[key] ?? s[key]) + d) / step) * step * 100) / 100))), cx);
         return this.row(
           t, title,
           own(key, s[key], 1) ? "This layout sets its own; yours shows in the others." : null,
-          this.stepper(t, `st-${key}`, `${Math.round(s[key] * 100)}%`, by(-step), by(step)),
+          this.numberArea(this.stepper(t, `st-${key}`, numbers[key], by(-step), by(step)), numbers[key]),
         );
       }),
-      fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt, 6, 16.5),
+      fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt),
     ];
     return v_flex()
       .w_full()
@@ -754,6 +906,10 @@ export default class Settings extends View {
         const result = await sleepSettings(options);
         if (!Number.isSafeInteger(result.sleep_after) || result.sleep_after < 0) throw new Error("Invalid timeout returned by core");
         this.sleep[machine] = { value: result.sleep_after };
+        if (!this.sleepNumbers.has(machine)) this.sleepNumbers.set(machine, this.numberEditor(
+          () => sleepNumber(this.sleep[machine].value),
+          (value, cx) => this.readSleep(machine, cx, value),
+        ));
       } catch (e) {
         this.sleep[machine] = { ...this.sleep[machine], busy: false, error: String(e?.message ?? e) };
       }
@@ -768,13 +924,13 @@ export default class Settings extends View {
     else if (entry.error) control = this.button(t, `st-sleep-retry-${machine || "local"}`, "Retry", (_e, cx) => this.readSleep(machine, cx));
     else {
       const seconds = entry.value;
-      const label = seconds === 0 ? "Off" : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`;
-      control = h_flex().gap(uiSize(6)).items_center()
+      const editor = this.sleepNumbers.get(machine);
+      control = this.numberArea(h_flex().gap(uiSize(6)).items_center()
         .child(this.button(t, `st-sleep-off-${machine || "local"}`, "Turn off",
-          seconds > 0 ? (_e, cx) => this.readSleep(machine, cx, 0) : undefined))
-        .child(this.stepper(t, `st-sleep-${machine || "local"}`, label,
+          seconds > 0 ? this.numberButton(editor, (_e, cx) => this.readSleep(machine, cx, 0)) : undefined))
+        .child(this.stepper(t, `st-sleep-${machine || "local"}`, editor,
           (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
-          (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60))));
+          (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60)))), editor);
     }
     return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control);
   }
@@ -1203,11 +1359,14 @@ export default class Settings extends View {
     return h_flex()
       .id("settings")
       .track_focus(this.handle)
-      .when(Boolean(this.picking), (el) => el.on_action("overlay.close", (_e, cx) => {
-        this.picking = null;
-        this.handle.focus();
+      .when(Boolean(this.picking || this.numberEdit), (el) => el.on_action("overlay.close", (_e, cx) => {
+        if (this.numberEdit) this.cancelNumber(cx);
+        else {
+          this.picking = null;
+          this.handle.focus();
+          cx.notify();
+        }
         cx.stop_propagation();
-        cx.notify();
       }))
       .w_full()
       .h(Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2)))
@@ -1215,6 +1374,17 @@ export default class Settings extends View {
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (this.numberEdit && k === "escape") {
+          this.cancelNumber(cx);
+          cx.stop_propagation();
+          return;
+        }
+        if (k === "tab" && !this.picking && !this.machineEdit && (this.section === "look" || this.section === "machines")) {
+          if (e.modifiers.shift) globalThis.window.focus_prev();
+          else globalThis.window.focus_next();
+          cx.stop_propagation();
+          return;
+        }
         if (this.machineEdit) {
           if (k === "escape") this.machineEdit = null;
           else return;
