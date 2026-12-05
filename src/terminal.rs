@@ -2473,7 +2473,7 @@ fn needs_ligatures(text: &str, font: &Font) -> bool {
 /// Font size in GPUI logical pixels. The window applies monitor DPI at paint time.
 fn render_font_size() -> f32 {
     let size = crate::settings::font_size();
-    if cfg!(windows) { size * (96.0 / 72.0) } else { size }
+    if cfg!(windows) { crate::settings::points_to_pixels(size) } else { size }
 }
 
 #[derive(Clone, Copy, Debug)]

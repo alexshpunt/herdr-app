@@ -613,11 +613,13 @@ export default class Settings extends View {
     // Numbers come back from the host as 32-bit floats: 1.1 reads as 1.100000023841858.
     const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-4 : a === b);
     const own = (key, composed, def) => !same(p[key] ?? def, composed);
-    const size = (key, value, d, max, cx) => this.change((q) => (q[key] = Math.max(8, Math.min(max, (q[key] ?? value) + d))), cx);
+    const size = (key, value, d, min, max, cx) => this.change((q) => (q[key] = Math.max(min, Math.min(max, (q[key] ?? value) + d))), cx);
     const step = (key, value, d, lo, hi, cx) => this.change((q) => (q[key] = Math.round(Math.max(lo, Math.min(hi, (q[key] ?? value) + d)) * 100) / 100), cx);
-    const fontRow = (which, title, family, def, sizeNow, maxSize) => {
+    const fontRow = (which, title, family, def, sizeNow, minSize, maxSize) => {
       const sizeKey = `${which}_size`;
       const isInterface = which === "ui_font";
+      const unit = isInterface || window()?.platform === "windows" ? "pt" : "px";
+      const sizeLabel = Number(sizeNow.toFixed(2));
       return this.row(
         t,
         title,
@@ -628,9 +630,9 @@ export default class Settings extends View {
           .gap(uiSize(8))
           .items_center()
           .child(this.fontButton(t, which, family, def))
-          .child(this.stepper(t, `st-${sizeKey}`, `${Math.round(sizeNow)}`,
-            (_e, cx) => size(sizeKey, sizeNow, -1, maxSize, cx),
-            (_e, cx) => size(sizeKey, sizeNow, 1, maxSize, cx)))
+          .child(this.stepper(t, `st-${sizeKey}`, `${sizeLabel} ${unit}`,
+            (_e, cx) => size(sizeKey, sizeNow, -1, minSize, maxSize, cx),
+            (_e, cx) => size(sizeKey, sizeNow, 1, minSize, maxSize, cx)))
           .when(isInterface, (el) => el.child(this.button(t, "st-ui-font-size-reset", "Reset",
             p.ui_font_size == null ? null : (_e, cx) => this.change((q) => { delete q.ui_font_size; }, cx)))),
       );
@@ -646,7 +648,7 @@ export default class Settings extends View {
           .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
           .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
       ),
-      fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size, 32),
+      fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size, 8, 32),
       this.row(
         t,
         "Terminal font weight",
@@ -665,7 +667,7 @@ export default class Settings extends View {
           this.stepper(t, `st-${key}`, `${Math.round(s[key] * 100)}%`, by(-step), by(step)),
         );
       }),
-      fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size, 22),
+      fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt, 6, 16.5),
     ];
     return v_flex()
       .w_full()
