@@ -644,8 +644,9 @@ export function sendFeedback(body: HostValue, images?: string[]): Promise<string
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
  *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
- *  settings.json. On Windows, `wsl` is the active WSL distribution name when
- *  Herdr is using WSL. The field is omitted otherwise. */
+ *  settings.json. `ui_font_size` is in logical px before zoom for compatibility;
+ *  `ui_font_size_pt` is the same size in pt. On Windows, `wsl` is the active
+ *  WSL distribution name when Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 
 /** Interface type roles. Body is exactly the configured UI font size.
@@ -657,7 +658,7 @@ export const uiText: Readonly<{
   heading: string;
   title: string;
 }>;
-/** A style length proportional to the UI font size, unchanged at 14 px.
+/** A style length proportional to the UI font size, unchanged at 10.5 pt (14 logical px).
  * Use for row height, icon size, padding and similar chrome dimensions. */
 export function uiSize(designPx: number): string;
 /** Same design scale as uiSize, as a number before zoom. Use only where

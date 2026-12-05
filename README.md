@@ -102,6 +102,7 @@ The installer leaves Pi settings and other extensions unchanged. It refuses to r
 ## Make it yours
 
 Open the command palette to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
+On Windows, Settings > Look shows terminal and interface font sizes in points (pt). Both use the same size before display scaling; 12 pt is 16 logical px at zoom 1. See [settings.json](defaults/AGENTS.md#the-person-settingsjson) for the interface default and migration from pixels.
 Settings > Look also adjusts terminal line height, cell width and scroll speed. All default to 100%; layouts can override them with `terminal_line_height` (0.8–2), `terminal_cell_width` (0.8–2) and `terminal_scroll_speed` (0.1–5).
 The built-in layouts include Herdr, Terminals and Herdr 98.
 A **layout** arranges the window. **Mods** are small JavaScript programs that draw its panels, menus and dialogs.
