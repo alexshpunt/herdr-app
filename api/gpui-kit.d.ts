@@ -21561,7 +21561,7 @@ declare module "gpui-base" {
   }
 
   export const InputState: {
-    new: (options?: { placeholder?: string; value?: string }) => InputState;
+    new: (options?: { placeholder?: string; value?: string; text_align?: "left" | "center" | "right" }) => InputState;
   };
 
   /** The frame around retained text state. */
