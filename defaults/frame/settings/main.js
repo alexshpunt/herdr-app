@@ -415,7 +415,12 @@ export default class Settings extends View {
         .text_size(uiText.body)
         .text_color(t.foreground)
         .cursor_text()
-        .on_mouse_down("left", () => { if (!editing) editor.input.focus(); })
+        .on_mouse_down("left", (_e, cx) => {
+          if (!editing) editor.input.focus();
+          // Outside the digits, the native input does not claim the press.
+          // Keep the dialog's own mouse focus handler from taking it back.
+          cx.stop_propagation();
+        })
         .when(editing, (el) => el.child(div().absolute().inset_0().rounded(uiSize(4)).border_1().border_color(t.accent)))
         .child(digits)
         .child(unit)
