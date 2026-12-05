@@ -12,11 +12,11 @@
 
 use std::rc::Weak;
 
-use gpui::ScrollStrategy;
+use gpui::{ScrollStrategy, TextAlign};
 use gpui_base::NumberStep;
-use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use gpui_base::input::{InputBaseState, InputModeKind};
 use gpui_base::slider::{SliderScale, SliderValue};
+use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use rquickjs::{
     Ctx, Exception, FromJs, Function, Object, Persistent, Result as JsResult, Value, function::Func,
 };
@@ -111,13 +111,25 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         Func::from(
             move |ctx: Ctx<'_>,
                   placeholder: Option<String>,
-                  value: Option<String>|
+                  value: Option<String>,
+                  text_align: Option<String>|
                   -> JsResult<EntityHandle> {
                 refuse_creation_in_render(&ctx, "InputState.new(...)")?;
+                let text_align = match text_align.as_deref() {
+                    None | Some("left") => TextAlign::Left,
+                    Some("center") => TextAlign::Center,
+                    Some("right") => TextAlign::Right,
+                    Some(_) => {
+                        return Err(Exception::throw_type(
+                            &ctx,
+                            "InputState.new text_align must be left, center, or right",
+                        ));
+                    }
+                };
 
                 let store = alive(&ctx, &create)?;
                 scope::with_current(|window, cx| {
-                    store
+                    let handle = store
                         .entities()
                         .create_input(
                             placeholder,
@@ -126,7 +138,13 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                             window,
                             cx,
                         )
-                        .map_err(|_| entity_limit_reached(&ctx))
+                        .map_err(|_| entity_limit_reached(&ctx))?;
+                    if text_align != TextAlign::Left
+                        && let Some(input) = store.entities().input(handle)
+                    {
+                        input.update(cx, |input, cx| input.set_text_align(text_align, cx));
+                    }
+                    Ok(handle)
                 })
                 .ok_or_else(|| {
                     Exception::throw_type(

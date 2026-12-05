@@ -7584,7 +7584,7 @@ globalThis.__gpui = (() => {
     },
     InputState: {
       new: (options) =>
-        inputState(__input_state_new(options?.placeholder ?? null, options?.value ?? null)),
+        inputState(__input_state_new(options?.placeholder ?? null, options?.value ?? null, options?.text_align ?? null)),
     },
     Input: { new: (state) => element(__input_element(state.__handle)) },
 

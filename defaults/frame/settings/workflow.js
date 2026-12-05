@@ -11,7 +11,6 @@ const errorText = error => String(error?.message ?? error);
 export class WorkflowSettings {
   constructor(settings) {
     this.settings = settings;
-    this.heading = settings.heading.bind(settings);
     this.caption = settings.caption.bind(settings);
     this.card = settings.card.bind(settings);
     this.button = settings.button.bind(settings);
@@ -35,12 +34,6 @@ export class WorkflowSettings {
       name: InputState.new({ placeholder: "Role name" }),
       description: InputState.new({ placeholder: "When to use this role" }),
     };
-    for (const [field, input] of Object.entries(this.inputs)) {
-      input.on("change", (_e, cx) => {
-        if (this.draft && !this.busy) this.draft[field] = input.value();
-        cx.notify();
-      });
-    }
   }
 
   refresh(cx) {
@@ -80,6 +73,7 @@ export class WorkflowSettings {
     for (const [field, input] of Object.entries(this.inputs)) input.set_value(this.draft[field] ?? "");
     if (!profile) this.inputs.name.focus();
     else this.settings.handle.focus();
+    this.settings.bodyScroll.scroll_to_item(0);
     this.refreshCatalog(cx);
     cx.notify();
   }
@@ -97,14 +91,16 @@ export class WorkflowSettings {
   // person changed, so other callers' unrelated edits aren't overwritten.
   save(cx) {
     if (this.busy || !this.draft) return;
-    const { name, description, model, fallbackModel, thinking } = this.draft;
+    const { model, fallbackModel, thinking } = this.draft;
+    const name = this.inputs.name.value();
+    const description = this.inputs.description.value() || null;
     if (!name.trim() || !model) {
       this.error = !name.trim() ? "Enter a name for this role." : "Choose a primary model or enter a provider/model ID.";
       if (!name.trim()) this.inputs.name.focus();
       cx.notify();
       return;
     }
-    const fields = { name, description: description ?? null, model, fallbackModel: fallbackModel ?? null, thinking };
+    const fields = { name, description, model, fallbackModel: fallbackModel ?? null, thinking };
     if (this.original) {
       const changes = Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== (this.original[field] ?? null)));
       if (!Object.keys(changes).length) return this.back(cx);

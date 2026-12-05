@@ -48,10 +48,14 @@ type Rendered = {
   items: (Rendered | string)[];
   id?: string;
   click?: (event: unknown, cx: unknown) => void;
+  key?: (event: { key: string }, cx: unknown) => void;
+  outside?: (event: unknown, cx: unknown) => void;
+  input?: TestInput;
+  tooltipText?: string;
 };
 
-function recordElement() {
-  const node: Rendered = { items: [] };
+function recordElement(input?: TestInput) {
+  const node: Rendered = { items: [], input, tooltipText: undefined };
   const proxy: any = new Proxy(node, {
     get(target, method) {
       if (method in target || method === "id" || method === "click") {
@@ -62,6 +66,9 @@ function recordElement() {
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      if (method === "on_key_down") return (action: Rendered["key"]) => { node.key = action; return proxy; };
+      if (method === "on_mouse_down_out") return (action: Rendered["outside"]) => { node.outside = action; return proxy; };
+      if (method === "tooltip") return (message: string) => { node.tooltipText = message; return proxy; };
       return () => proxy;
     },
   });
@@ -89,7 +96,26 @@ let platform = "linux";
 let wslList: { code: number; stdout: string; stderr: string } | Error;
 const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
+type InputEvent = "focus" | "blur" | "submit" | "change";
+class TestInput {
+  text = "";
+  selection = { start: 0, end: 0 };
+  handlers: Partial<Record<InputEvent, (event: unknown, cx: unknown) => void>> = {};
+  on(event: InputEvent, handler: (event: unknown, cx: unknown) => void) { this.handlers[event] = handler; }
+  emit(event: InputEvent, cx: unknown) { this.handlers[event]?.(null, cx); }
+  set_value(text: string) { this.text = text; }
+  value() { return this.text; }
+  set_selected_range(range: typeof this.selection) { this.selection = range; }
+}
+
 const makeElement = () => record ? recordElement() : element;
+const numericDefaults = {
+  zoom: 1, font_size: 12, font_weight: 500, font_family: "JetBrains Mono",
+  ui_font_size_pt: 10.5, ui_font_family: "Geist",
+  terminal_line_height: 1, terminal_cell_width: 1, terminal_scroll_speed: 1,
+};
+let sleepSeconds = 120;
+const sleepCalls: { on?: string; sleep_after?: number }[] = [];
 let unavailable: Record<string, unknown> = {};
 const values: Record<string, any> = {
   View: class {},
@@ -98,8 +124,20 @@ const values: Record<string, any> = {
   v_flex: makeElement,
   svg: makeElement,
   Popup: { new: makeElement },
+  InputState: { new: () => new TestInput() },
+  Input: { new: (state: TestInput) => record ? recordElement(state) : element },
+  Scrollbar: { vertical: makeElement },
+  ScrollHandle: { new: () => ({ scroll_to_item: (_index: number) => {} }) },
+  props: () => ({}),
+  theme: () => ({}),
+  settings: () => numericDefaults,
+  sleepSettings: async (options: { on?: string; sleep_after?: number }) => {
+    sleepCalls.push(options);
+    if (options.sleep_after !== undefined) sleepSeconds = options.sleep_after;
+    return { sleep_after: sleepSeconds };
+  },
   window: () => ({ platform }),
-  updates: () => ({ core: { version: "0.1.22" } }),
+  updates: () => ({ app: {}, core: { version: "0.1.22" } }),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   exec: async () => {
     if (wslList instanceof Error) throw wslList;
@@ -328,29 +366,31 @@ test("a settings.json that can't be read, or an edit that throws, says why", asy
 });
 
 test("Settings surfaces distro list failures and recovers without losing the selected distro", async () => {
-  const view = new Settings();
-  view.person = { wsl: "Ubuntu" };
+  resetDisk('{"wsl":"Ubuntu"}');
+  const { view, cx, drain } = settingsEditor();
+  await drain();
   view.wslDistros = [];
   platform = "windows";
   try {
     wslList = new Error("wsl.exe unavailable");
-    await view.loadMachines();
+    await view.loadMachines(cx);
     expect(view.wslListError).toContain("Couldn't list WSL distros: Error: wsl.exe unavailable");
     expect(view.person.wsl).toBe("Ubuntu");
     wslList = { code: 1, stdout: "", stderr: "WSL is starting" };
-    await view.loadMachines();
+    await view.loadMachines(cx);
     expect(view.wslListError).toContain("WSL is starting");
     wslList = { code: 0, stdout: "Ubuntu\r\n日本語\r\nubuntu\r\ndocker-desktop\r\n", stderr: "" };
-    await view.loadMachines();
+    await view.loadMachines(cx);
     expect(view.wslListError).toBeNull();
     expect(view.wslDistros).toEqual(["Ubuntu", "日本語"]);
+    await drain();
   } finally {
     platform = "linux";
   }
 });
 
 test("Settings WSL Restart runs app.restart without requesting an update", () => {
-  const view = new Settings();
+  const { view } = settingsEditor();
   view.person = { wsl: "Ubuntu" };
   view.wslDistros = ["Ubuntu"];
   view.machineList = [];
@@ -358,7 +398,7 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
   record = true;
   platform = "windows";
   try {
-    const restart = control(view.machines({}), "st-wsl-restart");
+    const restart = control(makeElement().children(view.machines({})), "st-wsl-restart");
     expect(restart?.click).toBeFunction();
     restart!.click!(null, {});
     expect(commands).toEqual(["app.restart"]);
@@ -387,4 +427,180 @@ test("Settings saves Windows as no distro", async () => {
   await settled((cx) => view.selectWsl(null, cx));
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+});
+
+function settingsEditor() {
+  const pending: Promise<void>[] = [];
+  let focusChanges = 0;
+  let closed = 0;
+  const cx = {
+    spawn(task: (cx: unknown) => Promise<void>) { pending.push(task(cx)); },
+    notify() {},
+    focus_handle: () => ({ focus() { focusChanges++; } }),
+    stop_propagation() {},
+    timer: { every() {} },
+  };
+  const drain = async () => { while (pending.length) await pending.shift(); };
+  const view = new Settings();
+  view.init({}, cx);
+  view.layoutPicker = makeElement;
+  view.themePicker = makeElement;
+  view.close = () => { closed++; };
+  const render = (make = () => makeElement().children(view.look({}, cx))): Rendered => {
+    record = true;
+    try { return make(); }
+    finally { record = false; }
+  };
+  function field(id: string, tree = render()) {
+    const frame = control(tree, `st-${id}-value`);
+    expect(frame).toBeDefined();
+    const input = [...renderedItems(frame!)].find((item): item is Rendered => typeof item !== "string" && Boolean(item.input))?.input;
+    expect(input).toBeDefined();
+    return input!;
+  }
+  return { view, cx, drain, field, render, focusChanges: () => focusChanges, closed: () => closed };
+}
+
+test("focusing each number requests its own direct scroll child", () => {
+  const editor = settingsEditor();
+  const positions: number[] = [];
+  editor.view.bodyScroll = { scroll_to_item: (index: number) => positions.push(index) };
+  const page = editor.render();
+  for (const id of ["zoom", "font_size", "font_weight", "terminal_line_height", "terminal_cell_width", "terminal_scroll_speed", "ui_font_size"]) {
+    const field = editor.field(id, page);
+    field.emit("focus", editor.cx);
+    const child = page.items[positions.at(-1)!];
+    expect(control(child, `st-${id}-value`)).toBeDefined();
+    field.emit("blur", editor.cx);
+  }
+  expect(positions).toEqual([3, 4, 5, 6, 7, 8, 9]);
+});
+
+test("all seven Look numbers select their displayed number without the unit and save only once", async () => {
+  const cases = [
+    ["zoom", "100", "137,4", 1.37, "zoom"],
+    ["font_size", "12", "13,25", 13.25, "font_size"],
+    ["font_weight", "500", "423.7", 424, "font_weight"],
+    ["terminal_line_height", "100", "115,5", 1.16, "terminal_line_height"],
+    ["terminal_cell_width", "100", "102", 1.02, "terminal_cell_width"],
+    ["terminal_scroll_speed", "100", "125", 1.25, "terminal_scroll_speed"],
+    ["ui_font_size", "10.5", "10,75", 10.75, "ui_font_size"],
+  ] as const;
+  for (const [id, shown, draft, expected, key] of cases) {
+    resetDisk('{"untouched":true}');
+    const editor = settingsEditor();
+    await editor.drain();
+    const input = editor.field(id);
+    input.emit("focus", editor.cx);
+    expect(input.text).toBe(shown);
+    expect(input.selection).toEqual({ start: 0, end: shown.length });
+    input.text = draft;
+    const before = editor.focusChanges();
+    input.emit("submit", editor.cx);
+    input.emit("blur", editor.cx);
+    await editor.drain();
+    expect(editor.focusChanges()).toBe(before + 1);
+    expect(JSON.parse(disk.raw!)).toEqual({
+      untouched: true, [key]: expected, ...(id === "ui_font_size" ? { ui_font_size_unit: "pt" } : {}),
+    });
+    expect(disk.writes).toBe(1);
+  }
+});
+
+test("blur commits a changed number; malformed, out-of-range and unchanged drafts do not write", async () => {
+  resetDisk('{"font_size":12,"ui_font_size_unit":"pt"}');
+  const editor = settingsEditor();
+  await editor.drain();
+  const input = editor.field("font_size");
+  for (const invalid of ["", " ", "NaN", "1e1", "12pt", "12,3,4", "7.99", "32.01"]) {
+    input.emit("focus", editor.cx);
+    input.text = invalid;
+    input.emit("blur", editor.cx);
+    await editor.drain();
+    expect(disk.writes).toBe(0);
+    const rejected = editor.render();
+    expect([...renderedItems(rejected)]).toContain("Enter 8–32 px.");
+    expect([...renderedItems(rejected)]).not.toContain("!");
+  }
+  input.emit("focus", editor.cx);
+  expect([...renderedItems(editor.render())]).not.toContain("Enter 8–32 px.");
+  expect(input.text).toBe("12");
+  input.text = "12,0";
+  input.emit("blur", editor.cx);
+  await editor.drain();
+  expect(disk.writes).toBe(0);
+  expect([...renderedItems(editor.render())]).not.toContain("!");
+  input.emit("focus", editor.cx);
+  input.text = " 12.5 ";
+  const before = editor.focusChanges();
+  input.emit("blur", editor.cx);
+  await editor.drain();
+  expect(editor.focusChanges()).toBe(before);
+  expect(JSON.parse(disk.raw!).font_size).toBe(12.5);
+});
+
+test("Escape exits the draft before native blur, without closing Settings or writing", async () => {
+  resetDisk('{"font_size":12}');
+  const editor = settingsEditor();
+  await editor.drain();
+  const input = editor.field("font_size");
+  input.emit("focus", editor.cx);
+  input.text = "28";
+  const before = editor.focusChanges();
+  const oldWindow = globalThis.window;
+  try {
+    globalThis.window = { viewport_size: () => ({ width: 900, height: 800 }) } as unknown as typeof window;
+    control(editor.render(() => editor.view.render(editor.cx)), "settings")!.key!({ key: "escape" }, editor.cx);
+  } finally {
+    globalThis.window = oldWindow;
+  }
+  input.emit("blur", editor.cx);
+  await editor.drain();
+  expect(editor.focusChanges()).toBe(before + 1);
+  expect(editor.closed()).toBe(0);
+  expect(disk.writes).toBe(0);
+});
+
+test("the font step buttons retain their delta and bounds and the interface Reset keeps the unit marker", async () => {
+  resetDisk('{"font_size":31.5,"ui_font_size":10.5,"ui_font_size_unit":"pt"}');
+  const editor = settingsEditor();
+  await editor.drain();
+  control(editor.render(), "st-font_size-plus")!.click!(null, editor.cx);
+  await editor.drain();
+  expect(JSON.parse(disk.raw!).font_size).toBe(32);
+  control(editor.render(), "st-font_size-minus")!.click!(null, editor.cx);
+  await editor.drain();
+  expect(JSON.parse(disk.raw!).font_size).toBe(31);
+  control(editor.render(), "st-ui-font-size-reset")!.click!(null, editor.cx);
+  await editor.drain();
+  expect(JSON.parse(disk.raw!)).toEqual({ font_size: 31, ui_font_size_unit: "pt" });
+});
+
+test("Sleep after edits the shown unit, stores whole seconds and preserves the machine target", async () => {
+  resetDisk("{}");
+  sleepSeconds = 120;
+  sleepCalls.length = 0;
+  const editor = settingsEditor();
+  await editor.drain();
+  const machine = "fixture";
+  const row = () => editor.view.sleepRow({}, machine);
+  editor.view.readSleep(machine, editor.cx);
+  await editor.drain();
+  let input = editor.field("sleep-fixture", editor.render(row));
+  input.emit("focus", editor.cx);
+  expect(input.text).toBe("2");
+  input.text = "1,25";
+  input.emit("blur", editor.cx);
+  await editor.drain();
+  input = editor.field("sleep-fixture", editor.render(row));
+  input.emit("focus", editor.cx);
+  expect(input.text).toBe("75");
+  input.text = "0.4";
+  input.emit("submit", editor.cx);
+  await editor.drain();
+  expect([...renderedItems(editor.render(row))]).toContain("Off");
+  input.emit("focus", editor.cx);
+  expect(input.text).toBe("0");
+  expect(sleepCalls).toEqual([{ on: machine }, { on: machine, sleep_after: 75 }, { on: machine, sleep_after: 0 }]);
+  expect(disk.writes).toBe(0);
 });
