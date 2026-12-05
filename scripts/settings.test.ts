@@ -55,7 +55,7 @@ type Rendered = {
 };
 
 function recordElement(input?: TestInput) {
-  const node: Rendered = { items: [], input };
+  const node: Rendered = { items: [], input, tooltipText: undefined };
   const proxy: any = new Proxy(node, {
     get(target, method) {
       if (method in target || method === "id" || method === "click") {
@@ -518,9 +518,13 @@ test("blur commits a changed number; malformed, out-of-range and unchanged draft
     input.emit("blur", editor.cx);
     await editor.drain();
     expect(disk.writes).toBe(0);
-    expect([...renderedItems(editor.render())]).toContain("!");
+    const rejected = editor.render();
+    expect(control(rejected, "st-font_size-value")?.tooltipText).toContain("8");
+    expect(control(rejected, "st-font_size-value")?.tooltipText).toContain("32");
+    expect([...renderedItems(rejected)]).not.toContain("!");
   }
   input.emit("focus", editor.cx);
+  expect(control(editor.render(), "st-font_size-value")?.tooltipText).toBeUndefined();
   expect(input.text).toBe("12");
   input.text = "12,0";
   input.emit("blur", editor.cx);

@@ -376,7 +376,15 @@ export default class Settings extends View {
         .child(label);
     const editing = this.numberEdit?.editor === editor;
     const shown = editing ? this.numberEdit.shown : editor.read();
-    const value = shown.label ?? `${shown.value}${shown.unit}`;
+    const off = editing ? null : shown.label;
+    // Each half grows from its own text width, adding the same free space on
+    // both sides. The display number and the input share that right edge.
+    const digits = div().relative().flex().flex_grow(1).flex_shrink_0().self_stretch().items_center().justify_end()
+      .child(div().opacity(editing || off ? 0 : 1).child(String(shown.value)))
+      .child(Input.new(editor.input).absolute().inset_0().opacity(editing ? 1 : 0).cursor_text());
+    const unit = div().flex_grow(1).flex_shrink_0().opacity(off ? 0 : 1);
+    if (shown.unit) unit.child(shown.unit);
+
     return h_flex()
       .items_center()
       .rounded(uiSize(7))
@@ -385,7 +393,7 @@ export default class Settings extends View {
       .bg(t.raised)
       .overflow_hidden()
       .child(b("minus", "\u2212", onMinus))
-      .child(div()
+      .child(h_flex()
         .id(`${id}-value`)
         .relative()
         .min_w(uiSize(54))
@@ -394,28 +402,13 @@ export default class Settings extends View {
         .px(uiSize(4))
         .text_size(uiText.body)
         .text_color(t.foreground)
-        .flex()
-        .justify_center()
-        .child(div().opacity(editing ? 0 : 1).child(value))
-        .child(h_flex()
-          .absolute().inset_0()
-          .items_center()
-          .px(uiSize(2))
-          .gap(uiSize(2))
-          .rounded(uiSize(4))
-          .border_1()
-          .border_color(t.accent)
-          .bg(t.background)
-          .opacity(editing ? 1 : 0)
-          .cursor_text()
-          .child(Input.new(editor.input).h_full().flex_1().min_w(0).cursor_text().text_color(t.foreground))
-          .when(Boolean(shown.unit), (el) => el.child(div().flex_none().text_size(uiText.secondary).text_color(t.muted).child(shown.unit.trimStart()))))
-        .when(Boolean(editor.rejected), (el) => el.child(div()
-          .absolute().right_0().top_0()
-          .text_size(uiText.secondary)
-          .text_color(t.blocked)
-          .tooltip(editor.rejected)
-          .child("!"))))
+        .cursor_text()
+        .on_mouse_down("left", () => { if (!editing) editor.input.focus(); })
+        .when(Boolean(editor.rejected), (el) => el.tooltip(editor.rejected))
+        .when(editing, (el) => el.child(div().absolute().inset_0().rounded(uiSize(4)).border_1().border_color(t.accent)))
+        .child(digits)
+        .child(unit)
+        .when(Boolean(off), (el) => el.child(h_flex().absolute().inset_0().items_center().justify_center().child(off))))
       .child(b("plus", "+", onPlus));
   }
 
