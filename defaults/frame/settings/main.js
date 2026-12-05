@@ -321,7 +321,7 @@ export default class Settings extends View {
       if (draft.trim() !== String(shown.value)) {
         const value = parseNumber(draft, shown);
         if (value === null) {
-          editor.rejected = `Enter a number from ${shown.min} to ${shown.max}${shown.unit}.`;
+          editor.rejected = `Enter ${shown.min}–${shown.max}${shown.unit}.`;
         } else if (value !== shown.value * (shown.scale ?? 1)) {
           editor.save(value, cx);
         }
