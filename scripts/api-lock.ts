@@ -2160,9 +2160,9 @@ function emitOverloadProbes(
  * Rule for automatic API inventory:
  * - Every exported runtime value (`function`, `const`, `class`, `var`, plus
  *   `export default` values) in every declared module of `api/gpui-kit.d.ts`
- *   (except the `"gpui"` alias) and `api/herdr.d.ts`, plus every global runtime
- *   declaration (`window`, `console`, `fetch`, `localStorage`, `sessionStorage`,
- *   `process`).
+ *   (except the `"gpui"` alias) and the supplied Herdr declarations, plus every
+ *   global runtime declaration (`window`, `console`, `fetch`, `localStorage`,
+ *   `sessionStorage`, `process`).
  * - Every static method or constructor on exported classes and object-typed
  *   `const` exports (including `.new` on `ComponentType`/`PartType`).
  * - Every method (and readonly value property like `Storage.length`) on EVERY

@@ -586,11 +586,14 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
 
 describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () => {
   const fixturePath = "tests/fixtures/kitchen-sink/main.js";
+  // Check the declarations the headless runtime actually registers. The API
+  // compatibility test above still compares the checked-in snapshots.
+  const runtimeHerdr = readFileSync("defaults/herdr.d.ts", "utf8");
 
   test("kitchen-sink fixture type-checks and covers the entire API baseline", () => {
     const report = checkKitchenSinkCoverage(
       currentKit,
-      currentHerdr,
+      runtimeHerdr,
       fixturePath,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -626,7 +629,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
     const report = checkKitchenSinkCoverageSource(
       currentKit,
-      currentHerdr,
+      runtimeHerdr,
       mutated,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -637,7 +640,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
   test("automatically catches new herdr functions, non-style NativeElement methods, interfaces, default exports, object type aliases, and View methods", () => {
     const source = readFileSync(fixturePath, "utf8");
-    const extraHerdr = `${currentHerdr}\nexport function experimentalPing(): boolean;\n`;
+    const extraHerdr = `${runtimeHerdr}\nexport function experimentalPing(): boolean;\n`;
     const extraKit = `${currentKit
       .replace(
         "    // Style methods that take an argument.",

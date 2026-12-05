@@ -981,7 +981,18 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
-          .child(div().text_size(uiText.caption).child("ANSI"))
+          .child(
+            h_flex().gap(4).children([
+              ["Caption", uiText.caption],
+              ["Secondary", uiText.secondary],
+              ["Body", uiText.body],
+              ["Heading", uiText.heading],
+              ["Title", uiText.title],
+            ].map(([label, size]) =>
+              // The host returns rem lengths, but its declarations expose them as strings.
+              div().text_size(/** @type {`${number}rem`} */ (size)).child(label),
+            )),
+          )
           .child(
             AnsiRows(["\x1b[1mANSI row\x1b[0m"], {
               foreground: "#eeeeee",
@@ -990,7 +1001,7 @@ export default class KitchenSink extends View {
               fontFamily: "monospace",
               fontSize: uiPixels(12),
               lineHeight: uiPixels(16),
-            }).w(100).h(uiSize(16)),
+            }).w(100).h(/** @type {`${number}rem`} */ (uiSize(16))),
           ),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker
