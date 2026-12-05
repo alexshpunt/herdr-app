@@ -10768,6 +10768,96 @@ fn scroll_by(context: &mut VisualTestContext, dy: f32) {
 }
 
 #[gpui::test]
+fn nested_tool_viewports_chain_wheel_only_at_the_directional_edge(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { AnsiRows, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+
+export default class ToolHistory extends View {
+  init() {
+    this.tool = ScrollHandle.new();
+    this.history = VirtualListScrollHandle.new();
+    this.wheel = "none";
+    this.fixture = "not laid out";
+  }
+  render() {
+    const { x, y } = this.tool.offset();
+    return div().size_full()
+      .child(v_virtual_list("history", 8, 100, i => String(i), range =>
+        Array.from({ length: range.end - range.start }, (_, i) => {
+          const row = div().relative().w_full().h(100);
+          if (range.start + i !== 0) return row;
+          try {
+            // List rows are described in a separate arena during layout.
+            const lines = Array.from({ length: 10 }, (_, i) => `console.log(${i});`);
+            const fence = "\u0060".repeat(3);
+            const content = CONTENT;
+            row
+              .child(div().id("tool").absolute().left(0).top(40).w(80).h(40)
+                .flex().overflow_scroll().track_scroll(this.tool)
+                .on_scroll_wheel(() => {
+                  const { x, y } = this.tool.offset();
+                  this.wheel = `${x},${y}`;
+                })
+                .child(div().w(200).h(100).flex_none().overflow_hidden().child(content)))
+              .child(div().id("fits").absolute().left(90).top(40).w(80).h(40)
+                .overflow_scroll().child(div().w(20).h(20)));
+            this.fixture = "ready";
+          } catch (error) {
+            this.fixture = String(error);
+          }
+          return row;
+        })).w(200).h(120).track_scroll(this.history))
+      .child(`offsets ${x},${y},${this.history.offset().y} wheel ${this.wheel}`)
+      .child(`fixture ${this.fixture}`);
+  }
+}
+"#;
+    for (name, content) in [
+        (
+            "terminal output",
+            r##"AnsiRows(lines, { foreground: "#ffffff", inverseBackground: "#000000",
+                palette: Array(16).fill("#ffffff"), fontFamily: "monospace", fontSize: 10, lineHeight: 10 })"##,
+        ),
+        (
+            "script source",
+            r#"TextView.markdown("source", fence + "javascript\n" + lines.join("\n") + "\n" + fence)
+                .static_code(true).selectable(true).scrollable(false)"#,
+        ),
+    ] {
+        let (_, _, view, mut context) = mount_list_source(cx, &source.replace("CONTENT", content));
+        let tree = redraw_and_read(&mut context, &view);
+        assert!(tree.contains("fixture ready"), "{name}: {tree}");
+        let mut wheel = |mouse_x, delta_x, delta_y, expected: &str| {
+            let position = point(px(mouse_x), px(50.));
+            context.simulate_mouse_move(position, None, Modifiers::default());
+            context.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(delta_x), px(delta_y))),
+                ..Default::default()
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            let tree = redraw_and_read(&mut context, &view);
+            let expected = format!("text \"offsets {expected}\"");
+            assert!(
+                tree.contains(&expected),
+                "{name}: expected {expected}\n{tree}"
+            );
+        };
+        wheel(20., 0., -10., "0,10,0 wheel 0,10");
+        wheel(20., 0., -100., "0,60,0 wheel 0,60");
+        wheel(20., 0., -10., "0,60,10 wheel 0,60");
+        wheel(20., 0., 10., "0,50,10 wheel 0,50");
+        wheel(20., 0., 100., "0,0,10 wheel 0,0");
+        wheel(20., 0., 10., "0,0,0 wheel 0,0");
+        wheel(20., -15., 0., "15,0,0 wheel 15,0");
+        wheel(110., 0., -10., "15,0,10 wheel 15,0");
+        context.update(|window, _| window.remove_window());
+        context.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(
     cx: &mut TestAppContext,
 ) {
