@@ -693,6 +693,8 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         core.updating = false;
         match result {
             Ok(now) => {
+                // On Windows a relaunch helper may still need this backup.
+                #[cfg(not(windows))]
                 if let Some(root) = root() {
                     let _ = std::fs::remove_dir_all(beside(&root, ".old"));
                 }

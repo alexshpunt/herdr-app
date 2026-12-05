@@ -8,9 +8,22 @@ function Write-Log($Message) {
     [Console]::WriteLine(('{0:O} {1}' -f [DateTimeOffset]::Now, $Message))
 }
 
+# Windows PowerShell's .NET launcher can forward the device prefix to the
+# child, unlike ShellExecute. Use a normal path when it fits in MAX_PATH.
+function Get-LaunchPath($Path) {
+    $ordinary = $Path
+    if ($Path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $ordinary = '\\' + $Path.Substring(8)
+    } elseif ($Path -match '^\\\\\?\\[A-Za-z]:\\') {
+        $ordinary = $Path.Substring(4)
+    }
+    if ($ordinary.Length -lt 260) { return $ordinary }
+    return $Path
+}
+
 function Read-AppStatus($Exe, $TimeoutMs) {
     $probe = [Diagnostics.Process]::new()
-    $probe.StartInfo.FileName = $Exe
+    $probe.StartInfo.FileName = Get-LaunchPath $Exe
     $probe.StartInfo.Arguments = 'status'
     $probe.StartInfo.UseShellExecute = $false
     $probe.StartInfo.CreateNoWindow = $true
@@ -46,6 +59,8 @@ function Invoke-AppLaunch($Exe, $Label, $KeepOnTimeout) {
 
     try {
         $appPid = $app.Id
+        # Keep the original process handle for exit codes and timeout cleanup.
+        $null = $app.Handle
         Write-Log "$Label Start-Process succeeded; PID $appPid"
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while (!$app.HasExited -and $clock.ElapsedMilliseconds -lt $readyTimeoutMs) {

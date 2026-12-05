@@ -8,8 +8,9 @@ use base64::Engine as _;
 const HELPER: &str = include_str!("windows_relaunch.ps1");
 
 pub(super) fn install_and_schedule(root: &Path, version: &str) -> io::Result<()> {
-    let log_path = crate::mods::app_dir().join("update-relaunch.log");
-    let mut log = OpenOptions::new().create(true).write(true).truncate(true).open(&log_path)?;
+    let home = crate::mods::app_dir();
+    std::fs::create_dir_all(&home)?;
+    let mut log = OpenOptions::new().create(true).write(true).truncate(true).open(home.join("update-relaunch.log"))?;
     let mut helper = update_helper(root, version, &log)?;
     let old = super::beside(root, ".old");
     let staged = super::beside(root, ".new");
@@ -29,10 +30,19 @@ pub(super) fn install_and_schedule(root: &Path, version: &str) -> io::Result<()>
             let _ = writeln!(log, "Could not start the relaunch helper: {error}");
             // The old App is still running. Keep the staged receipt valid so
             // the user can retry after fixing the launch error.
-            rename(root, &staged).and_then(|()| rename(old, root)).map_err(|rollback| {
+            let restored = rename(root, &staged).and_then(|()| {
+                if let Err(rollback) = rename(&old, root) {
+                    if let Err(put_back) = rename(&staged, root) {
+                        let _ = writeln!(log, "Could not put the updated files back: {put_back}");
+                    }
+                    return Err(rollback);
+                }
+                Ok(())
+            });
+            if let Err(rollback) = restored {
                 let _ = writeln!(log, "Could not restore the previous installation: {rollback}");
-                io::Error::other(format!("could not start the relaunch helper ({error}) or restore the previous installation ({rollback})"))
-            })?;
+                return Err(io::Error::other(format!("could not start the relaunch helper ({error}) or restore the previous installation ({rollback})")));
+            }
             let _ = writeln!(log, "Restored the previous installation");
             Err(io::Error::other(format!("could not start the relaunch helper: {error}")))
         }
@@ -65,10 +75,10 @@ fn update_helper(root: &Path, version: &str, log: &File) -> io::Result<Command> 
 
 pub(super) fn restart() -> bool {
     let Some(exe) = super::relaunch_exe(super::root(), None) else { return false };
+    let exe = exe.to_string_lossy().replace('\'', "''");
+    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
     let spawned = powershell()
-        .args(["-Command", "Wait-Process -Id $env:HERDR_RESTART_PID -ErrorAction SilentlyContinue; Start-Process -FilePath $env:HERDR_RESTART_EXE"])
-        .env("HERDR_RESTART_PID", std::process::id().to_string())
-        .env("HERDR_RESTART_EXE", exe)
+        .args(["-Command", &script])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
