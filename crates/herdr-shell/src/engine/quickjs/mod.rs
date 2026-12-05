@@ -7799,6 +7799,7 @@ impl ShellRuntime {
                 "overflow_scroll",
                 "overflow_x_scroll",
                 "overflow_y_scroll",
+                "restrict_scroll_to_axis",
                 "overflow_scrollbar",
                 "overflow_x_scrollbar",
                 "overflow_y_scrollbar",
@@ -8844,6 +8845,7 @@ impl ShellRuntime {
             | "overflow_scroll"
             | "overflow_x_scroll"
             | "overflow_y_scroll"
+            | "restrict_scroll_to_axis"
             | "overflow_scrollbar"
             | "overflow_x_scrollbar"
             | "overflow_y_scrollbar"
@@ -8902,6 +8904,7 @@ impl ShellRuntime {
                     "overflow_scroll" => "overflow_scroll",
                     "overflow_x_scroll" => "overflow_x_scroll",
                     "overflow_y_scroll" => "overflow_y_scroll",
+                    "restrict_scroll_to_axis" => "restrict_scroll_to_axis",
                     "overflow_scrollbar" => "overflow_scrollbar",
                     "overflow_x_scrollbar" => "overflow_x_scrollbar",
                     "overflow_y_scrollbar" => "overflow_y_scrollbar",

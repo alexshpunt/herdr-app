@@ -125,8 +125,8 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
-    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
-    TextViewSelection, TextViewStyle, Theme,
+    Button, Checkbox, CheckboxState, ElementExt as _, InteractiveElementExt as _, Link,
+    ScrollbarAxis, Switch, TextView, TextViewSelection, TextViewStyle, Theme,
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
@@ -442,6 +442,7 @@ struct Behavior {
     on_dismiss: Option<CallbackId>,
     scroll_x: bool,
     scroll_y: bool,
+    restrict_scroll_to_axis: bool,
     scrollbar: bool,
     /// A `Scrollbar`'s show mode. `None` keeps the theme's own projection,
     /// which is what every bar the shell already paints follows.
@@ -2784,6 +2785,11 @@ fn flex_element(
         }
         (false, false) => stateful,
     };
+    let stateful = if behavior.restrict_scroll_to_axis && (scroll_x || scroll_y) {
+        stateful.lock_scroll_axis()
+    } else {
+        stateful
+    };
     observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
 }
 
@@ -4037,6 +4043,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         }
         "overflow_x_scroll" => behavior.scroll_x = true,
         "overflow_y_scroll" => behavior.scroll_y = true,
+        "restrict_scroll_to_axis" => behavior.restrict_scroll_to_axis = true,
         "overflow_scrollbar" => {
             behavior.scroll_x = true;
             behavior.scroll_y = true;

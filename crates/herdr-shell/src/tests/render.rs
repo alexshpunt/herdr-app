@@ -10858,6 +10858,69 @@ export default class ToolHistory extends View {
 }
 
 #[gpui::test]
+fn axis_restricted_code_viewport_passes_vertical_wheel_and_chains_at_horizontal_edges(
+    cx: &mut TestAppContext,
+) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+
+export default class ToolHistory extends View {
+  init() {
+    this.code = ScrollHandle.new();
+    this.history = ScrollHandle.new();
+    this.tabs = ScrollHandle.new();
+  }
+  render() {
+    const code = div().id("diff").absolute().left(50).top(30).w(80).h(50)
+      .flex().overflow_x_scroll().track_scroll(this.code)
+      .child(div().w(200).h(20).flex_none().child("- old line    + new line"));
+    // Older hosts still render this viewport, but remap a vertical wheel to X.
+    if (typeof code.restrict_scroll_to_axis === "function") code.restrict_scroll_to_axis();
+    const tabs = div().id("tabs").absolute().left(160).top(30).w(80).h(50)
+      .flex().overflow_x_scroll().track_scroll(this.tabs)
+      .child(div().w(200).h(20).flex_none().child("Unrestricted horizontal strip"));
+    const { x, y } = this.history.offset();
+    return div().size_full().flex().flex_col()
+      .child(div().id("history").w(280).h(100).flex().overflow_scroll().track_scroll(this.history)
+        .child(div().relative().w(400).h(220).flex_none().child(code).child(tabs)))
+      .child(`offsets code=${this.code.offset().x} history=${x},${y} tabs=${this.tabs.offset().x}`);
+  }
+}
+"#;
+    let (_, _, view, mut context) = mount_list_source(cx, source);
+    let mut wheel = |mouse_x, delta, shift, expected: &str| {
+        let position = point(px(mouse_x), px(50.));
+        let modifiers = Modifiers {
+            shift,
+            ..Default::default()
+        };
+        context.simulate_mouse_move(position, None, modifiers);
+        context.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            modifiers,
+            ..Default::default()
+        });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = redraw_and_read(&mut context, &view);
+        let expected = format!("text \"offsets {expected}\"");
+        assert!(tree.contains(&expected), "expected {expected}\n{tree}");
+    };
+    let pixels = |x, y| gpui::ScrollDelta::Pixels(point(px(x), px(y)));
+    wheel(80., pixels(0., -15.), false, "code=0 history=0,15 tabs=0");
+    wheel(80., pixels(-10., 0.), false, "code=10 history=0,15 tabs=0");
+    // Windows reports Shift+vertical wheel as an X-only line delta.
+    wheel(80., gpui::ScrollDelta::Lines(point(-100., 0.)), true, "code=120 history=0,15 tabs=0");
+    wheel(80., pixels(-10., 0.), false, "code=120 history=10,15 tabs=0");
+    wheel(80., pixels(15., 0.), false, "code=105 history=10,15 tabs=0");
+    wheel(80., pixels(200., 0.), false, "code=0 history=10,15 tabs=0");
+    wheel(80., pixels(15., 0.), false, "code=0 history=0,15 tabs=0");
+    wheel(80., pixels(0., 15.), false, "code=0 history=0,0 tabs=0");
+    wheel(185., pixels(0., -15.), false, "code=0 history=0,0 tabs=15");
+}
+
+#[gpui::test]
 fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(
     cx: &mut TestAppContext,
 ) {

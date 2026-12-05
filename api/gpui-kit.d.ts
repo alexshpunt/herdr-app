@@ -1122,6 +1122,14 @@ declare module "gpui-kit" {
     overflow_x_scroll<Self extends Element>(this: Self): Self;
     /** Owns vertical wheel and touch scrolling for overflowing children. */
     overflow_y_scroll<Self extends Element>(this: Self): Self;
+    /**
+     * On native plain scrolling elements (`div`, `h_flex`, `v_flex`), only
+     * scrolls on the input gesture's axis instead of remapping input to the
+     * enabled overflow axis. Use with `overflow_*_scroll`, not the scrollbar
+     * builders. For example, an X-only code viewport lets vertical wheel
+     * input reach its ancestor, while horizontal input still scrolls it.
+     */
+    restrict_scroll_to_axis<Self extends Element>(this: Self): Self;
     /** Scrolls both axes and paints base-layer scrollbars. */
     overflow_scrollbar<Self extends Element>(this: Self): Self;
     /** Scrolls horizontally and paints a base-layer scrollbar. */
