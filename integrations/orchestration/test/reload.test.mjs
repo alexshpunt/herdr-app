@@ -23,7 +23,7 @@ export class AppClient {
  async recoveryList(){return [{id:'tracked-1',revision:'revision-1',state:'result'}]}
  async recoveryAck(input){return {items:input.items}}
  async replicate(args){return {replicated:args}}
- async workflow(){return {version:1,profiles:[{id:'fixture',model:'p/m'}]}}
+ async workflowSnapshot(profile){if(profile!=='fixture') throw new Error('Unknown workflow profile '+profile+'.');return {id:profile,model:'p/m'}}
  async launch({depth}){return {terminal:'m/t'+depth,tab:'m/tb'+depth,space:'m/sp'+depth}}
  async inspect(){return {state:'live',startup:'started',pid:42,session:'child'}}
 }
@@ -33,7 +33,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
  const prior=new Map(['HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PI_CODING_AGENT_DIR'].map(key=>[key,process.env[key]]));
  let session;
  try {
-  for(const file of ['index.ts','orchestration.mjs','ipc.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
+  for(const file of ['index.ts','orchestration.mjs','ipc.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs','workflow-prompt.mjs','pane-handoff.mjs','pane-input-fence.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
   await writeFile(path.join(root,'client.mjs'),clientModule('first'));
   process.env.HC_TERMINAL_ID='fixture';process.env.HC_TERMINAL_SOCKET='fixture';process.env.PI_CODING_AGENT_DIR=root;
   const bus=createEventBus(),settings=SettingsManager.inMemory();

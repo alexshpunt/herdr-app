@@ -18,6 +18,19 @@ export default function fixture(pi: ExtensionAPI) {
   pi.on('before_agent_start', async () => {
     pi.setActiveTools([...new Set([...pi.getActiveTools(), ...pi.getAllTools().filter(tool => tool.name === 'agent').map(tool => tool.name)])]);
   });
+  pi.registerTool({
+    name: 'fixture_subagent', label: 'Fixture sub-agent', description: 'Exercise the public sub-agent bridge.',
+    parameters: Type.Object({ requestId: Type.String(), name: Type.String(), profile: Type.String(),
+      task: Type.String(), folder: Type.String(), machine: Type.Optional(Type.String()) }),
+    async execute(_id, args) {
+      type Bridge = { command(name: string, args: unknown): Promise<unknown> };
+      let bridge: Bridge | undefined;
+      pi.events.emit('herdr:bridge', { provide(api: Bridge) { bridge = api; } });
+      if (!bridge) throw new Error('Herdr bridge is unavailable in this fixture pane');
+      const value = await bridge.command('agent.subagent', args);
+      return { content: [{ type: 'text', text: JSON.stringify(value) }], details: {} };
+    },
+  });
   pi.registerProvider('herdr-fixture', {
     name: 'Herdr live verification fixture', baseUrl: 'http://herdr-fixture.invalid', apiKey: 'fixture', api: 'openai-completions',
     models: ids.map(id => ({ id, name: `Herdr fixture: ${id}`, reasoning: id === 'thinking-success', thinkingLevelMap: id === 'thinking-success' ? { xhigh: 'high' } : undefined, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 })),

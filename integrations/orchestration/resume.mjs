@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runJson, resolveHc, ownsTerminal } from './client.mjs';
 
-const HERDR_FLAGS = ['herdr-workflow-model', 'herdr-workflow-thinking', 'herdr-depth'];
+import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
 function inShell(argv) {
   const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
@@ -17,7 +17,7 @@ function inShell(argv) {
 /** The command that reopens this Pi's session file with Herdr's own launch flags, never a task message. */
 export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
-  const herdr = HERDR_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
+  const herdr = HERDR_SESSION_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
   const startup = !started && flags['herdr-workflow-model']
     ? ['--model', flags['herdr-workflow-model'],
        ...(flags['herdr-workflow-thinking'] ? ['--thinking', flags['herdr-workflow-thinking']] : []),

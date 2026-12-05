@@ -19,7 +19,7 @@ Mods can add their own actions, which are not listed here.
 
 ## `space.new`
 
-Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's; empty string: the home folder of the machine the space lives on, this computer's or another machine's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).
+Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's; empty string: the home folder of the machine the space lives on, this computer's or another machine's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). Give profile with argv ["pi"] for one launch using the saved role, without fallback. It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).
 
 | Argument | Required |
 |---|---|
@@ -30,6 +30,7 @@ Make a space: its name (default: none, so it's called after where its first term
 | `task` | no |
 | `machine` | no |
 | `focus` | no |
+| `profile` | no |
 
 ## `space.close`
 
@@ -669,6 +670,15 @@ Close the inspected Pi agent's dedicated single-pane tab, ending the agent if ne
 Read the persisted workflow profiles: each one's id, name, description of when to use it, primary model, startup-only fallback model, and thinking level.
 
 No arguments.
+
+## `workflow.snapshot`
+
+Prepare one saved workflow profile for launch on a machine (empty string: this computer). Returns model settings and an opaque snapshot reference, never its body.
+
+| Argument | Required |
+|---|---|
+| `profile` | yes |
+| `machine` | no |
 
 ## `workflow.set`
 

@@ -10,7 +10,11 @@ const config = { version: 1, profiles: [{ id: 'feature', name: 'Features', model
 const record = startup => ({ terminal: 'm/t2', tab: 'm/tb2', space: 'm/sp1', state: 'live', pid: 22, session: 'child', startup });
 function client(states = [record('started')]) {
   const calls = [];
-  return { calls, context: async () => origin, workflow: async () => config,
+  return { calls, context: async () => origin, workflowSnapshot: async profile => {
+      const row = config.profiles.find(row => row.id === profile);
+      if (!row) throw new Error(`Unknown workflow profile ${profile}. Current profiles: feature. Read herdr:profiles for what each is for.`);
+      return row;
+    },
     launch: async args => { calls.push(['launch', args]); return { terminal: 'm/t2', tab: 'm/tb2', space: 'm/sp1' }; },
     inspect: async () => states.length > 1 ? states.shift() : states[0],
     remove: async args => { calls.push(['remove', args]); },
@@ -78,6 +82,37 @@ test('only explicit first-response failure starts fallback, exactly once', () =>
   assert.equal(api.calls.filter(c => c[0] === 'remove').length, 0);
   assert.equal(result.retainedPrimary.terminal, 'm/t2');
 }));
+test('a role snapshot is reused for fallback and a repeated request does not read the edited role', () => fixture(async root => {
+  const api = client([record('failed'), record('failed'), record('started')]);
+  const promptRef = 'replace:fedcba9876543210fedcba9876543210';
+  let snapshots = 0;
+  api.workflowSnapshot = async (id, machine) => {
+    assert.equal(id, input.profile);
+    assert.equal(machine, 'remote');
+    return { ...config.profiles[0], promptRef: snapshots++ ? 'append:different' : promptRef };
+  };
+  const args = { ...input, machine: 'remote' };
+  const first = await new Orchestrator(api, root, { pollMs: 0 }).create(args);
+  assert.equal(first.outcome, 'started');
+  assert.equal(first.fallbackUsed, true);
+  assert.equal(JSON.stringify(first).includes(promptRef), false);
+  assert.deepEqual(api.calls.filter(c => c[0] === 'launch').map(([, launch]) => [launch.machine, launch.promptRef]), [
+    ['remote', promptRef], ['remote', promptRef],
+  ]);
+  assert.equal((await new Orchestrator(api, root).create(args)).reused, true);
+  assert.equal(snapshots, 1);
+}));
+
+test('a target staging failure refuses before submission and the same key can retry', () => fixture(async root => {
+  const api = client();
+  const snapshot = api.workflowSnapshot;
+  api.workflowSnapshot = async () => { throw new Error('Target snapshot unavailable'); };
+  await assert.rejects(new Orchestrator(api, root).create(input), /Target snapshot unavailable/);
+  assert.equal(api.calls.length, 0);
+  api.workflowSnapshot = snapshot;
+  assert.equal((await new Orchestrator(api, root).create(input)).outcome, 'started');
+}));
+
 test('a recovered workflow interrupted during startup does not launch a fallback or replay its task', () => fixture(async root => {
   const interruption = { ...record('interrupted'), startupError: 'The first response was interrupted' };
   const api = client([interruption]);
@@ -129,7 +164,7 @@ test('a sub-agent and its fallback preserve depth in a dedicated space', () => f
 test('an unknown profile names the current ones and launches nothing', () => fixture(async root => {
   const api = client();
   await assert.rejects(new Orchestrator(api, root).create({ ...input, profile: 'research' }), /Unknown workflow profile research\. Current profiles: feature\. Read herdr:profiles/);
-  api.workflow = async () => ({ version: 1, profiles: [] });
+  api.workflowSnapshot = async () => { throw new Error("Current profiles: none; the user adds them in Herdr App's Workflow settings"); };
   await assert.rejects(new Orchestrator(api, root).create({ ...input, profile: 'feature' }), /Current profiles: none; the user adds them in Herdr App's Workflow settings/);
   assert.equal(api.calls.length, 0);
 }));

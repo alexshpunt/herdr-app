@@ -1381,11 +1381,12 @@ export default class Settings extends View {
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
+    const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
     const page = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
+      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight, cx)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
-        : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false)
         : this.section === "alerts" ? this.alerts(t)
         : this.section === "privacy" ? this.privacy(t)
         : this.updates(t)];
@@ -1427,7 +1428,7 @@ export default class Settings extends View {
         cx.stop_propagation();
       }))
       .w_full()
-      .h(Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2)))
+      .h(dialogHeight)
       .min_h(0)
       .items_start()
       .on_key_down((e, cx) => {

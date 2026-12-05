@@ -646,6 +646,8 @@ pub enum Request {
     PaneViewReady { pane: String },
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
+    /// Settings' full role data stays on this in-process route, never the control wire.
+    WorkflowEditor { action: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
     /// A browser pane asked for a new window: a link clicked in the shown tab.
     BrowserLink { url: String, pane: Option<String> },
     /// A link resolved off the UI thread (a file on another machine), to open
@@ -1614,7 +1616,11 @@ fn exec_future_at(command: String, args: Vec<String>, cwd: Option<String>, on: O
 }
 
 fn settings_frame_declarations() -> String {
-    format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
+    format!(r#"{DECLARATIONS}
+export function unavailableLayoutOptions(): unknown;
+type WorkflowPromptFields = {{ systemPromptMode?: "none" | "append" | "replace"; systemPrompt?: string | null }};
+export function workflow(action: "get" | "set" | "add" | "remove", args: object | null, editor: true):
+  Promise<{{ version: 1; profiles: (WorkflowProfile & WorkflowPromptFields)[] }}>;"#)
 }
 
 fn module(inst: Instance, copy: u64) -> HostModule {
@@ -1735,13 +1741,19 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             })
         })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
-        .async_function("workflow", |a| {
+        .async_function("workflow", move |a| {
             let action = a.string(0)?;
             if !matches!(action, "get" | "set" | "add" | "remove" | "models") { return Err(HostError::new("workflow action is get, set, add, remove, or models")); }
             let allow_catalog_error = action == "models";
-            let cmd = json!({"do":format!("workflow.{action}"),"args":a.get(1).map(from_host).unwrap_or(Value::Null)});
+            let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             let (tx, rx) = std::sync::mpsc::channel();
-            request(Request::Control { cmd, reply: tx });
+            if action != "models" && matches!(a.get(2), Some(HostValue::Bool(true))) {
+                if !settings_frame { return Err(HostError::new("System prompt editing is only available in Workflow settings")); }
+                request(Request::WorkflowEditor { action: action.to_owned(), args, reply: tx });
+            } else {
+                let cmd = json!({"do":format!("workflow.{action}"),"args":args});
+                request(Request::Control { cmd, reply: tx });
+            }
             let (result_tx, result_rx) = async_channel::bounded(1);
             std::thread::spawn(move || { let _ = result_tx.send_blocking(rx.recv_timeout(Duration::from_secs(30))); });
             Ok(async move {

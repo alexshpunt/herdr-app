@@ -73,20 +73,12 @@ export class Orchestrator {
     for (const key of ['requestId', 'name', 'folder', 'message', 'profile']) nonempty(input[key], key);
     if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(input.folder)) throw new Error('folder must be an absolute path on the target machine');
     const origin = await this.client.context();
-    const config = await this.client.workflow();
-    const profile = config.profiles?.find(p => p.id === input.profile);
-    if (!profile) {
-      const ids = (config.profiles ?? []).map(p => p.id);
-      throw new Error(`Unknown workflow profile ${input.profile}. Current profiles: ${ids.length ? ids.join(', ') : 'none; the user adds them in Herdr App\'s Workflow settings'}. Read herdr:profiles for what each is for.`);
-    }
-    const model = nonempty(input.model ?? profile.model, 'model');
-    const fallback = input.fallbackModel === null ? undefined : (input.fallbackModel ?? profile.fallbackModel);
-    const thinking = input.thinking ?? profile.thinking ?? 'high';
+    const machine = input.machine ?? origin.machine ?? '';
     const key = hash(`${origin.machine ?? ''}\n${input.requestId}`);
     const file = path.join(this.root, `${key}.json`);
     const fingerprint = hash(JSON.stringify(placement.depth === undefined ? input : { input, depth: placement.depth }));
     await mkdir(this.root, { recursive: true, mode: 0o700 });
-    let receipt = { version: 1, requestId: input.requestId, fingerprint, name: input.name, model, outcome: 'unknown', detail: 'Launch intent saved; the effect is not yet confirmed. Inspect Herdr before using another requestId.', attempts: [] };
+    let receipt = { version: 1, requestId: input.requestId, fingerprint, name: input.name, outcome: 'unknown', detail: 'Launch intent saved; the effect is not yet confirmed. Inspect Herdr before using another requestId.', attempts: [] };
     try {
       const handle = await open(file, 'wx', 0o600);
       try { await handle.writeFile(JSON.stringify(receipt)); } finally { await handle.close(); }
@@ -120,6 +112,24 @@ export class Orchestrator {
         lock.close();
       }
     }
+    // No terminal request has been submitted. An inert staged file, if the
+    // response was lost, cannot start a second agent.
+    const notSubmitted = async error => {
+      try { await unlink(file); } catch {
+        throw Object.assign(new Error('The launch was not submitted but its receipt could not be cleared; inspect it before retrying.'), { code: 'HERDR_OUTCOME_UNKNOWN', effect: 'unknown' });
+      }
+      throw error;
+    };
+    let profile, model;
+    try {
+      profile = await this.client.workflowSnapshot(input.profile, machine);
+      model = nonempty(input.model ?? profile.model, 'model');
+      aborted(signal);
+    } catch (error) {
+      return notSubmitted(error);
+    }
+    const fallback = input.fallbackModel === null ? undefined : (input.fallbackModel ?? profile.fallbackModel);
+    const thinking = input.thinking ?? profile.thinking ?? 'high';
     let unsubmittedPrimary;
     const launch = async (chosen, space) => {
       aborted(signal);
@@ -130,7 +140,7 @@ export class Orchestrator {
       receipt.detail = 'Launch intent saved; inspect Herdr before retrying an unconfirmed launch.';
       await this.save(file, receipt);
       let target;
-      try { target = await this.client.launch({ ...input, model: chosen, thinking, space, depth: placement.depth }); }
+      try { target = await this.client.launch({ ...input, machine, model: chosen, thinking, space, depth: placement.depth, promptRef: profile.promptRef }); }
       catch (error) {
         if (receipt.attempts.length === 0 && error?.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied') unsubmittedPrimary = error;
         throw error;
@@ -195,12 +205,7 @@ export class Orchestrator {
       }
     } catch (error) {
       if (unsubmittedPrimary && error === unsubmittedPrimary) {
-        // Only this creator can remove its intent. Readers cannot launch until it is gone.
-        // If removal fails, retain the conservative unknown receipt instead.
-        try { await unlink(file); } catch {
-          throw Object.assign(new Error('The launch was not submitted but its receipt could not be cleared; inspect it before retrying.'), { code: 'HERDR_OUTCOME_UNKNOWN', effect: 'unknown' });
-        }
-        throw error;
+        return notSubmitted(error);
       }
       receipt.detail = `${error.message}. Inspect the existing agent before using another requestId.`;
       // A failed observation is not proof that the launch failed.

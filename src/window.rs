@@ -4250,10 +4250,12 @@ impl AppWindow {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             "machine.list" => { self.answer(crate::hc::machine_catalog(&self.core)); return; }
-            "workflow.get" => { self.answer(crate::workflow::get()); return; }
-            "workflow.set" => { self.answer(crate::workflow::set(a)); self.refresh_mods(cx); return; }
-            "workflow.add" => { self.answer(crate::workflow::add(a)); self.refresh_mods(cx); return; }
-            "workflow.remove" => { self.answer(crate::workflow::remove(a)); self.refresh_mods(cx); return; }
+            "workflow.get" | "workflow.set" | "workflow.add" | "workflow.remove" => {
+                let action = &name["workflow.".len()..];
+                self.answer(crate::workflow::command(action, a, false));
+                if action != "get" { self.refresh_mods(cx); }
+                return;
+            }
             "workflow.models" => {
                 if a.get("machine").is_some_and(|m| !m.is_string() && !m.is_null()) { return self.fail("machine must be a string"); }
                 let machine = match Self::arg(a, "machine") {
@@ -4274,6 +4276,7 @@ impl AppWindow {
             }
             // ---- spaces
             "space.new" => {
+                if !a["profile"].is_null() { return self.fail("space.new profile needs a saved role id and a bare Pi command (argv: [\"pi\"])"); }
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, owner, window);
@@ -5734,6 +5737,10 @@ impl AppWindow {
         let argv = Self::argv(args)?;
         let program = argv.first()?.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
         if !matches!(program.as_str(), "pi" | "pi.cmd" | "pi.exe") { return None; }
+        if name == "space.new" && !args["profile"].is_null()
+            && (argv.len() != 1 || Self::arg(args, "profile").is_none_or(|id| id.trim().is_empty())) {
+            return None;
+        }
         let mut args = args.clone();
         if name == "terminal.open" {
             let place = Self::arg(&args, "place").unwrap_or("tab");
@@ -5830,17 +5837,27 @@ impl AppWindow {
         matches!(name, "tab.new" | "space.new")
             && Self::focus(args) == Some(true)
             && Self::arg(args, "task").is_none()
+            && args["profile"].is_null()
             && Self::argv(args).is_some_and(|argv| argv.len() == 1)
     }
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { crate::pi_install::launch(&core, machine.as_deref()) }).await;
+            let profile = Self::owned(&args, "profile");
+            let result = cx.background_executor().spawn(async move {
+                let target = machine.as_deref();
+                let mut runtime = crate::pi_install::launch(&core, target)?;
+                if let Some(profile) = profile {
+                    runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
+                }
+                Ok::<_, String>(runtime)
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let response = match result {
                     Ok(mut runtime) => {
                         let mut args = args;
+                        if let Some(fields) = args.as_object_mut() { fields.remove("profile"); }
                         if let Some(argv) = Self::argv(&args) { runtime.extend(argv.into_iter().skip(1)); }
                         // These paths came from the target's Node installer, not the
                         // viewer. Leave native Windows on its existing direct route.
@@ -5868,6 +5885,12 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
+            Request::WorkflowEditor { action, args, reply } => {
+                cx.background_executor().spawn(async move {
+                    let result = crate::workflow::command(&action, &args, true);
+                    let _ = reply.send(result.unwrap_or_else(|error| json!({"error":error})));
+                }).detach();
+            }
             Request::Control { cmd, reply } => {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
@@ -5892,15 +5915,13 @@ impl AppWindow {
                         }).detach();
                         return;
                     }
-                    if matches!(name, "workflow.get" | "workflow.set" | "workflow.add" | "workflow.remove") {
+                    if matches!(name, "workflow.get" | "workflow.set" | "workflow.add" | "workflow.remove" | "workflow.snapshot") {
                         let command = crate::commands::find(name).expect("registered workflow command");
-                        let name = name.to_owned();
+                        let core = self.core.clone();
                         cx.background_executor().spawn(async move {
-                            let result = crate::commands::validate_args(command, &args).and_then(|()| match name.as_str() {
-                                "workflow.get" => crate::workflow::get(),
-                                "workflow.set" => crate::workflow::set(&args),
-                                "workflow.add" => crate::workflow::add(&args),
-                                _ => crate::workflow::remove(&args),
+                            let result = crate::commands::validate_args(command, &args).and_then(|()| {
+                                if command.name == "workflow.snapshot" { crate::workflow::snapshot(&core, &args) }
+                                else { crate::workflow::command(&command.name["workflow.".len()..], &args, false) }
                             });
                             let _ = reply.send(result.unwrap_or_else(|error| json!({"error":error})));
                         }).detach();

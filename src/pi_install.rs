@@ -55,6 +55,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/request.mjs"),
     ),
     (
+        "workflow-prompt.mjs",
+        include_str!("../integrations/orchestration/workflow-prompt.mjs"),
+    ),
+    (
         "resume.mjs",
         include_str!("../integrations/orchestration/resume.mjs"),
     ),
@@ -414,6 +418,30 @@ pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
     ensure(core, on)?;
     runtime_argv(&status(on))
 }
+/// Store literal bytes on the target. An immutable, private file can be
+/// reopened after a crash, unlike a launch-scoped temporary file.
+pub fn stage_workflow_prompt(core: &Core, on: Option<&str>, node: &str, bytes: &[u8]) -> Result<String, String> {
+    let result = core.call_timeout(
+        "machine.exec",
+        json!({
+            "on": on,
+            "argv": [node, "-e", include_str!("../scripts/stage-workflow-prompt.cjs")],
+            "input": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "timeout": 15,
+        }),
+        Duration::from_secs(20),
+    ).map_err(|_| "Cannot stage the workflow system prompt on the target; check its Core connection".to_owned())?;
+    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
+        return Err("Cannot write the workflow system prompt snapshot in the target user's private home directory".into());
+    }
+    let id = base64::engine::general_purpose::STANDARD
+        .decode(result["stdout"].as_str().unwrap_or_default()).ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|text| text.len() == 32 && text.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
+        .ok_or("The target did not confirm the workflow system prompt snapshot")?;
+    Ok(id)
+}
+
 fn runtime_argv(receipt: &Value) -> Result<Vec<String>, String> {
     let argv = receipt["launch"]
         .as_array()
