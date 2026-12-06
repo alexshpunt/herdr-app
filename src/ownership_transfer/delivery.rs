@@ -1,6 +1,7 @@
 //! Durable transfer outbox and fenced, typed delivery to managed Pi sessions.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -175,13 +176,14 @@ fn dispatch(
     recipient: &Identity,
     current: bool,
     active: &str,
+    accepted: bool,
 ) -> Result<Option<Ack>, String> {
     if kind == "gain" && !current {
         return Ok(Some(Ack::Superseded));
     }
     let mut record = get_record(core, &recipient.terminal)?;
     let pi = pi_identity(&record, recipient)?;
-    if record["state"] == "asleep" && kind == "gain" {
+    if record["state"] == "asleep" && kind == "gain" && !accepted {
         record = agents::wake_for_ownership(core, &recipient.terminal, &record, &pi)?;
     }
     if !current_identity(&record, &pi_identity(&record, recipient)?) {
@@ -281,7 +283,11 @@ fn drain_key(core: &Core, key: &DocKey) -> Result<bool, String> {
                 || stored["targetSession"] != intent.request.target.session
                 || stored["owner"] != json!(intent.request.owner);
             let result = if current || superseded {
-                dispatch(core, &intent, epoch, kind, recipient, current, active)
+                let accepted =
+                    receipt.as_ref().and_then(|r| r.states.get(kind)) == Some(&Ack::Queued);
+                dispatch(
+                    core, &intent, epoch, kind, recipient, current, active, accepted,
+                )
             } else {
                 Ok(None)
             };
@@ -331,10 +337,7 @@ pub(crate) fn schedule_delivery(
     peers: &[String],
     events: &HashSet<(String, String)>,
 ) {
-    if !core.hello["methods"]
-        .as_array()
-        .is_some_and(|methods| methods.iter().any(|method| method == "doc.list"))
-    {
+    if !doc_listing_supported(core) {
         return;
     }
     let now = Instant::now();
@@ -577,10 +580,7 @@ pub(crate) fn admit_report(
         || relations::address(&input.target.terminal).is_err()
         || relations::address(&input.target.root).is_err()
         || input.report.content.len() > 96 * 1024
-        || !matches!(
-            input.report.custom_type.as_str(),
-            "herdr-replica" | "herdr-replica-closed"
-        )
+        || input.report.custom_type != "herdr-replica"
     {
         return json!({"state":"refused"});
     }

@@ -60,6 +60,13 @@ fn route(record: &Value) -> Option<Value> {
         }))
     .then_some(value)
 }
+pub(crate) fn coordinates_ownership(record: &Value) -> bool {
+    let (app, epoch) = identity();
+    route(record).is_some_and(|route| route["app"] == *app
+        && route["epoch"] == *epoch
+        && route["ownershipReports"] == 1
+        && route["ownershipEpoch"] == *epoch)
+}
 /// Re-read ownership before updating a cached route. terminal.run puts routes
 /// on newly created terminals atomically; this path covers adoption/restart.
 pub fn publish(core: &Core, address: &str, expected: &Value) -> anyhow::Result<()> {

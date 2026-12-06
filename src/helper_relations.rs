@@ -222,21 +222,16 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
     })
 }
 
-#[cfg(test)]
-fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, String> {
-    if before.get("state") != after.get("state")
-        || before.get("pid") != after.get("pid")
-        || before.get("foreground") != after.get("foreground")
-        || crate::agents::summary("", before, None)["exited"]
-            != crate::agents::summary("", after, None)["exited"]
-        || before.pointer("/labels/herdr.pi") != after.pointer("/labels/herdr.pi")
-        || before.pointer("/labels/herdr.helper-owner")
-            != after.pointer("/labels/herdr.helper-owner")
-        || before.pointer("/labels/herdr.relation") != after.pointer("/labels/herdr.relation")
-    {
+fn normalize_read(
+    terminal: &str,
+    before: &Value,
+    after: &Value,
+    doc: &Value,
+) -> Result<Value, String> {
+    if observation(before) != observation(after) {
         return Ok(json!({"pending":true}));
     }
-    normalize(after, doc)
+    resolve(terminal, after, doc)
 }
 
 pub(crate) fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
@@ -498,11 +493,7 @@ fn read_one(
     let doc = core
         .call_timeout("doc.get", key.args(), remaining()?)
         .map_err(|e| e.to_string())?;
-    let after = record()?;
-    if observation(&before) != observation(&after) {
-        return Ok(json!({"pending":true}));
-    }
-    resolve(terminal, &after, &doc)
+    normalize_read(terminal, &before, &record()?, &doc)
 }
 
 #[cfg(test)]
@@ -756,11 +747,11 @@ mod tests {
             .to_string()
             .into();
         assert_eq!(
-            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            normalize_read("t1", &before, &after, &json!({"version":0,"value":null})).unwrap(),
             json!({"pending":true})
         );
         assert_eq!(
-            normalize_read(&before, &before, &json!({"version":0,"value":null})).unwrap(),
+            normalize_read("t1", &before, &before, &json!({"version":0,"value":null})).unwrap(),
             json!({"owner":"workstation/t1","ownerSession":"owner","kind":"replica"})
         );
     }
@@ -798,15 +789,18 @@ mod tests {
             ("/labels/herdr.pi", json!("changed")),
             ("/labels/herdr.helper-owner", json!("changed")),
             ("/labels/herdr.relation", json!("subagent")),
+            ("/labels/herdr.helper-root", json!("changed")),
         ] {
             let mut after = before.clone();
             if pointer == "/foreground" {
                 after["foreground"] = value;
+            } else if pointer == "/labels/herdr.helper-root" {
+                after["labels"]["herdr.helper-root"] = value;
             } else {
                 *after.pointer_mut(pointer).unwrap() = value;
             }
             assert_eq!(
-                normalize_read(&before, &after, &doc).unwrap(),
+                normalize_read("t1", &before, &after, &doc).unwrap(),
                 json!({"pending": true})
             );
         }
@@ -821,10 +815,46 @@ mod tests {
         let mut after = before.clone();
         after["status"] = Value::Null;
         assert_eq!(
-            normalize_read(&before, &after, &json!({"version":0,"value":null})).unwrap(),
+            normalize_read("t1", &before, &after, &json!({"version":0,"value":null})).unwrap(),
             json!({"pending":true})
         );
     }
+    #[test]
+    fn teleported_agent_is_cached_under_its_root_and_requires_matching_arrival() {
+        let active = "peer/t2";
+        let root = "t1";
+        let mut record = record();
+        record["labels"]["herdr.helper-root"] =
+            json!({"root":root,"session":"s1","operationId":"arrival-1"})
+                .to_string()
+                .into();
+        let correct = json!({"version":22,"value":{
+            "version":2,"targetSession":"s1","active":active,"ownerRevision":4,
+            "owner":{"terminal":"peer/t3","session":"owner"},"relation":"tamed","pending":null,
+            "arrival":{"terminal":active,"operationId":"arrival-1","tokenHash":"a".repeat(64)}
+        }});
+        let cache = Cache::default();
+        let observed = observation(&record);
+        assert_eq!(
+            resolve(active, &record, &correct).unwrap()["owner"],
+            "peer/t3"
+        );
+        assert_eq!(revision(&correct), 4);
+        let mut wrong = correct.clone();
+        wrong["value"]["arrival"]["operationId"] = json!("arrival-2");
+        assert!(resolve(active, &record, &wrong).is_err());
+        let now = std::time::Instant::now();
+        cache
+            .observed(active, Some(&observed), now, || {
+                resolve(active, &record, &correct)
+            })
+            .unwrap();
+        let active_key = DocKey::from_root(active).unwrap();
+        assert!(!cache.invalidate(active_key.machine, active_key.name));
+        let root_key = DocKey::from_root(root).unwrap();
+        assert!(cache.invalidate(root_key.machine, root_key.name));
+    }
+
     #[test]
     fn validates_addresses() {
         assert_eq!(

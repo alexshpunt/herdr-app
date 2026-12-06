@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -113,6 +113,12 @@ fn save_attempt(attempt: Option<&Attempt>) -> Result<(), String> {
     .map_err(|e| format!("Cannot save ownership recovery: {e}"))
 }
 
+fn doc_listing_supported(core: &Core) -> bool {
+    core.hello["methods"].as_array().is_some_and(|methods| {
+        methods.iter().any(|method| method == "doc.list")
+    })
+}
+
 fn get_doc(core: &Core, key: &DocKey) -> Result<Value, String> {
     core.call_timeout("doc.get", key.args(), READ_TIMEOUT)
         .map_err(|e| format!("Cannot read ownership on its root Core: {e:#}"))
@@ -189,6 +195,19 @@ fn read_edge(core: &Core, terminal: &str) -> Result<Edge, String> {
 // A read at the base version cannot establish that a routed write is finished.
 // The journal stays in place until either the marker appears or its CAS can no
 // longer win. Block graph mutations globally while either graph is possible.
+#[derive(Debug, PartialEq, Eq)]
+enum ObservedAttempt { Committed, CannotLand, Unconfirmed }
+
+fn observe_attempt(doc: &Value, attempt: &Attempt) -> ObservedAttempt {
+    if doc["value"][MARKER] == attempt.marker {
+        ObservedAttempt::Committed
+    } else if doc["version"].as_u64().is_some_and(|version| version > attempt.base) {
+        ObservedAttempt::CannotLand
+    } else {
+        ObservedAttempt::Unconfirmed
+    }
+}
+
 fn reconcile(core: &Core) -> Result<Option<Attempt>, String> {
     let Some(attempt) = load_attempt()? else {
         return Ok(None);
@@ -197,9 +216,7 @@ fn reconcile(core: &Core) -> Result<Option<Attempt>, String> {
     let Ok(doc) = get_doc(core, &attempt.key) else {
         return Ok(Some(attempt));
     };
-    if doc["value"][MARKER] == attempt.marker
-        || doc["version"].as_u64().is_some_and(|v| v > attempt.base)
-    {
+    if observe_attempt(&doc, &attempt) != ObservedAttempt::Unconfirmed {
         save_attempt(None)?;
         return Ok(None);
     }
@@ -240,13 +257,13 @@ fn commit(
             Err(WriteFailure::Conflict)
         }
         _ => match get_doc(core, &attempt.key) {
-            Ok(doc) if doc["value"][MARKER] == attempt.marker => {
+            Ok(doc) if observe_attempt(&doc, &attempt) == ObservedAttempt::Committed => {
                 if let Err(error) = save_attempt(None) {
                     tracing::warn!("{error}");
                 }
                 Ok(json!({"version":doc["version"]}))
             }
-            Ok(doc) if doc["version"].as_u64().is_some_and(|v| v > base) => {
+            Ok(doc) if observe_attempt(&doc, &attempt) == ObservedAttempt::CannotLand => {
                 if let Err(error) = save_attempt(None) {
                     tracing::warn!("{error}");
                 }
@@ -314,6 +331,9 @@ fn check_graph(core: &Core, target: &Identity, owner: &Identity) -> Result<(), S
 
 fn probe(core: &Core, id: &Identity, record: &Value) -> Result<(), String> {
     let pi = pi_identity(record, id)?;
+    if !crate::app_mailbox::coordinates_ownership(record) {
+        return Err(format!("{} is not ready to receive ownership changes from this App", id.terminal));
+    }
     if pi["ownershipEvents"] != 1 {
         return Err(format!(
             "Reload {} with current Pi Agent IDE and Herdr Workflow enabled",
@@ -437,6 +457,9 @@ fn snapshot(core: &Core, edge: &Edge, request: &DropRequest) -> Value {
 }
 
 fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure> {
+    if !doc_listing_supported(core) {
+        return Err("The Core must support ownership delivery recovery before an agent can move".into());
+    }
     validate_identity(&request.target)?;
     validate_identity(&request.owner)?;
     if !valid_user_id(&request.request_id) {
@@ -557,6 +580,7 @@ fn verify_pi_unchanged(core: &Core, id: &Identity, before: &Value) -> Result<(),
     let record = get_record(core, &id.terminal)?;
     let pi = pi_identity(&record, id)?;
     if pi["ownershipEvents"] != 1
+        || !crate::app_mailbox::coordinates_ownership(&record)
         || agents::pi_label(before)
             .is_none_or(|previous| pi["pid"] != previous["pid"] || pi["token"] != previous["token"])
         || (record["state"] != "asleep" && !current_identity(&record, &pi))
@@ -593,6 +617,14 @@ mod tests {
             terminal: terminal.into(),
             session: session.into(),
         }
+    }
+
+    #[test]
+    fn lost_reply_needs_a_marker_or_a_version_that_excludes_the_write() {
+        let attempt = Attempt { origin: "app-core".into(), key: DocKey::from_root("peer/t1").unwrap(), base: 0, marker: "move-1".into() };
+        assert_eq!(observe_attempt(&json!({"version":0,"value":null}), &attempt), ObservedAttempt::Unconfirmed);
+        assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"other"}}), &attempt), ObservedAttempt::CannotLand);
+        assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"move-1"}}), &attempt), ObservedAttempt::Committed);
     }
 
     #[test]
