@@ -38,7 +38,7 @@ impl Intent {
             .iter()
             .map(|old| ("loss", old))
             .chain(std::iter::once(("moved", &self.request.target)))
-            .chain(std::iter::once(("gain", &self.request.owner)))
+            .chain(self.request.owner.iter().map(|owner| ("gain", owner)))
     }
 }
 
@@ -630,7 +630,7 @@ fn admit_locked(
     }
     if let Some(gain) = intents(edge.stored())?.into_iter().find(|intent| {
         intent.revision.unwrap_or(input.revision) == input.revision
-            && intent.request.owner == *caller
+            && intent.request.owner.as_ref() == Some(caller)
             && input.target.session.as_deref() == Some(intent.request.target.session.as_str())
     }) {
         let (_, receipt) = read_receipt(core, &gain.key(&edge.key))?;
@@ -722,7 +722,7 @@ mod tests {
         let request = DropRequest {
             request_id: "move-1".into(),
             target: helper.clone(),
-            owner: gaining.clone(),
+            owner: Some(gaining.clone()),
         };
         let intent = Intent::new(request, Some(losing.clone()), json!({}), Some(1));
         let mut blocked = HashSet::new();
@@ -746,7 +746,7 @@ mod tests {
             DropRequest {
                 request_id: "move-2".into(),
                 target: helper.clone(),
-                owner: losing,
+                owner: Some(losing),
             },
             Some(gaining),
             json!({}),
@@ -763,6 +763,28 @@ mod tests {
             }
         ));
         assert_eq!(attempted, [helper]);
+    }
+
+    #[test]
+    fn becoming_independent_never_dispatches_a_gain() {
+        let target = Identity {
+            terminal: "t1".into(),
+            session: "helper".into(),
+        };
+        let old_owner = Identity {
+            terminal: "t2".into(),
+            session: "old-owner".into(),
+        };
+        let request = DropRequest {
+            request_id: "root-drop".into(),
+            target: target.clone(),
+            owner: None,
+        };
+        let intent = Intent::new(request, Some(old_owner.clone()), json!({}), Some(1));
+        assert_eq!(
+            intent.recipients().collect::<Vec<_>>(),
+            [("loss", &old_owner), ("moved", &target)]
+        );
     }
 
     #[test]

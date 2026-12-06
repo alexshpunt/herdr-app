@@ -122,24 +122,28 @@ export function terminalSleepOptions(options: { terminal: string; sleep_after?: 
  * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
  * The promise rejects while the local event stream is unavailable. */
 export function helperRelations(terminals: string[]): Promise<Record<string,
-  { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null } |
+  { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null;
+    launchRelation?: "subagent" | "replica" | null; targetSession?: string } |
   { pending: true } | { error: string }
 >>;
 
 /** Monotone invalidation revision for cached helper ownership. Watch the
  * "helperRelations" snapshot key, then re-read affected relations. */
 export function helperRelationsRevision(): number;
-/** Transfer ownership between managed Pi sessions on the same machine. The
- * App checks exact identities, capabilities and the current graph. A committed
- * reply confirms the edge; recipient notices may still be pending. Retry an
- * unknown reply only with the same request ID and identities. Live. */
+/** Transfer ownership between managed Pi sessions on the same machine. Set owner to
+ * null to make the target independent. The App checks exact identities and the
+ * current graph. When a working Pi needs confirmation, retry with the returned
+ * confirmation and the original request. A committed reply confirms the edge;
+ * notices may still be pending. Retry an unknown reply only with the same request. */
 export function reparentAgent(request: {
   requestId: string;
   target: { terminal: string; session: string };
-  owner: { terminal: string; session: string };
+  owner: { terminal: string; session: string } | null;
+  confirmation?: string;
 }): Promise<
   { state: "committed" | "unchanged" } |
-  { state: "refused" | "unknown"; reason: string }
+  { state: "confirmation-required"; confirmation: string } |
+  { state: "refused" | "failed" | "unknown"; reason: string }
 >;
 
 export interface WorkflowProfile {

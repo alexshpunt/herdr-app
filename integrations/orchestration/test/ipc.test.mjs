@@ -186,6 +186,20 @@ test('ownership IPC authenticates the exact recipient before preparing a synchro
   assert.deepEqual(events, [ownershipEvent(), report, report, report, unstarted]);
 });
 
+test('independent ownership events may reach only quiet recipients', async t => {
+  const events = [];
+  const ipc = await startAgentIpc({ pid: 7, session: recipient.session, terminal: 't1',
+    prepareOwnership: async event => () => { events.push(event.kind); return { state: 'persisted' }; },
+  });
+  t.after(() => ipc.stop());
+
+  for (const [kind, expected] of [['loss', 'persisted'], ['moved', 'persisted'], ['gain', 'refused']]) {
+    const event = { ...ownershipEvent(kind), id: kind, requestId: 'root-drop', oldOwner: recipient, newOwner: null };
+    assert.equal((await requestAgentMessage(ipc, ownershipRequest(event))).state, expected);
+  }
+  assert.deepEqual(events, ['loss', 'moved']);
+});
+
 test('ownership IPC cannot dispatch after validation if the client disconnected or its deadline elapsed', async t => {
   let entered, finishValidation, dispatched = 0;
   let enteredValidation, validation;

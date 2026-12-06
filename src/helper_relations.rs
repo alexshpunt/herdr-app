@@ -222,6 +222,36 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
     })
 }
 
+/// A normalized current kind can be "tamed" even for an original replica.
+pub(crate) fn launch_relation(
+    terminal: &str,
+    record: &Value,
+    doc: &Value,
+) -> Result<Option<&'static str>, String> {
+    let pi = crate::agents::pi_label(record).ok_or("Missing Pi launch identity")?;
+    let first_session = pi["helperSession"]
+        .as_str()
+        .is_none_or(|first| pi["session"] == first);
+    let inherited = lineage(record)?.filter(|root| root["root"] != terminal);
+    let value = if inherited.is_some() {
+        // Only a committed v2 route can prove the first session's provenance at
+        // a different terminal. A missing field is not an independent launch.
+        doc["value"]
+            .get("launchRelation")
+            .ok_or("Cannot verify the original helper type")?
+    } else if first_session {
+        &record["labels"]["herdr.relation"]
+    } else {
+        &Value::Null
+    };
+    match value {
+        Value::Null => Ok(None),
+        Value::String(kind) if kind == "replica" => Ok(Some("replica")),
+        Value::String(kind) if kind == "subagent" => Ok(Some("subagent")),
+        _ => Err("Cannot verify the original helper type".into()),
+    }
+}
+
 fn normalize_read(
     terminal: &str,
     before: &Value,
@@ -493,7 +523,16 @@ fn read_one(
     let doc = core
         .call_timeout("doc.get", key.args(), remaining()?)
         .map_err(|e| e.to_string())?;
-    normalize_read(terminal, &before, &record()?, &doc)
+    let after = record()?;
+    let mut normalized = normalize_read(terminal, &before, &after, &doc)?;
+    if normalized["pending"] != true
+        && let Ok(kind) = launch_relation(terminal, &after, &doc)
+        && let Some(pi) = crate::agents::pi_label(&after)
+    {
+        normalized["launchRelation"] = json!(kind);
+        normalized["targetSession"] = pi["session"].clone();
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -502,6 +541,56 @@ mod tests {
     fn record() -> Value {
         json!({"state":"live","pid":42,"labels":{"herdr.pi":json!({"version":1,"pid":42,"session":"s1","helperSession":"s1"}).to_string(),"herdr.helper-owner":json!({"terminal":"workstation/t1","session":"owner"}).to_string(),"herdr.relation":"replica"}})
     }
+    #[test]
+    fn original_replica_cannot_be_mistaken_for_a_tamed_or_independent_session() {
+        let doc = json!({"version":4,"value":{
+            "version":1,"targetSession":"s1",
+            "owner":{"terminal":"t8","session":"owner"},"relation":"tamed"
+        }});
+        let mut original = record();
+        assert_eq!(
+            launch_relation("t1", &original, &doc).unwrap(),
+            Some("replica")
+        );
+        original["labels"]["herdr.pi"] = json!(
+            json!({
+                "version":1,"pid":42,"session":"different","helperSession":"s1"
+            })
+            .to_string()
+        );
+        assert_eq!(launch_relation("t1", &original, &doc).unwrap(), None);
+
+        let mut arrived = record();
+        arrived["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.relation");
+        arrived["labels"]["herdr.helper-root"] = json!(
+            json!({
+                "root":"t1","session":"s1","operationId":"step"
+            })
+            .to_string()
+        );
+        let mut moved = json!({"version":5,"value":{
+            "version":2,"targetSession":"s1","owner":null,"relation":null,
+            "launchRelation":"replica","active":"t2","ownerRevision":4,"pending":null,
+            "arrival":{"terminal":"t2","operationId":"step","tokenHash":"0".repeat(64)}
+        }});
+        assert_eq!(
+            resolve("t2", &arrived, &moved).unwrap()["owner"],
+            Value::Null
+        );
+        assert_eq!(
+            launch_relation("t2", &arrived, &moved).unwrap(),
+            Some("replica")
+        );
+        moved["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("launchRelation");
+        assert!(launch_relation("t2", &arrived, &moved).is_err());
+    }
+
     #[test]
     fn only_a_changed_identity_or_its_own_document_refreshes_ownership() {
         let cache = Cache::default();

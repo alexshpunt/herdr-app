@@ -198,8 +198,11 @@ fn write_locked(
                 ));
             }
         }
-        if stored["version"] != 2 && next.get("launchRelation").is_none() {
-            next["launchRelation"] = edge.record["labels"]["herdr.relation"].clone();
+        if stored["version"] != 2 {
+            next["launchRelation"] = json!(
+                relations::launch_relation(&active, &edge.record, &current)
+                    .map_err(Refusal::invalid)?
+            );
         }
     }
     if v2 {
@@ -211,8 +214,12 @@ fn write_locked(
             return Err(Refusal::conflict());
         }
     }
-    if let Some(provenance) = stored.get("launchRelation") {
-        next["launchRelation"] = provenance.clone();
+    if stored["version"] == 2 {
+        if let Some(provenance) = stored.get("launchRelation") {
+            next["launchRelation"] = provenance.clone();
+        } else if let Some(fields) = next.as_object_mut() {
+            fields.remove("launchRelation");
+        }
     }
     if stored.get(INTENTS).is_some() {
         next[INTENTS] = json!(delivery::unresolved(core, &edge).map_err(Refusal::unavailable)?);
