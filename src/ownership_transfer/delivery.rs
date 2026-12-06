@@ -179,6 +179,10 @@ fn replaced_session(record: &Value, expected: &Identity) -> bool {
     })
 }
 
+fn recipient_gone(record: &Value, expected: &Identity) -> bool {
+    replaced_session(record, expected)
+}
+
 fn dispatch(
     core: &Core,
     intent: &Intent,
@@ -193,7 +197,7 @@ fn dispatch(
         return Ok(Some(Ack::Superseded));
     }
     let mut record = match get_record_raw(core, &recipient.terminal) {
-        Ok(record) if !replaced_session(&record, recipient) => record,
+        Ok(record) if !recipient_gone(&record, recipient) => record,
         Ok(_) => return Ok(Some(Ack::RecipientGone)),
         Err(error) if hc::error_kind(&error) == Some("not_found") => {
             return Ok(Some(Ack::RecipientGone));
@@ -829,6 +833,22 @@ mod tests {
         assert!(!startup_launch_matches(&input, &caller, &launch));
         input.target.session = Some("published".into());
         assert!(!startup_timeout(&input));
+    }
+
+    #[test]
+    fn finished_recipient_releases_its_notice_without_treating_sleep_as_exit() {
+        let recipient = Identity {
+            terminal: "peer/t5".into(),
+            session: "original".into(),
+        };
+        let record = |state| {
+            json!({"state":state,"labels":{
+                "herdr.pi":json!({"version":1,"pid":42,"session":"original"}).to_string()
+            }})
+        };
+        assert!(!recipient_gone(&record("asleep"), &recipient));
+        assert!(!recipient_gone(&record("waking"), &recipient));
+        assert!(recipient_gone(&record("finished"), &recipient));
     }
 
     #[test]
