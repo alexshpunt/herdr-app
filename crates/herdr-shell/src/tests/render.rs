@@ -11549,6 +11549,64 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn virtual_list_item_cache_retains_both_presentations_on_a_return_sweep(cx: &mut TestAppContext) {
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+globalThis.first = 0;
+globalThis.hot = false;
+globalThis.described = new Map();
+export default class Rows extends View {
+  init() { this.scroll = VirtualListScrollHandle.new(); }
+  render() {
+    this.scroll.scroll_to_offset(first * 40);
+    return div().w(200).h(160).child(v_virtual_list("rows", 200, 40, String, range =>
+      Array.from({length: range.end - range.start}, (_, position) => {
+        if (range.geometry) {
+          const key = `${range.start + position}:${hot}`;
+          described.set(key, (described.get(key) ?? 0) + 1);
+        }
+        return div().h(40).w_full();
+      }), {
+      item_cache: range => Array.from({length: range.end - range.start}, () => String(hot))
+    }).track_scroll(this.scroll));
+  }
+}
+"#;
+    let (runtime, _, view, mut context) = mount_list_source(cx, source);
+    for first in (0..200).step_by(4) {
+        runtime
+            .eval_for_benchmark(&format!("first = {first}; hot = false"))
+            .unwrap();
+        redraw_and_read(&mut context, &view);
+        runtime.eval_for_benchmark("hot = true").unwrap();
+        redraw_and_read(&mut context, &view);
+    }
+    runtime
+        .eval_for_benchmark(
+            "if (described.size !== 400) throw new Error('the sweep must visit both presentations of every row');
+             globalThis.forward = new Map(described)",
+        )
+        .unwrap();
+
+    for first in (0..200).step_by(4).rev() {
+        runtime
+            .eval_for_benchmark(&format!("first = {first}; hot = true"))
+            .unwrap();
+        redraw_and_read(&mut context, &view);
+        runtime.eval_for_benchmark("hot = false").unwrap();
+        redraw_and_read(&mut context, &view);
+    }
+    runtime
+        .eval_for_benchmark(
+            "for (const [key, count] of described) {
+               if (count !== forward.get(key)) throw new Error('unchanged row rebuilt: ' + key);
+             }",
+        )
+        .expect("return sweep reuses both row presentations");
+}
+
+#[gpui::test]
 fn virtual_list_does_not_reuse_another_views_rows(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
