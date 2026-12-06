@@ -256,6 +256,14 @@ fn commit(
             }
             Err(WriteFailure::Conflict)
         }
+        Err(error) if matches!(hc::error_kind(&error), Some("invalid_params" | "unknown_method" | "machine_unknown")) => {
+            // These are pre-dispatch/validation refusals, not a lost CAS
+            // reply. Do not leave an unrelated ownership graph fenced.
+            if let Err(clear) = save_attempt(None) {
+                tracing::warn!("{clear}");
+            }
+            Err(WriteFailure::Refused(format!("Core refused the ownership change: {error:#}")))
+        }
         _ => match get_doc(core, &attempt.key) {
             Ok(doc) if observe_attempt(&doc, &attempt) == ObservedAttempt::Committed => {
                 if let Err(error) = save_attempt(None) {

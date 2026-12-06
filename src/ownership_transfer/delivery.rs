@@ -53,6 +53,7 @@ enum Ack {
     Queued,
     Persisted,
     Superseded,
+    RecipientGone,
 }
 
 impl Ack {
@@ -168,6 +169,13 @@ pub(super) fn replay(
     }
 }
 
+fn replaced_session(record: &Value, expected: &Identity) -> bool {
+    agents::pi_label(record).is_some_and(|pi| {
+        pi["session"] != expected.session
+            && (current_identity(record, &pi) || record["state"] == "asleep")
+    })
+}
+
 fn dispatch(
     core: &Core,
     intent: &Intent,
@@ -181,7 +189,14 @@ fn dispatch(
     if kind == "gain" && !current {
         return Ok(Some(Ack::Superseded));
     }
-    let mut record = get_record(core, &recipient.terminal)?;
+    let mut record = match get_record_raw(core, &recipient.terminal) {
+        Ok(record) if !replaced_session(&record, recipient) => record,
+        Ok(_) => return Ok(Some(Ack::RecipientGone)),
+        Err(error) if hc::error_kind(&error) == Some("not_found") => {
+            return Ok(Some(Ack::RecipientGone));
+        }
+        Err(error) => return Err(format!("Cannot inspect {}: {error:#}", recipient.terminal)),
+    };
     let pi = pi_identity(&record, recipient)?;
     if record["state"] == "asleep" && kind == "gain" && !accepted {
         record = agents::wake_for_ownership(core, &recipient.terminal, &record, &pi)?;
@@ -258,12 +273,22 @@ fn drain_key(core: &Core, key: &DocKey) -> Result<bool, String> {
         } else {
             &intent.request.target.terminal
         };
-        let current = epoch == revision
-            && stored["targetSession"] == intent.request.target.session
-            && stored["owner"] == json!(intent.request.owner)
+        let active_record = get_record_raw(core, active);
+        // Temporary loss of an active route is not proof of supersession.
+        let target_gone = match &active_record {
+            Ok(record) => replaced_session(record, &intent.request.target),
+            Err(error) => hc::error_kind(error) == Some("not_found") && stored["pending"].is_null(),
+        };
+        let superseded = epoch != revision
+            || stored["targetSession"] != intent.request.target.session
+            || stored["owner"] != json!(intent.request.owner)
+            || target_gone;
+        let current = !superseded
             && stored["pending"].is_null()
-            && matches!(get_record_raw(core, active), Ok(ref record) if pi_identity(record, &intent.request.target).is_ok()
-                && relations::resolve(active, record, &doc).is_ok());
+            && active_record.is_ok_and(|record| {
+                pi_identity(&record, &intent.request.target).is_ok()
+                    && relations::resolve(active, &record, &doc).is_ok()
+            });
         for (kind, recipient) in intent.recipients() {
             if receipt
                 .as_ref()
@@ -277,11 +302,6 @@ fn drain_key(core: &Core, key: &DocKey) -> Result<bool, String> {
                 continue;
             }
 
-            // A pending handoff is not a superseding ownership state. A
-            // temporary loss of the active route is likewise not proof of loss.
-            let superseded = epoch != revision
-                || stored["targetSession"] != intent.request.target.session
-                || stored["owner"] != json!(intent.request.owner);
             let result = if current || superseded {
                 let accepted =
                     receipt.as_ref().and_then(|r| r.states.get(kind)) == Some(&Ack::Queued);
@@ -383,21 +403,7 @@ pub(crate) fn schedule_delivery(
                 READ_TIMEOUT,
             ) {
                 Ok(list) => {
-                    for entry in list["docs"].as_array().into_iter().flatten() {
-                        if let Some(name) = entry["name"].as_str() {
-                            let key = DocKey {
-                                machine: machine.clone(),
-                                name: name.to_owned(),
-                            };
-                            // Mailboxes share the ho prefix. Read their value
-                            // once on reconnect, not on every mailbox event.
-                            if get_doc(&core, &key)
-                                .is_ok_and(|doc| doc["value"].get(INTENTS).is_some())
-                            {
-                                pending.insert(key);
-                            }
-                        }
-                    }
+                    pending.extend(recovery_keys(&machine, &list, |key| get_doc(&core, key)))
                 }
                 Err(_) => delayed_scans.push(machine),
             }
@@ -418,6 +424,29 @@ pub(crate) fn schedule_delivery(
         }
         work.running = false;
     });
+}
+
+fn recovery_keys(
+    machine: &str,
+    list: &Value,
+    mut read: impl FnMut(&DocKey) -> Result<Value, String>,
+) -> impl Iterator<Item = DocKey> {
+    list["docs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| {
+            let key = DocKey {
+                machine: machine.to_owned(),
+                name: entry["name"].as_str()?.to_owned(),
+            };
+            // Mailboxes share the ho prefix. Skip only a confirmed non-outbox;
+            // the worker retries read failures even if no more events arrive.
+            match read(&key) {
+                Ok(doc) if doc["value"].get(INTENTS).is_none() => None,
+                _ => Some(key),
+            }
+        })
 }
 
 fn take_due<K: Clone + Eq + std::hash::Hash>(
@@ -468,7 +497,60 @@ struct Claimant {
     session: String,
 }
 
-fn report_edge(core: &Core, input: &ReportInput, crash: &Value) -> Result<Option<Edge>, String> {
+fn startup_timeout(input: &ReportInput) -> bool {
+    input.report.details["reason"] == "startup-timeout" && input.target.session.is_none()
+}
+
+fn startup_launch_matches(input: &ReportInput, caller: &Identity, record: &Value) -> bool {
+    input.revision == 0
+        && input.target.pid.is_none()
+        && input.target.terminal == input.target.root
+        && record["state"] == "live"
+        && record[agents::PI_CRASH].is_null()
+        // An invalid or stale published label is not an unpublished Pi.
+        && record.pointer("/labels/herdr.pi").is_none()
+        && record.pointer("/labels/herdr.helper-root").is_none()
+        && matches!(record["labels"]["herdr.relation"].as_str(), Some("subagent" | "replica"))
+        && relations::label(record, "herdr.helper-owner").ok().flatten() == Some(json!(caller))
+}
+
+fn startup_edge(
+    core: &Core,
+    input: &ReportInput,
+    caller: &Identity,
+    record: Value,
+) -> Result<Option<Edge>, String> {
+    if !startup_launch_matches(input, caller, &record) {
+        return Ok(None);
+    }
+    let root = input.target.root.clone();
+    let key = DocKey::from_root(&root)?;
+    let doc = get_doc(core, &key)?;
+    relations::validate_document(&doc)?;
+    // A warning before the helper publishes has no session to authorize. The
+    // immutable launch relation is sufficient only in the absence of a CAS.
+    if doc["version"] != 0 {
+        return Ok(None);
+    }
+    let record = get_record(core, &root)?;
+    if !startup_launch_matches(input, caller, &record) {
+        return Ok(None);
+    }
+    Ok(Some(Edge {
+        root,
+        key,
+        record,
+        doc,
+        owner: Some(caller.clone()),
+    }))
+}
+
+fn report_edge(
+    core: &Core,
+    input: &ReportInput,
+    caller: &Identity,
+    crash: &Value,
+) -> Result<Option<Edge>, String> {
     let target = &input.target;
     let mut record = match get_record_raw(core, &target.terminal) {
         Ok(record) => record,
@@ -477,6 +559,9 @@ fn report_edge(core: &Core, input: &ReportInput, crash: &Value) -> Result<Option
     };
     if agents::crash_signal(&record, crash).is_some() {
         record[agents::PI_CRASH] = crash.clone();
+    }
+    if startup_timeout(input) {
+        return startup_edge(core, input, caller, record);
     }
     let pi = agents::pi_label(&record);
     if target.session.is_none() {
@@ -509,7 +594,7 @@ fn admit_locked(
     if reconcile(core)?.is_some_and(|attempt| attempt.key == key) {
         return Ok(deferred());
     }
-    let Some(edge) = report_edge(core, &input, crash)? else {
+    let Some(edge) = report_edge(core, &input, caller, crash)? else {
         return Ok(refused());
     };
     if edge.owner.as_ref() != Some(caller)
@@ -529,10 +614,9 @@ fn admit_locked(
         let (_, receipt) = read_receipt(core, &gain.key(&edge.key))?;
         if !receipt.is_some_and(|receipt| {
             receipt.request == gain.request
-                && matches!(
-                    receipt.states.get("gain"),
-                    Some(Ack::Persisted | Ack::Queued)
-                )
+                // Working Pi may discard a queued steer on cancel. Do not let
+                // a stop arrive before the gain notice enters the session.
+                && receipt.states.get("gain") == Some(&Ack::Persisted)
         }) {
             return Ok(deferred());
         }
@@ -552,16 +636,15 @@ fn admit_locked(
         "version":1,"kind":"report","id":input.id,"recipient":caller,
         "target":input.target,"revision":input.revision,"report":input.report,
     });
-    match send_event(core, caller, &record, event) {
-        Ok(reply)
-            if matches!(
-                reply["state"].as_str(),
-                Some("persisted" | "queued" | "refused")
-            ) =>
-        {
-            Ok(reply)
-        }
-        _ => Ok(deferred()),
+    Ok(report_receipt(send_event(core, caller, &record, event)))
+}
+
+fn report_receipt(result: Result<Value, String>) -> Value {
+    // The local Pi may refuse a request during reload, expiry or identity
+    // validation. Only the App's edge check can retire this watch.
+    match result {
+        Ok(reply) if matches!(reply["state"].as_str(), Some("persisted" | "queued")) => reply,
+        _ => json!({"state":"deferred"}),
     }
 }
 
@@ -599,4 +682,99 @@ pub(crate) fn admit_report(
         tracing::debug!("ownership report admission deferred for {address}: {error}");
         json!({"state":"deferred"})
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_schedules_an_outbox_even_when_its_initial_read_times_out() {
+        let prefix = |name| DocKey {
+            machine: "peer".into(),
+            name,
+        };
+        let list = json!({"docs":[
+            {"name":"ho.mailbox"}, {"name":"ho.move"}, {"name":"ho.unreadable"}
+        ]});
+        let recovered = recovery_keys("peer", &list, |key| match key.name.as_str() {
+            "ho.mailbox" => Ok(json!({"value":{"requests":[]}})),
+            "ho.move" => Ok(json!({"value":{INTENTS:[]}})),
+            _ => Err("Lost the peer while reading its document".into()),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            recovered,
+            [prefix("ho.move".into()), prefix("ho.unreadable".into())]
+        );
+    }
+
+    #[test]
+    fn a_recipient_route_refusal_does_not_retire_a_current_watch() {
+        let refused = report_receipt(Ok(json!({"state":"refused"})));
+        assert_eq!(refused["state"], "deferred");
+        let queued = report_receipt(Ok(json!({"state":"queued"})));
+        assert_eq!(queued["state"], "queued");
+    }
+
+    #[test]
+    fn startup_timeout_needs_the_exact_unpublished_launch() {
+        let caller = Identity {
+            terminal: "peer/t2".into(),
+            session: "owner".into(),
+        };
+        let mut input: ReportInput = serde_json::from_value(json!({
+            "id":"warning","revision":0,
+            "target":{"terminal":"peer/t4","root":"peer/t4","session":null,"pid":null},
+            "claimant":{"pid":42,"session":"owner"},
+            "report":{"customType":"herdr-replica","content":"fixture","wake":true,
+                "details":{"reason":"startup-timeout"}}
+        }))
+        .unwrap();
+        let launch = json!({"state":"live","labels":{
+            "herdr.relation":"replica","herdr.helper-owner":json!(caller).to_string()
+        }});
+        assert!(startup_timeout(&input));
+        assert!(startup_launch_matches(&input, &caller, &launch));
+
+        let other_machine = Identity {
+            terminal: "t2".into(),
+            ..caller.clone()
+        };
+        assert!(!startup_launch_matches(&input, &other_machine, &launch));
+        for record in [
+            json!({"state":"finished","labels":launch["labels"]}),
+            json!({"state":"live","labels":{
+                "herdr.relation":"replica","herdr.helper-owner":json!(caller).to_string(),
+                "herdr.pi":"invalid"
+            }}),
+        ] {
+            assert!(!startup_launch_matches(&input, &caller, &record));
+        }
+        input.revision = 1;
+        assert!(!startup_launch_matches(&input, &caller, &launch));
+        input.revision = 0;
+        input.target.root = "other/t4".into();
+        assert!(!startup_launch_matches(&input, &caller, &launch));
+        input.target.session = Some("published".into());
+        assert!(!startup_timeout(&input));
+    }
+
+    #[test]
+    fn a_replacement_must_be_current_to_close_a_pending_notice() {
+        let recipient = Identity {
+            terminal: "peer/t5".into(),
+            session: "original".into(),
+        };
+        let mut record = json!({"state":"live","pid":43,"labels":{
+            "herdr.pi":json!({"version":1,"pid":42,"session":"replacement"}).to_string()
+        }});
+        assert!(!replaced_session(&record, &recipient));
+        record["foreground"]["pid"] = json!(42);
+        assert!(replaced_session(&record, &recipient));
+        record["labels"]["herdr.pi"] = json!({"version":1,"pid":42,"session":"original"})
+            .to_string()
+            .into();
+        assert!(!replaced_session(&record, &recipient));
+    }
 }
