@@ -11,7 +11,7 @@ fn identity(value: &Value) -> bool {
     })
 }
 
-fn label(record: &Value, key: &str) -> Result<Option<Value>, String> {
+pub(crate) fn label(record: &Value, key: &str) -> Result<Option<Value>, String> {
     match record.pointer(&format!("/labels/{key}")) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => serde_json::from_str(raw)
@@ -21,45 +21,139 @@ fn label(record: &Value, key: &str) -> Result<Option<Value>, String> {
     }
 }
 
-fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
-    let version = doc
-        .get("version")
-        .and_then(Value::as_u64)
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Identity {
+    pub terminal: String,
+    pub session: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DocKey {
+    pub machine: String,
+    pub name: String,
+}
+
+impl DocKey {
+    pub fn from_root(root: &str) -> Result<Self, String> {
+        let (machine, name) = document_key(root)?;
+        Ok(Self { machine, name })
+    }
+
+    pub fn args(&self) -> Value {
+        json!({"name":self.name, "on":(!self.machine.is_empty()).then_some(&self.machine)})
+    }
+}
+
+fn stored_owner(stored: &Value) -> Result<&Value, String> {
+    let owner = stored.get("owner").ok_or("missing ownership owner")?;
+    if !owner.is_null() && !identity(owner) {
+        return Err("invalid ownership owner".into());
+    }
+    Ok(owner)
+}
+
+fn valid_binding(value: &Value, field: &str) -> bool {
+    value.is_null()
+        || (value["operationId"].as_str().is_some_and(|s| !s.is_empty())
+            && value[field].as_str().is_some_and(|s| address(s).is_ok())
+            && value["tokenHash"].as_str().is_some_and(|hash| {
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            }))
+}
+
+pub(crate) fn validate_document(doc: &Value) -> Result<(), String> {
+    let revision = doc["version"]
+        .as_u64()
         .ok_or("invalid ownership revision")?;
     let stored = doc.get("value").ok_or("missing ownership value")?;
-    if version == 0 && !stored.is_null() {
-        return Err("invalid empty ownership document".into());
+    if revision == 0 || stored.is_null() {
+        return if revision == 0 && stored.is_null() {
+            Ok(())
+        } else {
+            Err("invalid empty ownership document".into())
+        };
     }
+    if stored["targetSession"].as_str().is_none_or(str::is_empty) {
+        return Err("invalid ownership target".into());
+    }
+    stored_owner(stored)?;
+    match stored["version"].as_u64() {
+        Some(1) => Ok(()),
+        Some(2)
+            if stored["ownerRevision"].as_u64().is_some()
+                && stored["active"]
+                    .as_str()
+                    .is_some_and(|s| address(s).is_ok())
+                && stored
+                    .get("pending")
+                    .is_some_and(|v| valid_binding(v, "source"))
+                && stored
+                    .get("arrival")
+                    .is_some_and(|v| valid_binding(v, "terminal")) =>
+        {
+            Ok(())
+        }
+        _ => Err("invalid ownership document".into()),
+    }
+}
+
+pub(crate) fn revision(doc: &Value) -> u64 {
+    doc["value"]["ownerRevision"].as_u64().unwrap_or_else(|| {
+        doc["version"]
+            .as_u64()
+            .expect("validated ownership document")
+    })
+}
+
+fn lineage(record: &Value) -> Result<Option<Value>, String> {
+    let lineage = label(record, "herdr.helper-root")?;
+    if lineage.as_ref().is_some_and(|v| {
+        v["root"].as_str().is_none_or(|s| address(s).is_err())
+            || v["session"].as_str().is_none_or(str::is_empty)
+            || v["operationId"].as_str().is_none_or(str::is_empty)
+    }) {
+        return Err("invalid helper lineage".into());
+    }
+    let pi = crate::agents::pi_label(record);
+    Ok(lineage.filter(|v| pi.as_ref().is_some_and(|pi| v["session"] == pi["session"])))
+}
+
+pub(crate) fn root(terminal: &str, record: &Value) -> Result<String, String> {
+    Ok(lineage(record)?
+        .and_then(|v| v["root"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| terminal.to_owned()))
+}
+
+pub(crate) fn resolve(terminal: &str, record: &Value, doc: &Value) -> Result<Value, String> {
+    let stored = &doc["value"];
+    if let Some(lineage) = lineage(record)? {
+        if stored["version"] != 2
+            || stored["active"] != terminal
+            || stored["targetSession"] != lineage["session"]
+            || stored["arrival"]["terminal"] != terminal
+            || stored["arrival"]["operationId"] != lineage["operationId"]
+        {
+            return Err("Helper lineage is not the committed active route".into());
+        }
+    } else if stored["version"] == 2 && stored["active"] != terminal {
+        return Err("The helper moved to another terminal".into());
+    }
+    normalize(record, doc)
+}
+
+fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
+    validate_document(doc)?;
+    let stored = &doc["value"];
     let pi = label(record, "herdr.pi")?;
     let initial = label(record, "herdr.helper-owner")?;
     if initial.as_ref().is_some_and(|v| !identity(v)) {
         return Err("invalid initial owner".into());
     }
-    let state = record
-        .get("state")
-        .and_then(Value::as_str)
-        .ok_or("missing terminal state")?;
-    // A live Pi may not have published its identity yet. Check the document
-    // independently first so an actual corrupt ownership record stays an error.
+    let state = record["state"].as_str().ok_or("missing terminal state")?;
     if state == "live" && pi.is_none() {
-        if stored.is_null() {
-            if version != 0 {
-                return Err("missing ownership document".into());
-            }
-        } else {
-            if stored.get("version").and_then(Value::as_u64) != Some(1)
-                || stored
-                    .get("targetSession")
-                    .and_then(Value::as_str)
-                    .is_none_or(str::is_empty)
-            {
-                return Err("invalid ownership document".into());
-            }
-            let owner = stored.get("owner").ok_or("missing ownership owner")?;
-            if !owner.is_null() && !identity(owner) {
-                return Err("invalid ownership owner".into());
-            }
-        }
         return Ok(json!({"pending":true}));
     }
     let session = pi
@@ -78,7 +172,10 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
         }
         if state == "live" {
             let pid = pi.as_ref().and_then(|p| p.get("pid"));
-            if record.get("pid") != pid && record.pointer("/foreground/pid") != pid {
+            if record.get("pid") != pid
+                && record.pointer("/foreground/pid") != pid
+                && crate::agents::rpc_pane(record).is_none()
+            {
                 // A kept terminal can recover into a shell after Pi exits. Use
                 // the same exit evidence as agent summaries, while retaining
                 // the ended session's CAS ownership and rejecting ambiguity.
@@ -96,32 +193,25 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
             .and_then(Value::as_str)
             .is_none_or(|s| Some(s) == session)
     });
+    let launch_kind = record["labels"]["herdr.relation"]
+        .as_str()
+        .filter(|s| matches!(*s, "subagent" | "replica"));
     let (owner, kind) = if stored.is_null() {
-        if version != 0 {
-            return Err("missing ownership document".into());
-        }
-        let relation = record
-            .pointer("/labels/herdr.relation")
-            .and_then(Value::as_str);
-        let kind = relation.filter(|s| matches!(*s, "subagent" | "replica"));
-        (initial, kind)
+        (initial, launch_kind)
     } else {
-        if early || stored.get("version").and_then(Value::as_u64) != Some(1) {
+        if early {
             return Err("invalid ownership document".into());
         }
-        let target = stored
-            .get("targetSession")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or("invalid ownership target")?;
-        let owner = stored.get("owner").ok_or("missing ownership owner")?;
-        if !owner.is_null() && !identity(owner) {
-            return Err("invalid ownership owner".into());
-        }
-        if Some(target) != session || owner.is_null() {
+        let owner = &stored["owner"];
+        if stored["targetSession"].as_str() != session || owner.is_null() {
             (None, None)
         } else {
-            (Some(owner.clone()), Some("tamed"))
+            let kind = if stored["version"] == 1 {
+                Some("tamed")
+            } else {
+                stored["relation"].as_str().or(launch_kind)
+            };
+            (Some(owner.clone()), kind)
         }
     };
     Ok(match owner {
@@ -132,6 +222,7 @@ fn normalize(record: &Value, doc: &Value) -> Result<Value, String> {
     })
 }
 
+#[cfg(test)]
 fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, String> {
     if before.get("state") != after.get("state")
         || before.get("pid") != after.get("pid")
@@ -148,7 +239,7 @@ fn normalize_read(before: &Value, after: &Value, doc: &Value) -> Result<Value, S
     normalize(after, doc)
 }
 
-fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
+pub(crate) fn address(terminal: &str) -> Result<(Option<&str>, &str), String> {
     let (on, id) = terminal
         .split_once('/')
         .map_or((None, terminal), |(m, id)| (Some(m), id));
@@ -258,11 +349,17 @@ pub fn observation(record: &Value) -> Value {
         labels["herdr.helper-owner"],
         labels["herdr.relation"],
         exited,
+        labels["herdr.helper-root"],
+        lineage(record)
+            .ok()
+            .flatten()
+            .map(|value| value["root"].clone()),
     ])
 }
 
 const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
-type Docs = std::collections::HashMap<(String, String), Entry>;
+// Several observations can temporarily point at a single root during a handoff.
+type Docs = std::collections::HashMap<(DocKey, String), Entry>;
 
 #[derive(Default)]
 pub struct Cache {
@@ -279,11 +376,10 @@ struct Entry {
 
 impl Cache {
     pub fn invalidate(&self, machine: String, name: String) -> bool {
-        self.entries
-            .lock()
-            .unwrap()
-            .remove(&(machine, name))
-            .is_some()
+        let mut entries = self.entries.lock().unwrap();
+        let before = entries.len();
+        entries.retain(|(key, _), _| key.machine != machine || key.name != name);
+        entries.len() != before
     }
 
     pub fn clear(&self) {
@@ -300,7 +396,10 @@ impl Cache {
         let Some(observation) = observation else {
             return read();
         };
-        let key = document_key(terminal)?;
+        let key = (
+            DocKey::from_root(observation[12].as_str().unwrap_or(terminal))?,
+            terminal.to_owned(),
+        );
         let ticket = {
             let mut entries = self.entries.lock().unwrap();
             if let Some(entry) = entries.get(&key)
@@ -368,7 +467,6 @@ fn read_one(
     deadline: std::time::Instant,
     expected: Option<&Value>,
 ) -> Result<Value, String> {
-    let (on, name) = document_key(terminal)?;
     let remaining = || {
         deadline
             .checked_duration_since(std::time::Instant::now())
@@ -396,14 +494,15 @@ fn read_one(
     if expected.is_some_and(|expected| &observation(&before) != expected) {
         return Ok(json!({"pending":true}));
     }
+    let key = DocKey::from_root(&root(terminal, &before)?)?;
     let doc = core
-        .call_timeout(
-            "doc.get",
-            json!({"name":name,"on":(!on.is_empty()).then_some(on)}),
-            remaining()?,
-        )
+        .call_timeout("doc.get", key.args(), remaining()?)
         .map_err(|e| e.to_string())?;
-    normalize_read(&before, &record()?, &doc)
+    let after = record()?;
+    if observation(&before) != observation(&after) {
+        return Ok(json!({"pending":true}));
+    }
+    resolve(terminal, &after, &doc)
 }
 
 #[cfg(test)]

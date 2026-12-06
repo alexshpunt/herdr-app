@@ -245,8 +245,21 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let error: string | undefined;
   let ownerSession: string | undefined;
   let helperSession: string | undefined;
+  let launchAssignment: ReturnType<typeof import('./inspect.mjs').launchAssignmentLabel> = {};
   let publishing = Promise.resolve();
   let lastPublication = '';
+  let activeContext: ExtensionContext | undefined;
+  type OwnershipReceiver = { version: 1; receive(event: import('./ipc.mjs').OwnershipEvent): unknown };
+  function ownershipReceiver(): OwnershipReceiver | undefined {
+    let count = 0, receiver: OwnershipReceiver | undefined;
+    pi.events.emit('herdr:ownership-event', { provide(api: unknown) {
+      count++;
+      if (api && typeof api === 'object' && 'version' in api && api.version === 1 && 'receive' in api && typeof api.receive === 'function') {
+        receiver = api as OwnershipReceiver;
+      }
+    } });
+    return count === 1 ? receiver : undefined;
+  }
   pi.events.on('herdr:bridge', (request: unknown) => {
     if (!client || !request || typeof request !== 'object') return;
     const provide = (request as { provide?: unknown }).provide;
@@ -268,6 +281,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const ensureCurrent = () => { if (client !== current) throw new Error('Herdr bridge changed; reacquire it for the current session'); };
     provide({ version: 1, command: invoke,
       origin() { ensureCurrent(); return current.context(); },
+      ownershipReport(args: Parameters<typeof current.ownershipReport>[0]) {
+        ensureCurrent();
+        return current.ownershipReport(args);
+      },
       commandTracked(name: string, args: Record<string, unknown>, options: { toolCallId?: string | null } = {}) {
         ensureCurrent();
         if (options.toolCallId != null && (typeof options.toolCallId !== 'string' || !options.toolCallId)) throw new Error('Invalid tool call ID');
@@ -294,15 +311,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   const report = (ctx: ExtensionContext, value: unknown) => ctx.ui.notify(`Herdr agents: ${value instanceof Error ? value.message : String(value)}`, 'warning');
   const publish = (ctx: ExtensionContext) => {
     publishing = publishing.catch(() => {}).then(async () => {
-      if (!client) return;
+      const session = ctx.sessionManager.getSessionId();
+      if (!client || !activeContext || ownerSession !== session) return;
       const available = ctx.scopedModels.length ? ctx.scopedModels.map(item => item.model) : ctx.modelRegistry.getAvailable();
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
       const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
+      const ownership = ipc && ownershipReceiver() ? { ownershipEvents: 1 } : {};
       const naming = ipc && typeof pi.setSessionName === 'function'
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
       const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
-      const label = { version: 1, pid: process.pid, session: ctx.sessionManager.getSessionId(), models, startup, ...route, ...naming,
+      const label = { version: 1, pid: process.pid, session, models, startup, ...route, ...naming, ...ownership, ...launchAssignment,
         ...(handoffSupport ? { rpcCapable: 1 } : {}), ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}), ...(rpcOwner ? { rpcOwner } : {}), ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
@@ -311,7 +330,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     });
     return publishing;
   };
+  // The IDE receiver may finish session initialization after the managed extension.
+  pi.events.on('herdr:ownership-event-ready', async () => {
+    const ctx = activeContext;
+    if (ctx) try { await publish(ctx); } catch (value) { report(ctx, value); }
+  });
   const initialize = async (ctx: ExtensionContext) => {
+    activeContext = undefined;
     await publishing.catch(() => {});
     await ipc?.stop(); ipc = undefined;
     client?.close();
@@ -359,12 +384,34 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const { startAgentIpc } = await importFresh(ipcUrl.href) as typeof import('./ipc.mjs');
     const currentClient = candidate;
     const inspectUrl = new URL('./inspect.mjs', import.meta.url); inspectUrl.searchParams.set('load', suffix);
-    const { createInspection } = await importFresh(inspectUrl.href) as typeof import('./inspect.mjs');
+    const { createInspection, launchAssignmentLabel } = await importFresh(inspectUrl.href) as typeof import('./inspect.mjs');
+    launchAssignment = launchAssignmentLabel(session, owner.labels);
     inspection = createInspection(ctx, () => collectPending(pi.events));
     const currentSession = () => {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
-    ipc = await startAgentIpc({ pid: process.pid, session,
+    ipc = await startAgentIpc({ pid: process.pid, session, terminal: process.env.HC_TERMINAL_ID,
+      prepareOwnership: async event => {
+        const owner = await currentClient.owner();
+        return cancelled => {
+          if (owner.state !== 'live' || owner.address !== process.env.HC_TERMINAL_ID || client !== currentClient || activeContext !== ctx
+              || ctx.sessionManager.getSessionId() !== session || switchingPane()) {
+            return { state: 'refused', reason: 'The recipient Pi session changed' };
+          }
+          const receiver = ownershipReceiver();
+          if (!receiver) return { state: 'refused', reason: 'The ownership receiver is unavailable; reload Pi' };
+          if (cancelled()) return { state: 'refused', reason: 'The ownership event expired before delivery' };
+          if (event.kind === 'probe') return { state: 'ready' };
+          const waking = event.kind === 'gain' || (event.kind === 'report' && event.report?.wake === true);
+          const status = typeof owner.status === 'object' ? owner.status : owner.report;
+          if (waking && (openPrompt || owner.status === 'blocked' || status?.state === 'blocked')) {
+            return { state: 'deferred', reason: 'The recipient Pi is waiting for the user' };
+          }
+          return cancelled()
+            ? { state: 'refused', reason: 'The ownership event expired before delivery' }
+            : receiver.receive(event);
+        };
+      },
       validate: async () => {
         const current = await currentClient.owner();
         if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
@@ -373,9 +420,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         const status = typeof current.status === 'object' ? current.status : current.report;
         if (inspection?.timeline().pendingQuestion || current.status === 'blocked' || status?.state === 'blocked') throw new Error('The agent is waiting for the user; do not bypass its question');
       },
-      inspect: async () => {
+      inspect: async (params: Parameters<NonNullable<typeof inspection>['timeline']>[0]) => {
         await currentClient.owner(); currentSession();
-        return inspection!.timeline();
+        return inspection!.timeline(params);
       },
       history: async (params: Parameters<NonNullable<typeof inspection>['history']>[0]) => {
         await currentClient.owner(); currentSession();
@@ -443,6 +490,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       startup = 'failed'; error = selectionError(ctx);
       ctx.ui.notify(error!, 'error');
     }
+    activeContext = ctx;
     await publish(ctx);
     const fence = process.env.PI_HERDR_PANE_FENCE;
     if (ctx.mode === 'tui' && fence && owner.pid === process.pid) {
@@ -511,7 +559,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   });
   // Keep the last label after exit: the app rejects its stale PID for catalogs and
   // mutations, while the startup observer can distinguish success from early exit.
-  pi.on('session_shutdown', async () => { await publishing.catch(() => {}); await ipc?.stop(); ipc = undefined; client?.close(); client = undefined; service = undefined; });
+  pi.on('session_shutdown', async () => { activeContext = undefined; await publishing.catch(() => {}); await ipc?.stop(); ipc = undefined; client?.close(); client = undefined; service = undefined; });
 
   const namespace = { name: 'Herdr', description: 'Start and wait for the user’s independent agents in Herdr App', instructions: 'Start independent agents for the user only at the user’s request or as the orchestrator of a series of tasks the user gave you. For your own work use replicate or subagent. Keep user-owned agents running after your task ends.' };
   const outputSchema = Type.Object({}, { additionalProperties: true });

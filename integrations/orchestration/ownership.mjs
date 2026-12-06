@@ -93,10 +93,10 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     await target();
     const next = validV2(stored)
       ? { ...stored, targetSession: expected.session, owner: action === 'claim' ? caller : null, relation: action === 'claim' ? 'tamed' : null, ownerRevision: logicalRevision + 1, ...(stored.targetSession !== expected.session ? { pending: null, arrival: null } : {}) }
-      : { version: 1, targetSession: expected.session, owner: action === 'claim' ? caller : null, relation: action === 'claim' ? 'tamed' : null };
+      : { version: 1, targetSession: expected.session, owner: action === 'claim' ? caller : null, relation: action === 'claim' ? 'tamed' : null, ...(stored?.ownershipDeliveries ? { ownershipDeliveries: stored.ownershipDeliveries } : {}) };
     let written;
     try {
-      written = await core.call('doc.set', { ...args, version: current.version, value: next });
+      written = await core.call('doc.set', { ...args, version: current.version, value: next, ownershipTarget: terminal });
     } catch (cause) {
       if (cause?.code === 'conflict') continue;
       throw error('HERDR_OWNERSHIP_UNKNOWN', 'The ownership change may have applied; inspect it before retrying', 'unknown');
@@ -151,7 +151,7 @@ export async function teleportOwnership(core, { action, operationId, token, call
         if (value.pending.operationId === operationId && value.pending.source === caller.terminal) throw error('HERDR_OWNERSHIP_UNKNOWN', 'Handoff is already prepared; its private token cannot be recovered', 'unknown');
         throw error('HERDR_OWNERSHIP_BUSY', 'Another helper handoff is pending');
       }
-      next = validV2(value) ? { ...value } : { version: 2, targetSession: caller.session, owner: value ? value.owner : initial, relation: value?.relation ?? null, active: caller.terminal, ownerRevision: current.version, pending: null, arrival: null };
+      next = validV2(value) ? { ...value } : { version: 2, targetSession: caller.session, owner: value ? value.owner : initial, relation: value?.relation ?? null, active: caller.terminal, ownerRevision: current.version, pending: null, arrival: null, launchRelation: record.labels?.['herdr.relation'] ?? null, ...(value?.ownershipDeliveries ? { ownershipDeliveries: value.ownershipDeliveries } : {}) };
       next.pending = { operationId, source: caller.terminal, tokenHash: digest(arrivalToken) };
     } else if (action === 'abort') {
       if (!validV2(value) || value.active !== caller.terminal) throw error('HERDR_OWNERSHIP_STALE', 'Source is not the active helper');
@@ -165,7 +165,7 @@ export async function teleportOwnership(core, { action, operationId, token, call
       next = { ...value, active: caller.terminal, pending: null, arrival: { operationId, terminal: caller.terminal, tokenHash: value.pending.tokenHash } };
     }
     try {
-      const written = await core.call('doc.set', { ...args, version: current.version, value: next });
+      const written = await core.call('doc.set', { ...args, version: current.version, value: next, ownershipTarget: caller.terminal });
       if (!Number.isSafeInteger(written?.version) || written.version <= current.version) throw error('HERDR_OWNERSHIP_UNKNOWN', 'Handoff revision not confirmed', 'unknown');
       return action === 'abort' ? null : action === 'prepare' ? { root, token: arrivalToken } : { root };
     } catch (cause) {

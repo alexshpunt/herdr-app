@@ -426,6 +426,12 @@ export class AppClient {
       try { route = JSON.parse(owner.labels?.['herdr.app'] ?? 'null'); } catch { /* Report an invalid route below. */ }
       if (!validRoute(route)) throw new Error('The initiating Herdr App route is missing or invalid. Update Herdr and reload this Pi.');
       const wire = args[0] === 'ls' ? { ls: true } : { do: args[1], args: JSON.parse(args[2] ?? '{}') };
+      if (wire.do === 'agent.ownership.report') {
+        // Only a validated route without a current capability permits the
+        // old Pi delivery path. A rolled-back App can carry over stale fields.
+        if (route.ownershipReports === undefined || route.ownershipEpoch !== route.epoch) return { state: 'unsupported' };
+        if (route.ownershipReports !== 1) throw new Error('Unrecognized Herdr ownership report capability; update Herdr.');
+      }
       const tracker = this.tracking.getStore();
       const readOnly = readOnlyRequest(wire);
       const capture = tracker && (!readOnly || wire.do === tracker.operation);
@@ -450,6 +456,12 @@ export class AppClient {
     const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open', 'workflow.snapshot'].includes(name);
     // Sending can include a sleeping Pi's wake and startup as well as delivery.
     return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
+  }
+  async ownershipReport({ id, target, revision, report }) {
+    const input = { id, target, revision, report, claimant: { pid: this.pid, session: this.session } };
+    // Watchers may outlive the tracked call that created them. These private
+    // reports carry their own stable event IDs rather than a tool receipt.
+    return this.tracking.exit(() => this.app(['do', 'agent.ownership.report', JSON.stringify(input)], { timeout: 35000 }));
   }
   async terminal(existingCore, extraFields = []) {
     if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) throw new Error('Run this Pi in a Herdr App terminal; HC terminal identity is missing');

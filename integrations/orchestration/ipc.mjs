@@ -10,7 +10,38 @@ import path from 'node:path';
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
 
-export async function startAgentIpc({ pid, session, validate, submit, inspect, history, validateRename, rename, handoff, report = (_error) => {} }) {
+const localTerminal = address => typeof address === 'string' && /^(?:[^/\s]+\/)?t[A-Za-z0-9]+$/u.test(address)
+  ? address.slice(address.lastIndexOf('/') + 1) : undefined;
+const nonempty = value => typeof value === 'string' && !!value.trim();
+const identity = value => !!localTerminal(value?.terminal) && nonempty(value?.session);
+
+export function matchesOwnershipRecipient(event, address, terminal, session) {
+  return !!terminal && localTerminal(address) === terminal && event?.recipient?.terminal === address && event.recipient.session === session;
+}
+
+function validOwnershipEvent(event) {
+  if (event?.version !== 1) return false;
+  if (event.kind === 'probe') return true;
+  const target = event.target;
+  // A launch that failed before publishing a Pi has a terminal but no Pi
+  // identity. App's report gate verifies this case before forwarding it.
+  const unstarted = event.kind === 'report' && event.revision === 0 && target?.session == null && target?.pid == null;
+  if (!nonempty(event.id) || !(identity(target) || (unstarted && localTerminal(target?.terminal))) || !localTerminal(target?.root)
+      || !Number.isSafeInteger(event.revision) || event.revision < 0
+      || (target.pid != null && (!Number.isSafeInteger(target.pid) || target.pid < 1))) return false;
+  if (['gain', 'loss', 'moved'].includes(event.kind)) {
+    return nonempty(event.requestId) && identity(event.newOwner) && (event.oldOwner === null || identity(event.oldOwner));
+  }
+  if (event.kind === 'baseline') return true;
+  return event.kind === 'report' && nonempty(event.report?.customType) && typeof event.report.content === 'string'
+    && typeof event.report.wake === 'boolean' && event.report.details && typeof event.report.details === 'object' && !Array.isArray(event.report.details);
+}
+
+export const isOwnershipReply = reply => ['ready', 'observed', 'persisted', 'queued', 'deferred', 'refused'].includes(reply?.state);
+
+/** @typedef {{kind: string, report?: {wake: boolean}}} OwnershipEvent */
+/** @typedef {(event: OwnershipEvent) => Promise<(cancelled: () => boolean) => unknown>} PrepareOwnership */
+export async function startAgentIpc({ pid, session, terminal = '', validate, submit, inspect, history, validateRename, rename, handoff, prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
   const directory = process.platform === 'win32' ? undefined : await mkdtemp(path.join(tmpdir(), 'herdr-agent-'));
   const socket = directory ? path.join(directory, 'agent.sock') : `\\\\.\\pipe\\herdr-agent-${pid}-${token}`;
@@ -35,6 +66,34 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
       if (request?.token !== token || request.pid !== pid || request.session !== session) {
         send({ error: 'The Pi message identity changed; inspect the agent again' }); return;
       }
+      if (request.op === 'ownership-event') {
+        // Resume reads so that the server observes a disconnect during Core validation.
+        client.resume();
+        const { address, deadline, event } = request;
+        const cancelled = () => stopped || client.destroyed || client.readableEnded || Date.now() >= deadline;
+        const refused = reason => send({ state: 'refused', reason });
+        if (!prepareOwnership || !matchesOwnershipRecipient(event, address, terminal, session) || !validOwnershipEvent(event)) {
+          refused('The ownership recipient or event is invalid');
+          return;
+        }
+        if (!Number.isSafeInteger(deadline) || cancelled()) {
+          refused('The ownership event deadline expired');
+          return;
+        }
+        let finish;
+        try { finish = await prepareOwnership(event); }
+        catch { refused('Core could not verify the live ownership recipient'); return; }
+        if (cancelled()) { refused('The ownership event expired before delivery'); return; }
+        try {
+          // No await after the fence. The receiver decides whether anything was
+          // persisted; a queue admission is not a durable delivery receipt.
+          const reply = finish(cancelled);
+          if (!isOwnershipReply(reply)) throw new Error('Invalid ownership event reply');
+          send(reply);
+        } catch { send({ error: 'Pi did not confirm the ownership event' }); }
+        return;
+      }
+      if (request.op !== undefined) { send({ error: 'Unsupported Pi request operation' }); return; }
       if (request.action === 'pane-rpc') {
         // Keep reading EOF even while the message handler is running. Additional
         // bytes are ignored by the processing guard above.
@@ -67,7 +126,7 @@ export async function startAgentIpc({ pid, session, validate, submit, inspect, h
           const readingHistory = request.action === 'history';
           const read = readingHistory ? history : inspect;
           if (!read || stopped) throw new Error('Pi inspection is unavailable; reload Pi');
-          const result = await (readingHistory ? read(validateHistoryParams(request)) : read());
+          const result = await (readingHistory ? read(validateHistoryParams(request)) : read({ assignment: request.assignment === true }));
           if (stopped) throw new Error('Pi reloaded during inspection; inspect again');
           send(readingHistory ? { outcome: 'history', ...result } : { outcome: 'inspected', snapshot: result });
         } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }

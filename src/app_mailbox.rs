@@ -45,7 +45,7 @@ fn identity() -> &'static (String, String) {
 }
 pub fn new_route() -> Value {
     let (app, epoch) = identity();
-    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1})
+    json!({"version":1,"app":app,"epoch":epoch,"mailbox":format!("ho.{}", &random_id()[..28]),"receipts":1,"ownershipReports":1,"ownershipEpoch":epoch})
 }
 fn route(record: &Value) -> Option<Value> {
     let value: Value = serde_json::from_str(record["labels"]["herdr.app"].as_str()?).ok()?;
@@ -123,6 +123,8 @@ impl State {
             .unwrap_or_else(new_route);
         desired["epoch"] = json!(epoch);
         desired["receipts"] = json!(1);
+        desired["ownershipReports"] = json!(1);
+        desired["ownershipEpoch"] = json!(epoch);
         self.routes.insert(address.into(), desired.clone());
         if existing.as_ref() != Some(&desired) {
             if self.routing.insert(address.into()) {
@@ -200,6 +202,7 @@ fn valid_wire(wire: &Value) -> bool {
                     | "agent.stop"
                     | "agent.remove"
                     | "agent.ownership.rpc"
+                    | "agent.ownership.report"
                     | "space.new"
                     | "tab.new"
             )
@@ -342,6 +345,9 @@ pub struct Claim {
 impl Claim {
     pub fn session(&self) -> &str {
         self.accepted["session"].as_str().expect("validated mailbox caller")
+    }
+    pub fn pid(&self) -> u64 {
+        self.accepted["pid"].as_u64().expect("validated mailbox caller PID")
     }
     pub fn deadline(&self) -> u64 {
         self.accepted["expires"].as_u64().unwrap_or(0).saturating_sub(5_000)

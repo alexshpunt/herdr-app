@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startAgentIpc, requestAgentMessage } from '../ipc.mjs';
 
 test('authenticated inspection reads a blocked agent without submitting or using the message ledger', async () => {
@@ -130,4 +137,125 @@ test('reload closes an old IPC route before an in-flight message can submit', as
   assert.ok(await pending instanceof Error);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(submitted, 0);
+});
+
+const recipient = { terminal: 'workstation/t1', session: 'session' };
+const target = { terminal: 't2', session: 'helper', root: 't2' };
+const ownershipEvent = (kind = 'probe') => ({
+  version: 1, kind, recipient,
+  ...(kind === 'probe' ? {} : { id: 'event-1', target, revision: 1 }),
+  ...(kind === 'report' ? { report: { customType: 'replica', content: 'Result', details: {}, wake: true } } : {}),
+});
+const ownershipRequest = (event = ownershipEvent(), deadline = Date.now() + 8_000) => ({
+  op: 'ownership-event', pid: 7, session: recipient.session, address: recipient.terminal, deadline, event,
+});
+
+test('ownership IPC authenticates the exact recipient before preparing a synchronous handoff', async t => {
+  const events = [];
+  let result = { state: 'ready' };
+  const ipc = await startAgentIpc({ pid: 7, session: recipient.session, terminal: 't1',
+    validate: () => assert.fail('ownership used the follow-up validator'),
+    submit: () => assert.fail('ownership submitted a user message'),
+    prepareOwnership: async event => () => { events.push(event); return result; },
+  });
+  t.after(() => ipc.stop());
+
+  const request = ownershipRequest();
+  assert.match((await requestAgentMessage({ ...ipc, token: 'wrong' }, request)).error, /identity/i);
+  assert.match((await requestAgentMessage(ipc, { ...request, pid: 8 })).error, /identity/i);
+  assert.match((await requestAgentMessage(ipc, { ...request, session: 'other' })).error, /identity/i);
+  for (const invalid of [
+    { ...request, address: 'another-core/t1' },
+    { ...request, address: 't2', event: { ...ownershipEvent(), recipient: { ...recipient, terminal: 't2' } } },
+    ownershipRequest({ ...ownershipEvent(), recipient: { ...recipient, session: 'other' } }),
+    ownershipRequest({ ...ownershipEvent(), version: 2 }),
+    ownershipRequest({ ...ownershipEvent('report'), target: { ...target, root: '' } }),
+    ownershipRequest({ ...ownershipEvent('report'), revision: -1 }),
+    ownershipRequest({ ...ownershipEvent('report'), report: { wake: 'true' } }),
+  ]) assert.equal((await requestAgentMessage(ipc, invalid)).state, 'refused');
+  assert.deepEqual(events, []);
+  assert.deepEqual(await requestAgentMessage(ipc, request), { state: 'ready' });
+
+  const report = ownershipEvent('report');
+  for (const state of ['deferred', 'queued', 'persisted']) {
+    result = { state };
+    assert.deepEqual(await requestAgentMessage(ipc, ownershipRequest(report)), result);
+  }
+  const unstarted = { ...report, revision: 0, target: { ...target, session: null, pid: null } };
+  assert.deepEqual(await requestAgentMessage(ipc, ownershipRequest(unstarted)), { state: 'persisted' });
+  assert.deepEqual(events, [ownershipEvent(), report, report, report, unstarted]);
+});
+
+test('ownership IPC cannot dispatch after validation if the client disconnected or its deadline elapsed', async t => {
+  let entered, finishValidation, dispatched = 0;
+  let enteredValidation, validation;
+  const gate = () => {
+    enteredValidation = new Promise(resolve => { entered = resolve; });
+    validation = new Promise(resolve => { finishValidation = resolve; });
+  };
+  gate();
+  const ipc = await startAgentIpc({ pid: 7, session: recipient.session, terminal: 't1',
+    prepareOwnership: async () => {
+      entered();
+      await validation;
+      return () => { dispatched++; return { state: 'persisted' }; };
+    },
+  });
+  t.after(() => ipc.stop());
+
+  // A FIN acknowledged by the server while validation is pending must fence handoff.
+  const wire = createConnection(ipc.socket);
+  await once(wire, 'connect');
+  wire.write(JSON.stringify({ ...ownershipRequest(ownershipEvent('report')), token: ipc.token }) + '\n');
+  await enteredValidation;
+  wire.resume();
+  const ended = once(wire, 'close');
+  wire.end();
+  await ended;
+  finishValidation();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dispatched, 0);
+
+  gate();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const pending = requestAgentMessage(ipc, ownershipRequest(ownershipEvent('report'), now + 500));
+  await enteredValidation;
+  now += 500;
+  finishValidation();
+  assert.equal((await pending).state, 'refused');
+  assert.equal(dispatched, 0);
+});
+
+test('machine.exec helper preserves the exact App address and ownership reply across local IPC', async t => {
+  const events = [];
+  const ipc = await startAgentIpc({ pid: 7, session: recipient.session, terminal: 't1',
+    prepareOwnership: async event => () => { events.push(event); return { state: 'queued' }; },
+  });
+  t.after(() => ipc.stop());
+
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-ownership-request-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  const label = { version: 1, pid: 7, session: recipient.session, ownershipEvents: 1,
+    socket: ipc.socket, token: ipc.token, node: process.execPath, request: cli, hc: process.execPath };
+  const record = { address: 't1', pid: 7, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
+  // Node acts as hc: `node get t1 --json` executes the fixture named "get".
+  await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
+  async function run(appAddress, deadline = Date.now() + 9_000) {
+    const child = spawn(process.execPath, [cli, 't1', '7', recipient.session, process.execPath, appAddress], { cwd });
+    const closed = once(child, 'close');
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdin.end(JSON.stringify({ action: 'ownership-event', event: ownershipEvent('report'), deadline }));
+    const [code] = await closed;
+    assert.equal(code, 0, stderr);
+    return JSON.parse(stdout);
+  }
+  assert.equal((await run('other-core/t1')).state, 'refused');
+  assert.equal((await run(recipient.terminal, Date.now() - 1)).state, 'refused');
+  assert.deepEqual(events, []);
+  assert.deepEqual(await run(recipient.terminal), { state: 'queued' });
+  assert.deepEqual(events, [ownershipEvent('report')]);
 });

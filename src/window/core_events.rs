@@ -181,6 +181,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut refresh_documents = false;
             let mut layout_versions = Default::default();
             let mut ownership_docs = Default::default();
+            let mut ownership_peers_changed = false;
             let mut listed = None;
 
             match wake {
@@ -217,6 +218,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                             if has_snapshot {
                                 listed = Some(project(&event_lines, &core, &result));
                             }
+                            ownership_peers_changed = true;
                             known_machines = Arc::new(result.clone());
                         }
                         machine_list = Some(result);
@@ -274,6 +276,33 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                 if let Some(watching) = watching {
                     this.documents_watching = watching;
                     mods::set_relation_core(watching.then_some(&core));
+                }
+                if watching != Some(false)
+                    && (tick
+                        || watching == Some(true)
+                        || refresh_documents
+                        || ownership_peers_changed
+                        || !ownership_docs.is_empty())
+                {
+                    let scan =
+                        watching == Some(true) || refresh_documents || ownership_peers_changed;
+                    let peers = if scan {
+                        known_machines["machines"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|machine| machine["temporary"] != true)
+                            .filter_map(|machine| machine["name"].as_str().map(str::to_owned))
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    crate::ownership_transfer::schedule_delivery(
+                        &core,
+                        scan,
+                        &peers,
+                        &ownership_docs,
+                    );
                 }
                 mods::invalidate_relations(refresh_documents, ownership_docs);
                 if watching == Some(true) || local_document.is_some() {

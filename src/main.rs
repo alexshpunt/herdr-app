@@ -4,6 +4,7 @@
 mod agents;
 mod app_mailbox;
 mod helper_relations;
+mod ownership_transfer;
 mod apps;
 mod badge;
 mod workflow;

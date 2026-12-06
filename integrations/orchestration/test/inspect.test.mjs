@@ -1,11 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInspection } from '../inspect.mjs';
+import { createInspection, launchAssignmentLabel } from '../inspect.mjs';
 
 const entry = (role, content, extra = {}, at = '2026-01-01T00:00:00Z') => ({ type: 'message', timestamp: at, message: { role, content, ...extra } });
 const text = value => ({ type: 'text', text: value });
 const call = (id, args = { command: 'echo fixture\nsecond line' }) => ({ type: 'toolCall', id, name: 'bash', arguments: args });
 const setup = branch => createInspection({ isIdle: () => true, sessionManager: { getBranch: () => branch } });
+
+test('a launch task stays bound to its first Pi session through reload and replacement', () => {
+  const labels = { 'herdr.launch-assignment': 'Build the fixture' };
+  const withPi = (session, extra) => ({ ...labels, 'herdr.pi': JSON.stringify({ version: 1, session, ...extra }) });
+  const first = { launchSession: 'first', launchAssignment: 'Build the fixture' };
+  assert.deepEqual(launchAssignmentLabel('first', labels), first);
+  assert.deepEqual(launchAssignmentLabel('first', withPi('first')), first);
+  assert.deepEqual(launchAssignmentLabel('second', withPi('first')), { launchSession: 'first' });
+  assert.deepEqual(launchAssignmentLabel('third', withPi('second', { launchSession: 'first' })), { launchSession: 'first' });
+  assert.deepEqual(launchAssignmentLabel('second', { ...labels, 'herdr.pi': '{bad json' }), { launchSession: '' });
+});
+
+test('private ownership inspection returns a bounded initial user assignment only on request', () => {
+  const branch = [
+    entry('user', [text('<hc from="t3">Private follow-up</hc>')]),
+    entry('user', [text(`Build the fixture\n${'x'.repeat(1600)}\nDo not publish.`)]),
+    entry('user', [text('Later prompt')]),
+  ];
+  const inspection = setup(branch);
+  assert.equal(inspection.timeline().assignment, undefined);
+  const { assignment } = inspection.timeline({ assignment: true });
+  assert.match(assignment, /^Build the fixture\n/u);
+  assert.match(assignment, /Do not publish\.$/u);
+  assert.ok(assignment.length <= 1024);
+});
 
 test('inspection collects pending items from extensions for every snapshot', () => {
   const ctx = { isIdle: () => true, sessionManager: { getBranch: () => [] } };
