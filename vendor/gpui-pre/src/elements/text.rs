@@ -1,3 +1,4 @@
+use crate::text_system::LineFit;
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
@@ -17,7 +18,6 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 /// An [`Element`] that renders text.
 ///
@@ -601,76 +601,24 @@ struct TextLayoutInner {
 }
 
 struct SingleLineFit {
-    run: TextRun,
+    font: crate::Font,
     font_size: Pixels,
     reserve: Pixels,
-    fitted: Option<FittedLine>,
-}
-
-struct FittedLine {
-    len: usize,
-    line: Option<WrappedLine>,
+    fitted: LineFit,
 }
 
 impl TextLayoutInner {
     fn lines(&self) -> &[WrappedLine] {
-        match self.fit.as_ref().and_then(|fit| fit.fitted.as_ref()) {
-            Some(fitted) => fitted.line.as_slice(),
-            None => &self.lines,
-        }
+        self.fit
+            .as_ref()
+            .map_or(self.lines.as_slice(), |fit| fit.fitted.lines(&self.lines))
     }
 
     fn len(&self) -> usize {
         self.fit
             .as_ref()
-            .and_then(|fit| fit.fitted.as_ref())
-            .map_or(self.len, |fitted| fitted.len)
+            .map_or(self.len, |fit| fit.fitted.len(self.len))
     }
-}
-
-/// Search at grapheme boundaries, measuring the whole candidate with its
-/// ellipsis so shaping at the cut (including kerning) is preserved.
-fn fit_line_prefix<T>(
-    text: &str,
-    natural: f64,
-    budget: f64,
-    mut measure: impl FnMut(String) -> Option<(f64, T)>,
-) -> Option<T> {
-    if budget <= 0. {
-        return None;
-    }
-
-    let starts: Vec<_> = text
-        .grapheme_indices(true)
-        .map(|(start, _)| start)
-        .collect();
-    let mut low = 0;
-    let mut high = starts.len();
-    let mut estimate = (high as f64 * budget / natural).floor() as usize;
-    estimate = estimate.saturating_sub(1);
-    let mut best = None;
-    while high - low > 1 {
-        let index = estimate.clamp(low + 1, high - 1);
-        // Keep the trimming used for script summaries: JS trimEnd includes
-        // BOM, but not NEXT LINE (unlike Rust's Unicode White_Space).
-        let prefix = text[..starts[index]]
-            .trim_end_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
-        let mut candidate = String::with_capacity(prefix.len() + "…".len());
-        candidate.push_str(prefix);
-        candidate.push('…');
-        if let Some((width, result)) = measure(candidate)
-            && width <= budget
-        {
-            low = index;
-            if !prefix.is_empty() {
-                best = Some(result);
-            }
-        } else {
-            high = index;
-        }
-        estimate = usize::midpoint(low, high);
-    }
-    best
 }
 
 impl TextLayout {
@@ -841,10 +789,10 @@ impl TextLayout {
                     bounds: None,
                     fit: fit_reserve.map(|reserve| {
                         Box::new(SingleLineFit {
-                            run: runs[0].clone(),
+                            font: runs[0].font.clone(),
                             font_size,
                             reserve,
-                            fitted: None,
+                            fitted: LineFit::Unchanged,
                         })
                     }),
                 });
@@ -862,45 +810,18 @@ impl TextLayout {
             .unwrap();
         element_state.bounds = Some(bounds);
 
-        let Some(fit) = &mut element_state.fit else {
-            return;
-        };
-        let Some(size) = element_state.size else {
-            return;
-        };
-        let scale = window.scale_factor();
-        let measured = |width: Pixels| {
-            f64::from(crate::util::ceil_to_device_pixel(f32::from(width.ceil()), scale) / scale)
-        };
-        let natural = measured(size.width);
-        let budget = f64::from(f32::from(bounds.size.width)) - f64::from(f32::from(fit.reserve));
-        fit.fitted = if natural > budget {
-            let mut run = fit.run.clone();
-            let line_height = element_state.line_height;
-            let shaped = fit_line_prefix(text, natural, budget, |candidate| {
-                let len = candidate.len();
-                run.len = len;
-                let line = window
-                    .text_system()
-                    .shape_text(
-                        candidate.into(),
-                        fit.font_size,
-                        std::slice::from_ref(&run),
-                        None,
-                        None,
-                    )
-                    .log_err()?
-                    .into_iter()
-                    .next()?;
-                Some((measured(line.size(line_height).width), (len, line)))
-            });
-            let (len, line) = shaped
-                .map(|(len, line)| (len, Some(line)))
-                .unwrap_or_default();
-            Some(FittedLine { len, line })
-        } else {
-            None
-        };
+        if let Some(fit) = &mut element_state.fit
+            && let [natural] = element_state.lines.as_slice()
+        {
+            fit.fitted = window.text_system().fit_single_line(
+                natural,
+                &fit.font,
+                fit.font_size,
+                bounds.size.width,
+                fit.reserve,
+                window.scale_factor(),
+            );
+        }
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -1416,48 +1337,6 @@ impl Element for InteractiveText {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fit_line_prefix_measures_the_mark_with_the_prefix() {
-        let fit = |budget| {
-            fit_line_prefix("ABCDE", 40., budget, |candidate| {
-                let width = match candidate.as_str() {
-                    "A…" => 11.,
-                    "AB…" => 15.,
-                    "ABC…" => 23.,
-                    "ABCD…" => 35.,
-                    _ => panic!("unexpected candidate {candidate:?}"),
-                };
-                Some((width, candidate))
-            })
-        };
-
-        assert_eq!(fit(15.).as_deref(), Some("AB…"));
-        assert_eq!(fit(22.9).as_deref(), Some("AB…"));
-        assert_eq!(fit(23.).as_deref(), Some("ABC…"));
-        assert_eq!(fit(10.), None);
-    }
-
-    #[test]
-    fn fit_line_prefix_keeps_graphemes_and_trims_trailing_space() {
-        let text = "e\u{301}👩‍💻 \u{feff}xyz";
-        let fit = fit_line_prefix(text, 70., 30., |candidate| {
-            let width = match candidate.as_str() {
-                "e\u{301}…" => 20.,
-                "e\u{301}👩‍💻…" => 30.,
-                "e\u{301}👩‍💻 \u{feff}x…" => 50.,
-                _ => panic!("unexpected candidate {candidate:?}"),
-            };
-            Some((width, candidate))
-        });
-        assert_eq!(fit.as_deref(), Some("e\u{301}👩‍💻…"));
-
-        let bare = fit_line_prefix("  abc", 50., 10., |candidate| {
-            let width = if candidate == "…" { 10. } else { 20. };
-            Some((width, candidate))
-        });
-        assert_eq!(bare, None);
-    }
 
     #[test]
     fn test_into_element_for() {
