@@ -153,6 +153,7 @@ import {
   terminalSleepOptions,
   helperRelations,
   helperRelationsRevision,
+  reparentAgent,
   workflow,
   env,
   listFolder,
@@ -523,6 +524,7 @@ export default class KitchenSink extends View {
       await sleepSettings();
       await terminalSleepOptions({ terminal: "t1", sleep_after: null });
       await helperRelations(["t1"]);
+      await reparentAgent({ requestId: "fixture", target: { terminal: "t1", session: "a" }, owner: { terminal: "t2", session: "b" } });
       await workflow("get");
       await listFolder("/fixture/project");
       await pickLocatedFolder({ directory: "/fixture/project" });

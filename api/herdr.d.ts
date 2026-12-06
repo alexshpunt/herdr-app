@@ -129,6 +129,18 @@ export function helperRelations(terminals: string[]): Promise<Record<string,
 /** Monotone invalidation revision for cached helper ownership. Watch the
  * "helperRelations" snapshot key, then re-read affected relations. */
 export function helperRelationsRevision(): number;
+/** Transfer ownership between managed Pi sessions on the same machine. The
+ * App checks exact identities, capabilities and the current graph. A committed
+ * reply confirms the edge; recipient notices may still be pending. Retry an
+ * unknown reply only with the same request ID and identities. Live. */
+export function reparentAgent(request: {
+  requestId: string;
+  target: { terminal: string; session: string };
+  owner: { terminal: string; session: string };
+}): Promise<
+  { state: "committed" | "unchanged" } |
+  { state: "refused" | "unknown"; reason: string }
+>;
 
 export interface WorkflowProfile {
   id: string;
