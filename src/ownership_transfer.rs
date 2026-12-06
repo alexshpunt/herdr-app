@@ -32,6 +32,8 @@ struct DropRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Attempt {
     origin: String,
+    #[serde(default)]
+    peer_id: Option<String>,
     key: DocKey,
     base: u64,
     marker: String,
@@ -127,9 +129,43 @@ fn doc_listing_supported(core: &Core) -> bool {
     })
 }
 
+// Core also takes its own name, Core IDs and reverse peers as address
+// prefixes. Ownership uses only bare local addresses and registered App aliases.
+fn peer_id<'a>(local: &Value, listing: &'a Value, alias: &str) -> Result<&'a str, String> {
+    let candidates = listing["machines"].as_array().ok_or("Core returned an invalid machine list")?;
+    if local["id"] == alias || local["name"] == alias {
+        return Err(format!("{alias} is not a remote machine alias in this App"));
+    }
+    let machine = candidates.iter().find(|machine| machine["name"] == alias)
+        .ok_or_else(|| format!("Machine {alias} is not registered in this App"))?;
+    let id = machine["id"].as_str().filter(|id| !id.is_empty()).ok_or("Peer Core did not report its ID")?;
+    let matches = candidates.iter().filter(|other| {
+        other["name"] == alias || other["id"] == alias || other["id"] == id
+    });
+    if matches.count() != 1 || local["id"] == id {
+        return Err(format!("Machine alias {alias} is ambiguous in this App"));
+    }
+    Ok(id)
+}
+
+fn registered_peer(core: &Core, alias: &str) -> Result<Option<String>, String> {
+    if alias.is_empty() {
+        return Ok(None);
+    }
+    let listing = core.call_timeout("machine.list", json!({}), READ_TIMEOUT)
+        .map_err(|e| format!("Cannot verify machine {alias}: {e:#}"))?;
+    peer_id(&core.hello["core"], &listing, alias).map(|id| Some(id.to_owned()))
+}
+
 fn get_doc(core: &Core, key: &DocKey) -> Result<Value, String> {
+    registered_peer(core, &key.machine)?;
+    read_doc(core, key)
+}
+
+fn read_doc(core: &Core, key: &DocKey) -> Result<Value, String> {
+    let host = if key.machine.is_empty() { "the local Core" } else { &key.machine };
     core.call_timeout("doc.get", key.args(), READ_TIMEOUT)
-        .map_err(|e| format!("Cannot read ownership on its root Core: {e:#}"))
+        .map_err(|e| format!("Cannot read ownership on {host}: {e:#}"))
 }
 
 fn get_record(core: &Core, terminal: &str) -> Result<Value, String> {
@@ -137,9 +173,14 @@ fn get_record(core: &Core, terminal: &str) -> Result<Value, String> {
 }
 
 fn get_record_raw(core: &Core, terminal: &str) -> anyhow::Result<Value> {
-    core.terminal_get_timeout(
+    let (machine, _) = relations::address(terminal).map_err(anyhow::Error::msg)?;
+    if let Some(machine) = machine {
+        registered_peer(core, machine).map_err(anyhow::Error::msg)?;
+    }
+    let record = core.terminal_get_timeout(
         terminal,
         &[
+            "address",
             "state",
             "pid",
             "foreground",
@@ -150,7 +191,11 @@ fn get_record_raw(core: &Core, terminal: &str) -> anyhow::Result<Value> {
             "exit_code",
         ],
         READ_TIMEOUT,
-    )
+    )?;
+    if record["address"] != terminal {
+        anyhow::bail!("Core did not resolve the exact terminal address {terminal}");
+    }
+    Ok(record)
 }
 
 fn pi_identity(record: &Value, id: &Identity) -> Result<Value, String> {
@@ -216,12 +261,20 @@ fn observe_attempt(doc: &Value, attempt: &Attempt) -> ObservedAttempt {
     }
 }
 
+fn observe_root(core: &Core, attempt: &Attempt) -> Result<Value, String> {
+    let peer = registered_peer(core, &attempt.key.machine)?;
+    if attempt.peer_id.is_some() && attempt.peer_id != peer {
+        return Err("The root Core changed while ownership was unconfirmed".into());
+    }
+    read_doc(core, &attempt.key)
+}
+
 fn reconcile(core: &Core) -> Result<Option<Attempt>, String> {
     let Some(attempt) = load_attempt()? else {
         return Ok(None);
     };
     if core.hello["core"]["id"] != attempt.origin { return Ok(Some(attempt)); }
-    let Ok(doc) = get_doc(core, &attempt.key) else {
+    let Ok(doc) = observe_root(core, &attempt) else {
         return Ok(Some(attempt));
     };
     if observe_attempt(&doc, &attempt) != ObservedAttempt::Unconfirmed {
@@ -246,7 +299,8 @@ fn commit(
 ) -> Result<Value, WriteFailure> {
     let origin = core.hello["core"]["id"].as_str()
         .ok_or_else(|| WriteFailure::Refused("The Core did not report a stable ID".into()))?.to_owned();
-    let attempt = Attempt { origin, key, base, marker };
+    let peer_id = registered_peer(core, &key.machine).map_err(WriteFailure::Refused)?;
+    let attempt = Attempt { origin, peer_id, key, base, marker };
     save_attempt(Some(&attempt)).map_err(WriteFailure::Refused)?;
     value[MARKER] = json!(attempt.marker);
     let params = cas_params(&attempt.key, base, value);
@@ -272,7 +326,7 @@ fn commit(
             }
             Err(WriteFailure::Refused(format!("Core refused the ownership change: {error:#}")))
         }
-        _ => match get_doc(core, &attempt.key) {
+        _ => match observe_root(core, &attempt) {
             Ok(doc) if observe_attempt(&doc, &attempt) == ObservedAttempt::Committed => {
                 if let Err(error) = save_attempt(None) {
                     tracing::warn!("{error}");
@@ -334,7 +388,8 @@ fn ensure_safe_chain(
 
 fn check_graph(core: &Core, target: &Identity, owner: &Identity) -> Result<(), String> {
     ensure_safe_chain(target, owner, |id| {
-        let edge = read_edge(core, &id.terminal)?;
+        let edge = read_edge(core, &id.terminal)
+            .map_err(|reason| format!("Cannot verify the ownership chain at {}: {reason}", id.terminal))?;
         pi_identity(&edge.record, id)?;
         if !edge.stored()["pending"].is_null() {
             return Err(
@@ -369,7 +424,16 @@ fn probe(core: &Core, id: &Identity, record: &Value, root: bool) -> Result<(), F
                 id,
                 record,
                 json!({"version":1,"kind":"probe","recipient":id}),
-            ).map_err(failed)?;
+            ).map_err(|reason| {
+                // The peer can disappear between terminal.get and machine.exec.
+                // A failed precondition is a drop refusal; other IPC errors are failures.
+                match get_record_raw(core, &id.terminal) {
+                    Err(error) => Failure::from(format!("Cannot verify {}: {error:#}", id.terminal)),
+                    Ok(record) if !current_identity(&record, &pi) || pi_identity(&record, id).is_err() =>
+                        Failure::from(format!("{} changed during the drop; try again", id.terminal)),
+                    Ok(_) => failed(reason),
+                }
+            })?;
             if reply["state"] == "ready" && (!root || reply["root"] == 1) {
                 Ok(())
             } else {
@@ -499,9 +563,6 @@ fn reparent_locked(core: &Core, request: &DropRequest, confirmation: Option<&str
         if confirmation.is_some() {
             return Err("Only a drop to the root can be confirmed".into());
         }
-        if relations::address(&request.target.terminal)?.0 != relations::address(&owner.terminal)?.0 {
-            return Err("Ownership can only change between Pi agents on the same machine".into());
-        }
         if request.target == *owner {
             return Err("An agent cannot own itself".into());
         }
@@ -543,16 +604,26 @@ fn reparent_locked(core: &Core, request: &DropRequest, confirmation: Option<&str
         // On a reachable Core a missing terminal or a replaced session is final.
         match get_record_raw(core, &old.terminal) {
             Ok(record) if pi_identity(&record, old).is_ok() && record["state"] != "finished" => {
-                probe(core, old, &record, root)?;
-                Ok(Some((old, record)))
+                let previous_edge = edge_from(core, &old.terminal, record)?;
+                if !previous_edge.stored()["pending"].is_null() {
+                    return Err(Failure::from("The previous Pi owner is moving; try again once it settles"));
+                }
+                probe(core, old, &previous_edge.record, root)?;
+                Ok(Some((old, previous_edge.record)))
             }
-            Ok(record) if record["state"] == "finished" => Ok(None),
+            Ok(record) if record["state"] == "finished" => {
+                verify_previous_not_moved(core, old, Some(&record))?;
+                Ok(None)
+            },
             Ok(record) if agents::pi_label(&record).is_some_and(|pi| {
                 pi["session"] != old.session
                     && (current_identity(&record, &pi) || record["state"] == "asleep")
             }) => Ok(None),
             Ok(_) => Err(Failure::from("The previous Pi owner is not available")),
-            Err(error) if hc::error_kind(&error) == Some("not_found") => Ok(None),
+            Err(error) if hc::error_kind(&error) == Some("not_found") => {
+                verify_previous_not_moved(core, old, None)?;
+                Ok(None)
+            },
             Err(error) => Err(Failure::from(format!("Cannot verify the previous owner: {error:#}"))),
         }
     }).transpose()?.flatten();
@@ -605,6 +676,19 @@ fn reparent_locked(core: &Core, request: &DropRequest, confirmation: Option<&str
             "Ownership may have changed. The App will reconcile this drop before allowing another move.",
         )),
     }
+}
+
+fn verify_previous_not_moved(core: &Core, previous: &Identity, record: Option<&Value>) -> Result<(), String> {
+    let root = record.map_or_else(|| Ok(previous.terminal.clone()), |record| relations::root(&previous.terminal, record))?;
+    let doc = get_doc(core, &DocKey::from_root(&root)?)?;
+    relations::validate_document(&doc)?;
+    let stored = &doc["value"];
+    if stored["version"] == 2 && stored["targetSession"] == previous.session
+        && (stored["active"] != previous.terminal || !stored["pending"].is_null())
+    {
+        return Err("The previous Pi owner's terminal changed; its ownership route cannot be verified".into());
+    }
+    Ok(())
 }
 
 fn verify_pi_unchanged(core: &Core, id: &Identity, before: &Value, root: bool) -> Result<Value, String> {
@@ -707,8 +791,37 @@ mod tests {
     }
 
     #[test]
+    fn remote_machine_must_have_one_canonical_route() {
+        let local = json!({"name":"local", "id":"local-id"});
+        let mut listing = json!({"machines":[{"name":"peer", "id":"peer-id"}, {"name":"other", "id":"other-id"}]});
+        assert_eq!(peer_id(&local, &listing, "peer").unwrap(), "peer-id");
+        assert!(peer_id(&local, &listing, "peer-id").is_err());
+        assert!(peer_id(&local, &listing, "missing").is_err());
+        listing["machines"][1] = json!({"name":"other", "id":"peer"});
+        assert!(peer_id(&local, &listing, "peer").is_err());
+        listing["machines"][1] = json!({"name":"local", "id":"other-id"});
+        assert!(peer_id(&local, &listing, "local").is_err());
+    }
+
+    #[test]
+    fn cross_machine_cas_uses_the_root_core_and_preserves_the_full_owner_address() {
+        let owner = id("t1", "owner");
+        let request = DropRequest {
+            request_id: "cross".into(), target: id("peer/t1", "helper"), owner: Some(owner.clone()),
+        };
+        let edge = observed_edge(None, 11);
+        let root = DocKey::from_root("peer/t1").unwrap();
+        let next = cas_params(&root, edge.base(), next_ownership(&edge, &request).unwrap());
+        assert_eq!(next["on"], "peer");
+        assert_eq!(next["name"], DocKey::from_root("t1").unwrap().name);
+        assert_eq!(next["version"], 11);
+        assert_eq!(next["value"]["owner"], json!(owner));
+        assert_eq!(next["value"]["targetSession"], "helper");
+    }
+
+    #[test]
     fn lost_reply_needs_a_marker_or_a_version_that_excludes_the_write() {
-        let attempt = Attempt { origin: "app-core".into(), key: DocKey::from_root("peer/t1").unwrap(), base: 0, marker: "move-1".into() };
+        let attempt = Attempt { origin: "app-core".into(), peer_id: Some("peer-core".into()), key: DocKey::from_root("peer/t1").unwrap(), base: 0, marker: "move-1".into() };
         assert_eq!(observe_attempt(&json!({"version":0,"value":null}), &attempt), ObservedAttempt::Unconfirmed);
         assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"other"}}), &attempt), ObservedAttempt::CannotLand);
         assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"move-1"}}), &attempt), ObservedAttempt::Committed);
@@ -720,7 +833,14 @@ mod tests {
         let b = id("peer/t1", "b");
         assert!(ensure_safe_chain(&a, &b, |_| Ok(Some(a.clone()))).is_err());
         assert!(ensure_safe_chain(&a, &b, |_| Ok(Some(b.clone()))).is_err());
-        assert!(ensure_safe_chain(&a, &b, |_| Err("offline".into())).is_err());
+        let c = id("third/t1", "c");
+        let mut read = Vec::new();
+        let failure = ensure_safe_chain(&a, &b, |current| {
+            read.push(current.clone());
+            if current == &b { Ok(Some(c.clone())) } else { Err("offline".into()) }
+        });
+        assert_eq!(failure.unwrap_err(), "offline");
+        assert_eq!(read, [b.clone(), c]);
         assert!(ensure_safe_chain(&a, &b, |_| Ok(None)).is_ok());
     }
 }
