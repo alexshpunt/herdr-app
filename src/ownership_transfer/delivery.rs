@@ -33,9 +33,12 @@ impl Intent {
     }
 
     fn recipients(&self) -> impl Iterator<Item = (&'static str, &Identity)> {
-        std::iter::once(("gain", &self.request.owner))
+        // Stop the previous watch before a sleeping new owner needs a wake.
+        self.old_owner
+            .iter()
+            .map(|old| ("loss", old))
             .chain(std::iter::once(("moved", &self.request.target)))
-            .chain(self.old_owner.as_ref().map(|old| ("loss", old)))
+            .chain(std::iter::once(("gain", &self.request.owner)))
     }
 }
 
@@ -289,49 +292,62 @@ fn drain_key(core: &Core, key: &DocKey) -> Result<bool, String> {
                 pi_identity(&record, &intent.request.target).is_ok()
                     && relations::resolve(active, &record, &doc).is_ok()
             });
-        for (kind, recipient) in intent.recipients() {
-            if receipt
-                .as_ref()
-                .and_then(|r| r.states.get(kind))
-                .is_some_and(|ack| ack.final_notice())
-            {
-                continue;
-            }
-            if blocked.contains(recipient) {
-                remaining = true;
-                continue;
-            }
-
-            let result = if current || superseded {
-                let accepted =
-                    receipt.as_ref().and_then(|r| r.states.get(kind)) == Some(&Ack::Queued);
-                dispatch(
+        remaining |= drain_recipients(
+            &intent,
+            receipt.as_ref(),
+            &mut blocked,
+            |kind, recipient, accepted| {
+                if !current && !superseded {
+                    return Ok(None);
+                }
+                let ack = dispatch(
                     core, &intent, epoch, kind, recipient, current, active, accepted,
-                )
-            } else {
-                Ok(None)
-            };
-            let complete = match result {
-                Ok(Some(ack)) => {
+                )?;
+                if let Some(ack) = ack {
                     acknowledge(core, &intent, &receipt_key, kind, ack)?;
-                    ack.final_notice()
                 }
-                Ok(None) => false,
-                Err(error) => {
-                    tracing::debug!(
-                        "ownership {kind} for {} remains pending: {error}",
-                        recipient.terminal
-                    );
-                    false
-                }
-            };
-            if !complete {
-                remaining = true;
-                blocked.insert(recipient.clone());
-            }
-        }
+                Ok(ack)
+            },
+        );
     }
     Ok(remaining)
+}
+
+fn drain_recipients(
+    intent: &Intent,
+    receipt: Option<&Receipt>,
+    blocked: &mut HashSet<Identity>,
+    mut attempt: impl FnMut(&str, &Identity, bool) -> Result<Option<Ack>, String>,
+) -> bool {
+    let mut remaining = false;
+    for (kind, recipient) in intent.recipients() {
+        let previous = receipt.and_then(|r| r.states.get(kind)).copied();
+        if previous.is_some_and(Ack::final_notice) {
+            continue;
+        }
+        if blocked.contains(recipient) {
+            remaining = true;
+            continue;
+        }
+
+        let complete = match attempt(kind, recipient, previous == Some(Ack::Queued)) {
+            Ok(ack) => ack.is_some_and(Ack::final_notice),
+            Err(error) => {
+                tracing::debug!(
+                    "ownership {kind} for {} remains pending: {error}",
+                    recipient.terminal
+                );
+                false
+            }
+        };
+        // One recipient's delivery or receipt failure must not block the others.
+        // But this recipient must not see a newer transition before this one.
+        if !complete {
+            remaining = true;
+            blocked.insert(recipient.clone());
+        }
+    }
+    remaining
 }
 
 const DELIVERY_RETRY: Duration = Duration::from_secs(3);
@@ -687,6 +703,61 @@ pub(crate) fn admit_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_watch_and_helper_are_not_waiting_for_the_gaining_owner() {
+        let id = |terminal: &str| Identity {
+            terminal: terminal.into(),
+            session: format!("session-{terminal}"),
+        };
+        let helper = id("t1");
+        let gaining = id("t2");
+        let losing = id("t3");
+        let request = DropRequest {
+            request_id: "move-1".into(),
+            target: helper.clone(),
+            owner: gaining.clone(),
+        };
+        let intent = Intent::new(request, Some(losing.clone()), json!({}), Some(1));
+        let mut blocked = HashSet::new();
+        let mut attempted = Vec::new();
+
+        let remains = drain_recipients(&intent, None, &mut blocked, |kind, recipient, _| {
+            attempted.push(recipient.clone());
+            match kind {
+                "loss" => Err("Did not confirm the receipt write".into()),
+                "moved" => Ok(Some(Ack::Persisted)),
+                "gain" => Ok(None), // Still waiting for the new owner to become ready.
+                _ => unreachable!(),
+            }
+        });
+
+        assert_eq!(attempted, [losing.clone(), helper.clone(), gaining.clone()]);
+        assert!(remains);
+        assert_eq!(blocked, HashSet::from([losing.clone(), gaining.clone()]));
+
+        let next = Intent::new(
+            DropRequest {
+                request_id: "move-2".into(),
+                target: helper.clone(),
+                owner: losing,
+            },
+            Some(gaining),
+            json!({}),
+            Some(2),
+        );
+        let mut attempted = Vec::new();
+        assert!(drain_recipients(
+            &next,
+            None,
+            &mut blocked,
+            |_, recipient, _| {
+                attempted.push(recipient.clone());
+                Ok(Some(Ack::Persisted))
+            }
+        ));
+        assert_eq!(attempted, [helper]);
+    }
 
     #[test]
     fn reconnect_schedules_an_outbox_even_when_its_initial_read_times_out() {
