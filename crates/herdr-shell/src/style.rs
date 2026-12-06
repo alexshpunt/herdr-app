@@ -50,7 +50,7 @@ use gpui::{
 };
 use gpui_base::StyledExt as _;
 
-use crate::value::{Bridged, arg};
+use crate::value::Bridged;
 
 /// Style methods that take arguments, in the order they are documented.
 ///
@@ -242,6 +242,7 @@ const EXTRA_NULLARY: &[(&str, NullaryFn)] = &[
 struct StyleTable {
     /// Indexed by the `u16` stored in `SpecOp::NullaryStyle`.
     nullary: Vec<FunctionReflection<StyleRefinement>>,
+    nullary_fast: Vec<Option<fn(&mut StyleRefinement)>>,
     by_name: HashMap<&'static str, u16>,
 }
 
@@ -269,7 +270,11 @@ fn table() -> &'static StyleTable {
                 .or_insert((nullary.len() + offset) as u16);
         }
 
-        StyleTable { nullary, by_name }
+        let nullary_fast = nullary
+            .iter()
+            .map(|method| direct_nullary(method.name))
+            .collect();
+        StyleTable { nullary, nullary_fast, by_name }
     })
 }
 
@@ -388,15 +393,45 @@ const EXTRA_NULLARY_DOCS: &[(&str, &str)] = &[
 ///
 /// An out-of-range index is a no-op rather than a panic, for the same reason
 /// [`nullary_name`] is total.
-pub fn apply_nullary(index: u16, refinement: StyleRefinement) -> StyleRefinement {
+#[cfg(test)]
+pub fn apply_nullary(index: u16, mut refinement: StyleRefinement) -> StyleRefinement {
+    refine_nullary(index, &mut refinement);
+    refinement
+}
+
+pub(crate) fn refine_nullary(index: u16, refinement: &mut StyleRefinement) {
     let table = table();
-    if let Some(method) = table.nullary.get(index as usize) {
-        return method.invoke(refinement);
+    let index = index as usize;
+    if let Some(method) = table.nullary.get(index) {
+        if let Some(direct) = table.nullary_fast[index] {
+            direct(refinement);
+        } else {
+            *refinement = method.invoke(std::mem::take(refinement));
+        }
+    } else if let Some((_, apply)) = EXTRA_NULLARY.get(index - table.nullary.len()) {
+        *refinement = apply(std::mem::take(refinement));
     }
-    match EXTRA_NULLARY.get(index as usize - table.nullary.len()) {
-        Some((_, apply)) => apply(refinement),
-        None => refinement,
+}
+
+// Reflection boxes the receiver and result. Keep its discovery and fall back
+// to it for uncommon methods, but dispatch common list-row operations on the
+// existing style. Both paths use the same GPUI methods.
+fn direct_nullary(name: &str) -> Option<fn(&mut StyleRefinement)> {
+    macro_rules! direct {
+        ($($method:ident),* $(,)?) => {
+            match name {
+                $(stringify!($method) => Some(|style| { RefinementMut(style).$method(); }),)*
+                _ => None,
+            }
+        };
     }
+    direct!(
+        absolute, relative, flex, flex_row, flex_col, flex_none, flex_1,
+        w_full, h_full, size_full, min_w_0, min_h_0, inset_0, top_0, left_0,
+        bottom_0, right_0, items_center, items_start, justify_center,
+        justify_start, rounded_full, border_1, border_2, overflow_hidden,
+        whitespace_nowrap, whitespace_normal, truncate, cursor_pointer,
+    )
 }
 
 /// Returns the interned name if `name` is a style method that takes arguments.
@@ -421,40 +456,65 @@ pub fn param_style_name(name: &str) -> Option<&'static str> {
 pub fn apply_param(
     name: &str,
     args: &[Bridged],
-    refinement: StyleRefinement,
+    mut refinement: StyleRefinement,
 ) -> ShellResult<StyleRefinement> {
+    refine_param(name, args, &mut refinement)?;
+    Ok(refinement)
+}
+
+struct RefinementMut<'a>(&'a mut StyleRefinement);
+
+impl Styled for RefinementMut<'_> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0
+    }
+}
+
+/// Apply a validated operation without cloning the partially built style.
+/// A rejected argument leaves the existing refinement unchanged.
+pub(crate) fn refine_param(
+    name: &str,
+    args: &[Bridged],
+    refinement: &mut StyleRefinement,
+) -> ShellResult<()> {
+    let refinement = RefinementMut(refinement);
+    let first = || {
+        args.first().ok_or_else(|| {
+            ShellError::runtime(format!("`{name}` expects at least 1 argument(s), got 0"))
+        })
+    };
     /// Reads argument 0 as a `Length` (`"auto"` allowed).
     macro_rules! length {
         () => {
-            length(&arg(args, 0, name)?, name)?
+            length(first()?, name)?
         };
     }
     /// Reads argument 0 as a `DefiniteLength` (`"auto"` rejected).
     macro_rules! definite {
         () => {
-            definite_length(&arg(args, 0, name)?, name)?
+            definite_length(first()?, name)?
         };
     }
     /// Reads argument 0 as an `AbsoluteLength` (percentages rejected).
     macro_rules! absolute {
         () => {
-            absolute_length(&arg(args, 0, name)?, name)?
+            absolute_length(first()?, name)?
         };
     }
     /// Reads argument 0 as a color, via token name or `#rrggbb`.
     macro_rules! color {
         () => {
-            arg(args, 0, name)?.as_color()?
+            first()?.as_color()?
         };
     }
     /// Reads argument 0 as a bare number.
     macro_rules! number {
         () => {
-            arg(args, 0, name)?.as_f32()?
+            first()?.as_f32()?
         };
     }
 
-    Ok(match name {
+    match name {
         "w" => refinement.w(length!()),
         "h" => refinement.h(length!()),
         "size" => refinement.size(length!()),
@@ -498,13 +558,13 @@ pub fn apply_param(
         "text_color" => refinement.text_color(color!()),
         "text_bg" => refinement.text_bg(color!()),
         "text_size" => refinement.text_size(absolute!()),
-        "font_family" => refinement.font_family(arg(args, 0, name)?.as_str()?.to_owned()),
+        "font_family" => refinement.font_family(first()?.as_str()?.to_owned()),
         "font_weight" => refinement.font_weight(font_weight(number!(), name)?),
         // Line height is the one length whose bare number is a multiplier, not
         // pixels: `line_height(1.45)` means 1.45x the font size everywhere else
         // in the industry, and 1.45px is never what anyone meant. A string
         // (`"18px"`, `"120%"`) still goes through the ordinary grammar.
-        "line_height" => refinement.line_height(line_height(&arg(args, 0, name)?, name)?),
+        "line_height" => refinement.line_height(line_height(first()?, name)?),
         "opacity" => refinement.opacity(number!()),
 
         "border" => refinement.border(absolute!()),
@@ -529,7 +589,8 @@ pub fn apply_param(
         other => {
             return Err(ShellError::runtime(unknown_message(other)));
         }
-    })
+    };
+    Ok(())
 }
 
 /// The closest known style method name, for "did you mean" errors.
@@ -717,6 +778,35 @@ mod tests {
 
         let styled = apply_nullary(index, StyleRefinement::default());
         assert_eq!(styled.align_items, Some(gpui::AlignItems::Center));
+    }
+
+    #[test]
+    fn direct_methods_preserve_the_reflected_style_contract() {
+        let table = table();
+        let base = StyleRefinement::default()
+            .size(px(44.))
+            .px(px(6.))
+            .text_size(px(13.))
+            .border_color(gpui::black())
+            .rounded(px(9.))
+            .flex()
+            .flex_col();
+        for (reflected, direct) in table.nullary.iter().zip(&table.nullary_fast) {
+            if let Some(direct) = direct {
+                let mut actual = base.clone();
+                direct(&mut actual);
+                assert_eq!(actual, reflected.invoke(base.clone()), "{}", reflected.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_length_leaves_the_existing_style_intact() {
+        let mut style = StyleRefinement::default().p(px(12.)).w(px(100.));
+        let original = style.clone();
+        let result = refine_param("px", &[Bridged::Str("auto".into())], &mut style);
+        assert!(result.is_err());
+        assert_eq!(style, original);
     }
 
     #[test]

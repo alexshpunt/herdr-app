@@ -287,6 +287,7 @@ pub struct TextView {
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    background_code_block_highlighting: bool,
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_hook: Option<Arc<LinkFn>>,
@@ -343,6 +344,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            background_code_block_highlighting: false,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -375,6 +377,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            background_code_block_highlighting: false,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -407,6 +410,7 @@ impl TextView {
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
+            background_code_block_highlighting: false,
             table_actions: None,
             link_click_handler: None,
             link_hook: None,
@@ -593,6 +597,15 @@ impl TextView {
         >,
     ) -> Self {
         self.code_block_highlighter = Some(highlighter);
+        self
+    }
+
+    /// Let fenced code paint without syntax highlighting while the configured
+    /// highlighter runs on a worker. Use this for static content laid out with
+    /// a width and typography that do not reflow when syntax styles arrive.
+    #[doc(hidden)]
+    pub fn background_code_block_highlighting(mut self, enabled: bool) -> Self {
+        self.background_code_block_highlighting = enabled;
         self
     }
 
@@ -906,13 +919,18 @@ impl Element for TextView {
         } else {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
+            let background_code_block_highlighting = self.background_code_block_highlighting;
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
                     if default_format == TextViewFormat::Markdown {
-                        TextViewState::markdown(default_text.as_str(), cx)
+                        TextViewState::markdown_with_background_code_highlighting(
+                            default_text.as_str(),
+                            background_code_block_highlighting,
+                            cx,
+                        )
                     } else {
                         TextViewState::html(default_text.as_str(), cx)
                     }
@@ -1000,6 +1018,7 @@ impl Element for TextView {
             }
             state.code_block_actions = self.code_block_actions.clone();
             state.code_block_highlighter = code_block_highlighter;
+            state.background_code_block_highlighting = self.background_code_block_highlighting;
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
             state.link_hook = self.link_hook.clone();
@@ -1612,6 +1631,127 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui::test]
+    fn background_static_code_paints_before_syntax_and_keeps_layout_and_selection(
+        cx: &mut TestAppContext,
+    ) {
+        const MARKDOWN: &str = "```javascript\nconst sum = 2 + 3;\nconsole.log(sum);\n```";
+        struct Root {
+            state: Entity<TextViewState>,
+            highlighter: Option<Arc<super::CodeBlockHighlighterFn>>,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut view = TextView::new(&self.state).w(px(250.));
+                if let Some(highlighter) = &self.highlighter {
+                    view = view
+                        .shared_code_block_highlighter(highlighter.clone())
+                        .background_code_block_highlighting(true);
+                }
+                div()
+                    .w(px(250.))
+                    .child(crate::TextSelectionLayer)
+                    .child(view)
+            }
+        }
+
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            state: cx.new(|cx| TextViewState::markdown(MARKDOWN, cx)),
+            highlighter: None,
+        });
+        cx.run_until_parked();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let color: gpui::Hsla = gpui::rgb(0xd123a5).into();
+        let highlighter: Arc<super::CodeBlockHighlighterFn> = Arc::new({
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                vec![(
+                    0..5,
+                    gpui::HighlightStyle {
+                        color: Some(color),
+                        font_weight: Some(gpui::FontWeight::BOLD),
+                        underline: Some(gpui::UnderlineStyle {
+                            color: Some(color),
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )]
+            }
+        });
+        let (bounds, text_bounds) = cx.update(|window, cx| {
+            let state = root.update(cx, |root, cx| {
+                root.highlighter = Some(highlighter);
+                cx.notify();
+                root.state.clone()
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.painted_underlines().is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            let before = state.read(cx);
+            let bounds = before.bounds();
+            let text_bounds = before.selection_adapter.text_bounds();
+            assert!(!text_bounds.is_empty());
+
+            let start = before.selection_adapter.first_text_position(0);
+            let end = before.selection_adapter.first_text_position("const".len());
+            // Dispatch the drag without letting the test scheduler run syntax.
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: start,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: end,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position: end,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+            // Drawing during selection must not enqueue another worker.
+            window.draw(cx).clear(cx);
+            assert_eq!(state.read(cx).selected_text().trim(), "const");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            (bounds, text_bounds)
+        });
+
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                window
+                    .painted_underlines()
+                    .iter()
+                    .any(|underline| underline.color == color)
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let state = root.read(cx).state.read(cx);
+            assert_eq!(state.bounds(), bounds);
+            assert_eq!(state.selection_adapter.text_bounds(), text_bounds);
+            assert_eq!(state.selected_text().trim(), "const");
+        });
     }
 
     #[gpui::test]
