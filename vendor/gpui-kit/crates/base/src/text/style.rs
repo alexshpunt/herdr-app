@@ -20,6 +20,7 @@ pub struct TextViewStyle {
     border: Hsla,
     paragraph_gap: Rems,
     heading: Arc<dyn Fn(u8) -> StyleRefinement + Send + Sync + 'static>,
+    // HERDR(B32): opt in to the mod's unified typography without changing native defaults.
     unified_typography: bool,
     code_block: StyleRefinement,
     table: StyleRefinement,

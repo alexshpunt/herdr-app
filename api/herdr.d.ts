@@ -10,8 +10,9 @@ export interface ExecResult {
 /** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
+ *  `host`: explicitly run on the App host (e.g. Windows, not WSL). Cannot be combined with `on`.
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
-export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
+export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; host?: boolean }): Promise<ExecResult>;
 
 /** How a program started with `spawnStream` ended. */
 export interface StreamExit {
@@ -61,6 +62,7 @@ export interface Stream {
  * It ends with `kill()`, when the mod unloads or reloads, and when the app quits. A mod keeps
  * at most 8 streams open.
  *   const stream = spawnStream("node", ["server.js"], { on: props().machine });
+ *   Use on: "" to run on the local Core instead of the App host (e.g. WSL).
  *   stream.onLine((line) => { this.rows.push(JSON.parse(line)); cx.notify(); });
  *   stream.onExit((exit) => { this.error = exit.error ?? exit.stderr; cx.notify(); });
  *   stream.write(JSON.stringify({ page: 3 }));
@@ -241,8 +243,8 @@ export function playSound(sound: string): null;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
  * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?, profile?}, space.close {id?}, space.rename {id?, name},
  *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
- * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
- *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
+ * Tabs: tab.new {name?, space?, group?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
+ *   or {name?, space?, group?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
@@ -257,8 +259,8 @@ export function playSound(sound: string): null;
  *   pane.view {view: "gui" | "tui" | "toggle", pane?, terminal?} (default: focused pane; saved in herdr.view; unavailable GUI falls back to terminal).
  *   Pane menus get target { pane, terminal }.
  * Apps: app.open {mod, app?, props?, title?, for?, space?, reuse?} (a tab of the agent the pane of `for`
- *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into its
- *   agent's tab), app.apart {pane?} (back into a tab of its own).
+ *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into an
+ *   adjacent editor group), app.apart {pane?} (back into its agent's group).
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
@@ -303,8 +305,12 @@ export interface TabInfo {
   name: string;
   /** Someone named it (tab.rename, tab.new {name}). */
   named: boolean;
-  /** The one its space shows. */
+  /** The globally focused tab of this space. */
   active: boolean;
+  /** Stable editor group ID within this space. */
+  group: string | null;
+  /** The selected tab in its own group, independently of global focus. */
+  selected: boolean;
   /** Most urgent agent status in it, or null. */
   status: Status | null;
   panes: number;
@@ -343,6 +349,8 @@ export interface SpaceInfo {
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
   tabs: TabInfo[];
+  /** Editor group IDs in layout order. */
+  groups: string[];
 }
 
 /** Machines' layout documents on this connection. Null names this computer.
@@ -553,6 +561,8 @@ export function window(): {
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
   buttons: boolean;
+  /** The active workspace is showing editor strips, not the window bar. */
+  editor_groups: boolean;
   maximized: boolean;
   fullscreen: boolean;
   active: boolean;
@@ -650,9 +660,26 @@ export function sendFeedback(body: HostValue, images?: string[]): Promise<string
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
  *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
- *  settings.json. On Windows, `wsl` is the active WSL distribution name when
- *  Herdr is using WSL. The field is omitted otherwise. */
+ *  settings.json. `ui_font_size` is in logical px before zoom for compatibility;
+ *  `ui_font_size_pt` is the same size in pt. On Windows, `wsl` is the active
+ *  WSL distribution name when Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
+
+/** Interface type roles. Body is exactly the configured UI font size.
+ * Secondary is for supporting text; caption is for compact metadata. */
+export const uiText: Readonly<{
+  caption: string;
+  secondary: string;
+  body: string;
+  heading: string;
+  title: string;
+}>;
+/** A style length proportional to the UI font size, unchanged at 10.5 pt (14 logical px).
+ * Use for row height, icon size, padding and similar chrome dimensions. */
+export function uiSize(designPx: number): string;
+/** Same design scale as uiSize, as a number before zoom. Use only where
+ * layout arithmetic or a numeric-only API needs it. */
+export function uiPixels(designPx: number): number;
 
 /** Every key binding: { section, keys, action }. */
 export function keys(): { section: string; keys: string; action: string }[];
@@ -685,7 +712,8 @@ export interface OverlaySpec {
   /** With `key`: the window also reopens on the next start (and when its layout shows again),
    *  until it's closed. Only the window comes back: a mod keeps its own state (`shared`). */
   keep?: boolean;
-  /** px, or up to 1: a share of the window. */
+  /** Design px, or up to 1: a share of the window. Pixel dimensions of
+   * mod overlays follow the UI size; layout overlays and docks follow only zoom. */
   width?: number;
   height?: number;
   /** Window-relative pixels, such as a TextView selection's `position`. */

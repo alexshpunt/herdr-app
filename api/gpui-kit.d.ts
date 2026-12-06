@@ -1482,7 +1482,7 @@ declare module "gpui-kit" {
     /** Sets the width. */
     w<Self extends Element>(this: Self, value: Length): Self;
 
-    // The 3148 no-argument style methods, generated from GPUI's reflection
+    // The 3149 no-argument style methods, generated from GPUI's reflection
     // table. A name here is a name the runtime dispatches, and the
     // documentation is GPUI's own.
     /**
@@ -19068,6 +19068,8 @@ declare module "gpui-kit" {
      * 1px
      */
     size_px<Self extends Element>(this: Self): Self;
+    /** Requests equal-width digits in fonts that support OpenType tabular figures. */
+    tabular_numbers<Self extends Element>(this: Self): Self;
     /**
      * Sets the text size to 'extra extra large'.
      *
@@ -20555,6 +20557,12 @@ declare module "gpui-kit" {
     rem_size(): number;
     /** `Window::line_height`, in pixels. */
     line_height(): number;
+    /**
+     * GPUI's regular face for this family (or GPUI's fallback), measured in
+     * em. A face without a metric can report zero. Call from render, init,
+     * an event, or a host task; not from module evaluation.
+     */
+    font_metrics(family: string): { cap_height: number; x_height: number };
     /** `Window::viewport_size`: the drawable area, in pixels. */
     viewport_size(): Size;
     /** `Window::bounds`: where the window is on screen, and how big. */
@@ -20829,16 +20837,23 @@ declare module "gpui-base" {
     /**
      * Opt into theme-aware, syntax-highlighted Markdown code without a
      * nested scrollbar. `true` leaves the surface to the caller; `"panel"`
-     * adds a padded, rounded theme surface. The view's text size and explicit
-     * corner radius apply to the code blocks.
+     * adds a padded, rounded theme surface. `fontSize` (unzoomed pixels)
+     * overrides the view's text size for fences; an explicit corner radius
+     * on the view still applies to the code blocks.
      */
-    static_code(value?: boolean | "panel"): this;
+    static_code(value?: boolean | "panel", fontSize?: number): this;
+    /**
+     * Opt into modest heading sizes relative to prose, and keep table text
+     * and native language labels at the body size. Code sizes are independent.
+     */
+    unified_typography(value?: boolean): this;
     /**
      * Style only inline code in this view. `paddingEm` (0–1) is the space on
      * each side, in units of the inline code's font size. Omit it or
-     * `foreground` to keep their native defaults. Fenced code is unchanged.
+     * `foreground` to keep their native defaults. An explicit `fontSize`
+     * (unzoomed pixels) replaces the usual 0.875× body size. Fences are unchanged.
      */
-    inline_code_style(background: Color, paddingEm?: number, foreground?: Color): this;
+    inline_code_style(background: Color, paddingEm?: number, foreground?: Color, fontSize?: number): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;
