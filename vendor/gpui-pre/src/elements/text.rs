@@ -1,3 +1,4 @@
+use crate::text_system::LineFit;
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
@@ -273,10 +274,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, self, window)
     }
 
     fn paint(
@@ -339,10 +340,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self.as_ref(), window)
     }
 
     fn paint(
@@ -557,10 +558,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, window)
     }
 
     fn paint(
@@ -596,6 +597,28 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    fit: Option<Box<SingleLineFit>>,
+}
+
+struct SingleLineFit {
+    font: crate::Font,
+    font_size: Pixels,
+    reserve: Pixels,
+    fitted: LineFit,
+}
+
+impl TextLayoutInner {
+    fn lines(&self) -> &[WrappedLine] {
+        self.fit
+            .as_ref()
+            .map_or(self.lines.as_slice(), |fit| fit.fitted.lines(&self.lines))
+    }
+
+    fn len(&self) -> usize {
+        self.fit
+            .as_ref()
+            .map_or(self.len, |fit| fit.fitted.len(self.len))
+    }
 }
 
 impl TextLayout {
@@ -614,6 +637,17 @@ impl TextLayout {
                 .to_pixels(font_size.into(), window.rem_size()),
         );
 
+        let fit_reserve = match text_style.text_overflow {
+            Some(TextOverflow::FitEnd(reserve))
+                if runs.is_none()
+                    && text_style.white_space == WhiteSpace::Nowrap
+                    && text_style.line_clamp.is_none()
+                    && !text.contains('\n') =>
+            {
+                Some(reserve)
+            }
+            _ => None,
+        };
         let runs = if let Some(runs) = runs {
             runs
         } else {
@@ -646,6 +680,7 @@ impl TextLayout {
                             TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
                             TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
                             TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
+                            TextOverflow::FitEnd(_) => (None, "".into(), TruncateFrom::End),
                         }
                     } else {
                         (None, "".into(), TruncateFrom::End)
@@ -732,6 +767,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        fit: None,
                     });
                     return Size::default();
                 };
@@ -751,6 +787,14 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    fit: fit_reserve.map(|reserve| {
+                        Box::new(SingleLineFit {
+                            font: runs[0].font.clone(),
+                            font_size,
+                            reserve,
+                            fitted: LineFit::Unchanged,
+                        })
+                    }),
                 });
 
                 size
@@ -758,13 +802,26 @@ impl TextLayout {
         })
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
+
+        if let Some(fit) = &mut element_state.fit
+            && let [natural] = element_state.lines.as_slice()
+        {
+            fit.fitted = window.text_system().fit_single_line(
+                natural,
+                &fit.font,
+                fit.font_size,
+                bounds.size.width,
+                fit.reserve,
+                window.scale_factor(),
+            );
+        }
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -802,7 +859,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -847,7 +904,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -878,7 +935,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -903,7 +960,7 @@ impl TextLayout {
             .expect("measurement has not been performed");
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -924,7 +981,7 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .expect("measurement has not been performed")
-            .lines
+            .lines()
             .iter()
             .map(|line| line.layout.clone())
             .collect()
@@ -942,7 +999,7 @@ impl TextLayout {
 
     /// The UTF-8 length of the underlying text.
     pub fn len(&self) -> usize {
-        self.0.borrow().as_ref().unwrap().len
+        self.0.borrow().as_ref().unwrap().len()
     }
 
     /// The text for this layout.
@@ -951,7 +1008,7 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .unwrap()
-            .lines
+            .lines()
             .iter()
             .map(|s| &s.text)
             .join("\n")
@@ -961,7 +1018,7 @@ impl TextLayout {
     pub fn wrapped_text(&self) -> String {
         let mut accumulator = String::new();
 
-        for wrapped in self.0.borrow().as_ref().unwrap().lines.iter() {
+        for wrapped in self.0.borrow().as_ref().unwrap().lines() {
             let mut seen = 0;
             for boundary in wrapped.layout.wrap_boundaries.iter() {
                 let index = wrapped.layout.unwrapped_layout.runs[boundary.run_ix].glyphs

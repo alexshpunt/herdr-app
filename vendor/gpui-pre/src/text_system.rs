@@ -1,12 +1,15 @@
 mod font_fallbacks;
 mod font_features;
 mod line;
+mod line_fit;
 mod line_layout;
 mod line_wrapper;
 
 pub use font_fallbacks::*;
 pub use font_features::*;
 pub use line::*;
+pub(crate) use line_fit::LineFit;
+use line_fit::LineFitCache;
 pub use line_layout::*;
 pub use line_wrapper::*;
 use schemars::JsonSchema;
@@ -25,7 +28,7 @@ use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::{SmallVec, smallvec};
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, RefCell},
     cmp,
     collections::VecDeque,
     fmt::{Debug, Display, Formatter},
@@ -662,6 +665,7 @@ impl TextSystem {
 #[derive(Deref)]
 pub struct WindowTextSystem {
     line_layout_cache: LineLayoutCache,
+    line_fits: RefCell<LineFitCache>,
     font_runs_buffer: Cell<Vec<FontRun>>,
     #[deref]
     text_system: Arc<TextSystem>,
@@ -675,6 +679,7 @@ impl WindowTextSystem {
                 text_system.platform_text_system.clone(),
                 text_system.font_generation.clone(),
             ),
+            line_fits: RefCell::default(),
             font_runs_buffer: Cell::default(),
             text_system,
         }
@@ -871,7 +876,8 @@ impl WindowTextSystem {
     }
 
     pub(crate) fn finish_frame(&self) {
-        self.line_layout_cache.finish_frame()
+        self.line_fits.borrow_mut().finish_frame();
+        self.line_layout_cache.finish_frame();
     }
 
     /// Layout the given line of text, at the given font_size.

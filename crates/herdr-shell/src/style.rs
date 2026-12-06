@@ -149,6 +149,10 @@ const PARAM_STYLES: &[(&str, &str)] = &[
         "Sets the background painted behind the text itself.",
     ),
     ("text_size", "Sets the font size."),
+    (
+        "text_ellipsis_fit",
+        "Fits plain single-line text with an end ellipsis in its final width, leaving the given pixel reserve. If no prefix fits, paints no text.",
+    ),
     ("font_family", "Sets the font family."),
     (
         "font_weight",
@@ -558,6 +562,17 @@ pub(crate) fn refine_param(
         "text_color" => refinement.text_color(color!()),
         "text_bg" => refinement.text_bg(color!()),
         "text_size" => refinement.text_size(absolute!()),
+        "text_ellipsis_fit" => {
+            let reserve = first()?.as_pixels()?;
+            if !f32::from(reserve).is_finite() || reserve < gpui::px(0.) {
+                return Err(ShellError::runtime(format!(
+                    "`{name}` expects a finite, non-negative pixel reserve"
+                )));
+            }
+            let mut refinement = refinement.whitespace_nowrap();
+            refinement.text_style().text_overflow = Some(gpui::TextOverflow::FitEnd(reserve));
+            refinement
+        }
         "font_family" => refinement.font_family(first()?.as_str()?.to_owned()),
         "font_weight" => refinement.font_weight(font_weight(number!(), name)?),
         // Line height is the one length whose bare number is a multiplier, not
@@ -807,6 +822,25 @@ mod tests {
         let result = refine_param("px", &[Bridged::Str("auto".into())], &mut style);
         assert!(result.is_err());
         assert_eq!(style, original);
+    }
+
+    #[test]
+    fn text_ellipsis_fit_requires_a_finite_non_negative_pixel_reserve() {
+        let apply = |argument| apply_param("text_ellipsis_fit", &[argument], Default::default());
+        let fitted = apply(Bridged::Number(2.)).unwrap();
+
+        assert_eq!(fitted.text.white_space, Some(gpui::WhiteSpace::Nowrap));
+        assert_eq!(
+            fitted.text.text_overflow,
+            Some(gpui::TextOverflow::FitEnd(crate::value::scaled_px(2.)))
+        );
+        for bad in [
+            Bridged::Number(-1.),
+            Bridged::Number(f64::INFINITY),
+            Bridged::Str("2px".into()),
+        ] {
+            assert!(apply(bad).is_err());
+        }
     }
 
     #[test]
