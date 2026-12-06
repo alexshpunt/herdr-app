@@ -1178,20 +1178,39 @@ impl WindowsWindowInner {
         None
     }
 
-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
-        let had_cursor = self.state.current_cursor.get().is_some();
+    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        let cursor = (lparam.0 != 0).then_some(HCURSOR(lparam.0 as _));
+        let previous = self.state.current_cursor.replace(cursor);
 
-        self.state.current_cursor.set(if lparam.0 == 0 {
-            None
-        } else {
-            Some(HCURSOR(lparam.0 as _))
-        });
-
-        if had_cursor != self.state.current_cursor.get().is_some() {
-            unsafe { SetCursor(self.state.current_cursor.get()) };
+        if previous.is_some() != cursor.is_some()
+            || (previous.map(|cursor| cursor.0) != cursor.map(|cursor| cursor.0)
+                && self.state.cursor_visible.load(Ordering::Relaxed)
+                && Self::owns_cursor(handle))
+        {
+            unsafe { SetCursor(cursor) };
         }
 
         Some(0)
+    }
+
+    fn owns_cursor(handle: HWND) -> bool {
+        unsafe {
+            // Windows does not send WM_SETCURSOR while a window has mouse capture.
+            let capture = GetCapture();
+            if !capture.0.is_null() {
+                return capture == handle;
+            }
+
+            // The new style can arrive after ReleaseCapture, with no mouse movement to
+            // refresh it. Update only the window under the pointer, not native chrome.
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point).is_err() || WindowFromPoint(point) != handle {
+                return false;
+            }
+            let position = (u32::from(point.y as u16) << 16) | u32::from(point.x as u16);
+            SendMessageW(handle, WM_NCHITTEST, None, Some(LPARAM(position as isize))).0
+                == HTCLIENT as isize
+        }
     }
 
     fn handle_set_cursor(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -1326,7 +1345,7 @@ impl WindowsWindowInner {
             return None;
         }
         match message {
-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
+            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             _ => unreachable!(),
