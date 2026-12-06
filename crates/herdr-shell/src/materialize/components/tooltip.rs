@@ -201,6 +201,84 @@ mod tests {
         }
     }
 
+    struct PositionedTrigger {
+        top: Pixels,
+        height: Pixels,
+    }
+
+    impl Render for PositionedTrigger {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let behavior = Behavior {
+                tooltip: Some("Tooltip".into()),
+                ..Default::default()
+            };
+            div().size_full().child(with_tooltip(
+                div()
+                    .id("target")
+                    .absolute()
+                    .top(self.top)
+                    .w(px(100.))
+                    .h(self.height),
+                &behavior,
+                window,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn bottom_tooltip_clears_the_trigger_at_either_end_of_the_hover_area(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, context) = cx.add_window_view(|window, _| PositionedTrigger {
+            top: window.viewport_size().height - px(64.),
+            height: px(64.),
+        });
+        let anchor_top = context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.viewport_size().height - px(64.)
+        });
+
+        for pointer_y in [anchor_top + px(2.), anchor_top + px(62.)] {
+            context.simulate_mouse_move(point(px(20.), pointer_y), None, Modifiers::default());
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            context.executor().advance_clock(Duration::from_secs(1));
+            context.run_until_parked();
+            context.update(|window, cx| window.draw(cx).clear(cx));
+
+            let tooltip = context
+                .update(|window, _| window.tooltip_bounds())
+                .expect("visible tooltip");
+            assert!(
+                tooltip.bottom() < anchor_top,
+                "{tooltip:?} covers the trigger starting at {anchor_top:?}"
+            );
+
+            context.simulate_mouse_move(point(px(150.), pointer_y), None, Modifiers::default());
+            context.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    #[gpui::test]
+    fn tooltip_with_space_below_keeps_the_cursor_offset(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, context) = cx.add_window_view(|_, _| PositionedTrigger {
+            top: px(20.),
+            height: px(64.),
+        });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.simulate_mouse_move(point(px(20.), px(32.)), None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            context
+                .update(|window, _| window.tooltip_bounds())
+                .unwrap()
+                .origin,
+            point(px(21.), px(33.))
+        );
+    }
+
     #[gpui::test]
     fn visible_tooltip_bounds_belong_to_its_window_and_clear_when_hidden(cx: &mut TestAppContext) {
         cx.update(crate::init);
