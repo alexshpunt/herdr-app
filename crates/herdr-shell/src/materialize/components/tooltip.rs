@@ -184,7 +184,9 @@ fn honours_tooltip(component: &Component) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{InteractiveElement as _, Modifiers, TestAppContext, div, point, px};
+    use gpui::{
+        InteractiveElement as _, Modifiers, Point, TestAppContext, VisualTestContext, div, point, px,
+    };
     use std::time::Duration;
 
     struct ChangingButton {
@@ -225,6 +227,18 @@ mod tests {
         }
     }
 
+    fn hover_tooltip(
+        context: &mut VisualTestContext,
+        pointer: Point<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        context.simulate_mouse_move(pointer, None, Modifiers::default());
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|window, _| window.tooltip_bounds())
+    }
+
     #[gpui::test]
     fn bottom_tooltip_clears_the_trigger_at_either_end_of_the_hover_area(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -238,15 +252,8 @@ mod tests {
         });
 
         for pointer_y in [anchor_top + px(2.), anchor_top + px(62.)] {
-            context.simulate_mouse_move(point(px(20.), pointer_y), None, Modifiers::default());
-            context.update(|window, cx| window.draw(cx).clear(cx));
-            context.executor().advance_clock(Duration::from_secs(1));
-            context.run_until_parked();
-            context.update(|window, cx| window.draw(cx).clear(cx));
-
-            let tooltip = context
-                .update(|window, _| window.tooltip_bounds())
-                .expect("visible tooltip");
+            let tooltip =
+                hover_tooltip(context, point(px(20.), pointer_y)).expect("visible tooltip");
             assert!(
                 tooltip.bottom() < anchor_top,
                 "{tooltip:?} covers the trigger starting at {anchor_top:?}"
@@ -265,18 +272,19 @@ mod tests {
             height: px(64.),
         });
         context.update(|window, cx| window.draw(cx).clear(cx));
-        context.simulate_mouse_move(point(px(20.), px(32.)), None, Modifiers::default());
+        let tooltip = hover_tooltip(context, point(px(20.), px(32.))).expect("visible tooltip");
+        assert_eq!(tooltip.origin, point(px(21.), px(33.)));
+    }
+
+    #[gpui::test]
+    fn tooltip_without_room_on_either_side_does_not_cover_its_trigger(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, context) = cx.add_window_view(|window, _| PositionedTrigger {
+            top: px(0.),
+            height: window.viewport_size().height,
+        });
         context.update(|window, cx| window.draw(cx).clear(cx));
-        context.executor().advance_clock(Duration::from_secs(1));
-        context.run_until_parked();
-        context.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(
-            context
-                .update(|window, _| window.tooltip_bounds())
-                .unwrap()
-                .origin,
-            point(px(21.), px(33.))
-        );
+        assert!(hover_tooltip(context, point(px(20.), px(32.))).is_none());
     }
 
     #[gpui::test]

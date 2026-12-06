@@ -985,6 +985,7 @@ pub(crate) struct TooltipBounds {
 pub(crate) struct TooltipRequest {
     id: TooltipId,
     tooltip: AnyTooltip,
+    anchor_bounds: Option<Bounds<Pixels>>,
 }
 
 /// The ids of the elements being drawn, root first, with the hash of every
@@ -4356,15 +4357,15 @@ impl Window {
             let mouse_position = tooltip_request.tooltip.mouse_position;
             let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
 
-            let mut tooltip_bounds =
-                Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
+            let gap = px(1.);
+            let mut tooltip_bounds = Bounds::new(mouse_position + point(gap, gap), tooltip_size);
             let window_bounds = Bounds {
                 origin: Point::default(),
                 size: self.viewport_size(),
             };
 
             if tooltip_bounds.right() > window_bounds.right() {
-                let new_x = mouse_position.x - tooltip_bounds.size.width - px(1.);
+                let new_x = mouse_position.x - tooltip_bounds.size.width - gap;
                 if new_x >= Pixels::ZERO {
                     tooltip_bounds.origin.x = new_x;
                 } else {
@@ -4375,8 +4376,16 @@ impl Window {
                 }
             }
 
-            if tooltip_bounds.bottom() > window_bounds.bottom() {
-                let new_y = mouse_position.y - tooltip_bounds.size.height - px(1.);
+            // A cursor offset can fit inside the window while still covering its trigger.
+            let mut fits = true;
+            if let Some(anchor) = tooltip_request.anchor_bounds
+                && anchor.bottom() + gap + tooltip_size.height > window_bounds.bottom()
+            {
+                let above = anchor.top() - gap - tooltip_size.height;
+                fits = above >= window_bounds.top();
+                tooltip_bounds.origin.y = above;
+            } else if tooltip_bounds.bottom() > window_bounds.bottom() {
+                let new_y = mouse_position.y - tooltip_bounds.size.height - gap;
                 if new_y >= Pixels::ZERO {
                     tooltip_bounds.origin.y = new_y;
                 } else {
@@ -4390,9 +4399,11 @@ impl Window {
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
             // case, instead update the tooltip's visibility here.
+            // Keep the visibility state up to date even when neither side has room.
+            let hover_bounds = if fits { tooltip_bounds } else { Bounds::default() };
             let is_visible =
-                (tooltip_request.tooltip.check_visible_and_update)(tooltip_bounds, self, cx);
-            if !is_visible {
+                (tooltip_request.tooltip.check_visible_and_update)(hover_bounds, self, cx);
+            if !is_visible || !fits {
                 continue;
             }
 
@@ -4716,14 +4727,23 @@ impl Window {
         self.tooltip_bounds.as_ref().map(|tooltip| tooltip.bounds)
     }
 
-    /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
-    /// during the paint phase of element drawing.
+    /// Sets a tooltip to be rendered for the upcoming frame during prepaint.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
+        self.request_tooltip(tooltip, None)
+    }
+
+    pub(crate) fn request_tooltip(
+        &mut self,
+        tooltip: AnyTooltip,
+        anchor_bounds: Option<Bounds<Pixels>>,
+    ) -> TooltipId {
         self.invalidator.debug_assert_prepaint();
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
-        self.next_frame
-            .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+        self.next_frame.tooltip_requests.push(Some(TooltipRequest {
+            id,
+            tooltip,
+            anchor_bounds,
+        }));
         id
     }
 
