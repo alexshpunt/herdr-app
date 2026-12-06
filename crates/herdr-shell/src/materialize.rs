@@ -125,8 +125,8 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
-    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
-    TextViewSelection, TextViewStyle, Theme,
+    Button, Checkbox, CheckboxState, ElementExt as _, InteractiveElementExt as _, Link,
+    ScrollbarAxis, Switch, TextView, TextViewSelection, TextViewStyle, Theme,
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
@@ -145,7 +145,7 @@ use crate::{
     snapshot::RenderSnapshot,
     spec::{CallbackId, Component, SpecArena, SpecId, SpecNode, SpecOp},
     style,
-    value::Bridged,
+    value::{Bridged, scaled_px},
 };
 
 /// The children of one node, inline until there are more than a row's worth.
@@ -297,12 +297,17 @@ struct StateStyles {
     hover: Option<StyleRefinement>,
     active: Option<StyleRefinement>,
     focus: Option<StyleRefinement>,
+    focus_visible: Option<StyleRefinement>,
 }
 
 impl StateStyles {
+    fn has_any(&self) -> bool {
+        self.hover.is_some() || self.needs_identity()
+    }
+
     /// `active` and `focus` need a stable element identity; `hover` does not.
     fn needs_identity(&self) -> bool {
-        self.active.is_some() || self.focus.is_some()
+        self.active.is_some() || self.focus.is_some() || self.focus_visible.is_some()
     }
 }
 
@@ -330,6 +335,9 @@ struct Behavior {
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
     static_code: Option<StaticCode>,
+    static_code_font_size: Option<Pixels>,
+    inline_code_style: Option<StyleRefinement>,
+    unified_typography: bool,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
     on_selection_change: Option<CallbackId>,
@@ -442,6 +450,7 @@ struct Behavior {
     on_dismiss: Option<CallbackId>,
     scroll_x: bool,
     scroll_y: bool,
+    restrict_scroll_to_axis: bool,
     scrollbar: bool,
     /// A `Scrollbar`'s show mode. `None` keeps the theme's own projection,
     /// which is what every bar the shell already paints follows.
@@ -1264,13 +1273,14 @@ fn materialize_text_view(
     } = *parts;
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
+    let theme = Theme::global(cx);
+    let mut text_view_style =
+        TextViewStyle::from_theme(&theme).with_unified_typography(behavior.unified_typography);
     let mut view = match spec.format {
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
-    }
-    .style(TextViewStyle::from_theme(&Theme::global(cx)));
+    };
     if let Some(mode) = behavior.static_code {
-        let theme = Theme::global(cx);
         let mut code_style = match mode {
             StaticCode::Bare => StyleRefinement::default()
                 .px(gpui::px(0.0))
@@ -1285,15 +1295,22 @@ fn materialize_text_view(
                 .border_color(gpui::transparent_black())
                 .rounded(theme.tokens.radius.md),
         };
-        code_style.text.font_size = refinement.text.font_size;
+        code_style.text.font_size = behavior
+            .static_code_font_size
+            .map(Into::into)
+            .or(refinement.text.font_size);
         code_style.corner_radii.refine(&refinement.corner_radii);
+        text_view_style = text_view_style.with_code_block(code_style);
         view = view
-            .style(TextViewStyle::from_theme(&theme).with_code_block(code_style))
             .shared_code_block_highlighter(crate::syntax::code_highlighter(
                 theme.appearance == gpui_base::ThemeAppearance::Dark,
             ))
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
+    }
+    view = view.style(text_view_style);
+    if let Some(style) = behavior.inline_code_style {
+        view = view.inline_code_style(style);
     }
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
@@ -1578,7 +1595,7 @@ fn materialize_switch(
     // `Switch` itself is not interactive — `SwitchTrack` is — so a
     // state style on the switch root has nowhere to land. Saying so is
     // better than dropping it without a word.
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a Switch are ignored; style the row around it instead"
         );
@@ -2146,6 +2163,12 @@ fn with_active_and_focus<E: StatefulInteractiveElement>(element: E, states: &Sta
     if let Some(focus) = states.focus.clone() {
         element = element.focus(move |mut style| {
             style.refine(&focus);
+            style
+        });
+    }
+    if let Some(focus_visible) = states.focus_visible.clone() {
+        element = element.focus_visible(move |mut style| {
+            style.refine(&focus_visible);
             style
         });
     }
@@ -2784,6 +2807,11 @@ fn flex_element(
         }
         (false, false) => stateful,
     };
+    let stateful = if behavior.restrict_scroll_to_axis && (scroll_x || scroll_y) {
+        stateful.lock_scroll_axis()
+    } else {
+        stateful
+    };
     observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
 }
 
@@ -2937,7 +2965,7 @@ pub(in crate::materialize) fn resolve_slot(
         window,
         cx,
     );
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a {part} are ignored: it is rebuilt from its description as a \
              value, so there is no interactive element here for a hover or a press to land \
@@ -3234,6 +3262,7 @@ pub(in crate::materialize) fn resolve_ops(
                     "hover" => states.hover = Some(resolved),
                     "active" => states.active = Some(resolved),
                     "focus" => states.focus = Some(resolved),
+                    "focus_visible" => states.focus_visible = Some(resolved),
                     // Not a runtime state at all: the one style from which
                     // a component draws a box of its own. It rides the same op
                     // because what it collects is a refinement built from the
@@ -3424,7 +3453,11 @@ struct Fade(f32);
 impl Fade {
     fn enter(refinement: &StyleRefinement, states: &StateStyles) -> Self {
         let changes = |s: &Option<StyleRefinement>| s.as_ref().is_some_and(|s| s.opacity.is_some() || s.visibility.is_some());
-        if changes(&states.hover) || changes(&states.active) || changes(&states.focus) {
+        if changes(&states.hover)
+            || changes(&states.active)
+            || changes(&states.focus)
+            || changes(&states.focus_visible)
+        {
             KEEP_INLINE.with(|o| o.set(true));
         }
         let hidden = refinement.visibility == Some(gpui::Visibility::Hidden);
@@ -3829,7 +3862,7 @@ fn warn_without_surface(
              you gave to `trigger`, or the one you gave to `content`"
         );
     }
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a {component} are ignored; put them on the element you gave to \
              `trigger`"
@@ -3949,6 +3982,32 @@ pub(crate) fn dock_placement(name: &str) -> Option<gpui_base::dock::DockPlacemen
     }
 }
 
+pub(crate) fn text_view_font_size(size: &Bridged) -> Option<Pixels> {
+    let size = size.as_f32().ok()?;
+    (size.is_finite() && size > 0.).then(|| scaled_px(size))
+}
+
+pub(crate) fn inline_code_refinement(args: &[Bridged]) -> Option<StyleRefinement> {
+    let optional = |index| args.get(index).filter(|v| !matches!(v, Bridged::Nil));
+    let mut style = StyleRefinement::default().bg(args.first()?.as_color().ok()?);
+    if let Some(padding) = optional(1) {
+        let em = padding.as_f32().ok()?;
+        if !(0.0..=1.0).contains(&em) {
+            return None;
+        }
+        // Inline layout resolves relative lengths against the shaped code font,
+        // not against the width of the TextView or the window's rem size.
+        style = style.px(gpui::relative(em));
+    }
+    if let Some(foreground) = optional(2) {
+        style = style.text_color(foreground.as_color().ok()?);
+    }
+    if let Some(size) = optional(3) {
+        style = style.text_size(text_view_font_size(size)?);
+    }
+    Some(style)
+}
+
 fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
     let flag = args.first().map(Bridged::is_truthy);
     // Before the table below, and with its own early return: a dock command
@@ -4016,7 +4075,10 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
+        "inline_code_style" => behavior.inline_code_style = inline_code_refinement(args),
+        "unified_typography" => behavior.unified_typography = flag.unwrap_or(true),
         "static_code" => {
+            behavior.static_code_font_size = args.get(1).and_then(text_view_font_size);
             behavior.static_code = if !flag.unwrap_or(true) {
                 None
             } else if args.first().and_then(|value| value.as_str().ok()) == Some("panel") {
@@ -4037,6 +4099,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         }
         "overflow_x_scroll" => behavior.scroll_x = true,
         "overflow_y_scroll" => behavior.scroll_y = true,
+        "restrict_scroll_to_axis" => behavior.restrict_scroll_to_axis = true,
         "overflow_scrollbar" => {
             behavior.scroll_x = true;
             behavior.scroll_y = true;

@@ -319,6 +319,156 @@ fn mount_text_view_link(
 }
 
 #[gpui::test]
+fn text_view_inline_code_style_paints_only_the_chip_and_pads_in_code_em(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+export default class InlineCode extends View {
+  render() {
+    const markdown = "A `token` B\n\n```text\ntoken\n```";
+    const text = (id) => TextView.markdown(id, markdown).text_size(14).static_code("panel");
+    return v_flex().child(text("unpadded").inline_code_style("#234567", 0))
+      .child(text("padded").inline_code_style("#56789abc", 0.175, "#222"))
+      .child(text("default"));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let chip = |rgba| {
+            let background: gpui::Background = gpui::rgba(rgba).into();
+            let mut matching = quads.iter().filter(|quad| quad.background == background);
+            let bounds = matching.next().expect("inline code chip was painted").bounds;
+            // GPUI splits a rounded fill into masked quads with the same bounds.
+            assert!(
+                matching.all(|quad| quad.bounds == bounds),
+                "styling leaked outside the chip"
+            );
+            bounds.size.map(|scaled| scaled.0 / window.scale_factor())
+        };
+        let unpadded = chip(0x234567ff);
+        let padded = chip(0x56789abc);
+        assert_eq!(padded.height, unpadded.height);
+        let expected = 2. * 0.175 * (14. * 0.875);
+        assert!(
+            (padded.width - unpadded.width - expected).abs() <= 1.,
+            "chip widths with and without padding: {padded:?}, {unpadded:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn text_view_exact_code_size_controls_native_chip_font_and_padding(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+export default class ExactCode extends View {
+  render() {
+    const chip = (id, body, bg, padding, size) => TextView.markdown(id, "A `token` B")
+      .text_size(body).inline_code_style(bg, padding, undefined, size);
+    return v_flex()
+      .child(chip("small-body", 14, "#123456", 0, 20))
+      .child(chip("large-body", 24, "#234567", 0, 20))
+      .child(chip("padded", 14, "#345678", 0.25, 20))
+      .child(chip("legacy", 14, "#456789", 0));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let width = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            let quad = quads.iter().find(|quad| quad.background == bg).expect("chip");
+            quad.bounds.size.width.0 / window.scale_factor()
+        };
+        let exact = width(0x123456);
+        assert!(exact > width(0x456789), "larger code font must widen the chip");
+        assert!((exact - width(0x234567)).abs() <= 1., "code size followed the body");
+        assert!((width(0x345678) - exact - 10.).abs() <= 1., "padding is not 0.25em per side");
+    });
+}
+
+#[gpui::test]
+fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Typography extends View {
+  render() {
+    const body = 30;
+    const block = (id, markdown, color, unified) => v_flex().w(180).bg(color)
+      .child(TextView.markdown(id, markdown).text_size(body).unified_typography(unified));
+    const fence = (id, color, size) => v_flex().w(180).bg(color)
+      .child(TextView.markdown(id, "```text\ntoken\n```").text_size(body).static_code("panel", size));
+    const heading = "# Heading";
+    const table = "| A | B |\n| --- | --- |\n| a | b |";
+    const row = (...children) => h_flex().items_start().children(children);
+    return v_flex()
+      .child(row(block("native-heading", heading, "#123456", false),
+        block("compact-heading", heading, "#234567", true)))
+      .child(row(block("native-table", table, "#345678", false),
+        block("body-sized-table", table, "#456789", true)))
+      .child(row(fence("native-fence", "#56789a"),
+        fence("matched-fence", "#6789ab", 18)));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let height = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            quads.iter()
+                .find(|quad| quad.background == bg)
+                .expect("container")
+                .bounds
+                .size
+                .height
+        };
+        assert!(height(0x234567) < height(0x123456), "H1 did not become compact");
+        assert!(height(0x456789) > height(0x345678), "table still shrinks body text");
+        assert!(height(0x6789ab) < height(0x56789a), "fence size did not override prose");
+    });
+}
+
+#[gpui::test]
+fn button_focus_visible_styles_follow_native_input_modality(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { Button } from "gpui-base";
+export default class FocusStyle extends View {
+  render() {
+    return Button.new("focus-mode").w(120).h(32).child("Action")
+      .focus(el => el.border_1().border_color("#876543"))
+      .focus_visible(el => el.bg("#123456"));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    let painted = |context: &mut VisualTestContext| {
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let keyboard: gpui::Background = gpui::rgb(0x123456).into();
+            let focused: gpui::Hsla = gpui::rgb(0x876543).into();
+            (
+                quads.iter().any(|quad| quad.border_color == focused),
+                quads.iter().any(|quad| quad.background == keyboard),
+            )
+        })
+    };
+    assert_eq!(painted(&mut context), (false, false));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    assert_eq!(painted(&mut context), (true, false));
+    context.simulate_keystrokes("a");
+    assert_eq!(painted(&mut context), (true, true));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    assert_eq!(painted(&mut context), (true, false));
+}
+
+#[gpui::test]
 fn text_view_default_links_follow_shell_url_rules(cx: &mut TestAppContext) {
     use gpui::MouseButton;
 
@@ -10765,6 +10915,159 @@ fn scroll_by(context: &mut VisualTestContext, dy: f32) {
         ..Default::default()
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn nested_tool_viewports_chain_wheel_only_at_the_directional_edge(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { AnsiRows, ScrollHandle, TextView, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+
+export default class ToolHistory extends View {
+  init() {
+    this.tool = ScrollHandle.new();
+    this.history = VirtualListScrollHandle.new();
+    this.wheel = "none";
+    this.fixture = "not laid out";
+  }
+  render() {
+    const { x, y } = this.tool.offset();
+    return div().size_full()
+      .child(v_virtual_list("history", 8, 100, i => String(i), range =>
+        Array.from({ length: range.end - range.start }, (_, i) => {
+          const row = div().relative().w_full().h(100);
+          if (range.start + i !== 0) return row;
+          try {
+            // List rows are described in a separate arena during layout.
+            const lines = Array.from({ length: 10 }, (_, i) => `console.log(${i});`);
+            const fence = "\u0060".repeat(3);
+            const content = CONTENT;
+            row
+              .child(div().id("tool").absolute().left(0).top(40).w(80).h(40)
+                .flex().overflow_scroll().track_scroll(this.tool)
+                .on_scroll_wheel(() => {
+                  const { x, y } = this.tool.offset();
+                  this.wheel = `${x},${y}`;
+                })
+                .child(div().w(200).h(100).flex_none().overflow_hidden().child(content)))
+              .child(div().id("fits").absolute().left(90).top(40).w(80).h(40)
+                .overflow_scroll().child(div().w(20).h(20)));
+            this.fixture = "ready";
+          } catch (error) {
+            this.fixture = String(error);
+          }
+          return row;
+        })).w(200).h(120).track_scroll(this.history))
+      .child(`offsets ${x},${y},${this.history.offset().y} wheel ${this.wheel}`)
+      .child(`fixture ${this.fixture}`);
+  }
+}
+"#;
+    for (name, content) in [
+        (
+            "terminal output",
+            r##"AnsiRows(lines, { foreground: "#ffffff", inverseBackground: "#000000",
+                palette: Array(16).fill("#ffffff"), fontFamily: "monospace", fontSize: 10, lineHeight: 10 })"##,
+        ),
+        (
+            "script source",
+            r#"TextView.markdown("source", fence + "javascript\n" + lines.join("\n") + "\n" + fence)
+                .static_code(true).selectable(true).scrollable(false)"#,
+        ),
+    ] {
+        let (_, _, view, mut context) = mount_list_source(cx, &source.replace("CONTENT", content));
+        let tree = redraw_and_read(&mut context, &view);
+        assert!(tree.contains("fixture ready"), "{name}: {tree}");
+        let mut wheel = |mouse_x, delta_x, delta_y, expected: &str| {
+            let position = point(px(mouse_x), px(50.));
+            context.simulate_mouse_move(position, None, Modifiers::default());
+            context.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(delta_x), px(delta_y))),
+                ..Default::default()
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            let tree = redraw_and_read(&mut context, &view);
+            let expected = format!("text \"offsets {expected}\"");
+            assert!(
+                tree.contains(&expected),
+                "{name}: expected {expected}\n{tree}"
+            );
+        };
+        wheel(20., 0., -10., "0,10,0 wheel 0,10");
+        wheel(20., 0., -100., "0,60,0 wheel 0,60");
+        wheel(20., 0., -10., "0,60,10 wheel 0,60");
+        wheel(20., 0., 10., "0,50,10 wheel 0,50");
+        wheel(20., 0., 100., "0,0,10 wheel 0,0");
+        wheel(20., 0., 10., "0,0,0 wheel 0,0");
+        wheel(20., -15., 0., "15,0,0 wheel 15,0");
+        wheel(110., 0., -10., "15,0,10 wheel 15,0");
+        context.update(|window, _| window.remove_window());
+        context.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn axis_restricted_code_viewport_passes_vertical_wheel_and_chains_at_horizontal_edges(
+    cx: &mut TestAppContext,
+) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+
+export default class ToolHistory extends View {
+  init() {
+    this.code = ScrollHandle.new();
+    this.history = ScrollHandle.new();
+    this.tabs = ScrollHandle.new();
+  }
+  render() {
+    const code = div().id("diff").absolute().left(50).top(30).w(80).h(50)
+      .flex().overflow_x_scroll().track_scroll(this.code)
+      .child(div().w(200).h(20).flex_none().child("- old line    + new line"));
+    // Older hosts still render this viewport, but remap a vertical wheel to X.
+    if (typeof code.restrict_scroll_to_axis === "function") code.restrict_scroll_to_axis();
+    const tabs = div().id("tabs").absolute().left(160).top(30).w(80).h(50)
+      .flex().overflow_x_scroll().track_scroll(this.tabs)
+      .child(div().w(200).h(20).flex_none().child("Unrestricted horizontal strip"));
+    const { x, y } = this.history.offset();
+    return div().size_full().flex().flex_col()
+      .child(div().id("history").w(280).h(100).flex().overflow_scroll().track_scroll(this.history)
+        .child(div().relative().w(400).h(220).flex_none().child(code).child(tabs)))
+      .child(`offsets code=${this.code.offset().x} history=${x},${y} tabs=${this.tabs.offset().x}`);
+  }
+}
+"#;
+    let (_, _, view, mut context) = mount_list_source(cx, source);
+    let mut wheel = |mouse_x, delta, shift, expected: &str| {
+        let position = point(px(mouse_x), px(50.));
+        let modifiers = Modifiers {
+            shift,
+            ..Default::default()
+        };
+        context.simulate_mouse_move(position, None, modifiers);
+        context.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            modifiers,
+            ..Default::default()
+        });
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = redraw_and_read(&mut context, &view);
+        let expected = format!("text \"offsets {expected}\"");
+        assert!(tree.contains(&expected), "expected {expected}\n{tree}");
+    };
+    let pixels = |x, y| gpui::ScrollDelta::Pixels(point(px(x), px(y)));
+    wheel(80., pixels(0., -15.), false, "code=0 history=0,15 tabs=0");
+    wheel(80., pixels(-10., 0.), false, "code=10 history=0,15 tabs=0");
+    // Windows reports Shift+vertical wheel as an X-only line delta.
+    wheel(80., gpui::ScrollDelta::Lines(point(-100., 0.)), true, "code=120 history=0,15 tabs=0");
+    wheel(80., pixels(-10., 0.), false, "code=120 history=10,15 tabs=0");
+    wheel(80., pixels(15., 0.), false, "code=105 history=10,15 tabs=0");
+    wheel(80., pixels(200., 0.), false, "code=0 history=10,15 tabs=0");
+    wheel(80., pixels(15., 0.), false, "code=0 history=0,15 tabs=0");
+    wheel(80., pixels(0., 15.), false, "code=0 history=0,0 tabs=0");
+    wheel(185., pixels(0., -15.), false, "code=0 history=0,0 tabs=15");
 }
 
 #[gpui::test]

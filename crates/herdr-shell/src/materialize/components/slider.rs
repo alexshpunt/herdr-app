@@ -144,7 +144,7 @@ pub(in crate::materialize) fn slider_track(
 
     // `SliderTrack` is interactive but not stateful: hover lands on it, the
     // other two have no element identity to hang on.
-    if states.active.is_some() || states.focus.is_some() {
+    if states.needs_identity() {
         tracing::warn!(
             "`active` and `focus` styles on a SliderTrack are ignored: it has no stable element \
              identity of its own. Put them on the SliderIndicator inside it"
@@ -302,7 +302,7 @@ fn pin(refinement: &mut StyleRefinement, axis: Axis, along: f32) {
 
 /// Reports state styles on a part that cannot carry any.
 fn warn_unstateful(states: &StateStyles, component: &str, instead: &str) {
-    if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
+    if states.has_any() {
         tracing::warn!(
             "state styles on a {component} are ignored: it is not an interactive element. Put \
              them on the {instead} inside it"
