@@ -1212,7 +1212,7 @@ fn materialize_ansi_rows_component(
     runtime: &Rc<ShellRuntime>,
     snapshot: Option<&RenderSnapshot>,
     id: SpecId,
-    spec: crate::spec::AnsiRowsSpec,
+    spec: Rc<crate::spec::AnsiRowsSpec>,
     parts: Box<MaterializeParts>,
     window: &mut Window,
     cx: &mut App,
@@ -1225,7 +1225,7 @@ fn materialize_ansi_rows_component(
         ..
     } = *parts;
     let id = root_aware_element_id(snapshot, id, behavior.key.clone());
-    flex_element(runtime, ansi_rows::render(spec, cx), id, refinement, behavior, states, children, window, cx)
+    flex_element(runtime, ansi_rows::render(spec, window), id, refinement, behavior, states, children, window, cx)
 }
 
 #[inline(never)]

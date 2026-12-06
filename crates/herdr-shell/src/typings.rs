@@ -2482,7 +2482,7 @@ const BASE: &str = r#"  /** A row. */
   export const Switch: ComponentType;
   /**
    * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
-   * Pass a visible slice. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
+   * Pass a visible slice or opt in to clipping a bounded batch. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
    */
   export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
   export namespace AnsiRows {
@@ -2501,6 +2501,8 @@ const BASE: &str = r#"  /** A row. */
     fontSize: number;
     /** Height of each row in logical pixels, before layout zoom. */
     lineHeight: number;
+    /** Lay out only rows near the native clip while retaining the full shaped extent. Default: false. */
+    clipRows?: boolean;
   }
   export interface AnsiRowInfo {
     text: string;

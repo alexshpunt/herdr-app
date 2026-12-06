@@ -291,6 +291,82 @@ export default class TerminalRows extends View {
     assert!(!tree.contains("private text"), "tree dump exposes ANSI text");
 }
 
+#[gpui::test]
+fn clipped_ansi_rows_keep_the_full_scroll_extent_and_colored_edges(cx: &mut TestAppContext) {
+    let source = r##"
+import { View, div } from "gpui-kit";
+import { AnsiRows, ScrollHandle, v_flex } from "gpui-base";
+export default class TerminalRows extends View {
+  init() {
+    this.scroll = ScrollHandle.new();
+    this.lines = Array.from({ length: 420 }, (_, i) => `row ${i}`);
+    this.lines[0] = "\x1b[48;2;1;2;3mfirst";
+    // The widest row starts off screen. Include a font style and fallback glyphs.
+    this.lines[419] = "\x1b[1;48;2;7;8;9m" + "最後 wide tail ".repeat(18);
+  }
+  render() {
+    const { width, height } = this.scroll.content_size();
+    const { x, y } = this.scroll.offset();
+    globalThis.ansiRowGeometry = { width, height, x, y };
+    return v_flex().child(div().w(180).h(50).flex().items_start()
+      .overflow_scroll().track_scroll(this.scroll)
+      .child(div().flex_none().w_auto().min_w_full().child(AnsiRows(this.lines, {
+        foreground: "#eee", palette: Array(16).fill("#555"), inverseBackground: "#111",
+        fontFamily: "monospace", fontSize: 10, lineHeight: 13.25, clipRows: CLIP_ROWS,
+      }))))
+      .child(`geometry ${width},${height},${x},${y}`);
+  }
+}
+"##;
+    let run = |clip_rows, cx: &mut TestAppContext| {
+        let (runtime, _, view, mut context) =
+            mount_list_source(cx, &source.replace("CLIP_ROWS", clip_rows));
+        let snapshot_edges = |context: &mut VisualTestContext| {
+            context.update(|window, _| {
+                let quads = window.painted_quads();
+                let edge = |rgba| {
+                    let background: gpui::Background = gpui::rgba(rgba).into();
+                    quads.iter().find(|quad| quad.background == background
+                        && quad.bounds.intersects(&quad.content_mask.bounds)).map(|quad| quad.bounds)
+                };
+                (edge(0x010203ff), edge(0x070809ff))
+            })
+        };
+        let geometry = |context: &mut VisualTestContext| {
+            redraw_and_read(context, &view)
+                .lines()
+                .find(|line| line.contains("geometry "))
+                .expect("scroll geometry")
+                .trim()
+                .to_owned()
+        };
+        let start = geometry(&mut context);
+        let (first, last) = snapshot_edges(&mut context);
+        assert!(first.is_some() && last.is_none(), "starting edge at {start}");
+        for (x, y) in [(0., -20_000.), (-20_000., 0.)] {
+            context.simulate_event(gpui::ScrollEvent {
+                position: point(px(40.), px(20.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+                ..Default::default()
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let end = geometry(&mut context);
+        runtime.eval_for_benchmark(r#"
+            const { width, height, x, y } = globalThis.ansiRowGeometry;
+            if (width <= 180 || height <= 5000 || x <= 0 || y <= 0) throw new Error("expected both scroll extents");
+        "#).expect("horizontal and vertical overflow");
+        let (hidden_first, last) = snapshot_edges(&mut context);
+        assert!(hidden_first.is_none() && last.is_some(), "ending edge at {end}");
+        assert_ne!(start, end);
+        context.update(|window, _| window.remove_window());
+        context.run_until_parked();
+        (start, end, first, last)
+    };
+
+    assert_eq!(run("false", cx), run("true", cx));
+}
+
 fn mount_text_view_link(
     cx: &mut TestAppContext,
     source: &str,
