@@ -217,12 +217,16 @@ where
                              _cross_size: Option<Pixels>,
                              window: &mut Window,
                              cx: &mut App| {
-        view.update(cx, |this, cx| {
+        let items = view.update(cx, |this, cx| {
             f(this, visible_range, window, cx)
                 .into_iter()
-                .map(|component| component.into_any_element())
+                .map(IntoElement::into_any_element)
                 .collect()
-        })
+        });
+        VirtualListRows {
+            items,
+            retained: None,
+        }
     };
 
     VirtualList {
@@ -244,6 +248,36 @@ where
     }
 }
 
+/// A range's elements, optionally placed using an earlier viewport's geometry.
+pub struct VirtualListRows {
+    items: SmallVec<[AnyElement; 64]>,
+    retained: Option<(Vec<(Pixels, Pixels)>, Pixels)>,
+}
+
+impl VirtualListRows {
+    /// Place the rows at the positions requested by this layout.
+    pub fn current(items: Vec<AnyElement>) -> Self {
+        Self {
+            items: items.into_iter().collect(),
+            retained: None,
+        }
+    }
+
+    /// Keep a previous viewport visible. The geometry contains one
+    /// (viewport-relative offset, axis size) per row in paint order.
+    pub fn retained(
+        items: Vec<AnyElement>,
+        geometry: Vec<(Pixels, Pixels)>,
+        cross_size: Pixels,
+    ) -> Self {
+        debug_assert_eq!(items.len(), geometry.len());
+        Self {
+            items: items.into_iter().collect(),
+            retained: Some((geometry, cross_size)),
+        }
+    }
+}
+
 /// VirtualList component for rendering a large number of differently sized items.
 pub struct VirtualList {
     id: ElementId,
@@ -259,7 +293,7 @@ pub struct VirtualList {
             Option<Pixels>,
             &'a mut Window,
             &'a mut App,
-        ) -> SmallVec<[AnyElement; 64]>,
+        ) -> VirtualListRows,
     >,
     sizing_behavior: ListSizingBehavior,
     item_to_measure_index: usize,
@@ -288,11 +322,12 @@ impl VirtualList {
         ) -> Vec<AnyElement>,
     ) -> Self {
         self.render_items = Box::new(move |range, geometry, _, window, cx| {
-            render(range, geometry, window, cx).into_iter().collect()
+            VirtualListRows::current(render(range, geometry, window, cx))
         });
         self
     }
     /// Like `with_geometry_renderer`, also reporting the available cross-axis extent.
+    /// The renderer may return a retained viewport if building new rows failed.
     pub fn with_geometry_and_cross_size_renderer(
         mut self,
         render: impl 'static
@@ -302,15 +337,12 @@ impl VirtualList {
             Option<Pixels>,
             &mut Window,
             &mut App,
-        ) -> Vec<AnyElement>,
+        ) -> VirtualListRows,
     ) -> Self {
-        self.render_items = Box::new(move |range, geometry, cross_size, window, cx| {
-            render(range, geometry, cross_size, window, cx)
-                .into_iter()
-                .collect()
-        });
+        self.render_items = Box::new(render);
         self
     }
+
     pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
         self.base = self.base.track_scroll(&scroll_handle);
         self.scroll_handle = scroll_handle.clone();
@@ -406,7 +438,8 @@ impl VirtualList {
         }
 
         let item_ix = self.item_to_measure_index.min(self.items_count - 1);
-        let mut items = (self.render_items)(item_ix..item_ix + 1, None, list_width, window, cx);
+        let mut items =
+            (self.render_items)(item_ix..item_ix + 1, None, list_width, window, cx).items;
         let Some(mut item_to_measure) = items.pop() else {
             return Size::default();
         };
@@ -811,41 +844,42 @@ impl Element for VirtualList {
                             )
                         })
                         .collect();
-                    let items = (self.render_items)(
-                        visible_range.clone(),
+                    let cross_size = match self.axis {
+                        Axis::Vertical => content_bounds.size.width,
+                        Axis::Horizontal => content_bounds.size.height,
+                    };
+                    let VirtualListRows { items, retained } = (self.render_items)(
+                        visible_range,
                         Some(&geometry),
-                        Some(match self.axis {
-                            Axis::Vertical => content_bounds.size.width,
-                            Axis::Horizontal => content_bounds.size.height,
-                        }),
+                        Some(cross_size),
                         window,
                         cx,
+                    );
+                    let (geometry, cross_size) = retained.as_ref().map_or(
+                        (geometry.as_slice(), cross_size),
+                        |(geometry, cross_size)| (geometry.as_slice(), *cross_size),
                     );
 
                     let content_mask = ContentMask { bounds };
                     window.with_content_mask(Some(content_mask), |window| {
-                        for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
-                            let item_origin = match self.axis {
-                                Axis::Horizontal => {
-                                    content_bounds.origin
-                                        + point(item_origins[ix] + scroll_offset.x, scroll_offset.y)
-                                }
-                                Axis::Vertical => {
-                                    content_bounds.origin
-                                        + point(scroll_offset.x, item_origins[ix] + scroll_offset.y)
-                                }
-                            };
-
-                            let available_space = match self.axis {
-                                Axis::Horizontal => size(
-                                    AvailableSpace::Definite(item_sizes[ix]),
-                                    AvailableSpace::Definite(content_bounds.size.height),
+                        for (mut item, &(offset, item_size)) in items.into_iter().zip(geometry) {
+                            let (origin, available_space) = match self.axis {
+                                Axis::Horizontal => (
+                                    point(offset, scroll_offset.y),
+                                    size(
+                                        AvailableSpace::Definite(item_size),
+                                        AvailableSpace::Definite(cross_size),
+                                    ),
                                 ),
-                                Axis::Vertical => size(
-                                    AvailableSpace::Definite(content_bounds.size.width),
-                                    AvailableSpace::Definite(item_sizes[ix]),
+                                Axis::Vertical => (
+                                    point(scroll_offset.x, offset),
+                                    size(
+                                        AvailableSpace::Definite(cross_size),
+                                        AvailableSpace::Definite(item_size),
+                                    ),
                                 ),
                             };
+                            let item_origin = content_bounds.origin + origin;
 
                             item.layout_as_root(available_space, window, cx);
                             item.prepaint_at(item_origin, window, cx);
