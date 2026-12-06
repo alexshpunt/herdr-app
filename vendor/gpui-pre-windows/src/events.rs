@@ -17,6 +17,7 @@ use windows::{
     core::PCWSTR,
 };
 
+use crate::fixture_scale::FixtureScale;
 use crate::*;
 use gpui::*;
 
@@ -28,6 +29,8 @@ pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_USER + 5;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
+// HERDR: scalar-only counterpart to WM_DPICHANGED for opted-in fixture windows.
+const WM_GPUI_FIXTURE_SCALE_CHANGED: u32 = WM_USER + 11;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -103,6 +106,9 @@ impl WindowsWindowInner {
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
             WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
+            WM_GPUI_FIXTURE_SCALE_CHANGED => {
+                self.handle_fixture_scale_changed(handle, wparam, lparam)
+            }
             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
             WM_PAINT => self.handle_paint_msg(handle),
@@ -879,16 +885,14 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        let new_dpi = wparam.loword() as f32;
-
         let is_maximized = self.state.is_maximized();
-        let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
-        self.state.scale_factor.set(new_scale_factor);
+        let new_scale_factor = if self.state.has_fixture_scale {
+            self.state.scale_factor.get()
+        } else {
+            wparam.loword() as f32 / USER_DEFAULT_SCREEN_DPI as f32
+        };
+        self.update_scale_factor(new_scale_factor);
         self.state.border_offset.update(handle).log_err();
-
-        self.state
-            .direct_manipulation
-            .set_scale_factor(new_scale_factor);
 
         if is_maximized {
             // Get the monitor and its work area at the new DPI
@@ -945,6 +949,42 @@ impl WindowsWindowInner {
         }
 
         Some(0)
+    }
+
+    fn update_scale_factor(&self, scale_factor: f32) {
+        self.state.scale_factor.set(scale_factor);
+        self.state
+            .direct_manipulation
+            .set_scale_factor(scale_factor);
+    }
+
+    fn handle_fixture_scale_changed(
+        &self,
+        handle: HWND,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        let scale = FixtureScale::from_message(self.state.has_fixture_scale, wparam.0, lparam.0)?;
+        let scale_factor = scale.factor();
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        // The fixture changes the render scale in place, keeping its physical client bounds.
+        unsafe {
+            GetClientRect(handle, &mut client).log_err()?;
+            ClientToScreen(handle, &mut origin).ok().log_err()?;
+        }
+        let device_size = size(
+            DevicePixels(client.right.max(1)),
+            DevicePixels(client.bottom.max(1)),
+        );
+        self.update_scale_factor(scale_factor);
+        self.state.origin.set(logical_point(
+            origin.x as f32,
+            origin.y as f32,
+            scale_factor,
+        ));
+        self.handle_size_change(device_size, scale_factor, false);
+        Some(1)
     }
 
     fn handle_display_change_msg(self: &Rc<Self>, handle: HWND) -> Option<isize> {
