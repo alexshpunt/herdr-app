@@ -32,6 +32,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -178,6 +179,46 @@ mod range_key_tests {
     }
 
     #[test]
+    fn item_cache_evicts_the_least_recently_used_variant_at_either_limit() {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let key = |index| ItemCacheKey {
+            index,
+            content: "same".into(),
+            count: MAX_ITEM_CACHE_ENTRIES + 1,
+            size: [geometry_bits(100.), geometry_bits(20.)],
+            cross_size: Some(geometry_bits(100.)),
+            pixel_scale: geometry_bits(1.),
+            measuring: false,
+        };
+        // One fixture reaches the entry limit first and the other reaches
+        // the node limit first.
+        for nodes in [1, 129] {
+            let capacity = MAX_ITEM_CACHE_ENTRIES.min(MAX_ITEM_CACHE_NODES / nodes);
+            let mut arena = crate::spec::SpecArena::new();
+            for _ in 0..nodes {
+                arena.push(crate::spec::Component::Div);
+            }
+            let snapshot = crate::snapshot::RenderSnapshot::new(&runtime, 0, 0, arena, None, None);
+            let specs = Rc::new(ItemSpecs::new(snapshot, Default::default(), Vec::new()));
+            let mut cache = ItemCache::default();
+            for index in 0..capacity {
+                cache.insert(key(index), specs.clone());
+            }
+            assert!(cache.get(&key(0)).is_some());
+            cache.insert(key(capacity), specs.clone());
+
+            assert!(cache.get(&key(1)).is_none());
+            assert!(cache.get(&key(0)).is_some());
+            assert!(cache.get(&key(capacity)).is_some());
+
+            cache.clear();
+            assert!(cache.get(&key(0)).is_none());
+            cache.insert(key(1), specs.clone());
+            assert!(cache.get(&key(1)).is_some());
+        }
+    }
+
+    #[test]
     fn geometry_changes_invalidate_an_otherwise_identical_range() {
         let key = |geometry| RangeKey {
             content: "same".into(),
@@ -196,16 +237,90 @@ mod range_key_tests {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq, Hash)]
 struct ItemCacheKey {
     index: usize,
     content: String,
-    axis: Axis,
     count: usize,
-    size: gpui::Size<Pixels>,
-    cross_size: Option<Pixels>,
-    pixel_scale: f32,
+    size: [u32; 2],
+    cross_size: Option<u32>,
+    pixel_scale: u32,
     measuring: bool,
+}
+
+fn geometry_bits(value: f32) -> u32 {
+    // The old geometry comparison treated signed zeros as equal.
+    if value == 0. { 0 } else { value.to_bits() }
+}
+
+// Keep recent presentation variants across a return sweep. The second bound
+// prevents complex rows from retaining as many arenas as simple rows do.
+const MAX_ITEM_CACHE_ENTRIES: usize = 1024;
+const MAX_ITEM_CACHE_NODES: usize = 65_536;
+
+struct CachedItem {
+    specs: Rc<ItemSpecs>,
+    last_access: u64,
+}
+
+#[derive(Default)]
+struct ItemCache {
+    entries: HashMap<Rc<ItemCacheKey>, CachedItem>,
+    by_access: BTreeMap<u64, Rc<ItemCacheKey>>,
+    clock: u64,
+    nodes: usize,
+}
+
+impl ItemCache {
+    fn get(&mut self, key: &ItemCacheKey) -> Option<Rc<ItemSpecs>> {
+        let item = self.entries.get_mut(key)?;
+        let key = self
+            .by_access
+            .remove(&item.last_access)
+            .expect("indexed item");
+        self.clock += 1;
+        item.last_access = self.clock;
+        self.by_access.insert(self.clock, key);
+        Some(item.specs.clone())
+    }
+
+    fn insert(&mut self, key: ItemCacheKey, specs: Rc<ItemSpecs>) {
+        let nodes = specs.arena().len();
+        if nodes > MAX_ITEM_CACHE_NODES {
+            return;
+        }
+
+        if let Some(old) = self.entries.remove(&key) {
+            self.by_access.remove(&old.last_access);
+            self.nodes -= old.specs.arena().len();
+        }
+        while self.entries.len() >= MAX_ITEM_CACHE_ENTRIES
+            || self.nodes + nodes > MAX_ITEM_CACHE_NODES
+        {
+            let (_, key) = self.by_access.pop_first().expect("nonempty item cache");
+            let item = self.entries.remove(&key).expect("indexed item");
+            self.nodes -= item.specs.arena().len();
+        }
+
+        self.clock += 1;
+        self.nodes += nodes;
+        let key = Rc::new(key);
+        self.by_access.insert(self.clock, key.clone());
+        self.entries.insert(
+            key,
+            CachedItem {
+                specs,
+                last_access: self.clock,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.by_access.clear();
+        self.nodes = 0;
+        self.clock = 0;
+    }
 }
 
 type Batches = SmallVec<[Rc<ItemSpecs>; 1]>;
@@ -223,7 +338,7 @@ struct RangeCache {
     owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
     axis: Option<Axis>,
     entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
-    items: Vec<(ItemCacheKey, Rc<ItemSpecs>)>,
+    items: ItemCache,
     // These are the last successful builds, not hits in the description
     // caches. In particular a new content key cannot commit a presentation.
     presentation: Option<Presentation>,
@@ -357,7 +472,6 @@ pub(in crate::materialize) fn virtual_list(
                             range.clone(),
                             geometry,
                             cross_size,
-                            axis,
                             &cache_sizes,
                             keys,
                             window,
@@ -666,39 +780,30 @@ fn describe_cached_items(
     range: Range<usize>,
     geometry: Option<&[(Pixels, Pixels)]>,
     cross_size: Option<Pixels>,
-    axis: Axis,
     sizes: &[gpui::Size<Pixels>],
     keys: Vec<String>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Batches> {
     let mut described = Batches::with_capacity(range.len());
-    let mut unique_keys = std::collections::HashSet::with_capacity(range.len());
+    let mut unique_keys = HashSet::with_capacity(range.len());
+    let cross_size = cross_size.map(|size| geometry_bits(size.into()));
+    let pixel_scale = geometry_bits(crate::value::pixel_scale());
     for (position, content) in keys.into_iter().enumerate() {
         let index = range.start + position;
         let key = ItemCacheKey {
             index,
             content,
-            axis,
             count: sizes.len(),
-            size: sizes[index],
+            size: [
+                geometry_bits(sizes[index].width.into()),
+                geometry_bits(sizes[index].height.into()),
+            ],
             cross_size,
-            pixel_scale: crate::value::pixel_scale(),
+            pixel_scale,
             measuring: geometry.is_none(),
         };
-        let cached = {
-            let mut cache = cache.borrow_mut();
-            cache
-                .items
-                .iter()
-                .position(|(old, _)| *old == key)
-                .map(|at| {
-                    let entry = cache.items.remove(at);
-                    let items = entry.1.clone();
-                    cache.items.push(entry);
-                    items
-                })
-        };
+        let cached = cache.borrow_mut().items.get(&key);
         let items = match cached {
             Some(items) => items,
             None => {
@@ -716,11 +821,7 @@ fn describe_cached_items(
                     return None;
                 }
                 let items = Rc::new(items);
-                let mut cache = cache.borrow_mut();
-                if cache.items.len() >= 256 {
-                    cache.items.remove(0);
-                }
-                cache.items.push((key, items.clone()));
+                cache.borrow_mut().items.insert(key, items.clone());
                 items
             }
         };
