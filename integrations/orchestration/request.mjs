@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// machine.exec helper: request.mjs <terminal-id> <pid> <session> <hc-path>.
+// machine.exec helper: request.mjs <terminal-id> <pid> <session> <hc-path> [app-address].
 // Read requests from stdin; never interpolate user text into a shell/argv.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { connect } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { MESSAGE_LIMIT, requestAgentMessage } from './ipc.mjs';
+import { MESSAGE_LIMIT, isOwnershipReply, matchesOwnershipRecipient, requestAgentMessage } from './ipc.mjs';
 
 export function reachable(record, pid, session) {
   let label;
@@ -56,7 +56,7 @@ function stopViaBroker(record, identity) {
   });
 }
 
-async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']) {
+async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc', appAddress]) {
   const pid = Number(rawPid);
   if (!terminal || !Number.isSafeInteger(pid) || pid <= 0 || !session) throw new Error('A Pi message needs an exact terminal, PID and session');
   let input = '';
@@ -68,14 +68,37 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']
   const renaming = envelope.action === 'rename';
   const handingOff = envelope.action === 'pane-rpc';
   const stopping = envelope.action === 'rpc-stop';
-  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping) throw new Error('Unsupported Pi request action');
-  if (!reading && !renaming && !handingOff && !stopping && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
+  const ownership = envelope.action === 'ownership-event';
+  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping && !ownership) throw new Error('Unsupported Pi request action');
+  if (envelope.action === undefined && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
   // The target machine's clock governs the IPC deadline, including its identity checks.
-  const renameDeadline = Date.now() + 8_000;
+  const localDeadline = Date.now() + 8_000;
   let record;
   try { record = JSON.parse(execFileSync(hc, ['get', terminal, '--json'], { encoding: 'utf8', timeout: 5000, windowsHide: true })); }
-  catch { throw new Error(renaming ? 'Cannot verify the target Pi; the session was not renamed' : 'Cannot verify the target Pi; no message was submitted'); }
+  catch {
+    if (ownership) throw new Error('Cannot verify the ownership recipient Pi');
+    throw new Error(renaming ? 'Cannot verify the target Pi; the session was not renamed' : 'Cannot verify the target Pi; no message was submitted');
+  }
   const route = reachable(record, pid, session);
+  if (ownership) {
+    // The App's admission fence is an upper bound. Never extend it at the
+    // target even if Core lookup took most of the local delivery budget.
+    const deadline = Math.min(localDeadline, envelope.deadline);
+    const refusal = !Number.isSafeInteger(envelope.deadline) || deadline <= Date.now()
+      ? 'The ownership event deadline expired'
+      : !route || route.ownershipEvents !== 1 || record.address !== terminal || !matchesOwnershipRecipient(envelope.event, appAddress, terminal, session)
+        ? 'The ownership recipient or route changed; inspect it again'
+        : undefined;
+    if (refusal) {
+      process.stdout.write(`${JSON.stringify({ state: 'refused', reason: refusal })}\n`);
+      return;
+    }
+    const result = await requestAgentMessage(route, { op: 'ownership-event', event: envelope.event, pid, session, address: appAddress, deadline })
+      .catch(() => { throw new Error('Pi did not confirm the ownership event'); });
+    if (!isOwnershipReply(result)) throw new Error(result?.error || 'Pi did not confirm the ownership event');
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
+  }
   if (!route || (renaming && (record.address !== terminal || route.rename !== 1))) {
     throw new Error(renaming ? 'The Pi identity or rename route changed; reopen Rename or reload Pi' : 'The Pi identity or message route changed; inspect the agent and reload Pi');
   }
@@ -85,7 +108,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc']
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
-  const request = handingOff ? { ...identity, action: 'pane-rpc' } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: renameDeadline }
+  const request = handingOff ? { ...identity, action: 'pane-rpc' } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: localDeadline }
     : reading ? { ...envelope, ...identity }
     : { ...identity, id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
   let result;

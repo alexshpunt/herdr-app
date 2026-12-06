@@ -429,6 +429,7 @@ export const uiText = Object.freeze({
         ("sleepSettings", json!({"sleep_after": 900})),
         ("terminalSleepOptions", Value::Null),
         ("helperRelations", json!({})),
+        ("reparentAgent", json!({"state":"refused","reason":"fixture"})),
         ("workflow", json!({"version": 1, "profiles": []})),
         ("listFolder", json!([])),
         ("pickLocatedFolder", Value::Null),

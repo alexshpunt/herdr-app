@@ -169,6 +169,49 @@ function fixture({ restart = false, accepted = false, conflicts = 0, unknown = f
     throw new Error(`Unexpected ${method}`);
   } };
 }
+test('ownership reports use the verified claimant and downgrade only for an older App route', async t => {
+  const priorTerminal = process.env.HC_TERMINAL_ID;
+  process.env.HC_TERMINAL_ID = identity.terminal;
+  t.after(() => {
+    if (priorTerminal === undefined) delete process.env.HC_TERMINAL_ID;
+    else process.env.HC_TERMINAL_ID = priorTerminal;
+  });
+  const result = { state: 'queued' };
+  const makeClient = (capability, core = fixture({ refusal: result })) => {
+    const client = new AppClient(() => {}, identity.pid, identity.session, { coreFactory: () => ({ ...core, close() {} }) });
+    client.requestOwner = async () => ({ terminal: { labels: { 'herdr.app': JSON.stringify(capability) } } });
+    return { client, core };
+  };
+  const target = { terminal: 't2', session: 'helper', root: 't2', pid: 13 };
+  const report = { customType: 'herdr-replica', content: 'Result', details: {}, wake: true };
+  const input = { id: 'report-1', target, revision: 1, report, claimant: { pid: 99, session: 'not-the-caller' } };
+
+  const legacy = makeClient(route);
+  assert.deepEqual(await legacy.client.ownershipReport(input), { state: 'unsupported' });
+  assert.deepEqual(legacy.core.calls, []);
+
+  const stale = makeClient({ ...route, ownershipReports: 1, ownershipEpoch: 'old-epoch' });
+  assert.deepEqual(await stale.client.ownershipReport(input), { state: 'unsupported' });
+  assert.deepEqual(stale.core.calls, []);
+
+  const reportRoute = { ...route, ownershipReports: 1, ownershipEpoch: route.epoch };
+  const modern = makeClient(reportRoute);
+  assert.deepEqual(await modern.client.ownershipReport(input), result);
+  const [, args] = modern.core.calls.find(([method]) => method === 'doc.set');
+  const [submitted] = Object.values(args.value.requests);
+  assert.deepEqual(submitted.wire, { do: 'agent.ownership.report', args: {
+    ...input, claimant: { pid: identity.pid, session: identity.session },
+  } });
+
+  const uncertain = makeClient(reportRoute, fixture({ unknown: true }));
+  await assert.rejects(uncertain.client.ownershipReport(input), /effect unknown/u);
+  assert.equal(uncertain.core.calls.filter(([method]) => method === 'doc.set').length, 1);
+
+  const invalid = makeClient({ ...route, mailbox: '' });
+  await assert.rejects(invalid.client.ownershipReport(input), /missing or invalid/u);
+  assert.deepEqual(invalid.core.calls, []);
+});
+
 test('mailbox routes through the terminal core, not an arbitrary local App', async () => {
   const core = fixture();
   const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 });

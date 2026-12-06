@@ -11,6 +11,39 @@ const clip = (text, limit) => {
   return `${head}${marker}${tail}`;
 };
 
+/** Bind the App's launch task to the first Pi session that occupied this terminal. */
+export function launchAssignmentLabel(session, labels) {
+  const rawTask = labels?.['herdr.launch-assignment'];
+  const task = typeof rawTask === 'string' ? stripVTControlCharacters(rawTask).trim() : '';
+  if (!task) return {};
+  let launchSession = session;
+  const raw = labels?.['herdr.pi'];
+  if (raw) {
+    // An unreadable prior binding must not attribute an old task to this session.
+    launchSession = '';
+    try {
+      const previous = JSON.parse(raw);
+      if (previous?.version === 1 && typeof previous.session === 'string' && previous.session) {
+        const first = previous.launchSession ?? previous.session;
+        if (typeof first === 'string') launchSession = first;
+      }
+    } catch { /* Leave the binding unknown. */ }
+  }
+  return {
+    launchSession,
+    ...(launchSession === session ? { launchAssignment: clip(task, 1024) } : {}),
+  };
+}
+
+function initialAssignment(branch) {
+  for (const entry of branch) {
+    if (entry.type !== 'message' || entry.message.role !== 'user') continue;
+    const text = stripVTControlCharacters(textOf(entry.message)).trim();
+    if (text && !/^<hc(?:\s|>)/iu.test(text)) return clip(text, 1024);
+  }
+  return undefined;
+}
+
 export function validateHistoryParams(params = {}) {
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid history parameters');
   const { query, caseSensitive, before, limit } = params;
@@ -48,7 +81,7 @@ function callSummary(tool, args = {}) {
 // Escaped control characters can make JSON much larger than its source strings.
 function boundTimeline(value) {
   while (Buffer.byteLength(JSON.stringify(value)) > 48 * 1024) {
-    const candidates = [...value.events.filter(event => event.text?.length > 32).map(event => [event, 'text']), ...['pendingQuestion', 'lastError'].filter(key => value[key]?.length > 32).map(key => [value, key])];
+    const candidates = [...value.events.filter(event => event.text?.length > 32).map(event => [event, 'text']), ...['pendingQuestion', 'lastError', 'assignment'].filter(key => value[key]?.length > 32).map(key => [value, key])];
     candidates.sort(([a, ak], [b, bk]) => b[bk].length - a[ak].length);
     if (candidates.length) {
       const [target, key] = candidates[0];
@@ -97,7 +130,7 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         case 'agent_settled': tools.clear(); break;
       }
     },
-    timeline() {
+    timeline({ assignment: includeAssignment = false } = {}) {
       const branch = ctx.sessionManager.getBranch();
       const results = new Map(branch.filter(entry => entry.type === 'message' && entry.message.role === 'toolResult').map(entry => [entry.message.toolCallId, entry.message.isError]));
       const reversed = [];
@@ -124,7 +157,8 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         }
       }
       const { items: pending, omitted: pendingOmitted } = collectPending();
-      return boundTimeline({ busy: !ctx.isIdle(), failed, aborted, pending, pendingOmitted, ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
+      const assignment = includeAssignment ? initialAssignment(branch) : undefined;
+      return boundTimeline({ busy: !ctx.isIdle(), failed, aborted, pending, pendingOmitted, ...(assignment ? { assignment } : {}), ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
     },
     history(params = {}) {
       const { query, caseSensitive, before, limit } = validateHistoryParams(params);

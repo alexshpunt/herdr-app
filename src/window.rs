@@ -3467,7 +3467,7 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, None, window)
+        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, None, None, window)
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
@@ -3480,10 +3480,13 @@ impl AppWindow {
         labels
     }
 
-    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, window: &Window) -> Result<(String, String), String> {
+    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
-        let labels = Self::launch_labels(space, ctx, on, owner, helper_name);
+        let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
+        if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
+            labels["herdr.launch-assignment"] = json!(task.chars().take(1024).collect::<String>());
+        }
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
@@ -3542,7 +3545,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, here, on.is_some(), home);
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name)), window)?;
+        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name)), task, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3563,7 +3566,7 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, || Some(self.folder_for(&space)), on.is_some(), home);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), window)?;
+        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), task, window)?;
         self.add_new_tab_in_group(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus, group);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -5565,6 +5568,19 @@ impl AppWindow {
                                     let _ = reply.send(json!({"error":"Do not manage the calling Pi through its own Herdr agent tool."}));
                                     return;
                                 }
+                                if wire["do"] == "agent.ownership.report" {
+                                    let args = wire["args"].clone();
+                                    let crash = args["target"]["terminal"].as_str().and_then(|terminal| this.live.get(terminal))
+                                        .map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
+                                    let core = this.core.clone();
+                                    let source = address.clone();
+                                    let (session, pid, deadline) = (claim.session().to_owned(), claim.pid(), claim.deadline());
+                                    cx.background_executor().spawn(async move {
+                                        let result = crate::ownership_transfer::admit_report(&core, &source, &session, pid, args, &crash, deadline);
+                                        let _ = reply.send(result);
+                                    }).detach();
+                                    return;
+                                }
                                 if wire["do"] == "agent.ownership.rpc" {
                                     let method = wire["args"]["method"].as_str().unwrap_or_default();
                                     let params = wire["args"]["params"].clone();
@@ -5576,9 +5592,15 @@ impl AppWindow {
                                     if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
                                     let core = this.core.clone();
                                     let method = method.to_owned();
+                                    let (source, session, claim_id, deadline) = (address.clone(), claim.session().to_owned(), claim.id.clone(), claim.deadline());
                                     let crash = params["terminal"].as_str().and_then(|terminal| this.live.get(terminal))
                                         .map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
                                     cx.background_executor().spawn(async move {
+                                        if method == "doc.set" {
+                                            let response = crate::ownership_transfer::ownership_write(&core, &source, &session, &claim_id, params, deadline);
+                                            let _ = reply.send(response);
+                                            return;
+                                        }
                                         let response = match core.call(&method, params) {
                                             Ok(mut value) => {
                                                 if method == "terminal.get" && crate::agents::crash_signal(&value, &crash).is_some() {

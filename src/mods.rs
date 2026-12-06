@@ -1809,6 +1809,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(to_host(&Value::Array(out)))
             })
         })
+        .async_function("reparentAgent", |a| {
+            let args = a.get(0).map(from_host).unwrap_or_default();
+            let core = RELATIONS.with_borrow(|slot| slot.as_ref()?.core.upgrade());
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = core.map_or_else(|| json!({"state":"refused", "reason":"The Core connection is unavailable"}),
+                    |core| crate::ownership_transfer::reparent(&core, args));
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let result = rx.recv().await.unwrap_or_else(|_| json!({"state":"unknown", "reason":"The App did not confirm the drop"}));
+                Ok(to_host(&result))
+            })
+        })
         .function("helperRelationsRevision", |_| {
             let revision = REVISIONS.with_borrow(|r| r.get("helperRelations").copied().unwrap_or_default());
             Ok(HostValue::Number(revision as f64))

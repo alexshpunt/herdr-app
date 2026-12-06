@@ -298,9 +298,11 @@ fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, 
     let (machine, id) = address
         .split_once('/')
         .map_or((None, address), |(machine, id)| (Some(machine), id));
-    Ok(
-        json!({"on":machine,"argv":[route("node")?,route("request")?,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18}),
-    )
+    let mut args = json!({"on":machine,"argv":[route("node")?,route("request")?,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18});
+    if envelope["action"] == "ownership-event" {
+        args["argv"].as_array_mut().expect("exec argv").push(json!(address));
+    }
+    Ok(args)
 }
 fn inactive_snapshot() -> Value {
     json!({"busy":false,"failed":false,"events":[],"omitted":{"calls":0,"reasoning":0}})
@@ -321,13 +323,14 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
 }
 pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
-    let capability = if renaming { "rename" } else { "inspect" };
+    let ownership_event = envelope["action"] == "ownership-event";
+    let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else { "inspect" };
     if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
         let reason = if renaming { "Pi rename is unavailable; reload this Pi with Herdr Workflow enabled" }
             else { "The Pi integration is unavailable; reload this Pi" };
         return Err(reason.into());
     }
-    let seconds = if renaming || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
+    let seconds = if ownership_event { 12 } else if renaming || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
     let mut params = exec_params(address, record, envelope)?;
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
@@ -453,14 +456,24 @@ fn wake_for_send(core: &Core, address: &str, record: &Value, args: &Value) -> Re
     let old = validate_sleeping_identity(record, args)?;
     // Validate before waking: invalid input must not cause a lifecycle change.
     send_params(address, record, args, None)?;
+    wake_pi(core, address, &old, "deadline")
+}
+
+pub(crate) fn wake_for_ownership(core: &Core, address: &str, record: &Value, args: &Value) -> Result<Value, String> {
+    let old = validate_sleeping_identity(record, args)?;
+    if old["ownershipEvents"] != 1 { return Err("The sleeping Pi does not support ownership notices".into()); }
+    wake_pi(core, address, &old, "ownershipEvents")
+}
+
+fn wake_pi(core: &Core, address: &str, old: &Value, capability: &str) -> Result<Value, String> {
     core.call_timeout("terminal.wake", json!({"terminal":address}), std::time::Duration::from_secs(12))
         .map_err(|e| format!("Cannot wake {address}; no message was sent: {e:#}"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         let current = core.terminal_get_timeout(address, &["state", "labels", "pid", "foreground"], std::time::Duration::from_secs(2))
             .map_err(|e| format!("Cannot inspect {address} after wake; no message was sent: {e:#}"))?;
-        if resumed_pi(&current, &old)? {
-            if pi_label(&current).is_none_or(|label| label["deadline"] != 1) {
+        if resumed_pi(&current, old)? {
+            if pi_label(&current).is_none_or(|label| label[capability] != 1) {
                 return Err("The resumed Pi does not support safe wake delivery; update its integration and inspect it again. No message was sent".into());
             }
             return Ok(current);
