@@ -498,15 +498,21 @@ fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure>
     }
     probe(core, &request.target, &edge.record)?;
     probe(core, &request.owner, &owner_record)?;
-    let mut previous = None;
-    if let Some(old) = &edge.owner
-        && let Ok(record) = get_record(core, &old.terminal)
-        && pi_identity(&record, old).is_ok()
-        && !matches!(record["state"].as_str(), Some("finished" | "stopped"))
-    {
-        probe(core, old, &record)?;
-        previous = Some((old, record));
-    }
+    let previous = edge.owner.as_ref().map(|old| {
+        // An unavailable machine is not evidence that an older watch stopped.
+        // On a reachable Core a missing terminal or a replaced session is final
+        // for this identity, and cannot admit a report for it.
+        match get_record_raw(core, &old.terminal) {
+            Ok(record) if pi_identity(&record, old).is_ok()
+                && record["state"] != "finished" => {
+                probe(core, old, &record)?;
+                Ok(Some((old, record)))
+            }
+            Ok(_) => Ok(None),
+            Err(error) if hc::error_kind(&error) == Some("not_found") => Ok(None),
+            Err(error) => Err(format!("Cannot verify the previous owner: {error:#}")),
+        }
+    }).transpose()?.flatten();
 
     let mut pending = delivery::unresolved(core, &edge)?;
     if pending.len() >= MAX_INTENTS {

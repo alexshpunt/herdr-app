@@ -468,9 +468,13 @@ struct Claimant {
     session: String,
 }
 
-fn report_edge(core: &Core, input: &ReportInput, crash: &Value) -> Result<Edge, String> {
+fn report_edge(core: &Core, input: &ReportInput, crash: &Value) -> Result<Option<Edge>, String> {
     let target = &input.target;
-    let mut record = get_record(core, &target.terminal)?;
+    let mut record = match get_record_raw(core, &target.terminal) {
+        Ok(record) => record,
+        Err(error) if hc::error_kind(&error) == Some("not_found") => return Ok(None),
+        Err(error) => return Err(format!("Cannot resolve the report target: {error:#}")),
+    };
     if agents::crash_signal(&record, crash).is_some() {
         record[agents::PI_CRASH] = crash.clone();
     }
@@ -487,9 +491,9 @@ fn report_edge(core: &Core, input: &ReportInput, crash: &Value) -> Result<Edge, 
         pi["session"].as_str() == target.session.as_deref()
             && target.pid.is_none_or(|pid| pi["pid"] == pid)
     }) {
-        return Err("The report belongs to a previous Pi process or session".into());
+        return Ok(None);
     }
-    edge_from(core, &target.terminal, record)
+    edge_from(core, &target.terminal, record).map(Some)
 }
 
 fn admit_locked(
@@ -505,9 +509,8 @@ fn admit_locked(
     if reconcile(core)?.is_some_and(|attempt| attempt.key == key) {
         return Ok(deferred());
     }
-    let edge = match report_edge(core, &input, crash) {
-        Ok(edge) => edge,
-        Err(_) => return Ok(refused()),
+    let Some(edge) = report_edge(core, &input, crash)? else {
+        return Ok(refused());
     };
     if edge.owner.as_ref() != Some(caller)
         || edge.revision() != input.revision
