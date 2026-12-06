@@ -416,6 +416,10 @@ pub enum TextOverflow {
     /// of the string (e.g., "long fi…name.rs"). Useful for filenames where both the prefix
     /// and the extension are important context.
     TruncateMiddle(SharedString),
+    /// Paint the longest fitting grapheme prefix followed by an ellipsis. Use the
+    /// final width minus this reserve, without changing intrinsic layout. Applies
+    /// only to unstyled, non-wrapping single runs; never paints a bare ellipsis.
+    FitEnd(Pixels),
 }
 
 /// How to align text within the element

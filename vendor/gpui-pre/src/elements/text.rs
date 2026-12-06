@@ -17,6 +17,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// An [`Element`] that renders text.
 ///
@@ -273,10 +274,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, self, window)
     }
 
     fn paint(
@@ -339,10 +340,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self.as_ref(), window)
     }
 
     fn paint(
@@ -557,10 +558,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, window)
     }
 
     fn paint(
@@ -596,6 +597,80 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    fit: Option<Box<SingleLineFit>>,
+}
+
+struct SingleLineFit {
+    run: TextRun,
+    font_size: Pixels,
+    reserve: Pixels,
+    fitted: Option<FittedLine>,
+}
+
+struct FittedLine {
+    len: usize,
+    line: Option<WrappedLine>,
+}
+
+impl TextLayoutInner {
+    fn lines(&self) -> &[WrappedLine] {
+        match self.fit.as_ref().and_then(|fit| fit.fitted.as_ref()) {
+            Some(fitted) => fitted.line.as_slice(),
+            None => &self.lines,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.fit
+            .as_ref()
+            .and_then(|fit| fit.fitted.as_ref())
+            .map_or(self.len, |fitted| fitted.len)
+    }
+}
+
+/// Search at grapheme boundaries, measuring the whole candidate with its
+/// ellipsis so shaping at the cut (including kerning) is preserved.
+fn fit_line_prefix<T>(
+    text: &str,
+    natural: f64,
+    budget: f64,
+    mut measure: impl FnMut(String) -> Option<(f64, T)>,
+) -> Option<T> {
+    if budget <= 0. {
+        return None;
+    }
+
+    let starts: Vec<_> = text
+        .grapheme_indices(true)
+        .map(|(start, _)| start)
+        .collect();
+    let mut low = 0;
+    let mut high = starts.len();
+    let mut estimate = (high as f64 * budget / natural).floor() as usize;
+    estimate = estimate.saturating_sub(1);
+    let mut best = None;
+    while high - low > 1 {
+        let index = estimate.clamp(low + 1, high - 1);
+        // Keep the trimming used for script summaries: JS trimEnd includes
+        // BOM, but not NEXT LINE (unlike Rust's Unicode White_Space).
+        let prefix = text[..starts[index]]
+            .trim_end_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+        let mut candidate = String::with_capacity(prefix.len() + "…".len());
+        candidate.push_str(prefix);
+        candidate.push('…');
+        if let Some((width, result)) = measure(candidate)
+            && width <= budget
+        {
+            low = index;
+            if !prefix.is_empty() {
+                best = Some(result);
+            }
+        } else {
+            high = index;
+        }
+        estimate = usize::midpoint(low, high);
+    }
+    best
 }
 
 impl TextLayout {
@@ -614,6 +689,17 @@ impl TextLayout {
                 .to_pixels(font_size.into(), window.rem_size()),
         );
 
+        let fit_reserve = match text_style.text_overflow {
+            Some(TextOverflow::FitEnd(reserve))
+                if runs.is_none()
+                    && text_style.white_space == WhiteSpace::Nowrap
+                    && text_style.line_clamp.is_none()
+                    && !text.contains('\n') =>
+            {
+                Some(reserve)
+            }
+            _ => None,
+        };
         let runs = if let Some(runs) = runs {
             runs
         } else {
@@ -646,6 +732,7 @@ impl TextLayout {
                             TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
                             TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
                             TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
+                            TextOverflow::FitEnd(_) => (None, "".into(), TruncateFrom::End),
                         }
                     } else {
                         (None, "".into(), TruncateFrom::End)
@@ -732,6 +819,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        fit: None,
                     });
                     return Size::default();
                 };
@@ -751,6 +839,14 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    fit: fit_reserve.map(|reserve| {
+                        Box::new(SingleLineFit {
+                            run: runs[0].clone(),
+                            font_size,
+                            reserve,
+                            fitted: None,
+                        })
+                    }),
                 });
 
                 size
@@ -758,13 +854,53 @@ impl TextLayout {
         })
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
+
+        let Some(fit) = &mut element_state.fit else {
+            return;
+        };
+        let Some(size) = element_state.size else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let measured = |width: Pixels| {
+            f64::from(crate::util::ceil_to_device_pixel(f32::from(width.ceil()), scale) / scale)
+        };
+        let natural = measured(size.width);
+        let budget = f64::from(f32::from(bounds.size.width)) - f64::from(f32::from(fit.reserve));
+        fit.fitted = if natural > budget {
+            let mut run = fit.run.clone();
+            let line_height = element_state.line_height;
+            let shaped = fit_line_prefix(text, natural, budget, |candidate| {
+                let len = candidate.len();
+                run.len = len;
+                let line = window
+                    .text_system()
+                    .shape_text(
+                        candidate.into(),
+                        fit.font_size,
+                        std::slice::from_ref(&run),
+                        None,
+                        None,
+                    )
+                    .log_err()?
+                    .into_iter()
+                    .next()?;
+                Some((measured(line.size(line_height).width), (len, line)))
+            });
+            let (len, line) = shaped
+                .map(|(len, line)| (len, Some(line)))
+                .unwrap_or_default();
+            Some(FittedLine { len, line })
+        } else {
+            None
+        };
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -802,7 +938,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -847,7 +983,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -878,7 +1014,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -903,7 +1039,7 @@ impl TextLayout {
             .expect("measurement has not been performed");
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -924,7 +1060,7 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .expect("measurement has not been performed")
-            .lines
+            .lines()
             .iter()
             .map(|line| line.layout.clone())
             .collect()
@@ -942,7 +1078,7 @@ impl TextLayout {
 
     /// The UTF-8 length of the underlying text.
     pub fn len(&self) -> usize {
-        self.0.borrow().as_ref().unwrap().len
+        self.0.borrow().as_ref().unwrap().len()
     }
 
     /// The text for this layout.
@@ -951,7 +1087,7 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .unwrap()
-            .lines
+            .lines()
             .iter()
             .map(|s| &s.text)
             .join("\n")
@@ -961,7 +1097,7 @@ impl TextLayout {
     pub fn wrapped_text(&self) -> String {
         let mut accumulator = String::new();
 
-        for wrapped in self.0.borrow().as_ref().unwrap().lines.iter() {
+        for wrapped in self.0.borrow().as_ref().unwrap().lines() {
             let mut seen = 0;
             for boundary in wrapped.layout.wrap_boundaries.iter() {
                 let index = wrapped.layout.unwrapped_layout.runs[boundary.run_ix].glyphs
@@ -1280,6 +1416,48 @@ impl Element for InteractiveText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_line_prefix_measures_the_mark_with_the_prefix() {
+        let fit = |budget| {
+            fit_line_prefix("ABCDE", 40., budget, |candidate| {
+                let width = match candidate.as_str() {
+                    "A…" => 11.,
+                    "AB…" => 15.,
+                    "ABC…" => 23.,
+                    "ABCD…" => 35.,
+                    _ => panic!("unexpected candidate {candidate:?}"),
+                };
+                Some((width, candidate))
+            })
+        };
+
+        assert_eq!(fit(15.).as_deref(), Some("AB…"));
+        assert_eq!(fit(22.9).as_deref(), Some("AB…"));
+        assert_eq!(fit(23.).as_deref(), Some("ABC…"));
+        assert_eq!(fit(10.), None);
+    }
+
+    #[test]
+    fn fit_line_prefix_keeps_graphemes_and_trims_trailing_space() {
+        let text = "e\u{301}👩‍💻 \u{feff}xyz";
+        let fit = fit_line_prefix(text, 70., 30., |candidate| {
+            let width = match candidate.as_str() {
+                "e\u{301}…" => 20.,
+                "e\u{301}👩‍💻…" => 30.,
+                "e\u{301}👩‍💻 \u{feff}x…" => 50.,
+                _ => panic!("unexpected candidate {candidate:?}"),
+            };
+            Some((width, candidate))
+        });
+        assert_eq!(fit.as_deref(), Some("e\u{301}👩‍💻…"));
+
+        let bare = fit_line_prefix("  abc", 50., 10., |candidate| {
+            let width = if candidate == "…" { 10. } else { 20. };
+            Some((width, candidate))
+        });
+        assert_eq!(bare, None);
+    }
 
     #[test]
     fn test_into_element_for() {
