@@ -180,7 +180,9 @@ fn replaced_session(record: &Value, expected: &Identity) -> bool {
 }
 
 fn recipient_gone(record: &Value, expected: &Identity) -> bool {
-    replaced_session(record, expected)
+    // Core cannot restart a finished terminal in place. A sleeping or waking
+    // recipient can still return in the same terminal and session.
+    record["state"] == "finished" || replaced_session(record, expected)
 }
 
 fn dispatch(
