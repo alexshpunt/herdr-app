@@ -231,7 +231,9 @@ pub use tree::{init as init_tree, key_context as tree_key_context};
 pub use undo_history::UndoHistory;
 #[doc(hidden)]
 pub use virtual_list::virtual_list;
-pub use virtual_list::{VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
+pub use virtual_list::{
+    VirtualList, VirtualListRows, VirtualListScrollHandle, h_virtual_list, v_virtual_list,
+};
 
 use gpui::App;
 

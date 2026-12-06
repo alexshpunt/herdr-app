@@ -41,7 +41,8 @@ use gpui::{
     MouseButton, ParentElement as _, Pixels, Refineable as _, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, canvas, div,
 };
-use gpui_base::{VirtualListScrollHandle, h_virtual_list, v_virtual_list};
+use gpui_base::{VirtualListRows, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
+use smallvec::SmallVec;
 
 use crate::{
     engine::ShellRuntime,
@@ -112,7 +113,7 @@ mod range_key_tests {
             cx.update(|cx| (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id()));
         let owner = Some((Some(first), Some(1)));
         let mut cache = RangeCache::default();
-        cache.prepare(&runtime, Some("same".into()), owner);
+        cache.prepare(&runtime, Some("same".into()), owner, Axis::Vertical, false);
         let snapshot = crate::snapshot::RenderSnapshot::new(
             &runtime,
             0,
@@ -131,19 +132,48 @@ mod range_key_tests {
             sizes: Vec::new(),
             geometry: None,
         };
+        let prior = || Presentation {
+            batches: smallvec::smallvec![items.clone()],
+            geometry: vec![(px(0.), px(20.))],
+            cross_size: px(100.),
+        };
+        cache.presentation = Some(prior());
         cache.entries.push((key(), items.clone()));
-        cache.prepare(&runtime, Some("same".into()), owner);
+        cache.prepare(&runtime, Some("same".into()), owner, Axis::Vertical, false);
         assert_eq!(cache.entries.len(), 1, "same owner retains the range");
-        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(1))));
+
+        cache.prepare(&runtime, None, owner, Axis::Vertical, false);
         assert!(
             cache.entries.is_empty(),
-            "another view must clear retained rows"
+            "new content invalidates descriptions"
         );
-        cache.entries.push((key(), items));
-        cache.prepare(&runtime, Some("same".into()), Some((Some(second), Some(2))));
         assert!(
-            cache.entries.is_empty(),
-            "another application generation must clear retained rows"
+            cache.presentation.is_some(),
+            "new content isn't presented before it builds"
+        );
+
+        cache.entries.push((key(), items.clone()));
+        let second_owner = Some((Some(second), Some(1)));
+        cache.prepare(&runtime, None, second_owner, Axis::Vertical, false);
+        assert!(cache.entries.is_empty());
+        assert!(
+            cache.presentation.is_none(),
+            "another view cannot reuse a presentation"
+        );
+
+        cache.presentation = Some(prior());
+        cache.entries.push((key(), items.clone()));
+        cache.prepare(
+            &runtime,
+            None,
+            Some((Some(second), Some(2))),
+            Axis::Vertical,
+            false,
+        );
+        assert!(cache.entries.is_empty());
+        assert!(
+            cache.presentation.is_none(),
+            "a new application cannot reuse a presentation"
         );
     }
 
@@ -178,13 +208,26 @@ struct ItemCacheKey {
     measuring: bool,
 }
 
+type Batches = SmallVec<[Rc<ItemSpecs>; 1]>;
+
+struct Presentation {
+    batches: Batches,
+    geometry: Vec<(Pixels, Pixels)>,
+    cross_size: Pixels,
+}
+
 #[derive(Default)]
-pub(in crate::materialize) struct RangeCache {
+struct RangeCache {
     runtime: Weak<ShellRuntime>,
     content: Option<String>,
     owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+    axis: Option<Axis>,
     entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
     items: Vec<(ItemCacheKey, Rc<ItemSpecs>)>,
+    // These are the last successful builds, not hits in the description
+    // caches. In particular a new content key cannot commit a presentation.
+    presentation: Option<Presentation>,
+    measurement: Option<Batches>,
 }
 
 impl RangeCache {
@@ -193,18 +236,25 @@ impl RangeCache {
         runtime: &Rc<ShellRuntime>,
         content: Option<String>,
         owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+        axis: Axis,
+        empty: bool,
     ) {
-        if content.is_none()
-            || self.content != content
-            || self.owner != owner
-            || !Weak::ptr_eq(&self.runtime, &Rc::downgrade(runtime))
-        {
+        let same_list = owner.is_some()
+            && self.owner == owner
+            && self.axis == Some(axis)
+            && Weak::ptr_eq(&self.runtime, &Rc::downgrade(runtime));
+        if !same_list || empty {
+            self.presentation = None;
+            self.measurement = None;
+        }
+        if !same_list || empty || content.is_none() || self.content != content {
             self.entries.clear();
             self.items.clear();
-            self.runtime = Rc::downgrade(runtime);
-            self.content = content;
-            self.owner = owner;
         }
+        self.runtime = Rc::downgrade(runtime);
+        self.content = content;
+        self.owner = owner;
+        self.axis = Some(axis);
     }
 }
 
@@ -261,6 +311,8 @@ pub(in crate::materialize) fn virtual_list(
             content_key.as_ref().map(|key| format!("range:{key}"))
         },
         owner,
+        axis,
+        cache_sizes.is_empty(),
     );
 
     // Weak, so an element outliving its runtime renders nothing rather than
@@ -273,6 +325,7 @@ pub(in crate::materialize) fn virtual_list(
         secondary_click: behavior.on_item_secondary_click,
     };
     let sizes = spec.sizes().clone();
+    let list_id = spec.id().to_owned();
     // The constructor's renderer is replaced below so the script also receives
     // the exact positions used by base during prepaint.
     let empty = |_: &mut VirtualItems,
@@ -284,41 +337,61 @@ pub(in crate::materialize) fn virtual_list(
         Axis::Horizontal => h_virtual_list(host, identity, sizes, empty),
     }
     .with_geometry_and_cross_size_renderer(move |range, geometry, cross_size, window, cx| {
-        if let (Some(id), Some(runtime)) = (item_cache, weak.upgrade()) {
-            let Some(keys) =
-                runtime.virtual_item_cache_keys(id, range.clone(), geometry, window, cx)
-            else {
-                return Vec::new();
-            };
-            return render_cached_items(
-                &runtime,
-                &cache,
-                get_key,
-                render_items,
-                handlers,
-                range,
-                geometry,
-                cross_size,
-                axis,
-                &cache_sizes,
-                keys,
-                window,
-                cx,
-            );
+        // A genuine empty range needs no JS call and is not a failed build.
+        if range.is_empty() {
+            return VirtualListRows::current(Vec::new());
         }
-        render_range(
-            &weak,
-            get_key,
-            render_items,
-            handlers,
-            range,
-            geometry,
-            content_key
-                .as_deref()
-                .map(|content| (&cache, content, axis, &cache_sizes)),
-            window,
-            cx,
-        )
+        let Some(runtime) = weak.upgrade() else {
+            return VirtualListRows::current(Vec::new());
+        };
+        runtime.metrics().time_frame_script(|| {
+            let described = if let Some(id) = item_cache {
+                runtime
+                    .virtual_item_cache_keys(id, range.clone(), geometry, window, cx)
+                    .and_then(|keys| {
+                        describe_cached_items(
+                            &runtime,
+                            &cache,
+                            get_key,
+                            render_items,
+                            range.clone(),
+                            geometry,
+                            cross_size,
+                            axis,
+                            &cache_sizes,
+                            keys,
+                            window,
+                            cx,
+                        )
+                    })
+            } else {
+                let key = content_key.as_ref().map(|content| RangeKey {
+                    content: content.clone(),
+                    axis,
+                    count: cache_sizes.len(),
+                    pixel_scale: crate::value::pixel_scale(),
+                    range: range.clone(),
+                    sizes: cache_sizes.get(range.clone()).unwrap_or_default().to_vec(),
+                    geometry: geometry.map(<[_]>::to_vec),
+                });
+                describe_range(
+                    &runtime,
+                    &cache,
+                    get_key,
+                    render_items,
+                    range.clone(),
+                    geometry,
+                    key,
+                    window,
+                    cx,
+                )
+                .map(|batch| smallvec::smallvec![batch])
+            };
+            present_range(
+                &runtime, &cache, &list_id, range, geometry, cross_size, described, handlers,
+                window, cx,
+            )
+        })
     })
     .track_scroll(&scroll);
 
@@ -381,104 +454,188 @@ fn scroll_position(
     scroll
 }
 
-/// Describes one window of items and turns it into elements.
-///
-/// Both halves are timed together because from a frame's point of view they are
-/// one cost, and both are the frame's: see [`crate::metrics`].
+/// Describes and materializes rows for uniform and measured lists.
 pub(in crate::materialize) fn render_range(
     runtime: &Weak<ShellRuntime>,
     get_key: CallbackId,
     render_items: CallbackId,
     handlers: ItemHandlers,
     range: Range<usize>,
-    geometry: Option<&[(Pixels, Pixels)]>,
-    cache: Option<(
-        &Rc<RefCell<RangeCache>>,
-        &str,
-        Axis,
-        &Rc<Vec<gpui::Size<Pixels>>>,
-    )>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let Some(runtime) = runtime.upgrade() else {
         return Vec::new();
     };
-
     runtime.metrics().time_frame_script(|| {
-        let key = cache.as_ref().map(|(_, content, axis, sizes)| RangeKey {
-            content: (*content).to_owned(),
-            axis: *axis,
-            count: sizes.len(),
-            pixel_scale: crate::value::pixel_scale(),
-            range: range.clone(),
-            sizes: sizes.get(range.clone()).unwrap_or_default().to_vec(),
-            geometry: geometry.map(<[_]>::to_vec),
-        });
-        let cached = cache.as_ref().and_then(|(cache, _, _, _)| {
-            cache
-                .borrow()
-                .entries
-                .iter()
-                .find(|(entry, _)| Some(entry) == key.as_ref())
-                .map(|(_, items)| items.clone())
-        });
-        let described = if let Some(items) = cached {
-            items
-        } else {
-            let Some(items) = runtime.render_virtual_items(
-                render_items,
-                get_key,
-                range.clone(),
-                geometry,
-                window,
-                cx,
-            ) else {
-                return Vec::new();
-            };
-            let items = Rc::new(items);
-            if let (Some((cache, _, _, _)), Some(key)) = (cache, key) {
-                let mut cache = cache.borrow_mut();
-                // Measurement and visible ranges are the two regular callers.
-                // Bound retained arenas even while scrolling through many ranges.
-                if cache.entries.len() == 2 {
-                    cache.entries.remove(0);
-                }
-                cache.entries.push((key, items.clone()));
-            }
-            items
+        let Some(items) =
+            runtime.render_virtual_items(render_items, get_key, range.clone(), None, window, cx)
+        else {
+            return Vec::new();
         };
-
-        // Base zips the returned elements against the range, so a short answer
-        // silently leaves the tail of the window blank and a long one silently
-        // drops the surplus. Neither reads as "the renderer returned the wrong
-        // number of rows", which is what it is.
-        if described.roots().len() != range.len() {
-            tracing::warn!(
-                "a virtual list's item renderer returned {} elements for items {}..{}; it is \
-                 called once per visible range and must return one element per item in it",
-                described.roots().len(),
-                range.start,
-                range.end
-            );
-        }
-
-        materialize_items(&runtime, &described, handlers, window, cx)
+        check_item_count(&range, &items);
+        materialize_items(&runtime, &items, handlers, window, cx).collect()
     })
 }
 
-fn materialize_items(
+fn check_item_count(range: &Range<usize>, items: &ItemSpecs) -> bool {
+    if items.roots().len() == range.len() {
+        return true;
+    }
+    tracing::warn!(
+        "a virtual list's item renderer returned {} elements for items {}..{}; it is \
+         called once per visible range and must return one element per item in it",
+        items.roots().len(),
+        range.start,
+        range.end
+    );
+    false
+}
+
+fn describe_range(
     runtime: &Rc<ShellRuntime>,
-    described: &ItemSpecs,
+    cache: &RefCell<RangeCache>,
+    get_key: CallbackId,
+    render_items: CallbackId,
+    range: Range<usize>,
+    geometry: Option<&[(Pixels, Pixels)]>,
+    key: Option<RangeKey>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Rc<ItemSpecs>> {
+    if let Some(key) = &key
+        && let Some((_, items)) = cache
+            .borrow()
+            .entries
+            .iter()
+            .find(|(entry, _)| entry == key)
+    {
+        return Some(items.clone());
+    }
+
+    let items =
+        runtime.render_virtual_items(render_items, get_key, range.clone(), geometry, window, cx)?;
+    if !check_item_count(&range, &items) {
+        return None;
+    }
+    let items = Rc::new(items);
+    if let Some(key) = key {
+        let mut cache = cache.borrow_mut();
+        // Keep only the two most recent description cache misses.
+        if cache.entries.len() == 2 {
+            cache.entries.remove(0);
+        }
+        cache.entries.push((key, items.clone()));
+    }
+    Some(items)
+}
+
+fn present_range(
+    runtime: &Rc<ShellRuntime>,
+    cache: &RefCell<RangeCache>,
+    list_id: &str,
+    range: Range<usize>,
+    geometry: Option<&[(Pixels, Pixels)]>,
+    cross_size: Option<Pixels>,
+    described: Option<Batches>,
     handlers: ItemHandlers,
     window: &mut Window,
     cx: &mut App,
-) -> Vec<AnyElement> {
+) -> VirtualListRows {
+    let visible = geometry.zip(cross_size);
+    let mut materialize = |batches: &Batches, stale: bool| {
+        let mut rows = Vec::with_capacity(batches.iter().map(|batch| batch.roots().len()).sum());
+        for batch in batches {
+            let handlers = if stale {
+                ItemHandlers::default()
+            } else {
+                handlers
+            };
+            rows.extend(
+                materialize_items(runtime, batch, handlers, window, cx).map(|item| {
+                    if stale {
+                        // Show the old content but don't let a pointer activate an
+                        // action for a row the new snapshot may no longer contain.
+                        div()
+                            .size_full()
+                            .child(item)
+                            .child(div().absolute().inset_0().block_mouse_except_scroll())
+                            .into_any_element()
+                    } else {
+                        item
+                    }
+                }),
+            );
+        }
+        rows
+    };
+
+    if let Some(batches) = described {
+        let rows = materialize(&batches, false);
+        let mut cache = cache.borrow_mut();
+        if let Some((geometry, cross_size)) = visible {
+            let presentation = cache.presentation.get_or_insert_with(|| Presentation {
+                batches: Batches::new(),
+                geometry: Vec::new(),
+                cross_size,
+            });
+            presentation.batches = batches;
+            presentation.geometry.clear();
+            presentation.geometry.extend_from_slice(geometry);
+            presentation.cross_size = cross_size;
+        } else {
+            cache.measurement = Some(batches);
+        }
+        return VirtualListRows::current(rows);
+    }
+
+    if visible.is_some() {
+        let previous = cache.borrow().presentation.as_ref().map(|previous| {
+            (
+                previous.batches.clone(),
+                previous.geometry.clone(),
+                previous.cross_size,
+            )
+        });
+        let retained_rows = previous
+            .as_ref()
+            .map_or(0, |(_, geometry, _)| geometry.len());
+        tracing::warn!(
+            list = list_id,
+            start = range.start,
+            end = range.end,
+            retained_rows,
+            "virtual list visible range build failed"
+        );
+        if let Some((batches, geometry, cross_size)) = previous {
+            return VirtualListRows::retained(materialize(&batches, true), geometry, cross_size);
+        }
+    } else {
+        let previous = cache.borrow().measurement.clone();
+        tracing::warn!(
+            list = list_id,
+            index = range.start,
+            "virtual list measurement build failed"
+        );
+        if let Some(previous) = previous {
+            return VirtualListRows::current(materialize(&previous, true));
+        }
+    }
+    VirtualListRows::current(Vec::new())
+}
+
+fn materialize_items<'a>(
+    runtime: &'a Rc<ShellRuntime>,
+    described: &'a ItemSpecs,
+    handlers: ItemHandlers,
+    window: &'a mut Window,
+    cx: &'a mut App,
+) -> impl Iterator<Item = AnyElement> + 'a {
     described
         .roots()
         .iter()
         .zip(described.keys())
-        .map(|(root, key)| {
+        .map(move |(root, key)| {
             let item = materialize_subtree(runtime, described.arena(), *root, window, cx);
             let item = if handlers.is_empty() {
                 item
@@ -498,97 +655,87 @@ fn materialize_items(
                 })
                 .into_any_element()
         })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_cached_items(
+fn describe_cached_items(
     runtime: &Rc<ShellRuntime>,
-    cache: &Rc<RefCell<RangeCache>>,
+    cache: &RefCell<RangeCache>,
     get_key: CallbackId,
     render_items: CallbackId,
-    handlers: ItemHandlers,
     range: Range<usize>,
     geometry: Option<&[(Pixels, Pixels)]>,
     cross_size: Option<Pixels>,
     axis: Axis,
-    sizes: &Rc<Vec<gpui::Size<Pixels>>>,
+    sizes: &[gpui::Size<Pixels>],
     keys: Vec<String>,
     window: &mut Window,
     cx: &mut App,
-) -> Vec<AnyElement> {
-    runtime.metrics().time_frame_script(|| {
-        let mut rendered = Vec::with_capacity(range.len());
-        let mut unique_keys = std::collections::HashSet::with_capacity(range.len());
-        for (position, content) in keys.into_iter().enumerate() {
-            let index = range.start + position;
-            let key = ItemCacheKey {
-                index,
-                content,
-                axis,
-                count: sizes.len(),
-                size: sizes[index],
-                cross_size,
-                pixel_scale: crate::value::pixel_scale(),
-                measuring: geometry.is_none(),
-            };
-            let cached = {
-                let mut cache = cache.borrow_mut();
-                cache
-                    .items
-                    .iter()
-                    .position(|(old, _)| *old == key)
-                    .map(|at| {
-                        let entry = cache.items.remove(at);
-                        let items = entry.1.clone();
-                        cache.items.push(entry);
-                        items
-                    })
-            };
-            let items = match cached {
-                Some(items) => items,
-                None => {
-                    let item_geometry = geometry.and_then(|all| all.get(position..position + 1));
-                    let Some(items) = runtime.render_virtual_items(
-                        render_items,
-                        get_key,
-                        index..index + 1,
-                        item_geometry,
-                        window,
-                        cx,
-                    ) else {
-                        rendered.push(div().into_any_element());
-                        continue;
-                    };
-                    if items.roots().len() != 1 || items.keys().len() != 1 {
-                        tracing::warn!(
-                            "per-item virtual list renderer must return exactly one item"
-                        );
-                        rendered.push(div().into_any_element());
-                        continue;
-                    }
-                    let items = Rc::new(items);
-                    let mut cache = cache.borrow_mut();
-                    if cache.items.len() >= 256 {
-                        cache.items.remove(0);
-                    }
-                    cache.items.push((key, items.clone()));
+) -> Option<Batches> {
+    let mut described = Batches::with_capacity(range.len());
+    let mut unique_keys = std::collections::HashSet::with_capacity(range.len());
+    for (position, content) in keys.into_iter().enumerate() {
+        let index = range.start + position;
+        let key = ItemCacheKey {
+            index,
+            content,
+            axis,
+            count: sizes.len(),
+            size: sizes[index],
+            cross_size,
+            pixel_scale: crate::value::pixel_scale(),
+            measuring: geometry.is_none(),
+        };
+        let cached = {
+            let mut cache = cache.borrow_mut();
+            cache
+                .items
+                .iter()
+                .position(|(old, _)| *old == key)
+                .map(|at| {
+                    let entry = cache.items.remove(at);
+                    let items = entry.1.clone();
+                    cache.items.push(entry);
                     items
+                })
+        };
+        let items = match cached {
+            Some(items) => items,
+            None => {
+                let item_range = index..index + 1;
+                let item_geometry = geometry.and_then(|all| all.get(position..position + 1));
+                let items = runtime.render_virtual_items(
+                    render_items,
+                    get_key,
+                    item_range.clone(),
+                    item_geometry,
+                    window,
+                    cx,
+                )?;
+                if !check_item_count(&item_range, &items) {
+                    return None;
                 }
-            };
-            // Per-item calls cannot detect duplicates across the visible range.
-            // Validate retained keys too, before returning any rows to GPUI.
-            if !unique_keys.insert(items.keys()[0].clone()) {
-                tracing::error!(
-                    "virtual list get_key returned duplicate key `{}` in one visible range",
-                    items.keys()[0]
-                );
-                return Vec::new();
+                let items = Rc::new(items);
+                let mut cache = cache.borrow_mut();
+                if cache.items.len() >= 256 {
+                    cache.items.remove(0);
+                }
+                cache.items.push((key, items.clone()));
+                items
             }
-            rendered.extend(materialize_items(runtime, &items, handlers, window, cx));
+        };
+        // Per-item calls cannot detect duplicates across the visible range.
+        // Validate retained keys too, before returning any rows to GPUI.
+        if !unique_keys.insert(items.keys()[0].clone()) {
+            tracing::error!(
+                "virtual list get_key returned duplicate key `{}` in one visible range",
+                items.keys()[0]
+            );
+            return None;
         }
-        rendered
-    })
+        described.push(items);
+    }
+    Some(described)
 }
 
 /// The list-level handlers a row reports through. Both are optional, and a
