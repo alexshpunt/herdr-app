@@ -11011,6 +11011,85 @@ export default class Rows extends View {
     );
 }
 
+fn assert_virtual_list_keeps_painting_after_failure(cx: &mut TestAppContext, failure: &str) {
+    let source = r##"
+import { div, View } from "gpui-kit";
+import { v_virtual_list } from "gpui-base";
+globalThis.phase = "initial";
+globalThis.failed = 0;
+export default class Rows extends View {
+  render() {
+    const count = phase === "empty" ? 0 : phase === "initial" ? 2 : 3;
+    const height = phase === "initial" ? 20 : 32;
+    return div().w(200).h(150).child(v_virtual_list("rows", count, height, String, range => {
+      if (range.geometry && phase === "throw") {
+        failed++;
+        throw new Error("fixture renderer failed");
+      }
+      if (range.geometry && phase === "timeout") {
+        failed++;
+        while (true) {}
+      }
+      const color = phase === "recovered" ? "#7812d4" : "#21a34b";
+      return Array.from({length: range.end - range.start}, () => div().w_full().h(height).bg(color));
+    }, { content_key: phase }));
+  }
+}
+"##;
+    let (runtime, _, view, mut context) = mount_list_source(cx, source);
+    let row_bounds = |context: &mut VisualTestContext, rgb| {
+        let background = gpui::Hsla::from(gpui::rgb(rgb)).into();
+        context.update(|window, _| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == background)
+                .map(|quad| quad.bounds)
+                .collect::<Vec<_>>()
+        })
+    };
+    let initial = row_bounds(&mut context, 0x21a34b);
+    assert_eq!(initial.len(), 2, "the first frame paints both rows");
+
+    runtime
+        .eval_for_benchmark(&format!("phase = '{failure}'"))
+        .unwrap();
+    redraw_and_read(&mut context, &view);
+    runtime
+        .eval_for_benchmark("if (!failed) throw new Error('visible range must enter the failing renderer')")
+        .unwrap();
+    assert_eq!(
+        row_bounds(&mut context, 0x21a34b),
+        initial,
+        "a failed build must preserve the previous rows at their previous positions"
+    );
+
+    runtime.eval_for_benchmark("phase = 'recovered'").unwrap();
+    redraw_and_read(&mut context, &view);
+    assert_eq!(row_bounds(&mut context, 0x7812d4).len(), 3);
+    assert!(row_bounds(&mut context, 0x21a34b).is_empty());
+
+    runtime.eval_for_benchmark("phase = 'empty'").unwrap();
+    redraw_and_read(&mut context, &view);
+    assert!(row_bounds(&mut context, 0x7812d4).is_empty());
+    runtime.eval_for_benchmark("phase = 'throw'").unwrap();
+    redraw_and_read(&mut context, &view);
+    assert!(
+        row_bounds(&mut context, 0x7812d4).is_empty(),
+        "a failed first build after a genuine empty list must not resurrect old rows"
+    );
+}
+
+#[gpui::test]
+fn a_virtual_list_keeps_painting_after_a_range_exception(cx: &mut TestAppContext) {
+    assert_virtual_list_keeps_painting_after_failure(cx, "throw");
+}
+
+#[gpui::test]
+fn a_virtual_list_keeps_painting_after_a_range_timeout(cx: &mut TestAppContext) {
+    assert_virtual_list_keeps_painting_after_failure(cx, "timeout");
+}
+
 #[gpui::test]
 fn virtual_list_item_cache_reuses_rows_and_refreshes_geometry(cx: &mut TestAppContext) {
     cx.update(crate::init);
