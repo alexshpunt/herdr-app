@@ -673,6 +673,7 @@ export default class KitchenSink extends View {
           .hover((el) => el.bg("#1e293b"))
           .active((el) => el.bg("#0f172a"))
           .focus((el) => el.border_color("#38bdf8"))
+          .focus_visible((el) => el.border_2())
           .transition("opacity", { duration: 100, easing: "ease-out" })
           .spring("width", { response: 120, damping: 1 })
           .map((el) => el)
@@ -693,6 +694,7 @@ export default class KitchenSink extends View {
             window.open_sheet_at("left", () => div().child("left-sheet"));
             window.close_sheet();
             window.set_rem_size(window.rem_size());
+            void window.font_metrics("sans-serif");
             window.focus_next();
             window.focus_prev();
             window.activate_window();
@@ -861,6 +863,7 @@ export default class KitchenSink extends View {
               .id("ks-bar-h")
               .size_full()
               .overflow_x_scroll()
+              .restrict_scroll_to_axis()
               .children(["x1", "x2", "x3"].map((r) => div().w(40).h(20).child(r))),
           )
           .child(Scrollbar.horizontal("ks-bar-h").absolute().inset_0()),
@@ -962,7 +965,7 @@ export default class KitchenSink extends View {
           .child(
             Pagination.new("ks-pages").children(
               pages.map((entry, idx) =>
-                div().id(`pg-${idx}`).child(entry.page !== undefined ? `${entry.page}` : "..."),
+                div().id(`pg-${idx}`).tabular_numbers().child(entry.page !== undefined ? `${entry.page}` : "..."),
               ),
             ),
           ),
@@ -973,11 +976,13 @@ export default class KitchenSink extends View {
           .h(40)
           .gap(4)
           .child(
-            TextView.markdown("ks-md", "**bold** [link](https://example.com)")
+            TextView.markdown("ks-md", "**bold** `inline` [link](https://example.com)")
               .selectable(true)
               .scrollable(false)
               .raw_html(false)
-              .static_code(true)
+              .static_code(true, 12)
+              .unified_typography(true)
+              .inline_code_style("#334155", 0.18, "#eeeeee", 12)
               .highlight_range(0, 8, "#334155")
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),

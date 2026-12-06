@@ -20,6 +20,8 @@ pub struct TextViewStyle {
     border: Hsla,
     paragraph_gap: Rems,
     heading: Arc<dyn Fn(u8) -> StyleRefinement + Send + Sync + 'static>,
+    // HERDR(B32): opt in to the mod's unified typography without changing native defaults.
+    unified_typography: bool,
     code_block: StyleRefinement,
     table: StyleRefinement,
     table_head: StyleRefinement,
@@ -52,6 +54,7 @@ impl PartialEq for TextViewStyle {
             && self.border == other.border
             && (Arc::ptr_eq(&self.heading, &other.heading)
                 || (1..=6).all(|level| (self.heading)(level) == (other.heading)(level)))
+            && self.unified_typography == other.unified_typography
             && self.code_block == other.code_block
             && self.table == other.table
             && self.table_head == other.table_head
@@ -96,6 +99,7 @@ impl TextViewStyle {
             border: colors.border,
             paragraph_gap: rems(0.75),
             heading: Arc::new(|_| StyleRefinement::default()),
+            unified_typography: false,
             code_block: StyleRefinement::default(),
             table: StyleRefinement::default(),
             table_head: StyleRefinement::default(),
@@ -165,6 +169,18 @@ impl TextViewStyle {
     {
         self.heading = Arc::new(heading);
         self
+    }
+
+    /// Keeps table text and code language labels at the body size, with a
+    /// compact heading scale relative to the body. Code glyph sizes and
+    /// explicit style refinements are unaffected.
+    pub fn with_unified_typography(mut self, enabled: bool) -> Self {
+        self.unified_typography = enabled;
+        self
+    }
+
+    pub(super) fn unified_typography(&self) -> bool {
+        self.unified_typography
     }
 
     /// Sets the style refinement for code blocks.

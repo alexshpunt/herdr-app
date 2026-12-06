@@ -231,6 +231,12 @@ const EXTRA_NULLARY: &[(&str, NullaryFn)] = &[
     ("font_bold", |style| style.font_bold()),
     ("font_extrabold", |style| style.font_extrabold()),
     ("font_black", |style| style.font_black()),
+    ("tabular_numbers", |style| {
+        static TABULAR: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| {
+            gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+        });
+        style.font_features(TABULAR.clone())
+    }),
 ];
 
 struct StyleTable {
@@ -355,8 +361,7 @@ pub fn documentation(name: &str) -> Option<&'static str> {
     table.nullary.get(index)?.documentation
 }
 
-/// The hand-bound font weights, which reflection does not reach and so has no
-/// documentation for either.
+/// Hand-bound styles that reflection has no documentation for.
 const EXTRA_NULLARY_DOCS: &[(&str, &str)] = &[
     ("font_thin", "Sets the font weight to thin (100)."),
     (
@@ -373,6 +378,10 @@ const EXTRA_NULLARY_DOCS: &[(&str, &str)] = &[
         "Sets the font weight to extra bold (800).",
     ),
     ("font_black", "Sets the font weight to black (900)."),
+    (
+        "tabular_numbers",
+        "Requests equal-width digits in fonts that support OpenType tabular figures.",
+    ),
 ];
 
 /// Applies a no-argument style method.
@@ -708,6 +717,22 @@ mod tests {
 
         let styled = apply_nullary(index, StyleRefinement::default());
         assert_eq!(styled.align_items, Some(gpui::AlignItems::Center));
+    }
+
+    #[test]
+    fn tabular_numbers_opts_into_the_opentype_feature() {
+        let base = StyleRefinement::default();
+        assert!(base.text.font_features.is_none());
+        let index = nullary_index("tabular_numbers").expect("style method");
+        let applied = apply_nullary(index, base);
+        assert_eq!(
+            applied
+                .text
+                .font_features
+                .expect("features")
+                .tag_value_list(),
+            &[("tnum".to_owned(), 1)]
+        );
     }
 
     #[test]

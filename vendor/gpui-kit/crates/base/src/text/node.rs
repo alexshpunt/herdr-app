@@ -2718,26 +2718,44 @@ impl CodeBlock {
             .lang()
             .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
             .map(|lang| {
-                div()
+                let (family, size, line_height, top_padding) = if style.unified_typography() {
+                    let body = window.text_style();
+                    let line_height = body.line_height_in_pixels(window.rem_size());
+                    (
+                        body.font_family,
+                        body_font_size(node_cx, window),
+                        line_height,
+                        line_height + px(12.),
+                    )
+                } else {
+                    (
+                        cx.theme().tokens.typography.sans,
+                        cx.theme().tokens.typography.xs.size,
+                        px(16.),
+                        px(28.),
+                    )
+                };
+                let label = div()
                     .absolute()
                     .top(px(7.))
                     .right_3()
-                    .font_family(cx.theme().tokens.typography.sans)
-                    .text_size(cx.theme().tokens.typography.xs.size)
-                    .line_height(px(16.))
+                    .font_family(family)
+                    .text_size(size)
+                    .line_height(line_height)
                     .text_color(style.muted_foreground())
-                    .child(lang)
+                    .child(lang);
+                (label, top_padding)
             });
+        let (lang_label, label_padding) = match lang_label {
+            Some((label, padding)) => (Some(label), padding),
+            None => (None, px(14.)),
+        };
 
         let block = div()
             .w_full()
             .min_w_0()
             .px_4()
-            .pt(if lang_label.is_some() {
-                px(28.)
-            } else {
-                px(14.)
-            })
+            .pt(label_padding)
             .pb(px(14.))
             .bg(style.code_background())
             .border_1()
@@ -3531,7 +3549,19 @@ const HEADING_BOTTOM_GAP: f32 = 0.35;
 /// refinement pins, which its gaps follow.
 fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
     node_cx.style.heading(level).text.font_size.map_or_else(
-        || body_font_size(node_cx, window) * heading_metrics(level).0,
+        || {
+            let ratio = if node_cx.style.unified_typography() {
+                match level {
+                    1 => 1.20,
+                    2 => 1.125,
+                    3 => 1.0625,
+                    _ => 1.,
+                }
+            } else {
+                heading_metrics(level).0
+            };
+            body_font_size(node_cx, window) * ratio
+        },
         |size| size.to_pixels(window.rem_size()),
     )
 }
@@ -4781,11 +4811,13 @@ impl BlockNode {
                     .into_any_element()
             }
             BlockNode::Table { .. } => {
-                // Tables are data and read a step denser than the body. The
-                // columns are measured while rendering, so they are measured
-                // at the same size the cells are laid out with; the actions
-                // row below keeps the body size.
-                let text_size = body_font_size(node_cx, window) * (14. / 15.);
+                // Measure columns at the same size their cells use for layout.
+                let body_size = body_font_size(node_cx, window);
+                let text_size = if node_cx.style.unified_typography() {
+                    body_size
+                } else {
+                    body_size * (14. / 15.)
+                };
                 window.with_text_style(
                     Some(TextStyleRefinement {
                         font_size: Some(text_size.into()),

@@ -94,6 +94,59 @@ export default class Probe extends View {
 "#;
 
 #[gpui::test]
+fn javascript_reads_resolved_font_metrics_in_render_and_resumed_tasks(cx: &mut TestAppContext) {
+    let source = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+const family = "monospace";
+const measure = () => {
+  const { cap_height, x_height } = window.font_metrics(family);
+  return [cap_height, x_height];
+};
+export default class Probe extends View {
+  init(_props, cx) {
+    cx.spawn(async (cx) => {
+      await cx.sleep(1);
+      this.task = measure();
+      cx.notify();
+    });
+  }
+  render() {
+    return v_flex().child("metrics:" + JSON.stringify([measure(), this.task]));
+  }
+}
+"#;
+    let (_runtime, mut context, view) =
+        script_view(cx, Capabilities::new(), "font-metrics.js", source);
+
+    context.run_until_parked();
+    context
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    context.run_until_parked();
+    draw(&mut context, &view);
+    let rendered = snapshot_text(&mut context, &view);
+    let expected = context.update(|window, _| {
+        let text = window.text_system();
+        let id = text.resolve_font(&gpui::font("monospace"));
+        let one_em = gpui::px(1.);
+        [
+            f32::from(text.cap_height(id, one_em)),
+            f32::from(text.x_height(id, one_em)),
+        ]
+    });
+    let text = rendered
+        .split_once("metrics:")
+        .unwrap_or_else(|| panic!("missing font metrics: {rendered}"))
+        .1;
+    let mut json = serde_json::Deserializer::from_str(text).into_iter::<[[f32; 2]; 2]>();
+    assert_eq!(
+        json.next().expect("metrics object").expect("metrics JSON"),
+        [expected; 2]
+    );
+}
+
+#[gpui::test]
 fn javascript_round_trips_text_through_the_host_clipboard(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(
         cx,

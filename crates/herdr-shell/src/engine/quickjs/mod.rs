@@ -5582,6 +5582,7 @@ impl ShellRuntime {
             "hover" => "hover",
             "active" => "active",
             "focus" => "focus",
+            "focus_visible" => "focus_visible",
             // Not a runtime state, but the same mechanism: a detached node
             // collecting ordinary style methods. A `SliderIndicator` draws its
             // filled part from this one.
@@ -5595,7 +5596,7 @@ impl ShellRuntime {
                 return Err(Exception::throw_type(
                     ctx,
                     &format!(
-                        "unknown state style `{other}`; expected hover, active, focus, \
+                        "unknown state style `{other}`; expected hover, active, focus, focus_visible, \
                          range_style, cell_style, cell_active_style or caret_style"
                     ),
                 ));
@@ -6222,6 +6223,7 @@ globalThis.__gpui = (() => {
   methods.hover = state("hover");
   methods.active = state("active");
   methods.focus = state("focus");
+  methods.focus_visible = state("focus_visible");
   // Not a state: the filled part of a slider, declared the same way because
   // it is the same thing — a detached element collecting styles. The shell
   // positions the box; this says what it looks like.
@@ -7235,6 +7237,7 @@ globalThis.__gpui = (() => {
     // the pass that draws it.
     rem_size: () => __window_rem_size(),
     line_height: () => __window_line_height(),
+    font_metrics: (family) => __window_font_metrics(family),
     viewport_size: () => __window_viewport_size(),
     bounds: () => __window_bounds(),
     mouse_position: () => __window_mouse_position(),
@@ -7785,6 +7788,8 @@ impl ShellRuntime {
                 "scrollable",
                 "raw_html",
                 "static_code",
+                "inline_code_style",
+                "unified_typography",
                 "selected",
                 "checked",
                 "accessibility_label",
@@ -7799,6 +7804,7 @@ impl ShellRuntime {
                 "overflow_scroll",
                 "overflow_x_scroll",
                 "overflow_y_scroll",
+                "restrict_scroll_to_axis",
                 "overflow_scrollbar",
                 "overflow_x_scrollbar",
                 "overflow_y_scrollbar",
@@ -8822,6 +8828,8 @@ impl ShellRuntime {
             | "scrollable"
             | "raw_html"
             | "static_code"
+            | "inline_code_style"
+            | "unified_typography"
             | "selected"
             | "checked"
             | "accessibility_label"
@@ -8844,6 +8852,7 @@ impl ShellRuntime {
             | "overflow_scroll"
             | "overflow_x_scroll"
             | "overflow_y_scroll"
+            | "restrict_scroll_to_axis"
             | "overflow_scrollbar"
             | "overflow_x_scrollbar"
             | "overflow_y_scrollbar"
@@ -8883,6 +8892,8 @@ impl ShellRuntime {
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
+                    "inline_code_style" => "inline_code_style",
+                    "unified_typography" => "unified_typography",
                     "selected" => "selected",
                     "checked" => "checked",
                     "tooltip" => "tooltip",
@@ -8902,6 +8913,7 @@ impl ShellRuntime {
                     "overflow_scroll" => "overflow_scroll",
                     "overflow_x_scroll" => "overflow_x_scroll",
                     "overflow_y_scroll" => "overflow_y_scroll",
+                    "restrict_scroll_to_axis" => "restrict_scroll_to_axis",
                     "overflow_scrollbar" => "overflow_scrollbar",
                     "overflow_x_scrollbar" => "overflow_x_scrollbar",
                     "overflow_y_scrollbar" => "overflow_y_scrollbar",
@@ -8937,6 +8949,23 @@ impl ShellRuntime {
                     "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
+                if name == "inline_code_style"
+                    && crate::materialize::inline_code_refinement(&bridged).is_none()
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "inline_code_style(background, paddingEm?, foreground?, fontSize?) expects colors, optional padding between 0 and 1 em, and an optional finite positive font size",
+                    ));
+                }
+                if name == "static_code"
+                    && let Some(size) = bridged.get(1).filter(|v| !matches!(v, Bridged::Nil))
+                    && crate::materialize::text_view_font_size(size).is_none()
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "static_code(value?, fontSize?) expects a finite positive font size",
+                    ));
+                }
                 if name == "id"
                     && bridged
                         .first()
