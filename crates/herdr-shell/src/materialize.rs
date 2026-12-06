@@ -811,8 +811,10 @@ fn materialize_node(
     };
 
     let (mut refinement, behavior, states, motions, slot_specs) = resolve_ops(arena, node);
-    let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
-    apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    if !motions.is_empty() {
+        let identity = motion_element_id(id, behavior.key.clone(), &component);
+        apply_motion(identity, &motions, &mut refinement, window, cx);
+    }
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     // HERDR: for hosted spinners (see `Spin`).
     let _fade = Fade::enter(&refinement, &states);
@@ -1212,7 +1214,7 @@ fn materialize_ansi_rows_component(
     runtime: &Rc<ShellRuntime>,
     snapshot: Option<&RenderSnapshot>,
     id: SpecId,
-    spec: crate::spec::AnsiRowsSpec,
+    spec: Rc<crate::spec::AnsiRowsSpec>,
     parts: Box<MaterializeParts>,
     window: &mut Window,
     cx: &mut App,
@@ -1225,7 +1227,7 @@ fn materialize_ansi_rows_component(
         ..
     } = *parts;
     let id = root_aware_element_id(snapshot, id, behavior.key.clone());
-    flex_element(runtime, ansi_rows::render(spec, cx), id, refinement, behavior, states, children, window, cx)
+    flex_element(runtime, ansi_rows::render(spec, window), id, refinement, behavior, states, children, window, cx)
 }
 
 #[inline(never)]
@@ -1305,6 +1307,14 @@ fn materialize_text_view(
             .shared_code_block_highlighter(crate::syntax::code_highlighter(
                 theme.appearance == gpui_base::ThemeAppearance::Dark,
             ))
+            // Code mode supplies the font size and owns its scrolling viewport.
+            // Keep thought HTML, generic tool fences and reply panels synchronous.
+            .background_code_block_highlighting(
+                matches!(mode, StaticCode::Bare)
+                    && spec.format == crate::spec::TextViewFormat::Markdown
+                    && behavior.static_code_font_size.is_some()
+                    && behavior.text_scrollable == Some(false),
+            )
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
     }
@@ -3143,17 +3153,13 @@ pub(in crate::materialize) fn resolve_ops(
     for op in node.ops() {
         match op {
             SpecOp::NullaryStyle(index) => {
-                refinement = style::apply_nullary(*index, refinement);
+                style::refine_nullary(*index, &mut refinement);
             }
             SpecOp::ParamStyle(name, args) => {
-                match style::apply_param(name, args, refinement.clone()) {
-                    Ok(next) => refinement = next,
-                    Err(error) => {
-                        // Argument coercion already ran when the op was
-                        // recorded, so reaching here means a host bug rather
-                        // than a script error. Keep the frame renderable.
-                        tracing::error!("style `{name}` failed during materialize: {error}");
-                    }
+                if let Err(error) = style::refine_param(name, args, &mut refinement) {
+                    // Recording already checked these arguments. Keep the
+                    // frame renderable if the host conversion still fails.
+                    tracing::error!("style `{name}` failed during materialize: {error}");
                 }
             }
             SpecOp::Method("transition", args) => {
@@ -3770,11 +3776,9 @@ fn resolve_state(arena: &SpecArena, node: SpecId) -> StyleRefinement {
     let mut refinement = StyleRefinement::default();
     for op in node.ops() {
         match op {
-            SpecOp::NullaryStyle(index) => refinement = style::apply_nullary(*index, refinement),
+            SpecOp::NullaryStyle(index) => style::refine_nullary(*index, &mut refinement),
             SpecOp::ParamStyle(name, args) => {
-                if let Ok(next) = style::apply_param(name, args, refinement.clone()) {
-                    refinement = next;
-                }
+                let _ = style::refine_param(name, args, &mut refinement);
             }
             _ => {}
         }

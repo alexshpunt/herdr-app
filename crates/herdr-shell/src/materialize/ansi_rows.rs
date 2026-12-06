@@ -7,8 +7,10 @@ use std::{
 };
 
 use gpui::{
-    App, Div, Font, FontStyle, FontWeight, Hsla, ParentElement, SharedString, Styled,
-    StyledText, TextRun, UnderlineStyle, div, font, px, rgb,
+    AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, Font, FontStyle, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels,
+    SharedString, Style as LayoutStyle, Styled, StyledText, TextRun, UnderlineStyle, Window, div,
+    font, point, px, rgb, size,
 };
 
 use crate::{spec::AnsiRowsSpec, value::scaled_px};
@@ -31,21 +33,44 @@ pub(crate) fn inspect(line: String) -> (SharedString, Option<AnsiColor>) {
     })
 }
 
-pub(super) fn render(spec: AnsiRowsSpec, _cx: &mut App) -> Div {
+pub(super) fn render(spec: Rc<AnsiRowsSpec>, window: &Window) -> Div {
     let font = font(spec.font_family.clone());
     let line_height = scaled_px(spec.line_height);
-    let mut group = div()
-        .flex()
-        .flex_col()
+    let font_size = scaled_px(spec.font_size);
+    let group = rows_column()
         .flex_none()
         .w_full()
         .whitespace_nowrap()
-        .text_size(scaled_px(spec.font_size))
+        .text_size(font_size)
         .line_height(line_height);
 
+    let row_height = window.pixel_snap(line_height);
+    if spec.clip_rows && spec.lines.len() > 1 && row_height >= font_size {
+        group.child(ClippedRows {
+            spec,
+            font,
+            line_height,
+            row_height,
+        })
+    } else {
+        append_rows(group, &spec, &font, line_height, 0..spec.lines.len())
+    }
+}
+
+fn rows_column() -> Div {
+    div().flex().flex_col()
+}
+
+fn append_rows(
+    mut group: Div,
+    spec: &AnsiRowsSpec,
+    font: &Font,
+    line_height: Pixels,
+    indices: std::ops::Range<usize>,
+) -> Div {
     CACHE.with_borrow_mut(|cache| {
-        for (index, line) in spec.lines.iter().enumerate() {
-            let parsed = cache.get(line);
+        for index in indices {
+            let parsed = cache.get(&spec.lines[index]);
             let background = spec.backgrounds.get(index).copied().flatten().or_else(|| {
                 parsed
                     .uniform_bg
@@ -57,17 +82,143 @@ pub(super) fn render(spec: AnsiRowsSpec, _cx: &mut App) -> Div {
             }
             // One text element per row, regardless of how often the SGR style changes.
             if !parsed.text.is_empty() {
-                let runs = parsed
-                    .spans
-                    .iter()
-                    .map(|span| span.to_run(&font, &spec))
-                    .collect();
-                row = row.child(StyledText::new(parsed.text.clone()).with_runs(runs));
+                row = row.child(
+                    StyledText::new(parsed.text.clone()).with_runs(parsed.runs(font, spec)),
+                );
             }
             group = group.child(row);
         }
         group
     })
+}
+
+struct ClippedRows {
+    spec: Rc<AnsiRowsSpec>,
+    font: Font,
+    line_height: Pixels,
+    row_height: Pixels,
+}
+
+impl Element for ClippedRows {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let height = self.row_height * self.spec.lines.len();
+        let spec = self.spec.clone();
+        let font = self.font.clone();
+        let mut style = LayoutStyle::default();
+        // Sum the *snapped* height of each row. Snapping only the total would drift at fractional DPI.
+        style.size.height = height.into();
+        style.flex_shrink = 0.;
+        let id = window.request_measured_layout(style, move |known, _, window, _| {
+            let width = known
+                .width
+                .unwrap_or_else(|| intrinsic_width(&spec, &font, font_size, window));
+            size(width, height)
+        });
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let clip = window.content_mask().bounds;
+        if clip.size.height <= px(0.) || clip.size.width <= px(0.) {
+            return None;
+        }
+        // Keep the adjacent rows: an accent, descender or underline can
+        // overhang a row box even though the ancestor clips the final paint.
+        let first = ((clip.top() - bounds.top()) / self.row_height).floor() - 1.;
+        let end = ((clip.bottom() - bounds.top()) / self.row_height).ceil() + 1.;
+        let first = (first as usize).min(self.spec.lines.len());
+        let end = (end as usize).min(self.spec.lines.len());
+        if first >= end {
+            return None;
+        }
+        let mut slice = append_rows(
+            rows_column().w(bounds.size.width),
+            &self.spec,
+            &self.font,
+            self.line_height,
+            first..end,
+        )
+        .into_any_element();
+        let origin = bounds.origin + point(px(0.), self.row_height * first);
+        slice.prepaint_as_root(
+            origin,
+            size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent),
+            window,
+            cx,
+        );
+        Some(slice)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        slice: &mut Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(slice) = slice {
+            slice.paint(window, cx);
+        }
+    }
+}
+
+fn intrinsic_width(spec: &AnsiRowsSpec, font: &Font, font_size: Pixels, window: &Window) -> Pixels {
+    if let Some((size, width)) = spec.intrinsic_width.get()
+        && size == font_size
+    {
+        return width;
+    }
+    // Use the same span boundaries, shaping and logical-pixel rounding as
+    // StyledText. The longest row may be far outside the viewport.
+    let width = CACHE.with_borrow_mut(|cache| {
+        spec.lines.iter().fold(px(0.), |width, line| {
+            let parsed = cache.get(line);
+            if parsed.text.is_empty() {
+                return width;
+            }
+            let runs = parsed.runs(font, spec);
+            match window.text_system().shape_text(parsed.text.clone(), font_size, &runs, None, None) {
+                Ok(shaped) => shaped
+                    .iter()
+                    .fold(width, |max, line| max.max(line.width().ceil())),
+                Err(error) => {
+                    tracing::error!("failed to shape ANSI row: {error}");
+                    width
+                }
+            }
+        })
+    });
+    spec.intrinsic_width.set(Some((font_size, width)));
+    width
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +310,10 @@ struct ParsedRow {
 }
 
 impl ParsedRow {
+    fn runs(&self, font: &Font, spec: &AnsiRowsSpec) -> Vec<TextRun> {
+        self.spans.iter().map(|span| span.to_run(font, spec)).collect()
+    }
+
     fn parse(raw: &str) -> Self {
         let mut text = String::new();
         let mut spans = Vec::new();

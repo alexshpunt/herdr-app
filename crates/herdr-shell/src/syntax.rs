@@ -12,7 +12,10 @@ use gpui_base::input::{
 use syntect::{
     easy::HighlightLines,
     highlighting::{Color, FontStyle, StyleModifier, ThemeItem, ThemeSet},
-    parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
+    parsing::{
+        ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet,
+        SyntaxSetBuilder,
+    },
     util::LinesWithEndings,
 };
 
@@ -126,10 +129,12 @@ static CODE_THEMES: LazyLock<ThemeSet> = LazyLock::new(|| {
     }
     themes
 });
-static REPLY_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
-    // The pure-Rust bundle includes TypeScript/TSX and TOML, but not PowerShell:
-    // the upstream PowerShell grammar requires Oniguruma-only regex constructs.
-    let mut set = two_face::syntax::extra_newlines().into_builder();
+static REPLY_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+static POWERSHELL_REPLY_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    // The pure-Rust bundle lacks PowerShell. Our grammar is self-contained;
+    // adding it to that bundle would eagerly unpack and relink every language.
+    let mut set = SyntaxSetBuilder::new();
     set.add(
         SyntaxDefinition::load_from_str(
             include_str!("syntax/powershell.sublime-syntax"),
@@ -154,7 +159,7 @@ fn highlight_code(
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let language = block.lang().unwrap_or_default();
-    let Some(syntax) = find_reply_syntax(&language) else {
+    let Some((set, syntax)) = find_reply_syntax(&language) else {
         return Vec::new();
     };
     let theme_name = if dark {
@@ -168,7 +173,7 @@ fn highlight_code(
     let mut offset = 0;
     let mut result = Vec::new();
     for line in LinesWithEndings::from(&text) {
-        if let Ok(spans) = highlighter.highlight_line(line, &REPLY_SYNTAXES) {
+        if let Ok(spans) = highlighter.highlight_line(line, set) {
             for (style, span) in spans {
                 let end = offset + span.len();
                 let color = style.foreground;
@@ -193,7 +198,7 @@ fn highlight_code(
     result
 }
 
-fn find_reply_syntax(language: &str) -> Option<&'static SyntaxReference> {
+fn find_reply_syntax(language: &str) -> Option<(&'static SyntaxSet, &'static SyntaxReference)> {
     let language = language
         .split_ascii_whitespace()
         .next()?
@@ -209,7 +214,12 @@ fn find_reply_syntax(language: &str) -> Option<&'static SyntaxReference> {
         "patch" | "diff" => "diff",
         other => other,
     };
-    REPLY_SYNTAXES.find_syntax_by_token(token)
+    let set = if token == "ps1" {
+        &*POWERSHELL_REPLY_SYNTAXES
+    } else {
+        &*REPLY_SYNTAXES
+    };
+    set.find_syntax_by_token(token).map(|syntax| (set, syntax))
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {

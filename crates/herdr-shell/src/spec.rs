@@ -13,7 +13,7 @@
 //! frame that materializes the snapshot, which is what keeps repainting off the
 //! VM.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 use gpui::SharedString;
 use smallvec::SmallVec;
@@ -228,8 +228,7 @@ impl PartialEq for TextViewSpec {
     }
 }
 
-/// A visible slice of terminal output. Styling is resolved outside QuickJS.
-#[derive(Clone, PartialEq)]
+/// Bounded terminal output. Styling is resolved outside QuickJS.
 pub(crate) struct AnsiRowsSpec {
     pub(crate) lines: Vec<String>,
     pub(crate) backgrounds: Vec<Option<gpui::Hsla>>,
@@ -239,6 +238,23 @@ pub(crate) struct AnsiRowsSpec {
     pub(crate) font_family: String,
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
+    pub(crate) clip_rows: bool,
+    // Font size after layout zoom; width before device-pixel snapping.
+    pub(crate) intrinsic_width: Cell<Option<(gpui::Pixels, gpui::Pixels)>>,
+}
+
+impl PartialEq for AnsiRowsSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.lines == other.lines
+            && self.backgrounds == other.backgrounds
+            && self.foreground == other.foreground
+            && self.palette == other.palette
+            && self.inverse_background == other.inverse_background
+            && self.font_family == other.font_family
+            && self.font_size == other.font_size
+            && self.line_height == other.line_height
+            && self.clip_rows == other.clip_rows
+    }
 }
 
 impl std::fmt::Debug for AnsiRowsSpec {
@@ -258,7 +274,7 @@ pub(crate) enum Component {
     VFlex,
     Module(ModuleComponentSpec),
     TextView(TextViewSpec),
-    AnsiRows(AnsiRowsSpec),
+    AnsiRows(Rc<AnsiRowsSpec>),
     /// A retained nested script view. The frozen description keeps the entity
     /// itself alive, so releasing the numeric handle cannot invalidate a frame
     /// that was already published.
