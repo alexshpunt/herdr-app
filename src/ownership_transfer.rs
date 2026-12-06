@@ -25,7 +25,8 @@ static GATE: Mutex<()> = Mutex::new(());
 struct DropRequest {
     request_id: String,
     target: Identity,
-    owner: Identity,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    owner: Option<Identity>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -76,6 +77,13 @@ impl From<&str> for Failure {
         reason.to_owned().into()
     }
 }
+fn failed(reason: impl Into<String>) -> Failure {
+    Failure {
+        state: "failed",
+        reason: reason.into(),
+    }
+}
+
 fn unknown(reason: impl Into<String>) -> Failure {
     Failure {
         state: "unknown",
@@ -337,17 +345,22 @@ fn check_graph(core: &Core, target: &Identity, owner: &Identity) -> Result<(), S
     })
 }
 
-fn probe(core: &Core, id: &Identity, record: &Value) -> Result<(), String> {
-    let pi = pi_identity(record, id)?;
+fn verify_capabilities(id: &Identity, record: &Value, pi: &Value, root: bool) -> Result<(), String> {
     if !crate::app_mailbox::coordinates_ownership(record) {
         return Err(format!("{} is not ready to receive ownership changes from this App", id.terminal));
     }
-    if pi["ownershipEvents"] != 1 {
+    if pi["ownershipEvents"] != 1 || (root && pi["ownershipRoot"] != 1) {
         return Err(format!(
             "Reload {} with current Pi Agent IDE and Herdr Workflow enabled",
             id.terminal
         ));
     }
+    Ok(())
+}
+
+fn probe(core: &Core, id: &Identity, record: &Value, root: bool) -> Result<(), Failure> {
+    let pi = pi_identity(record, id)?;
+    verify_capabilities(id, record, &pi, root)?;
     match record["state"].as_str() {
         Some("asleep") => Ok(()),
         Some("live") if current_identity(record, &pi) => {
@@ -356,20 +369,14 @@ fn probe(core: &Core, id: &Identity, record: &Value) -> Result<(), String> {
                 id,
                 record,
                 json!({"version":1,"kind":"probe","recipient":id}),
-            )?;
-            if reply["state"] == "ready" {
+            ).map_err(failed)?;
+            if reply["state"] == "ready" && (!root || reply["root"] == 1) {
                 Ok(())
             } else {
-                Err(format!(
-                    "Ownership delivery is not ready in {}",
-                    id.terminal
-                ))
+                Err(format!("Ownership delivery is not ready in {}", id.terminal).into())
             }
         }
-        _ => Err(format!(
-            "{} is not a running or sleeping Pi session",
-            id.terminal
-        )),
+        _ => Err(format!("{} is not a running or sleeping Pi session", id.terminal).into()),
     }
 }
 
@@ -389,26 +396,6 @@ fn send_event(
     )
 }
 
-fn replica_provenance(core: &Core, edge: &Edge, target: &Identity) -> Result<bool, String> {
-    let launch = |record: &Value| {
-        let pi = agents::pi_label(record).unwrap_or_default();
-        pi["helperSession"]
-            .as_str()
-            .is_none_or(|session| session == target.session)
-            && record["labels"]["herdr.relation"] == "replica"
-    };
-    if edge.root == target.terminal {
-        return Ok(launch(&edge.record) || edge.stored()["launchRelation"] == "replica");
-    }
-    if let Some(relation) = edge.stored().get("launchRelation") {
-        return Ok(relation == "replica");
-    }
-    let original =
-        get_record(core, &edge.root).map_err(|_| "Cannot verify the original helper type")?;
-    pi_identity(&original, target).map_err(|_| "Cannot verify the original helper type")?;
-    Ok(launch(&original))
-}
-
 fn snapshot(core: &Core, edge: &Edge, request: &DropRequest) -> Value {
     let record = &edge.record;
     let pi = agents::pi_label(record).unwrap_or_default();
@@ -422,6 +409,9 @@ fn snapshot(core: &Core, edge: &Edge, request: &DropRequest) -> Value {
                 .or(hc::status_word(&record["report"]).as_str()).unwrap_or("unknown")
         },
     });
+    if request.owner.is_none() {
+        return info;
+    }
     let assignment = pi["launchAssignment"]
         .as_str()
         .filter(|_| pi["launchSession"] == request.target.session)
@@ -464,22 +454,57 @@ fn snapshot(core: &Core, edge: &Edge, request: &DropRequest) -> Value {
     info
 }
 
-fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure> {
+fn root_confirmation(
+    core_id: &str,
+    request: &DropRequest,
+    edge: &Edge,
+    record: &Value,
+    confirmation: Option<&str>,
+) -> Result<Option<String>, String> {
+    let before = serde_json::to_string(&edge.owner).expect("serializable owner");
+    let token = fingerprint(&[
+        core_id, &request.request_id, &request.target.terminal, &request.target.session,
+        &edge.key.machine, &edge.key.name, &edge.base().to_string(), &before,
+    ]);
+    if confirmation.is_some_and(|confirmation| confirmation != token) {
+        return Err("The session or ownership changed. Drop the agent again to confirm the new move.".into());
+    }
+    let working = record["state"] == "live" && hc::status_word(&record["status"]) == "working";
+    Ok((confirmation.is_none() && working).then_some(token))
+}
+
+fn next_ownership(edge: &Edge, request: &DropRequest) -> Result<Value, String> {
+    let v2 = edge.stored()["version"] == 2;
+    let mut next = if v2 { edge.stored().clone() } else { json!({"version":1}) };
+    next["targetSession"] = json!(request.target.session);
+    next["owner"] = json!(request.owner);
+    next["relation"] = json!(request.owner.as_ref().map(|_| "tamed"));
+    if v2 {
+        next["ownerRevision"] = json!(edge.revision().checked_add(1).ok_or("Ownership revision exhausted")?);
+    }
+    Ok(next)
+}
+
+fn reparent_locked(core: &Core, request: &DropRequest, confirmation: Option<&str>) -> Result<Value, Failure> {
     if !doc_listing_supported(core) {
         return Err("The Core must support ownership delivery recovery before an agent can move".into());
     }
     validate_identity(&request.target)?;
-    validate_identity(&request.owner)?;
     if !valid_user_id(&request.request_id) {
         return Err("A valid drop request ID is required".into());
     }
-    if relations::address(&request.target.terminal)?.0
-        != relations::address(&request.owner.terminal)?.0
-    {
-        return Err("Ownership can only change between Pi agents on the same machine".into());
-    }
-    if request.target == request.owner {
-        return Err("An agent cannot own itself".into());
+    let root = request.owner.is_none();
+    if let Some(owner) = &request.owner {
+        validate_identity(owner)?;
+        if confirmation.is_some() {
+            return Err("Only a drop to the root can be confirmed".into());
+        }
+        if relations::address(&request.target.terminal)?.0 != relations::address(&owner.terminal)?.0 {
+            return Err("Ownership can only change between Pi agents on the same machine".into());
+        }
+        if request.target == *owner {
+            return Err("An agent cannot own itself".into());
+        }
     }
 
     let pending = reconcile(core).map_err(unknown)?;
@@ -493,32 +518,42 @@ fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure>
         ));
     }
     pi_identity(&edge.record, &request.target)?;
-    let owner_record = get_record(core, &request.owner.terminal)?;
-    pi_identity(&owner_record, &request.owner)?;
-    if edge.owner.as_ref() == Some(&request.owner) {
-        return Ok(json!({"state":"unchanged"}));
-    }
     if !edge.stored()["pending"].is_null() {
         return Err("The helper is moving; try again once it settles".into());
     }
-    if replica_provenance(core, &edge, &request.target)? {
+    if relations::launch_relation(&request.target.terminal, &edge.record, &edge.doc)? == Some("replica") {
         return Err("A replica cannot be re-parented".into());
     }
-    probe(core, &request.target, &edge.record)?;
-    probe(core, &request.owner, &owner_record)?;
+    let core_id = core.hello["core"]["id"].as_str().ok_or_else(|| failed("The Core did not report a stable ID"))?;
+    if root && confirmation.is_some() {
+        // Validate the approval even if another mutation already made A independent.
+        root_confirmation(core_id, request, &edge, &edge.record, confirmation)?;
+    }
+    let prospective = request.owner.as_ref().map(|owner| {
+        let record = get_record(core, &owner.terminal)?;
+        pi_identity(&record, owner)?;
+        Ok::<_, String>((owner, record))
+    }).transpose()?;
+    if edge.owner == request.owner {
+        return Ok(json!({"state":"unchanged"}));
+    }
+    probe(core, &request.target, &edge.record, root)?;
+    if let Some((owner, record)) = &prospective { probe(core, owner, record, false)?; }
     let previous = edge.owner.as_ref().map(|old| {
-        // An unavailable machine is not evidence that an older watch stopped.
-        // On a reachable Core a missing terminal or a replaced session is final
-        // for this identity, and cannot admit a report for it.
+        // On a reachable Core a missing terminal or a replaced session is final.
         match get_record_raw(core, &old.terminal) {
-            Ok(record) if pi_identity(&record, old).is_ok()
-                && record["state"] != "finished" => {
-                probe(core, old, &record)?;
+            Ok(record) if pi_identity(&record, old).is_ok() && record["state"] != "finished" => {
+                probe(core, old, &record, root)?;
                 Ok(Some((old, record)))
             }
-            Ok(_) => Ok(None),
+            Ok(record) if record["state"] == "finished" => Ok(None),
+            Ok(record) if agents::pi_label(&record).is_some_and(|pi| {
+                pi["session"] != old.session
+                    && (current_identity(&record, &pi) || record["state"] == "asleep")
+            }) => Ok(None),
+            Ok(_) => Err(Failure::from("The previous Pi owner is not available")),
             Err(error) if hc::error_kind(&error) == Some("not_found") => Ok(None),
-            Err(error) => Err(format!("Cannot verify the previous owner: {error:#}")),
+            Err(error) => Err(Failure::from(format!("Cannot verify the previous owner: {error:#}"))),
         }
     }).transpose()?.flatten();
 
@@ -527,53 +562,35 @@ fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure>
         return Err("Too many ownership notices are still pending for this agent".into());
     }
     let info = snapshot(core, &edge, request);
-    check_graph(core, &request.target, &request.owner)?;
+    if let Some((owner, _)) = &prospective {
+        check_graph(core, &request.target, owner)?;
+    }
     let fresh = read_edge(core, &request.target.terminal)?;
-    if fresh.key != edge.key || fresh.doc != edge.doc || fresh.owner != edge.owner {
+    if fresh.key != edge.key || fresh.doc != edge.doc || fresh.owner != edge.owner
+        || relations::launch_relation(&request.target.terminal, &fresh.record, &fresh.doc)?
+            != relations::launch_relation(&request.target.terminal, &edge.record, &edge.doc)?
+    {
         return Err("Ownership changed; try the drop again.".into());
     }
-    verify_pi_unchanged(core, &request.target, &edge.record)?;
-    verify_pi_unchanged(core, &request.owner, &owner_record)?;
-    if let Some((old, record)) = previous { verify_pi_unchanged(core, old, &record)?; }
+    if let Some((owner, record)) = &prospective { verify_pi_unchanged(core, owner, record, false)?; }
+    if let Some((old, record)) = previous { verify_pi_unchanged(core, old, &record, root)?; }
 
-    let v2 = edge.stored()["version"] == 2;
-    let mut next = if v2 {
-        edge.stored().clone()
-    } else {
-        json!({"version":1})
-    };
-    next["targetSession"] = json!(request.target.session);
-    next["owner"] = json!(request.owner);
-    next["relation"] = json!("tamed");
-    if v2 {
-        next["ownerRevision"] = json!(
-            edge.revision()
-                .checked_add(1)
-                .ok_or("Ownership revision exhausted")?
-        );
-    }
+    let mut next = next_ownership(&edge, request)?;
     // A Core can choose a version above 1 for the first write, after deletions.
     // The intent with no revision refers to its own enclosing write until a later
     // mutation materializes that revision from the predecessor document.
-    let revision = if v2 {
-        next["ownerRevision"].as_u64()
-    } else {
-        (edge.base() != 0)
-            .then(|| edge.base().checked_add(1))
-            .flatten()
-    };
+    let revision = next["ownerRevision"].as_u64().or_else(|| {
+        (edge.base() != 0).then(|| edge.base().checked_add(1)).flatten()
+    });
     let intent = delivery::Intent::new(request.clone(), edge.owner.clone(), info, revision);
     pending.push(intent);
     next[INTENTS] = json!(pending);
-    let marker = format!(
-        "drop:{}",
-        fingerprint(&[
-            &request.request_id,
-            &request.target.session,
-            &request.owner.terminal,
-            &request.owner.session
-        ])
-    );
+    let owner = serde_json::to_string(&request.owner).expect("serializable owner");
+    let marker = format!("drop:{}", fingerprint(&[&request.request_id, &request.target.session, &owner]));
+    let record = verify_pi_unchanged(core, &request.target, &edge.record, root)?;
+    if root && let Some(token) = root_confirmation(core_id, request, &edge, &record, confirmation)? {
+        return Ok(json!({"state":"confirmation-required","confirmation":token}));
+    }
     let base = edge.base();
     let key = edge.key;
     let result = commit(core, key.clone(), base, marker, next);
@@ -583,39 +600,37 @@ fn reparent_locked(core: &Core, request: &DropRequest) -> Result<Value, Failure>
     match result {
         Ok(_) => Ok(json!({"state":"committed"})),
         Err(WriteFailure::Conflict) => Err("Ownership changed; try the drop again.".into()),
-        Err(WriteFailure::Refused(reason)) => Err(reason.into()),
+        Err(WriteFailure::Refused(reason)) => Err(failed(reason)),
         Err(WriteFailure::Unknown) => Err(unknown(
             "Ownership may have changed. The App will reconcile this drop before allowing another move.",
         )),
     }
 }
 
-fn verify_pi_unchanged(core: &Core, id: &Identity, before: &Value) -> Result<(), String> {
+fn verify_pi_unchanged(core: &Core, id: &Identity, before: &Value, root: bool) -> Result<Value, String> {
     let record = get_record(core, &id.terminal)?;
     let pi = pi_identity(&record, id)?;
-    if pi["ownershipEvents"] != 1
-        || !crate::app_mailbox::coordinates_ownership(&record)
-        || agents::pi_label(before)
-            .is_none_or(|previous| pi["pid"] != previous["pid"] || pi["token"] != previous["token"])
+    verify_capabilities(id, &record, &pi, root)?;
+    if agents::pi_label(before)
+        .is_none_or(|previous| pi["pid"] != previous["pid"] || pi["token"] != previous["token"])
         || (record["state"] != "asleep" && !current_identity(&record, &pi))
     {
-        return Err(format!(
-            "{} changed during the drop; try again",
-            id.terminal
-        ));
+        return Err(format!("{} changed during the drop; try again", id.terminal));
     }
-    Ok(())
+    Ok(record)
 }
 
-pub(crate) fn reparent(core: &Core, input: Value) -> Value {
-    let result = serde_json::from_value::<DropRequest>(input)
-        .map_err(|_| Failure::from("A drop needs a request ID and two exact Pi identities"))
-        .and_then(|request| {
-            let _gate = GATE
-                .lock()
-                .map_err(|_| unknown("Ownership coordinator unavailable"))?;
-            reparent_locked(core, &request)
-        });
+pub(crate) fn reparent(core: &Core, mut input: Value) -> Value {
+    let result = (|| {
+        let confirmation = input.as_object_mut().and_then(|fields| fields.remove("confirmation"));
+        let confirmation = confirmation.as_ref().map(|value| {
+            value.as_str().ok_or("Invalid ownership confirmation")
+        }).transpose()?;
+        let request = serde_json::from_value::<DropRequest>(input)
+            .map_err(|_| Failure::from("A drop needs a request ID, a Pi identity and an owner or explicit null"))?;
+        let _gate = GATE.lock().map_err(|_| unknown("Ownership coordinator unavailable"))?;
+        reparent_locked(core, &request, confirmation)
+    })();
     result.unwrap_or_else(|failure| json!({"state":failure.state,"reason":failure.reason}))
 }
 
@@ -631,6 +646,64 @@ mod tests {
             terminal: terminal.into(),
             session: session.into(),
         }
+    }
+
+    fn root_request() -> DropRequest {
+        DropRequest { request_id: "root-drop".into(), target: id("t1", "helper"), owner: None }
+    }
+
+    fn observed_edge(owner: Option<Identity>, version: u64) -> Edge {
+        Edge {
+            root: "t1".into(),
+            key: DocKey::from_root("t1").unwrap(),
+            record: json!({"state":"live"}),
+            doc: json!({"version":version,"value":{"version":1,"targetSession":"helper","owner":owner}}),
+            owner,
+        }
+    }
+
+    #[test]
+    fn root_confirmation_is_required_only_for_working_and_binds_the_observed_edge() {
+        let request = root_request();
+        let edge = observed_edge(Some(id("t2", "owner")), 11);
+        let idle = json!({"state":"live","status":"idle"});
+        let working = json!({"state":"live","status":{"state":"working"}});
+        assert_eq!(root_confirmation("core", &request, &edge, &idle, None).unwrap(), None);
+
+        // A final observation can see work that began after the first read.
+        let token = root_confirmation("core", &request, &edge, &working, None).unwrap().unwrap();
+        assert_eq!(root_confirmation("core", &request, &edge, &working, Some(&token)).unwrap(), None);
+        assert_eq!(root_confirmation("core", &request, &edge, &idle, Some(&token)).unwrap(), None);
+        let changed = observed_edge(Some(id("t2", "replacement")), 12);
+        assert!(root_confirmation("core", &request, &changed, &idle, Some(&token)).is_err());
+
+        let released = observed_edge(None, 12);
+        assert!(root_confirmation("core", &request, &released, &idle, Some(&token)).is_err());
+    }
+
+    #[test]
+    fn root_writes_explicit_nulls_and_keeps_v2_lineage() {
+        let request = root_request();
+        let mut edge = observed_edge(Some(id("t2", "owner")), 11);
+        assert_eq!(next_ownership(&edge, &request).unwrap(),
+            json!({"version":1,"targetSession":"helper","owner":null,"relation":null}));
+        edge.doc["value"] = json!({
+            "version":2,"targetSession":"helper","owner":edge.owner,"relation":"tamed",
+            "ownerRevision":20,"active":"t1","pending":null,"arrival":null,"launchRelation":"subagent"
+        });
+        let mut expected = edge.stored().clone();
+        expected["owner"] = Value::Null;
+        expected["relation"] = Value::Null;
+        expected["ownerRevision"] = json!(21);
+        assert_eq!(next_ownership(&edge, &request).unwrap(), expected);
+    }
+
+    #[test]
+    fn missing_owner_is_not_a_root_request() {
+        assert!(serde_json::from_value::<DropRequest>(json!({"requestId":"id","target":id("t1","target")})).is_err());
+        assert_eq!(serde_json::from_value::<DropRequest>(json!({
+            "requestId":"root-drop","target":id("t1","helper"),"owner":null
+        })).unwrap(), root_request());
     }
 
     #[test]

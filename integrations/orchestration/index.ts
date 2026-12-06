@@ -249,7 +249,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let publishing = Promise.resolve();
   let lastPublication = '';
   let activeContext: ExtensionContext | undefined;
-  type OwnershipReceiver = { version: 1; receive(event: import('./ipc.mjs').OwnershipEvent): unknown };
+  type OwnershipReceiver = { version: 1; root?: 1; receive(event: import('./ipc.mjs').OwnershipEvent): unknown };
   function ownershipReceiver(): OwnershipReceiver | undefined {
     let count = 0, receiver: OwnershipReceiver | undefined;
     pi.events.emit('herdr:ownership-event', { provide(api: unknown) {
@@ -317,7 +317,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
       const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
-      const ownership = ipc && ownershipReceiver() ? { ownershipEvents: 1 } : {};
+      const receiver = ipc && ownershipReceiver();
+      const ownership = receiver ? { ownershipEvents: 1, ...(receiver.root === 1 ? { ownershipRoot: 1 } : {}) } : {};
       const naming = ipc && typeof pi.setSessionName === 'function'
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
       const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
@@ -401,7 +402,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           const receiver = ownershipReceiver();
           if (!receiver) return { state: 'refused', reason: 'The ownership receiver is unavailable; reload Pi' };
           if (cancelled()) return { state: 'refused', reason: 'The ownership event expired before delivery' };
-          if (event.kind === 'probe') return { state: 'ready' };
+          if (event.kind === 'probe') return { state: 'ready', ...(receiver.root === 1 ? { root: 1 } : {}) };
+          if ((event.kind === 'loss' || event.kind === 'moved') && event.newOwner === null && receiver.root !== 1) {
+            return { state: 'refused', reason: 'The Pi receiver does not support independent agents; reload Pi' };
+          }
           const waking = event.kind === 'gain' || (event.kind === 'report' && event.report?.wake === true);
           const status = typeof owner.status === 'object' ? owner.status : owner.report;
           if (waking && (openPrompt || owner.status === 'blocked' || status?.state === 'blocked')) {

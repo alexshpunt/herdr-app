@@ -30,7 +30,8 @@ function validOwnershipEvent(event) {
       || !Number.isSafeInteger(event.revision) || event.revision < 0
       || (target.pid != null && (!Number.isSafeInteger(target.pid) || target.pid < 1))) return false;
   if (['gain', 'loss', 'moved'].includes(event.kind)) {
-    return nonempty(event.requestId) && identity(event.newOwner) && (event.oldOwner === null || identity(event.oldOwner));
+    const newOwner = identity(event.newOwner) || (event.kind !== 'gain' && event.newOwner === null);
+    return nonempty(event.requestId) && newOwner && (event.oldOwner === null || identity(event.oldOwner));
   }
   if (event.kind === 'baseline') return true;
   return event.kind === 'report' && nonempty(event.report?.customType) && typeof event.report.content === 'string'
@@ -39,7 +40,7 @@ function validOwnershipEvent(event) {
 
 export const isOwnershipReply = reply => ['ready', 'observed', 'persisted', 'queued', 'deferred', 'refused'].includes(reply?.state);
 
-/** @typedef {{kind: string, report?: {wake: boolean}}} OwnershipEvent */
+/** @typedef {{kind: string, newOwner?: {terminal: string, session: string} | null, report?: {wake: boolean}}} OwnershipEvent */
 /** @typedef {(event: OwnershipEvent) => Promise<(cancelled: () => boolean) => unknown>} PrepareOwnership */
 export async function startAgentIpc({ pid, session, terminal = '', validate, submit, inspect, history, validateRename, rename, handoff, prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
