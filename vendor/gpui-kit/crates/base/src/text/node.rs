@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
     StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, TextStyleRefinement,
-    WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
+    WeakEntity, WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
 
@@ -36,6 +36,7 @@ use crate::{
 
 use super::{
     SelectionFormat, TextViewStyle,
+    state::TextViewState,
     utils::{data_url_image, list_item_prefix, ordered_list_ordinal},
 };
 
@@ -2514,9 +2515,11 @@ pub struct CodeBlock {
     pub span: Option<Span>,
 }
 
+type CodeBlockHighlights = Vec<(Range<usize>, HighlightStyle)>;
+
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+    styles: Arc<OnceLock<CodeBlockHighlights>>,
 }
 
 impl std::fmt::Debug for CachedCodeBlockHighlights {
@@ -2626,29 +2629,85 @@ impl CodeBlock {
             .unwrap_or(SourceRangeSelection::Unmapped)
     }
 
-    fn highlighted_styles(
+    /// A slot belongs to one parsed block and highlighter appearance. The
+    /// boolean admits work only for a newly installed slot.
+    fn highlight_slot(
         &self,
         highlighter: &Arc<CodeBlockHighlighterFn>,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
-        if let Ok(cache) = self.highlight_cache.lock()
-            && let Some(cache) = cache.as_ref()
+    ) -> (Arc<OnceLock<CodeBlockHighlights>>, bool) {
+        let mut cache = self
+            .highlight_cache
+            .lock()
+            .expect("highlight slot lock only protects cache ownership");
+        if let Some(cache) = cache.as_ref()
             && Arc::ptr_eq(&cache.highlighter, highlighter)
         {
-            return cache.styles.clone();
+            return (cache.styles.clone(), false);
         }
 
+        let styles = Arc::new(OnceLock::new());
+        *cache = Some(CachedCodeBlockHighlights {
+            highlighter: highlighter.clone(),
+            styles: styles.clone(),
+        });
+        (styles, true)
+    }
+
+    fn compute_highlights(&self, highlighter: &CodeBlockHighlighterFn) -> CodeBlockHighlights {
         let code_len = self.code().len();
-        let styles = highlighter(self)
+        highlighter(self)
             .into_iter()
             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
-            .collect::<Vec<_>>();
-        if let Ok(mut cache) = self.highlight_cache.lock() {
-            *cache = Some(CachedCodeBlockHighlights {
-                highlighter: highlighter.clone(),
-                styles: styles.clone(),
-            });
+            .collect()
+    }
+
+    fn highlighted_styles(&self, highlighter: &Arc<CodeBlockHighlighterFn>) -> CodeBlockHighlights {
+        self.highlight_slot(highlighter)
+            .0
+            .get_or_init(|| self.compute_highlights(highlighter.as_ref()))
+            .clone()
+    }
+
+    fn background_highlighted_styles(
+        &self,
+        highlighter: &Arc<CodeBlockHighlighterFn>,
+        owner: WeakEntity<TextViewState>,
+        window: &Window,
+        cx: &App,
+    ) -> CodeBlockHighlights {
+        let (styles, start_work) = self.highlight_slot(highlighter);
+        if start_work {
+            let slot = Arc::downgrade(&styles);
+            let highlighter = highlighter.clone();
+            // The worker needs the immutable source, never ownership of the
+            // original cache slot (or the entity that displayed this block).
+            let block = Self {
+                highlight_cache: Default::default(),
+                ..self.clone()
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    if slot.strong_count() == 0 || !owner.is_upgradable() {
+                        return;
+                    }
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { block.compute_highlights(highlighter.as_ref()) })
+                        .await;
+                    let _ = cx.update(|_, cx| {
+                        if let Some(slot) = slot.upgrade()
+                            && slot.set(result).is_ok()
+                        {
+                            let _ = owner.update(cx, TextViewState::invalidate_inline_layout);
+                        }
+                    });
+                })
+                .detach();
         }
-        styles
+
+        // Do not wait for a worker or ask GPUI to redraw every frame while
+        // coloring. The same parsed block paints plain and accepts selection.
+        styles.get().cloned().unwrap_or_default()
     }
 
     pub(super) fn selected_text(&self) -> String {
@@ -2751,6 +2810,18 @@ impl CodeBlock {
             None => (None, px(14.)),
         };
 
+        let highlights = node_cx
+            .code_block_highlighter
+            .as_ref()
+            .map(
+                |highlighter| match &node_cx.background_code_highlight_owner {
+                    Some(owner) => {
+                        self.background_highlighted_styles(highlighter, owner.clone(), window, cx)
+                    }
+                    None => self.highlighted_styles(highlighter),
+                },
+            )
+            .unwrap_or_default();
         let block = div()
             .w_full()
             .min_w_0()
@@ -2770,11 +2841,7 @@ impl CodeBlock {
                     self.state.clone(),
                     vec![],
                     fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
+                        highlights
                             .into_iter()
                             .map(|(range, style)| (range, InlineHighlight::from(style)))
                             .collect(),
@@ -2858,6 +2925,7 @@ pub(crate) struct NodeContext {
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+    pub(crate) background_code_highlight_owner: Option<WeakEntity<TextViewState>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -6266,6 +6334,24 @@ mod tests {
                 .highlighter,
             &replacement
         ));
+    }
+
+    #[test]
+    fn abandoned_code_highlight_cannot_publish_through_a_replaced_slot() {
+        let block = CodeBlock::from_code("42", Some("javascript"));
+        let light: Arc<CodeBlockHighlighterFn> = Arc::new(|_| Vec::new());
+        let dark: Arc<CodeBlockHighlighterFn> = Arc::new(|_| Vec::new());
+
+        let (first, needs_work) = block.highlight_slot(&light);
+        assert!(needs_work);
+        assert!(!block.highlight_slot(&light).1);
+        let worker = Arc::downgrade(&first);
+        drop(first);
+
+        let (current, needs_work) = block.highlight_slot(&dark);
+        assert!(needs_work);
+        assert!(worker.upgrade().is_none());
+        assert!(current.get().is_none());
     }
 
     #[test]

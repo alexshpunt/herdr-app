@@ -45,6 +45,9 @@ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
 // amount of source parsed synchronously on the UI thread.
 const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+// Bare tool fences carry an inline source preview up to 16 KiB plus markup.
+// Keep first-paint parsing bounded even when the caller loads a larger source.
+const MAX_SYNC_STATIC_FENCE_BYTES: usize = 32 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
@@ -133,6 +136,7 @@ pub struct TextViewState {
     pub(super) text_view_style: Arc<TextViewStyle>,
     pub(super) code_block_actions: Option<std::sync::Arc<CodeBlockActionsFn>>,
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
+    pub(super) background_code_block_highlighting: bool,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
@@ -195,19 +199,56 @@ pub struct TextViewState {
     _receive_task: Task<()>,
 }
 
+/// Recognize a single unindented fence from the tool renderer without
+/// invoking the Markdown parser or admitting another Markdown block.
+fn is_small_static_tool_fence(text: &str) -> bool {
+    if text.len() > MAX_SYNC_STATIC_FENCE_BYTES {
+        return false;
+    }
+    let Some((opening, rest)) = text.split_once('\n') else {
+        return false;
+    };
+    let Some(fence) = opening.trim_end_matches('\r').strip_suffix("javascript") else {
+        return false;
+    };
+    if fence.len() < 3 || !fence.bytes().all(|byte| byte == b'`') {
+        return false;
+    }
+    let Some((code, closing)) = rest.rsplit_once('\n') else {
+        return false;
+    };
+    closing == fence
+        && !code
+            .split(['\n', '\r'])
+            .any(|line| line.trim_start_matches(' ').starts_with(fence))
+}
+
 impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Markdown, text, cx)
+        Self::new(TextViewFormat::Markdown, text, false, cx)
     }
 
     /// Create a HTML TextViewState.
     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, cx)
+        Self::new(TextViewFormat::Html, text, false, cx)
+    }
+
+    pub(super) fn markdown_with_background_code_highlighting(
+        text: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(TextViewFormat::Markdown, text, enabled, cx)
     }
 
     /// Create a new TextViewState.
-    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
+    fn new(
+        format: TextViewFormat,
+        text: &str,
+        background_code_block_highlighting: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
@@ -260,6 +301,7 @@ impl TextViewState {
             text_view_style: Arc::default(),
             code_block_actions: None,
             code_block_highlighter: None,
+            background_code_block_highlighting,
             table_actions: None,
             link_click_handler: None,
             reports_selection: false,
@@ -564,7 +606,11 @@ impl TextViewState {
             self.selection_adapter.clear_copy_projections(cx);
             self.parsed_content.document.clear_selection();
         }
-        let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
+        let parse_synchronously = !append
+            && (text.len() <= MAX_SYNC_FULL_REPLACE_BYTES
+                || (self.format == TextViewFormat::Markdown
+                    && self.background_code_block_highlighting
+                    && is_small_static_tool_fence(text)));
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -579,9 +625,8 @@ impl TextViewState {
             markdown_extensions: self.markdown_extensions.clone(),
         };
 
-        // Keep small full replacements synchronous so their first layout has
-        // the exact content height. Larger replacements use the existing
-        // background parser, bounding synchronous parser input on the UI thread.
+        // Draw small replacements and bounded single tool fences on their
+        // first frame. Larger documents use the existing background parser.
         if parse_synchronously {
             match parse_content(self.format, ParsedContent::default(), &update_options) {
                 Ok(content) => {
@@ -1333,6 +1378,9 @@ impl Render for TextViewState {
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
+            background_code_highlight_owner: self
+                .background_code_block_highlighting
+                .then(|| cx.weak_entity()),
             table_actions: self.table_actions.clone(),
             link_click_handler: self.link_click_handler.clone(),
             link_hook: self.link_hook.clone(),
@@ -2449,6 +2497,35 @@ mod tests {
         ));
         let parsed_update = rx_result.try_recv().expect("next parse result");
         assert_eq!(parsed_update.revision, total_updates);
+    }
+
+    #[gpui::test]
+    fn background_static_code_parses_inline_source_before_the_worker(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let code = "const sum = 2 + 3;\n".repeat(300);
+        let fenced = format!("```javascript\n{code}```");
+        assert!(fenced.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+
+        let other_blocks = format!("{fenced}\n\n## Bytes after the fence\n\n```");
+        let oversized = format!(
+            "```javascript\n{}\n```",
+            "x".repeat(MAX_SYNC_STATIC_FENCE_BYTES)
+        );
+        cx.update(|cx| {
+            let code_view = cx.new(|cx| {
+                TextViewState::markdown_with_background_code_highlighting(&fenced, true, cx)
+            });
+            assert_eq!(code_view.read(cx).source().as_str(), fenced.as_str());
+
+            // Large ordinary Markdown, mixed content and oversized fences
+            // keep their background parse and cannot monopolize first layout.
+            for (text, enabled) in [(&fenced, false), (&other_blocks, true), (&oversized, true)] {
+                let view = cx.new(|cx| {
+                    TextViewState::markdown_with_background_code_highlighting(text, enabled, cx)
+                });
+                assert!(view.read(cx).source().is_empty());
+            }
+        });
     }
 
     #[gpui::test]

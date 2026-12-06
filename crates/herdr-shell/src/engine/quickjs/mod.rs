@@ -7899,7 +7899,7 @@ impl ShellRuntime {
                 "__ansi_rows",
                 Func::from(move |ctx: Ctx<'_>, lines: Array<'_>, options: Object<'_>| -> JsResult<SpecId> {
                     let spec = ansi_rows_spec(&ctx, lines, options)?;
-                    Ok(upgrade(&ansi_rows_runtime, &ctx)?.push_node(Component::AnsiRows(spec)))
+                    Ok(upgrade(&ansi_rows_runtime, &ctx)?.push_node(Component::AnsiRows(Rc::new(spec))))
                 }),
             )?;
             globals.set("__ansi_rows_inspect", Func::from(ansi_rows_inspect))?;
@@ -9482,8 +9482,7 @@ fn constructor(
 }
 
 fn ansi_row_strings(ctx: &Ctx<'_>, lines: Array<'_>) -> JsResult<Vec<String>> {
-    // This element is for visible rows, not a way to move scrollback into a
-    // snapshot. Bound both sparse-array work and the amount of text we retain.
+    // Bound both sparse-array work and the amount of text a snapshot can retain.
     const MAX_TEXT_BYTES: usize = 1024 * 1024;
     let count = host_modules::bridge_array_len(ctx, &lines)?;
     let mut rows = Vec::with_capacity(count);
@@ -9562,6 +9561,8 @@ fn ansi_rows_spec(
         font_family,
         font_size: positive_pixels("fontSize")?,
         line_height: positive_pixels("lineHeight")?,
+        clip_rows: options.get::<_, Option<bool>>("clipRows")?.unwrap_or(false),
+        intrinsic_width: Default::default(),
     })
 }
 
