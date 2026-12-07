@@ -129,7 +129,6 @@ export class AccountSettings {
     }
     if (cx) this.controls.flush(cx);
     for (const page of this.pages) page.tick?.(cx);
-    if (this.controls.flush()) this.dirty = true;
     if (this.dirty && cx) {
       this.dirty = false;
       cx.notify();

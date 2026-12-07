@@ -129,7 +129,7 @@ export class ModelProvidersPage {
       this.secret.set_masked(true);
       this.revealed = false;
       this.shownPrompt = key;
-      if (prompt) this.controls.pendingFocus = null; // the sheet's first button no longer wants the keyboard
+      if (prompt) this.controls.wanted = null; // the sheet's first button no longer wants the keyboard
       // A field can take the keyboard only once it has been drawn: do it on the next tick, after the repaint below.
       if (prompt?.promptType === "secret" || prompt?.promptType === "manual_code") this.focusNext = this.secret;
       else if (prompt?.promptType === "text") this.focusNext = this.plain;
