@@ -9,9 +9,10 @@ import { HOST_COMMAND } from "./pi-host.js";
 import { PiSettingsModel } from "./pi-model.js";
 import { locateTarget, candidates } from "./pi-target.js";
 import { SECTION_GAP, INTRO_GAP } from "./schema-controls.js";
-import { reloadSummary } from "./schema.js";
+import { reloadSummary, extensionIcon } from "./schema.js";
 
 const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
+const RELIST_MS = 5000; // how often a shown Pi page lists the extensions again
 
 export const PI_SECTION = "pi";
 export const piSection = id => `pi:${id}`;
@@ -31,6 +32,7 @@ export class PiExtensionsSettings {
     this.origin = null; // the Pi that had the keyboard when Settings opened, or why none did
     this.choosing = false; // the picker is open although a Pi is chosen
     this.confirmReset = null;
+    this.listedAt = Date.now();
   }
 
   /** The section is one of this source's pages. */
@@ -80,6 +82,9 @@ export class PiExtensionsSettings {
   /** The window's timer: time out unanswered requests and repaint what the service changed. */
   tick(cx) {
     this.model.sweep();
+    // Looked at: while a Pi page or the picker is shown, a package installed or broken since Settings opened appears
+    // within a few seconds (the listing is one cheap call, and a quiet one when nothing changed).
+    if (this.owns(this.view.section) && Date.now() - this.listedAt >= RELIST_MS) { this.listedAt = Date.now(); this.model.relist(); }
     if (this.dirty && cx) {
       this.dirty = false;
       cx.notify();
@@ -94,7 +99,7 @@ export class PiExtensionsSettings {
       // An extension the service could not read has no page: it is listed muted, with the service's own sentence under
       // it, and cannot be opened. It never hides the extensions that work.
       return [
-        ...this.model.extensions.map(extension => ({ id: piSection(extension.id), title: extension.title, icon: "package" })),
+        ...this.model.extensions.map(extension => ({ id: piSection(extension.id), title: extension.title, icon: extensionIcon(extension.icon) })),
         ...this.model.problems.map(problem => ({ id: `pi-problem:${problem.package}`, title: problem.package, icon: "package", disabled: true, hint: problem.message })),
       ];
     }
@@ -109,6 +114,7 @@ export class PiExtensionsSettings {
     this.cx = cx;
     this.confirmReset = null;
     this.choosing = section === PI_SECTION && this.model.choice != null;
+    if (this.model.phase === "ready") { this.listedAt = Date.now(); this.model.relist(); }
     if (!section.startsWith("pi:") || this.model.phase !== "ready") return;
     const id = section.slice(3);
     this.refreshSession();
@@ -183,9 +189,12 @@ export class PiExtensionsSettings {
 
   failed(t, cx) {
     const m = this.model;
+    const machine = m.choice?.machine ?? "this computer";
     const missing = m.error?.code === "HOST_NOT_INSTALLED";
+    // The service answered, but speaks another version: trying again cannot help, updating Pierdr there can.
+    if (m.error?.code === "UNSUPPORTED_VERSION") return this.controls.message(t, `Update Pierdr on ${machine}`, m.error.message);
     return this.controls.message(t, missing ? "The settings service is not installed here" : "Could not reach the settings service",
-      missing ? `${m.error.message} Run the Pierdr installer on ${m.choice?.machine ?? "this computer"} (node settings-host/scripts/install.mjs in the Pierdr repository), then try again.` : m.error?.message,
+      missing ? `${m.error.message} Run the Pierdr installer on ${machine} (node settings-host/scripts/install.mjs in the Pierdr repository), then try again.` : m.error?.message,
       [this.controls.button(t, "pi-retry", "Try again", cx, (_e, kx) => this.choose(m.choice, kx), { primary: true })]);
   }
 
@@ -221,9 +230,7 @@ export class PiExtensionsSettings {
           .child(controls.button(t, "pi-reset-confirm", resetLabel, cx, (_e, kx) => { this.cx = kx; this.confirmReset = null; this.resetAll(page, sectionIds); }, { primary: true }))
           .child(controls.button(t, "pi-reset-cancel", "Cancel", cx, (_e, kx) => { this.confirmReset = null; kx.notify(); }))
         : controls.button(t, "pi-reset-page", resetLabel, cx, (_e, kx) => { this.confirmReset = id; kx.notify(); }, { enabled: m.anyOverridden(page) && !m.locked(page) }));
-    const intro = h_flex().w_full().gap(uiSize(12)).items_start().flex_wrap().mb(uiSize(INTRO_GAP))
-      .child(div().flex_grow(1).flex_basis(200).min_w(0).child(controls.title(t, schema.extension.title, schema.extension.description)))
-      .child(actions);
+    const intro = controls.pageHeader(t, { text: schema.extension.title, about: schema.extension.description, icon: extensionIcon(extension.icon ?? schema.extension.icon), actions });
     const items = [header, intro];
     const lock = m.locked(page);
     if (page.status === "stale") {
