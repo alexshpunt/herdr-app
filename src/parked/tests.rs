@@ -831,8 +831,8 @@ fn names_stay_unique_among_an_owners_bookmarks() {
         .unwrap()
         .terminals
         .insert("t5".into(), child());
-    world.park(args()).unwrap_err();
-    // The same child, parked again after a restore, takes `-2` beside the first bookmark.
+    assert_eq!(world.park(args()).unwrap()["repeated"], true);
+    // Another session under the same name takes `-2` beside the first bookmark.
     {
         let mut fake = world.state.lock().unwrap();
         let record = fake.terminals.get_mut("t5").unwrap();
