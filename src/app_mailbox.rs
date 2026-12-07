@@ -730,6 +730,37 @@ mod tests {
         assert!(claims[0].helper_launch("workstation/t1").is_err());
     }
     #[test]
+    fn parked_commands_are_allowed_and_never_take_an_owner_from_the_request() {
+        let route = new_route();
+        for name in ["agent.park", "agent.restore", "agent.parked", "agent.parked.forget"] {
+            assert!(valid_wire(&json!({"do":name,"args":{}})), "{name} is part of the narrow protocol");
+        }
+        assert!(targets_caller(&json!({"do":"agent.park","args":{"terminal":"remote/t1"}}), "remote/t1"));
+        assert!(!targets_caller(&json!({"do":"agent.restore","args":{"id":"pk-1"}}), "remote/t1"));
+        // The restore claim names no launch owner: the App derives it from the claim's own terminal and session.
+        let mut restore = document(&route);
+        restore["requests"]["request-1"]["wire"] = json!({"do":"agent.restore","args":{"id":"pk-1","requestId":"r1"}});
+        let (claims, _) = claim_document(&mut restore, &route, &record(), 1000).unwrap();
+        assert!(claims[0].helper_launch("workstation/t1").unwrap().is_none());
+        assert_eq!(claims[0].session(), "s1");
+        // A request from another session or pid is never claimed, whatever its arguments say.
+        for (field, forged) in [("session", json!("forged")), ("pid", json!(99))] {
+            let mut stranger = document(&route);
+            stranger["requests"]["request-1"][field] = forged;
+            stranger["requests"]["request-1"]["wire"] = json!({"do":"agent.restore","args":{"id":"pk-1","owner":{"terminal":"t9","session":"other"}}});
+            assert!(claim_document(&mut stranger, &route, &record(), 1000).unwrap().0.is_empty());
+        }
+        // Owner-like fields are not arguments of any parked command.
+        for (name, args) in [
+            ("agent.restore", json!({"id":"pk-1","owner":{"session":"other"}})),
+            ("agent.restore", json!({"id":"pk-1","helper":true})),
+            ("agent.park", json!({"terminal":"t5","pid":7,"session":"s","revision":0,"owner":"x"})),
+            ("agent.parked.forget", json!({"id":"pk-1","session":"other"})),
+        ] {
+            assert!(crate::commands::validate_args(crate::commands::find(name).unwrap(), &args).is_err(), "{name} rejects {args}");
+        }
+    }
+    #[test]
     fn rpc_launches_require_a_current_kept_route_and_holder_token() {
         let route = new_route();
         let pi = json!({"version":1,"pid":7,"session":"s1","rpcOwner":6,"inspect":1});
