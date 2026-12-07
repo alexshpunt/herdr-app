@@ -141,19 +141,16 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted });
     if (!wanted) return false;
     if (JSON.stringify(wanted) === current) return true;
-    if (!await ownedKeptTerminal()) return false;
     await call('terminal.keep', { terminal, recover: wanted });
     current = JSON.stringify(wanted);
     return true;
   }
 
-  async function applyRecord({ sessionFile, flags, started, model, thinking, folder }) {
+  async function applyRecord({ sessionFile, flags, started, model, thinking, folder }, owned) {
     const command = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted, model, thinking, record: true });
     if (!command) return false;
     const wanted = { command, ...(folder ? { folder } : {}), env: launchEnv(env) };
     if (JSON.stringify(wanted) === current) return true;
-    let owned = await ownedKeptTerminal();
-    if (!owned) return false;
     for (let attempt = 0; attempt < 4; ++attempt) {
       if (sameRecord(owned.recovery, wanted)) { current = JSON.stringify(wanted); return true; }
       try {
@@ -170,7 +167,12 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     throw new Error('The terminal recovery record keeps changing; it was not updated');
   }
 
-  const apply = async state => (await recordSupported()) ? applyRecord(state) : applyLegacy(state);
+  // Ownership first: a nested Pi or a terminal the App does not keep never reaches the core's record.
+  const apply = async state => {
+    const owned = await ownedKeptTerminal();
+    if (!owned) return false;
+    return (await recordSupported()) ? applyRecord(state, owned) : applyLegacy(state);
+  };
 
   // The first update goes at once; later changes wait for a quiet 300 ms. A state the core
   // already holds is not sent again, so every turn's end costs nothing.
