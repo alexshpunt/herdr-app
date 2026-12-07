@@ -138,6 +138,9 @@ export class PiExtensionsSettings {
   /** Keys while a dropdown is open. */
   keyDown(event, kx) { return this.controls.keyDown(event, kx); }
 
+  /** True while Escape has something to give up (see SchemaControls.escapable). */
+  escapable() { return this.controls.escapable(); }
+
   // Pieces ----------------------------------------------------------------
 
   /** Which Pi is edited, and the way to change it. */

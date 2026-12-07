@@ -47,6 +47,7 @@ export class ModSettings {
   show() { this.sync(); }
 
   keyDown(event, kx) { return this.controls.keyDown(event, kx); }
+  escapable() { return this.controls.escapable(); }
 
   close() {}
 

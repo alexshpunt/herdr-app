@@ -1448,8 +1448,9 @@ export default class Settings extends View {
     return h_flex()
       .id("settings")
       .track_focus(this.handle)
-      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel())), (el) => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || this.owner(this.section)?.escapable?.()), (el) => el.on_action("overlay.close", (_e, cx) => {
         if (this.numberEdit) this.cancelNumber(cx);
+        else if (this.owner(this.section)?.escapable?.()) this.owner(this.section).keyDown({ key: "escape" }, cx);
         else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
         else {
           this.picking = null;
