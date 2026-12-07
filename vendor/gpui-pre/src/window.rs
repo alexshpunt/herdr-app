@@ -5701,7 +5701,7 @@ impl Window {
             }),
         };
 
-        let Some(tile) =
+        let Some(mut tile) =
             self.sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
                     let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
@@ -5713,6 +5713,9 @@ impl Window {
         else {
             return Ok(());
         };
+        // HERDR: mark the sprite's copy of the tile, so the renderer can tell an SVG mask from a
+        // glyph and skip the text gamma and contrast correction for it.
+        tile.padding |= AtlasTile::SVG_SPRITE_FLAG;
         let content_mask = self.snapped_content_mask();
         let svg_bounds = Bounds {
             origin: bounds.center()
