@@ -240,9 +240,10 @@ export class PiExtensionsSettings {
 
   /** Choices side by side; one is selected. Every choice is a tab stop. */
   segmented(t, id, choices, selected, cx, choose) {
+    // Never wraps: fitsSegmented only allows labels that fit one line, and the row moves the whole control below the
+    // text when the row is too narrow for both.
     return h_flex()
-      .max_w(uiSize(300))
-      .flex_wrap()
+      .flex_none()
       .p(uiSize(2))
       .gap(uiSize(2))
       .rounded(uiSize(8))
@@ -252,8 +253,7 @@ export class PiExtensionsSettings {
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
         return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value))
-          .max_w(uiSize(240))
-          .truncate()
+          .whitespace_nowrap()
           .px(uiSize(12))
           .py(uiSize(4))
           .rounded(uiSize(6))
