@@ -195,7 +195,7 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
         || (!current
             && !sleeping
             && label.is_some()
-            && state.is_none()
+            // The Pi's last report outlives it, so the status says nothing about whether it still runs.
             && foreground["pid"].is_number()
             && foreground["pid"] == record["pid"]);
     // An unlabelled shell may still be launching Pi (-lic or -NoExit -Command).
@@ -832,6 +832,17 @@ mod tests {
             assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
             assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
         }
+    }
+
+    #[test]
+    fn a_force_killed_pi_left_in_its_shell_is_exited_whatever_its_last_report_said() {
+        // The Pi (pid 7) died; the shell (pid 1) is back in the foreground, and the status is the Pi's last.
+        let mut shell = record();
+        shell["foreground"] = json!({"pid":1,"argv":["bash"]});
+        assert_eq!(shell["status"]["state"], "working");
+        assert_eq!(summary("remote/t1", &shell, None)["exited"], true);
+        // While the Pi holds the foreground it is not exited.
+        assert_eq!(summary("remote/t1", &record(), None)["exited"], false);
     }
 
     #[test]
