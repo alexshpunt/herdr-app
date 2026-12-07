@@ -21,10 +21,12 @@ import { v_flex, h_flex } from "gpui-base";
 import { terminals, spaces, machines, uiText, uiSize } from "herdr";
 import { candidates } from "./pi-target.js";
 import { AccountControls } from "./account-controls.js";
+import { ExtensionKeysPage } from "./account-keys.js";
 import { ACCOUNT_SECTION, accountSection, isAccountSection, resolvePage, offeredPages, missingOperations, frameState } from "./account-model.js";
 
 // One page per line, so a page that lands next to this one only adds a line.
 const PAGES = [
+  ExtensionKeysPage,
 ];
 
 // Sizes, in design pixels (uiSize scales them with the interface font).
@@ -123,6 +125,7 @@ export class AccountSettings {
         this.dirty = true;
       }
     }
+    if (cx) this.controls.flush(cx);
     for (const page of this.pages) page.tick?.(cx);
     if (this.dirty && cx) {
       this.dirty = false;
@@ -154,11 +157,15 @@ export class AccountSettings {
   }
 
   /** What the Escape key (the window's `overlay.close` action) has to close before Settings itself. */
-  get sheetOpen() { return this.current(this.view.section)?.sheetOpen === true; }
+  get sheetOpen() { return this.controls.menu !== null || this.pageSheetOpen; }
 
-  /** Escape (the window's `overlay.close` action): close the page's sheet. */
+  /** The page has a sheet open (what is behind it stops being a tab stop). */
+  get pageSheetOpen() { return this.current(this.view.section)?.sheetOpen === true; }
+
+  /** Escape (the window's `overlay.close` action): close an open dropdown, else the page's sheet. */
   closeSheet(kx) {
-    this.current(this.view.section)?.closeSheet?.(kx);
+    if (this.controls.menu !== null) this.controls.menu = null;
+    else this.current(this.view.section)?.closeSheet?.(kx);
     kx.notify();
   }
 
@@ -231,7 +238,7 @@ export class AccountSettings {
   render(t, section, cx) {
     this.cx = cx;
     this.controls.begin();
-    this.controls.modal = this.sheetOpen;
+    this.controls.modal = this.pageSheetOpen;
     const intro = this.title(t, "Account", "Manage the credentials Pi and its extensions use.").mb(uiSize(INTRO_GAP));
     const model = this.pi.model;
     const state = frameState(model);
