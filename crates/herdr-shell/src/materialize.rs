@@ -2639,6 +2639,14 @@ fn with_aria<E: StatefulInteractiveElement>(element: E, behavior: &Behavior) -> 
     let mut element = element;
     if let Some(role) = behavior.role {
         element = element.role(role);
+        // An element with a role is one a client can name; its script `id` is the name a
+        // test finds it by (`ui.find` in the test surface, `AutomationId` in UIA).
+        if let Some(id) = behavior.key.clone() {
+            element = element.accessibility_id(id);
+        }
+    }
+    if let Some(label) = behavior.accessibility_label.clone() {
+        element = element.aria_label(label);
     }
     if let Some(selected) = behavior.aria_selected {
         element = element.aria_selected(selected);
@@ -4405,6 +4413,30 @@ mod motion_identity_tests {
         let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
         element.write_a11y_info(&mut node);
         assert_eq!(node.is_selected(), Some(true));
+    }
+
+    /// A plain element with a role is named to clients by its label and its script
+    /// `id`, which the test surface (`ui.find`) and UIA read back; one without a
+    /// role keeps its id to itself.
+    #[test]
+    fn a_role_publishes_the_label_and_the_script_id() {
+        use gpui::Element as _;
+
+        let mut behavior = Behavior::default();
+        apply_behavior(&mut behavior, "role", &[Bridged::Str("radio_button".to_owned())]);
+        apply_behavior(&mut behavior, "accessibility_label", &[Bridged::Str("Hierarchy".to_owned())]);
+        apply_behavior(&mut behavior, "id", &[Bridged::Str("sidebar-view-hierarchy".to_owned())]);
+
+        let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
+        with_aria(div().id("option"), &behavior).write_a11y_info(&mut node);
+        assert_eq!(node.label(), Some("Hierarchy"));
+        assert_eq!(node.author_id(), Some("sidebar-view-hierarchy"));
+
+        let mut plain = Behavior::default();
+        apply_behavior(&mut plain, "id", &[Bridged::Str("only-an-id".to_owned())]);
+        let mut node = gpui::accesskit::Node::new(gpui::Role::Unknown);
+        with_aria(div().id("option"), &plain).write_a11y_info(&mut node);
+        assert_eq!(node.author_id(), None);
     }
 
     /// A tracked handle carries the tab order, because the element stops

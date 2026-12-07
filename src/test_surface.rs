@@ -12,6 +12,7 @@
 //! handlers may update the view freely.
 
 use crate::commands::{self, Command};
+use crate::test_tree::{self, Selector};
 use gpui::{
     AsyncWindowContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Pixels, Point, ScrollDelta,
@@ -124,6 +125,48 @@ pub enum Plan {
     Resize { width: u32, height: u32 },
     State,
     Scale { dpi: u32 },
+    Tree { role: Option<String> },
+    Find(Selector),
+    /// `ui.click` and `ui.hover`: a pointer action at the center of the element found.
+    Act { selector: Selector, pointer: Pointer },
+    Wait { selector: Selector, until: Until, timeout_ms: u64 },
+    /// `ui.notify`: the notification a mod's `notify()` would send.
+    Notify { notification: Value },
+}
+
+/// What `ui.wait` waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    Present,
+    Absent,
+    /// Present, with the same bounds for `STABLE_MS`.
+    Stable,
+}
+
+/// How long an element's bounds must hold for `ui.wait` with `until: stable`.
+const STABLE_MS: u64 = 100;
+/// How often `ui.wait` looks at the tree.
+const WAIT_POLL: Duration = Duration::from_millis(20);
+const DEFAULT_WAIT_MS: u64 = 3000;
+const MAX_WAIT_MS: u64 = 30_000;
+
+fn selector(args: &Value, name: &str) -> Result<Selector, String> {
+    let nth = match number(args, "nth")? {
+        None => None,
+        Some(n) if n.fract() == 0.0 && (0.0..=100_000.0).contains(&n) => Some(n as usize),
+        Some(_) => return Err("nth must be a whole number from 0".into()),
+    };
+    let found = Selector {
+        id: text(args, "id")?.map(str::to_owned),
+        label: text(args, "label")?.map(str::to_owned),
+        contains: text(args, "contains")?.map(str::to_owned),
+        role: text(args, "role")?.map(test_tree::snake_role),
+        nth,
+    };
+    if found.id.is_none() && found.label.is_none() && found.contains.is_none() && found.role.is_none() {
+        return Err(format!("{name} needs one of id, label, contains or role"));
+    }
+    Ok(found)
 }
 
 fn number(args: &Value, key: &str) -> Result<Option<f64>, String> {
@@ -167,6 +210,23 @@ fn pair(args: &Value, key: &str) -> Result<Option<(f64, f64)>, String> {
             Ok(Some((x, y)))
         }
         Some(_) => Err(format!("{key} must be an object {{x, y}}")),
+    }
+}
+
+fn button_arg(args: &Value, name: &str) -> Result<Button, String> {
+    match text(args, "button").map_err(|e| format!("{name}: {e}"))?.unwrap_or("left") {
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Ok(Button::Middle),
+        other => Err(format!("{name}: unknown button {other:?}; use left, right or middle")),
+    }
+}
+
+fn flag(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(format!("{key} must be true or false")),
     }
 }
 
@@ -272,12 +332,7 @@ pub fn parse(name: &str, args: &Value) -> Result<Plan, String> {
                     ));
                 }
             };
-            let button = match text(args, "button").map_err(fail)?.unwrap_or("left") {
-                "left" => Button::Left,
-                "right" => Button::Right,
-                "middle" => Button::Middle,
-                other => return Err(format!("{name}: unknown button {other:?}; use left, right or middle")),
-            };
+            let button = button_arg(args, name)?;
             let pixels = match text(args, "unit").map_err(fail)?.unwrap_or("lines") {
                 "lines" => false,
                 "pixels" => true,
@@ -359,6 +414,70 @@ pub fn parse(name: &str, args: &Value) -> Result<Plan, String> {
                 format!("{name}: factor must be 1.0, 1.25, 1.5 or 1.75")
             })?;
             Ok(Plan::Scale { dpi })
+        }
+        "ui.tree" => Ok(Plan::Tree { role: text(args, "role").map_err(fail)?.map(test_tree::snake_role) }),
+        "ui.find" => Ok(Plan::Find(selector(args, name).map_err(fail)?)),
+        "ui.click" | "ui.hover" => {
+            let click = name == "ui.click";
+            let action = match (click, flag(args, "double").map_err(fail)?) {
+                (false, _) => Action::Move,
+                (true, false) => Action::Click,
+                (true, true) => Action::Dblclick,
+            };
+            Ok(Plan::Act {
+                selector: selector(args, name).map_err(fail)?,
+                pointer: Pointer {
+                    action,
+                    x: 0.0,
+                    y: 0.0,
+                    button: button_arg(args, name)?,
+                    modifiers: modifiers(args).map_err(fail)?,
+                    dx: 0.0,
+                    dy: 0.0,
+                    pixels: false,
+                    to: None,
+                    steps: 8,
+                    settle_ms: settle(args).map_err(fail)?,
+                },
+            })
+        }
+        "ui.wait" => {
+            let until = match text(args, "until").map_err(fail)?.unwrap_or("present") {
+                "present" => Until::Present,
+                "absent" => Until::Absent,
+                "stable" => Until::Stable,
+                other => return Err(format!("{name}: unknown until {other:?}; use present, absent or stable")),
+            };
+            let timeout_ms = match number(args, "timeout_ms").map_err(fail)? {
+                None => DEFAULT_WAIT_MS,
+                Some(ms) if ms.fract() == 0.0 && (1.0..=MAX_WAIT_MS as f64).contains(&ms) => ms as u64,
+                Some(_) => {
+                    return Err(format!("{name}: timeout_ms must be a whole number from 1 to {MAX_WAIT_MS}"));
+                }
+            };
+            let selector = selector(args, name).map_err(fail)?;
+            if until == Until::Absent && selector.nth.is_some() {
+                return Err(format!("{name}: nth does not apply to until absent"));
+            }
+            Ok(Plan::Wait { selector, until, timeout_ms })
+        }
+        "ui.notify" => {
+            let level = text(args, "level").map_err(fail)?.unwrap_or("info");
+            if !["info", "success", "warning", "error"].contains(&level) {
+                return Err(format!("{name}: unknown level {level:?}; use info, success, warning or error"));
+            }
+            let mut notification = json!({
+                "title": text(args, "title").map_err(fail)?.unwrap_or_default(),
+                "body": text(args, "body").map_err(fail)?.unwrap_or_default(),
+                "level": level,
+            });
+            if let Some(ms) = number(args, "timeout_ms").map_err(fail)? {
+                if ms.fract() != 0.0 || !(1.0..=600_000.0).contains(&ms) {
+                    return Err(format!("{name}: timeout_ms must be a whole number from 1 to 600000"));
+                }
+                notification["timeout"] = json!(ms as u64);
+            }
+            Ok(Plan::Notify { notification })
         }
         other => Err(format!("unknown test command {other:?}")),
     }
@@ -609,6 +728,15 @@ fn client_size(window: &Window) -> (u32, u32) {
 async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, String> {
     match plan {
         Plan::State => cx.update(|window, _| window_state(window)).map_err(|e| e.to_string()),
+        Plan::Notify { notification } => {
+            // The channel a mod's `notify()` uses: the window opens the toast on its next poll.
+            let id = crate::mods::new_overlay_id();
+            crate::mods::request(crate::mods::Request::OpenOverlay {
+                id: id.clone(),
+                spec: json!({ "kind": "toast", "notification": notification }),
+            });
+            Ok(json!({ "ok": true, "id": id }))
+        }
         Plan::Pointer(p) => {
             let (scale, (width, height)) =
                 cx.update(|window, _| (window.scale_factor(), client_size(window))).map_err(|e| e.to_string())?;
@@ -661,6 +789,97 @@ async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, Strin
             }
         }
         Plan::Scale { dpi } => set_scale(cx, dpi).await,
+        Plan::Tree { role } => {
+            let (nodes, (width, height)) = snapshot(cx).await?;
+            let listed = test_tree::tree_json(&nodes, role.as_deref());
+            let (enabled, active) =
+                cx.update(|window, _| (window.is_a11y_enabled(), window.is_a11y_active())).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "client": { "width": width, "height": height },
+                "count": listed.len(),
+                // Nodes the last frame built, drawn or not; 0 with `active` false means the gate did not reach the window.
+                "accessibility": { "enabled": enabled, "active": active, "nodes": nodes.len() },
+                "nodes": listed,
+            }))
+        }
+        Plan::Find(selector) => {
+            let (nodes, _) = snapshot(cx).await?;
+            let found = test_tree::find(&nodes, &selector);
+            let picked: Vec<&_> = match selector.nth {
+                Some(n) => found.get(n).copied().into_iter().collect(),
+                None => found.iter().copied().take(test_tree::MAX_MATCHES).collect(),
+            };
+            Ok(json!({
+                "ok": true,
+                "count": found.len(),
+                "matches": picked.iter().map(|node| test_tree::node_json(node, None)).collect::<Vec<_>>(),
+            }))
+        }
+        Plan::Act { selector, mut pointer } => {
+            let (nodes, _) = snapshot(cx).await?;
+            let node = test_tree::pick(&nodes, &selector).map_err(|e| format!("{}: {e}", act_name(&pointer)))?;
+            let (x, y) = test_tree::center(node).ok_or("the element has no bounds")?;
+            let element = test_tree::node_json(node, None);
+            (pointer.x, pointer.y) = (x, y);
+            let mut done = Box::pin(execute(Plan::Pointer(pointer), cx)).await?;
+            done["element"] = element;
+            done["point"] = json!({ "x": x, "y": y });
+            Ok(done)
+        }
+        Plan::Wait { selector, until, timeout_ms } => wait_for(cx, &selector, until, timeout_ms).await,
+    }
+}
+
+fn act_name(pointer: &Pointer) -> &'static str {
+    if pointer.action == Action::Move { "ui.hover" } else { "ui.click" }
+}
+
+/// The last drawn tree and the client size, as one read.
+async fn snapshot(cx: &mut AsyncWindowContext) -> Result<(Vec<gpui::A11yNodeInfo>, (u32, u32)), String> {
+    cx.update(|window, _| (window.a11y_snapshot(), client_size(window))).map_err(|e| e.to_string())
+}
+
+async fn wait_for(cx: &mut AsyncWindowContext, selector: &Selector, until: Until, timeout_ms: u64) -> Result<Value, String> {
+    let started = Instant::now();
+    let limit = Duration::from_millis(timeout_ms);
+    let mut held: Option<([f64; 4], Instant)> = None;
+    loop {
+        let (nodes, _) = snapshot(cx).await?;
+        let found = test_tree::find(&nodes, selector);
+        let node = match selector.nth {
+            Some(n) => found.get(n).copied(),
+            None => found.first().copied(),
+        };
+        let waited = started.elapsed().as_millis() as u64;
+        match (until, node) {
+            (Until::Absent, None) => return Ok(json!({ "ok": true, "waited_ms": waited })),
+            (Until::Present, Some(node)) => {
+                return Ok(json!({ "ok": true, "waited_ms": waited, "element": test_tree::node_json(node, None) }));
+            }
+            (Until::Stable, Some(node)) => {
+                let bounds = node.bounds.unwrap_or_default();
+                match held {
+                    Some((was, since)) if was == bounds => {
+                        if since.elapsed() >= Duration::from_millis(STABLE_MS) {
+                            return Ok(json!({ "ok": true, "waited_ms": waited, "element": test_tree::node_json(node, None) }));
+                        }
+                    }
+                    _ => held = Some((bounds, Instant::now())),
+                }
+            }
+            (Until::Stable, None) => held = None,
+            _ => {}
+        }
+        if started.elapsed() >= limit {
+            let state = match (until, node) {
+                (Until::Absent, _) => format!("{} elements with {} are still on screen", found.len(), selector.describe()),
+                (Until::Stable, Some(_)) => format!("the element with {} still moves", selector.describe()),
+                _ => format!("no element with {} is on screen", selector.describe()),
+            };
+            return Err(format!("ui.wait: timed out after {timeout_ms} ms: {state}"));
+        }
+        cx.background_executor().timer(WAIT_POLL).await;
     }
 }
 
@@ -1002,6 +1221,75 @@ mod tests {
 
     #[test]
     fn a_missing_command_is_unknown_not_a_panic() {
-        assert!(parse("ui.find", &json!({})).unwrap_err().contains("unknown test command"));
+        assert!(parse("ui.swipe", &json!({})).unwrap_err().contains("unknown test command"));
+    }
+
+    #[test]
+    fn a_lookup_needs_something_to_look_for_and_checks_its_arguments() {
+        for name in ["ui.find", "ui.click", "ui.hover", "ui.wait"] {
+            assert!(parse(name, &json!({})).unwrap_err().contains("needs one of id, label, contains or role"), "{name}");
+            assert!(parse(name, &json!({ "id": 3 })).unwrap_err().contains("id must be a string"), "{name}");
+            assert!(parse(name, &json!({ "id": "a", "nth": -1 })).unwrap_err().contains("nth"), "{name}");
+            assert!(parse(name, &json!({ "id": "a", "nht": 1 })).is_err(), "{name}");
+        }
+        let Plan::Find(selector) = parse("ui.find", &json!({ "id": "a", "role": "RadioButton", "nth": 2 })).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(selector.id.as_deref(), Some("a"));
+        assert_eq!(selector.role.as_deref(), Some("radio_button"));
+        assert_eq!(selector.nth, Some(2));
+    }
+
+    #[test]
+    fn click_and_hover_make_a_pointer_action_at_the_element() {
+        let Plan::Act { pointer, .. } = parse("ui.click", &json!({ "label": "Close" })).unwrap() else { unreachable!() };
+        assert_eq!((pointer.action, pointer.button), (Action::Click, Button::Left));
+        let Plan::Act { pointer, .. } =
+            parse("ui.click", &json!({ "label": "Close", "double": true, "button": "right", "modifiers": ["ctrl"], "settle_ms": 50 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((pointer.action, pointer.button, pointer.settle_ms), (Action::Dblclick, Button::Right, 50));
+        assert!(pointer.modifiers.control);
+        let Plan::Act { pointer, .. } = parse("ui.hover", &json!({ "label": "Close" })).unwrap() else { unreachable!() };
+        assert_eq!(pointer.action, Action::Move);
+        assert!(parse("ui.click", &json!({ "label": "x", "double": "yes" })).unwrap_err().contains("true or false"));
+    }
+
+    #[test]
+    fn a_wait_has_a_default_a_limit_and_a_known_state() {
+        let Plan::Wait { until, timeout_ms, .. } = parse("ui.wait", &json!({ "id": "a" })).unwrap() else { unreachable!() };
+        assert_eq!((until, timeout_ms), (Until::Present, DEFAULT_WAIT_MS));
+        let Plan::Wait { until, timeout_ms, .. } =
+            parse("ui.wait", &json!({ "id": "a", "until": "stable", "timeout_ms": 30000 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((until, timeout_ms), (Until::Stable, 30_000));
+        assert!(parse("ui.wait", &json!({ "id": "a", "timeout_ms": 30001 })).unwrap_err().contains("timeout_ms"));
+        assert!(parse("ui.wait", &json!({ "id": "a", "until": "gone" })).unwrap_err().contains("present, absent or stable"));
+        assert!(parse("ui.wait", &json!({ "id": "a", "until": "absent", "nth": 0 })).unwrap_err().contains("nth"));
+    }
+
+    #[test]
+    fn a_tree_may_be_limited_to_a_role() {
+        assert_eq!(parse("ui.tree", &json!({})).unwrap(), Plan::Tree { role: None });
+        assert_eq!(parse("ui.tree", &json!({ "role": "tab" })).unwrap(), Plan::Tree { role: Some("tab".into()) });
+    }
+
+    #[test]
+    fn a_notice_needs_a_title_and_a_known_level() {
+        let Plan::Notify { notification } =
+            parse("ui.notify", &json!({ "title": "Saved", "level": "error", "timeout_ms": 9000 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(notification, json!({ "title": "Saved", "body": "", "level": "error", "timeout": 9000 }));
+        let Plan::Notify { notification } = parse("ui.notify", &json!({ "title": "t" })).unwrap() else { unreachable!() };
+        assert_eq!(notification["level"], "info");
+        assert!(notification.get("timeout").is_none());
+        assert!(parse("ui.notify", &json!({})).unwrap_err().contains("needs title"));
+        assert!(parse("ui.notify", &json!({ "title": "t", "level": "loud" })).unwrap_err().contains("unknown level"));
+        assert!(parse("ui.notify", &json!({ "title": "t", "timeout_ms": 0 })).unwrap_err().contains("timeout_ms"));
     }
 }
