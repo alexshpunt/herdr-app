@@ -296,7 +296,7 @@ fn park_refuses_a_tamed_or_user_started_agent() {
     let refused = world.park(args()).unwrap_err();
     assert_eq!(refused.code, "HERDR_PARK_NOT_HELPER");
     // Claimed with tame: a version 1 ownership document names the claimant.
-    let world = world();
+    let world = self::world();
     let key = crate::helper_relations::DocKey::from_root("t5").unwrap();
     world.state.lock().unwrap().docs.insert(key.name, (json!({"version": 1, "targetSession": "child-s", "owner": {"terminal": "t1", "session": "owner-s"}}), 1));
     let mut tamed = args();

@@ -1067,6 +1067,7 @@ pub fn forget(
 // ---- restore
 
 /// Everything the window needs to launch, and the worker to finish, one restore.
+#[derive(Debug)]
 pub struct Prepared {
     pub doc: String,
     pub id: String,
