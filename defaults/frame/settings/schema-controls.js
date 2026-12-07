@@ -5,7 +5,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
 import { uiText, uiSize } from "herdr";
-import { describeValue, fieldText, fitsSegmented, isRadio, parseList, sameList, sectionsInScope } from "./schema.js";
+import { describeValue, fieldText, fitsSegmented, isRadio, neighbour, parseList, sameList, sectionsInScope } from "./schema.js";
 
 const I = name => `frame/settings/${name}.svg`;
 
@@ -89,8 +89,9 @@ export class SchemaControls {
     return this.pool[this.cursor++] ?? null;
   }
 
-  /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. */
-  focusable(t, el, id, cx, act, ring = t.accent) {
+  /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. `step` (a
+   *  member of a group) takes the arrow keys too: it gets the key's name and returns true when it moved the focus. */
+  focusable(t, el, id, cx, act, ring = t.accent, step = null) {
     const handle = this.handle();
     const control = el.id(id).border_1().border_color("#00000000").on_click(act);
     if (!handle) return control;
@@ -99,10 +100,27 @@ export class SchemaControls {
       .tab_stop(true)
       .focus_visible(s => s.border_color(ring))
       .on_key_down((e, kx) => {
-        if (e.key !== "enter" && e.key !== "space" && e.key !== " ") return;
-        act(e, kx);
+        if (e.key === "enter" || e.key === "space" || e.key === " ") act(e, kx);
+        else if (!step || !step(e.key, kx)) return;
         kx.stop_propagation();
       });
+  }
+
+  /** The arrow keys of a group of focusables: Left/Right (and Up/Down in a column) move the focus to the neighbour,
+   *  stopping at the ends; nothing is chosen until Enter or Space. `handles` fills while the group is drawn. */
+  stepper(handles, vertical = false) {
+    return index => (key, kx) => {
+      const target = neighbour(index, handles.length, key, vertical);
+      if (target === null) return false;
+      if (target !== index) handles[target]?.focus();
+      kx.notify();
+      return true;
+    };
+  }
+
+  /** The handle the next focusable() takes, to list it in a group (null when the pool ran out). */
+  nextHandle() {
+    return this.pool[this.cursor] ?? null;
   }
 
   button(t, id, label, cx, act, { primary = false, enabled = true } = {}) {
@@ -221,6 +239,8 @@ export class SchemaControls {
   segmented(t, id, choices, selected, cx, choose) {
     // Never wraps: fitsSegmented only allows labels that fit one line, and the row moves the whole control below the
     // text when the row is too narrow for both.
+    const handles = [];
+    const step = this.stepper(handles);
     return h_flex()
       .flex_none()
       .p(uiSize(2))
@@ -231,7 +251,8 @@ export class SchemaControls {
       .bg(t.background)
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
-        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value))
+        handles.push(this.nextHandle());
+        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
           .whitespace_nowrap()
           .px(uiSize(12))
           .py(uiSize(4))
@@ -247,13 +268,16 @@ export class SchemaControls {
   /** Choices one under the other, each with its own explanation; one is selected. Every choice is a tab stop. The
    *  default says so in its explanation, so no "Default" line is needed under the row. */
   radio(t, id, row, selected, cx, choose) {
+    const handles = [];
+    const step = this.stepper(handles, true);
     return v_flex().w_full().gap(uiSize(10)).children(row.choices.map(({ value, label, description }, index) => {
       const on = selected === value;
       const note = value === row.default ? `${description} (Default)` : description;
       const circle = div().flex_none().w(uiSize(RADIO)).h(uiSize(RADIO)).mt(uiSize(2)).rounded(uiSize(RADIO / 2)).border_1()
         .border_color(on ? t.accent : t.muted).flex().items_center().justify_center()
         .when(on, el => el.child(div().w(uiSize(RADIO_DOT)).h(uiSize(RADIO_DOT)).rounded(uiSize(RADIO_DOT / 2)).bg(t.accent)));
-      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value))
+      handles.push(this.nextHandle());
+      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
         .w_full()
         .items_start()
         .gap(uiSize(10))
