@@ -1,0 +1,240 @@
+// State of the "Pi extensions" pages: which Pi is edited, which extensions it offers, and each page's values.
+// Everything the extensions know (schemas, defaults, validation, files) stays in the settings service; this module
+// only keeps what the service last said and says plainly when a write did not happen. No Herdr imports: it runs
+// under `bun test` and in the Settings window.
+import { HostClient, HostError } from "./pi-host.js";
+const SEGMENT_MAX = 3; // most choices a segmented control carries
+const SEGMENT_WIDTH = 250; // widest a segmented control may be, in logical pixels, so it never wraps
+
+/** A segmented control for 2-3 short choices that fit on one line at every width; a dropdown otherwise. The width is
+ *  estimated from the labels (about 7.5 px a character, 24 px padding and a 2 px gap a segment). */
+export function fitsSegmented(choices) {
+  if (choices.length < 2 || choices.length > SEGMENT_MAX) return false;
+  const width = choices.reduce((sum, choice) => sum + String(choice.label).length * 7.5 + 24 + 2, 4);
+  return width <= SEGMENT_WIDTH;
+}
+
+/** A schema row's displayed value for a value the service reported. */
+export function describeValue(row, value) {
+  if (row.type === "boolean") return value ? "On" : "Off";
+  if (row.type === "enum") return row.choices.find(choice => choice.value === value)?.label ?? String(value);
+  if (row.type === "number") return `${value}${row.unit ? ` ${row.unit}` : ""}`;
+  return value === "" ? "Not set" : String(value);
+}
+
+/** What to tell the person when a request failed. The service never puts a setting value in an error message. */
+export function errorText(error) {
+  switch (error?.code) {
+    case "STALE_REVISION": return "These settings changed somewhere else, so your change was not saved. The page now shows what is saved; try again.";
+    case "LOCKED": return "Another program is saving these settings right now. Try again in a moment.";
+    case "WRITE_FAILED": return "The settings file could not be written. The previous value is kept.";
+    case "TARGET_UNTRUSTED": return "This project is not trusted in Pi, so its settings cannot be changed here.";
+    case "SCOPE_UNAVAILABLE": return "This setting does not exist in that scope.";
+    case "TIMEOUT": return "The settings service did not answer. The change may or may not be saved; the page shows what is saved now.";
+    case "HOST_UNAVAILABLE": return "The settings service stopped. Reopen Settings to start it again.";
+    case "PI_NOT_RUNNING": return "That Pi is no longer running. Choose another one.";
+    case "TARGET_NOT_FOUND": return "That folder is not on this machine any more. Choose another one.";
+    case "TARGET_AMBIGUOUS": return "That Pi did not say which settings folder it uses. Choose its machine and project instead.";
+    case "UNSUPPORTED_VERSION": return "The settings service and this Herdr App speak different versions. Update Pierdr on that machine.";
+    default: return String(error?.message ?? error);
+  }
+}
+
+// Failures after which a write may or may not have happened: read the store again before showing anything.
+const UNKNOWN_OUTCOME = new Set(["TIMEOUT", "HOST_UNAVAILABLE", "HOST_CLOSED"]);
+// Failures that mean the page is out of date.
+const REREAD = new Set(["STALE_REVISION", "STORE_INVALID", "LOCKED", "WRITE_FAILED"]);
+
+export class PiSettingsModel {
+  /** @param {{ open: (machine: string | null) => import("./pi-host.js").HostClient["stream"], changed: () => void, now?: () => number }} options */
+  constructor({ open, changed }) {
+    this.open = open;
+    this.changed = changed;
+    this.reset();
+    this.generation = 0;
+  }
+
+  reset() {
+    this.client = null;
+    this.choice = null; // the picker entry being edited
+    this.phase = "idle"; // idle | connecting | ready | failed
+    this.error = null; // { code, message } of the failed phase
+    this.resolved = null; // target.resolve result
+    this.extensions = []; // settings.list: extensions that publish settings
+    this.problems = [];
+    this.pages = new Map(); // extension id -> page
+    this.chain = Promise.resolve();
+  }
+
+  get machine() { return this.choice?.machine ?? null; }
+
+  /** The `target` of every request. */
+  get target() { return this.choice?.request ?? {}; }
+
+  /** Start editing a Pi: opens the host on its machine, resolves the target and lists its extensions. */
+  async select(choice) {
+    this.close();
+    this.reset();
+    const generation = ++this.generation;
+    this.choice = choice;
+    this.phase = "connecting";
+    this.changed();
+    const client = new HostClient(() => this.open(choice.machine));
+    this.client = client;
+    try {
+      await client.start();
+      const resolved = await client.call("target.resolve", { target: this.target });
+      if (generation !== this.generation) return;
+      this.resolved = resolved.target;
+      const listing = await client.call("settings.list", { target: this.target });
+      if (generation !== this.generation) return;
+      this.extensions = listing.extensions.filter(extension => extension.enabled !== false);
+      this.problems = listing.problems ?? [];
+      this.phase = "ready";
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.phase = "failed";
+      this.error = { code: error?.code ?? "INTERNAL", message: error?.code === "HOST_NOT_INSTALLED" ? error.message : errorText(error), details: error?.details };
+      client.close();
+    }
+    this.changed();
+  }
+
+  close() {
+    this.generation++;
+    this.client?.close();
+    this.client = null;
+  }
+
+  sweep() { this.client?.sweep(); }
+
+  page(extensionId) { return this.pages.get(extensionId); }
+
+  /** Load (or load again) one extension's schema and values. Safe to call whenever the page is shown. */
+  async load(extensionId) {
+    if (this.phase !== "ready") return;
+    let page = this.pages.get(extensionId);
+    const fresh = !page;
+    if (fresh) {
+      page = { id: extensionId, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, pending: new Set(), notice: null };
+      this.pages.set(extensionId, page);
+    }
+    this.changed();
+    const generation = this.generation;
+    try {
+      if (!page.schema) {
+        const described = await this.client.call("settings.describe", { target: this.target, extensionId });
+        if (generation !== this.generation) return;
+        page.schema = described.schema;
+        page.scope = "global";
+      }
+      await this.readAll(page);
+      if (generation !== this.generation) return;
+      page.status = "ready";
+      page.error = null;
+    } catch (error) {
+      if (generation !== this.generation) return;
+      page.status = page.schema ? "stale" : "failed";
+      page.error = errorText(error);
+    }
+    this.changed();
+  }
+
+  /** The scopes a person can pick on this page: only what the extension offers and the target has. */
+  scopes(page) {
+    const offered = page.schema?.scopes ?? ["global"];
+    return offered.filter(scope => scope === "global" || this.resolved?.scopes?.includes(scope));
+  }
+
+  projectWritable() { return this.resolved?.projectWritable === true; }
+
+  async readAll(page) {
+    for (const scope of this.scopes(page)) {
+      const read = await this.client.call("settings.read", { target: this.target, extensionId: page.id, scope });
+      page.stores[scope] = { revision: read.revision, values: read.values };
+    }
+  }
+
+  store(page, scope = page.scope) { return page.stores[scope]; }
+
+  /** Run writes one after another: each one needs the revision the previous one produced. */
+  enqueue(task) {
+    const run = this.chain.then(task, task);
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  setScope(page, scope) {
+    if (!this.scopes(page).includes(scope)) return;
+    page.scope = scope;
+    this.changed();
+  }
+
+  /** Save one row. The value stays as it was until the service confirms; a failure is shown at the row. */
+  set(page, rowId, value) {
+    return this.write(page, rowId, "settings.set", { rowId, value });
+  }
+
+  /** Remove the scope's own value of one row, so it falls back to the default (or to the global value). */
+  resetRow(page, rowId) {
+    return this.write(page, rowId, "settings.reset", { rowId });
+  }
+
+  /** Reset every row of one schema section in the page's scope; the service does it in one step or says it did not. */
+  resetSection(page, sectionId) {
+    return this.write(page, `section:${sectionId}`, "settings.resetSection", { sectionId });
+  }
+
+  write(page, rowId, op, params) {
+    const scope = page.scope;
+    page.pending.add(rowId);
+    delete page.rowErrors[rowId];
+    this.changed();
+    return this.enqueue(async () => {
+      const generation = this.generation;
+      try {
+        const store = page.stores[scope];
+        const result = await this.client.call(op, { target: this.target, extensionId: page.id, scope, expectedRevision: store.revision, ...params });
+        if (generation !== this.generation) return;
+        page.stores[scope] = { revision: result.revision, values: { ...store.values, ...result.values } };
+        if (result.reload && result.reload !== "live") page.notice = result.reload === "restart" ? "Restart Pi to apply this." : "Reload Pi (/reload) to apply this.";
+      } catch (error) {
+        if (generation !== this.generation) return;
+        page.rowErrors[rowId] = errorText(error);
+        if (UNKNOWN_OUTCOME.has(error?.code) || REREAD.has(error?.code)) await this.refresh(page, error);
+      } finally {
+        page.pending.delete(rowId);
+        this.changed();
+      }
+    });
+  }
+
+  /** Read the stores again after a failure so the page shows what is really saved. */
+  async refresh(page, cause) {
+    if (!this.client || this.client.exited) return;
+    try { await this.readAll(page); page.status = "ready"; }
+    catch (error) { page.status = "stale"; page.error = errorText(cause ?? error); }
+  }
+
+  /** The effective view of one row in the page's scope. */
+  rowState(page, row) {
+    const store = this.store(page);
+    const entry = store?.values?.[row.id];
+    const global = page.stores.global?.values?.[row.id];
+    return {
+      value: entry ? entry.value : row.default,
+      overridden: entry?.overridden === true,
+      origin: entry?.origin ?? "default",
+      // The line under the description: what the row falls back to when its own value is removed.
+      fallback: page.scope === "project" ? { label: "Global", value: global ? global.value : row.default } : { label: "Default", value: row.default },
+      error: page.rowErrors[row.id] ?? null,
+      pending: page.pending.has(row.id),
+    };
+  }
+
+  anyOverridden(page) {
+    return Object.values(this.store(page)?.values ?? {}).some(entry => entry.overridden);
+  }
+}
+
+export { HostError };

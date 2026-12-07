@@ -763,7 +763,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only). `pi` opens the Pi extensions page of the focused Pi; `pi:<extension id>` opens one extension.
 
 | Argument | Required |
 |---|---|
