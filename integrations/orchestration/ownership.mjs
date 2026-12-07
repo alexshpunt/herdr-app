@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { rpcChildOf } from './rpc-owner.mjs';
 
 const identity = value => value && typeof value === 'object' && typeof value.terminal === 'string' && value.terminal && typeof value.session === 'string' && value.session;
 const error = (code, message, effect = 'not-applied') => Object.assign(new Error(message), { code, effect });
@@ -39,7 +40,8 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     const record = await core.call('terminal.get', { terminal });
     let pi;
     try { pi = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { /* Refuse a malformed label. */ }
-    const live = record?.state === 'live' && (record.pid === pi?.pid || record.foreground?.pid === pi?.pid);
+    // A GUI v2 pane's terminal process is its broker; the Pi is the broker's child.
+    const live = record?.state === 'live' && (record.pid === pi?.pid || record.foreground?.pid === pi?.pid || rpcChildOf(record, pi, pi?.pid, pi?.session));
     // A sleeping terminal retains the last Pi identity in its label.
     const sleeping = record?.state === 'asleep' || record?.state === 'waking';
     const crash = record?._herdr_pi_crash;
@@ -117,7 +119,9 @@ export async function teleportOwnership(core, { action, operationId, token, call
   if (!['prepare', 'abort', 'arrive'].includes(action) || !identity(caller) || !address(caller.terminal) || !Number.isSafeInteger(pid) || pid <= 0 || typeof operationId !== 'string' || !operationId || operationId.length > 256)
     throw error('HERDR_OWNERSHIP_INVALID', 'Invalid handoff request');
   const record = await core.call('terminal.get', { terminal: caller.terminal });
-  if (record?.state !== 'live' || (record.pid !== pid && record.foreground?.pid !== pid)) throw error('HERDR_OWNERSHIP_STALE', 'The handoff Pi is not the terminal process');
+  let published;
+  try { published = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { /* A malformed label proves nothing. */ }
+  if (record?.state !== 'live' || (record.pid !== pid && record.foreground?.pid !== pid && !rpcChildOf(record, published, pid, caller.session))) throw error('HERDR_OWNERSHIP_STALE', 'The handoff Pi is not the terminal process');
   const parsedLineage = label(record);
   const lineage = parsedLineage?.session === caller.session ? parsedLineage : null;
   if (action === 'arrive' && (!lineage || lineage.operationId !== operationId)) throw error('HERDR_OWNERSHIP_STALE', 'Missing arrival binding');
