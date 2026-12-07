@@ -134,6 +134,8 @@ export class SchemaControls {
       .child(label);
     if (!enabled) return el.border_1().border_color(t.border).bg(t.raised).text_color(t.dim);
     return this.focusable(t, el, id, cx, act)
+      .role("button")
+      .accessibility_label(label)
       .cursor_pointer()
       .bg(primary ? t.accent : t.raised)
       .text_color(primary ? t.accent_foreground : t.foreground)
@@ -144,6 +146,9 @@ export class SchemaControls {
     const knob = div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted);
     // The On track is the accent colour, so the ring uses the text colour to stay visible in both states.
     return this.focusable(t, div(), id, cx, act, t.foreground, null, true)
+      .role("switch")
+      .aria_selected(on)
+      .accessibility_label(label)
       .w(uiSize(40))
       .h(uiSize(24))
       .rounded(uiSize(12))
@@ -171,6 +176,8 @@ export class SchemaControls {
       kx.notify();
     };
     const trigger = this.focusable(t, h_flex(), id, cx, toggle)
+      .role("combo_box")
+      .accessibility_label(current?.label ?? String(selected))
       .w(uiSize(DROPDOWN_WIDTH)).h(uiSize(CONTROL_HEIGHT)).px(uiSize(10)).gap(uiSize(8)).items_center()
       .rounded(uiSize(7)).bg(t.raised).text_size(uiText.body).text_color(t.foreground).cursor_pointer()
       .when(open, el => el.border_color(t.accent))
@@ -260,6 +267,8 @@ export class SchemaControls {
     // text when the row is too narrow for both.
     const step = this.stepper(() => choices.length);
     return h_flex()
+      .id(`${id}-group`)
+      .role("radio_group")
       .flex_none()
       .p(uiSize(2))
       .gap(uiSize(2))
@@ -270,6 +279,9 @@ export class SchemaControls {
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
         return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
+          .role("radio_button")
+          .aria_selected(on)
+          .accessibility_label(label)
           .whitespace_nowrap()
           .px(uiSize(12))
           .py(uiSize(4))
@@ -286,13 +298,16 @@ export class SchemaControls {
    *  default says so in its explanation, so no "Default" line is needed under the row. */
   radio(t, id, row, selected, cx, choose) {
     const step = this.stepper(() => row.choices.length, true);
-    return v_flex().w_full().gap(uiSize(10)).children(row.choices.map(({ value, label, description }, index) => {
+    return v_flex().id(`${id}-group`).role("radio_group").accessibility_label(row.label).w_full().gap(uiSize(10)).children(row.choices.map(({ value, label, description }, index) => {
       const on = selected === value;
       const note = value === row.default ? `${description} (Default)` : description;
       const circle = div().flex_none().w(uiSize(RADIO)).h(uiSize(RADIO)).mt(uiSize(2)).rounded(uiSize(RADIO / 2)).border_1()
         .border_color(on ? t.accent : t.muted).flex().items_center().justify_center()
         .when(on, el => el.child(div().w(uiSize(RADIO_DOT)).h(uiSize(RADIO_DOT)).rounded(uiSize(RADIO_DOT / 2)).bg(t.accent)));
       return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
+        .role("radio_button")
+        .aria_selected(on)
+        .accessibility_label(label)
         .w_full()
         .items_start()
         .gap(uiSize(10))
@@ -469,6 +484,8 @@ export class SchemaControls {
       const result = page.source.resetRow(page, row.id);
       if (!(result && typeof result.then === "function")) kx.notify();
     })
+      .role("button")
+      .accessibility_label(`Reset ${row.label}`)
       .cursor_pointer()
       .hover(s => s.bg(t.hover))
       .tooltip(`Reset ${row.label} to ${page.scope === "project" ? "the global value" : "its default"}`);
