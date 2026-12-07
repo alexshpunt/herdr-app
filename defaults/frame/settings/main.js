@@ -56,6 +56,16 @@ function sleepNumber(seconds) {
     label: seconds === 0 ? "Off" : null };
 }
 
+/** What to tell the person whose number was refused. A page that names its range in words (`words`, an extension's
+ *  number row) says what kind of number and from where to where; Look keeps its short form. */
+function rejectedNumber({ min, max, unit, fractional, words }) {
+  if (!words) return `Enter ${min}–${max}${unit}.`;
+  const low = min > -Number.MAX_SAFE_INTEGER;
+  const high = max < Number.MAX_SAFE_INTEGER;
+  const range = low && high ? ` from ${min} to ${max}` : low ? ` of at least ${min}` : high ? ` of at most ${max}` : "";
+  return `Enter ${fractional === false ? "a whole number" : "a number"}${range}${unit}.`;
+}
+
 function parseNumber(draft, { min, max, fractional, scale = 1 }) {
   const text = draft.trim();
   if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return null;
@@ -341,7 +351,7 @@ export default class Settings extends View {
       if (draft.trim() !== String(shown.value)) {
         const value = parseNumber(draft, shown);
         if (value === null) {
-          editor.rejected = `Enter ${shown.min}–${shown.max}${shown.unit}.`;
+          editor.rejected = rejectedNumber(shown);
         } else if (value !== shown.value * (shown.scale ?? 1)) {
           editor.save(value, cx);
         }

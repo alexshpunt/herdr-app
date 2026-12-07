@@ -164,6 +164,19 @@ export class PiSettingsModel {
 
   projectWritable() { return this.resolved?.projectWritable === true; }
 
+  /** Why the rows of a page cannot be changed now, or null. `unreadable`: no read of this scope ever worked, so
+   *  there is nothing to change against. `untrusted`: the project is not trusted in Pi, so its settings may be read
+   *  but never written. The window shows the rows as plain values and says why once, instead of failing after a click. */
+  locked(page) {
+    if (!this.store(page)) {
+      return { kind: "unreadable", title: "Could not read these settings", body: "Nothing can be changed here until Reload reads them." };
+    }
+    if (page.scope === "project" && this.resolved?.projectWritable === false) {
+      return { kind: "untrusted", title: "This project is not trusted in Pi", body: "Its settings are shown but cannot be changed here. Trust the project in Pi first." };
+    }
+    return null;
+  }
+
   async readAll(page) {
     for (const scope of this.scopes(page)) {
       const read = await this.client.call("settings.read", { target: this.target, extensionId: page.id, scope });
@@ -228,6 +241,13 @@ export class PiSettingsModel {
 
   write(page, rowId, op, params) {
     const scope = page.scope;
+    // A page that cannot be written says so at the row; nothing is sent.
+    const lock = this.locked(page);
+    if (lock) {
+      page.rowErrors[rowId] = lock.body;
+      this.changed();
+      return Promise.resolve();
+    }
     page.pending.add(rowId);
     delete page.rowErrors[rowId];
     this.changed();
@@ -320,6 +340,9 @@ export class PiSettingsModel {
       note: typeof entry?.note === "string" && entry.note.trim() !== "" ? entry.note : null,
       // What was typed into the row and refused: shown in the field until it is edited or Escape is pressed.
       draft: page.drafts[row.id],
+      // The row cannot be changed now (see `locked`); `unreadable`: its value was never read, so none is shown.
+      locked: this.locked(page) !== null,
+      unreadable: !store,
     };
   }
 

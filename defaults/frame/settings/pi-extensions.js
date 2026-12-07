@@ -220,12 +220,19 @@ export class PiExtensionsSettings {
         ? h_flex().gap(uiSize(8)).items_center()
           .child(controls.button(t, "pi-reset-confirm", resetLabel, cx, (_e, kx) => { this.cx = kx; this.confirmReset = null; this.resetAll(page, sectionIds); }, { primary: true }))
           .child(controls.button(t, "pi-reset-cancel", "Cancel", cx, (_e, kx) => { this.confirmReset = null; kx.notify(); }))
-        : controls.button(t, "pi-reset-page", resetLabel, cx, (_e, kx) => { this.confirmReset = id; kx.notify(); }, { enabled: m.anyOverridden(page) }));
+        : controls.button(t, "pi-reset-page", resetLabel, cx, (_e, kx) => { this.confirmReset = id; kx.notify(); }, { enabled: m.anyOverridden(page) && !m.locked(page) }));
     const intro = h_flex().w_full().gap(uiSize(12)).items_start().flex_wrap().mb(uiSize(INTRO_GAP))
       .child(div().flex_grow(1).flex_basis(200).min_w(0).child(controls.title(t, schema.extension.title, schema.extension.description)))
       .child(actions);
     const items = [header, intro];
-    if (page.status === "stale") items.push(controls.message(t, "Showing the last values read", page.error, [controls.button(t, "pi-refresh", "Reload", cx, (_e, kx) => this.show(section, kx))]).mb(uiSize(SECTION_GAP)));
+    const lock = m.locked(page);
+    if (page.status === "stale") {
+      // With no read that ever worked there are no "last values": say so, and the rows below stay unchanged-able.
+      const title = lock?.kind === "unreadable" ? lock.title : "Showing the last values read";
+      items.push(controls.message(t, title, page.error, [controls.button(t, "pi-refresh", "Reload", cx, (_e, kx) => this.show(section, kx))]).mb(uiSize(SECTION_GAP)));
+    }
+    // A project that is not trusted in Pi can be read here, never changed: one notice instead of an error per click.
+    if (lock?.kind === "untrusted") items.push(controls.message(t, lock.title, lock.body).mb(uiSize(SECTION_GAP)));
     items.push(...controls.groups(t, page, cx));
     // When changes apply comes from the rows' own reload levels; what the service said a write still needs follows it.
     const footer = [schema.extension.storage ? `Saved in ${schema.extension.storage}.` : null,

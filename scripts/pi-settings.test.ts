@@ -435,3 +435,38 @@ test("the service's problems stay on the model for the page list, beside the ext
   expect(model.extensions.map((extension: any) => extension.id)).toEqual(["demo"]);
   expect(model.problems).toEqual(fake.state.problems);
 });
+test("a page with no store refuses to write, plainly, and its rows are locked and unread", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const row = schema.sections[0].rows[0];
+  delete page.stores.global; // the read never worked in this scope
+  expect(model.locked(page)).toMatchObject({ kind: "unreadable" });
+  expect(model.rowState(page, row)).toMatchObject({ locked: true, unreadable: true });
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", true);
+  expect(fake.state.seen.length).toBe(before); // nothing was sent
+  expect(page.rowErrors.flag).toContain("Nothing can be changed");
+  expect(page.rowErrors.flag).not.toContain("revision");
+});
+
+test("a project that is not trusted is read-only: values shown, writes refused before the service", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  model.resolved.projectWritable = false;
+  await model.load("demo");
+  const page = model.page("demo");
+  const row = schema.sections[0].rows[0];
+  expect(model.locked(page)).toBeNull(); // global is still writable
+  model.setScope(page, "project");
+  expect(model.locked(page)).toMatchObject({ kind: "untrusted" });
+  expect(model.rowState(page, row)).toMatchObject({ locked: true, unreadable: false, value: false });
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", true);
+  await model.resetRow(page, "flag");
+  expect(fake.state.seen.length).toBe(before);
+  expect(page.rowErrors.flag).toContain("cannot be changed here");
+  model.setScope(page, "global");
+  expect(model.locked(page)).toBeNull();
+});
