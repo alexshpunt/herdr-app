@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
 import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
+import { piNavGroups } from "../defaults/frame/settings/pi-nav.js";
 import { describeValue, extensionIcon, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
 
 // A scripted settings service on the other end of a Herdr `Stream`: it answers the way the real host does
@@ -504,4 +505,20 @@ test("listing again shows a package that was installed or broke since Settings o
   expect(model.problems.map((problem: any) => problem.package)).toEqual(["late-broken"]);
   expect(model.extensions[0]).toMatchObject({ id: "demo", icon: "bell" });
   expect(notified()).toBeGreaterThan(before);
+});
+test("the navigation has a Pi extensions heading only when something is under it", async () => {
+  const { fake, model } = rig();
+  expect(piNavGroups(model)).toEqual([{ heading: "Pi extensions", entries: [{ id: "pi", title: "Choose a Pi", icon: "package" }] }]);
+  fake.state.extensions = [];
+  await model.select(choice);
+  expect(model.phase).toBe("ready");
+  expect(piNavGroups(model)).toEqual([]); // a Pi whose packages publish no settings: no bare heading
+  fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service." }];
+  await model.relist();
+  const [group] = piNavGroups(model);
+  expect(group.heading).toBe("Pi extensions");
+  expect(group.entries).toEqual([{ id: "pi-problem:broken-notes", title: "broken-notes", icon: "package", disabled: true, hint: "broken-notes needs a newer settings service." }]);
+  fake.state.extensions = [{ id: "demo", title: "Demo", icon: "shield", scopes: ["global"], enabled: true }];
+  await model.relist();
+  expect(piNavGroups(model)[0].entries[0]).toEqual({ id: "pi:demo", title: "Demo", icon: "shield" });
 });

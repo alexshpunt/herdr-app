@@ -10,13 +10,12 @@ import { PiSettingsModel } from "./pi-model.js";
 import { locateTarget, candidates } from "./pi-target.js";
 import { SECTION_GAP, INTRO_GAP } from "./schema-controls.js";
 import { reloadSummary, extensionIcon } from "./schema.js";
+import { PI_SECTION, piSection, isPiSection, piNavEntries, piNavGroups } from "./pi-nav.js";
 
 const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
 const RELIST_MS = 5000; // how often a shown Pi page lists the extensions again
 
-export const PI_SECTION = "pi";
-export const piSection = id => `pi:${id}`;
-export const isPiSection = section => section === PI_SECTION || String(section).startsWith("pi:");
+export { PI_SECTION, piSection, isPiSection };
 
 export class PiExtensionsSettings {
   constructor(view, controls) {
@@ -93,21 +92,10 @@ export class PiExtensionsSettings {
 
   // What the navigation needs ----------------------------------------------
 
-  /** Entries under the "Pi extensions" heading: the Pi's extensions, or one entry that leads to choosing a Pi. */
-  navEntries() {
-    if (this.model.phase === "ready") {
-      // An extension the service could not read has no page: it is listed muted, with the service's own sentence under
-      // it, and cannot be opened. It never hides the extensions that work.
-      return [
-        ...this.model.extensions.map(extension => ({ id: piSection(extension.id), title: extension.title, icon: extensionIcon(extension.icon) })),
-        ...this.model.problems.map(problem => ({ id: `pi-problem:${problem.package}`, title: problem.package, icon: "package", disabled: true, hint: problem.message })),
-      ];
-    }
-    return [{ id: PI_SECTION, title: this.model.phase === "connecting" ? "Connecting…" : "Choose a Pi", icon: "package" }];
-  }
+  navEntries() { return piNavEntries(this.model); }
 
-  /** The navigation groups this source adds: one heading over the Pi's extensions. */
-  navGroups() { return [{ heading: "Pi extensions", entries: this.navEntries() }]; }
+  /** The navigation groups this source adds: one heading over the Pi's extensions, none when it would be empty. */
+  navGroups() { return piNavGroups(this.model); }
 
   /** The section was shown: load its page. */
   show(section, cx) {

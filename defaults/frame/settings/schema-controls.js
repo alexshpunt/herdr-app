@@ -19,6 +19,7 @@ const LIST_MIN_ROWS = 2; // a list field shows two lines when empty or short ...
 const LIST_MAX_ROWS = 6; // ... grows with its content up to six, then scrolls
 const LIST_LINE_HEIGHT = 18;
 const HEADER_GAP = 4; // between the title and its description
+const LABEL_LINE = 23; // a row label's line: set so a radio row spaces its label and description like a plain row (measured on screen: cap top to the next line's cap top)
 const HEADER_ICON = 20; // the extension's icon before the page title
 const HEADER_ICON_GAP = 10;
 export const SECTION_GAP = 22; // between groups (the mockup's 22)
@@ -484,7 +485,8 @@ export class SchemaControls {
     const rejection = this.editors.get(`${page.key}:${row.id}`)?.rejected;
     const lines = [
       ...(row.description ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(row.description)] : []),
-      ...(this.showsDefault(page, row) && !isRadio(row) ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
+      // A radio row's choices already mark the default; in a project it still says what the global value is.
+      ...(this.showsDefault(page, row) && (!isRadio(row) || page.scope === "project") ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
         .child(`${state.fallback.label}: ${describeValue(row, state.fallback.value)}`)] : []),
       // What the adapter says about the row beyond its value, as plain text ("Effective: off. Disabled in Global.").
       ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(state.note)] : []),
@@ -520,6 +522,26 @@ export class SchemaControls {
    *  label is left out when it only repeats the group's title. */
   radioRow(t, page, row, state, cx, section, lines) {
     const repeats = section && String(section.title).trim().toLowerCase() === String(row.label).trim().toLowerCase();
+    const reset = () => div().flex_none().child(this.resetButton(t, page, row, state, cx));
+    // With a label of its own, the reset sits on the label's line as in every other row; only a row without a label
+    // (the group's title says it) keeps the reset at the end of the choices.
+    if (!repeats) {
+      return v_flex()
+        .w_full()
+        .min_h(uiSize(52))
+        .px(uiSize(16))
+        .py(uiSize(12))
+        .gap(uiSize(10))
+        .opacity(state.pending ? 0.6 : 1)
+        // The label line is no taller than the text: the reset button's taller box is laid over it (centred, reaching
+        // into the row's padding), so this row spaces its label and description like every other row.
+        .child(v_flex().w_full().gap(uiSize(COPY_GAP))
+          .child(div().relative().w_full().h(uiSize(LABEL_LINE))
+            .child(div().w_full().min_w(0).text_size(uiText.body).text_color(t.foreground).child(row.label))
+            .when(!state.locked, el => el.child(h_flex().absolute().inset_0().items_center().justify_end().child(reset()))))
+          .children(lines))
+        .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx));
+    }
     return h_flex()
       .w_full()
       .min_h(uiSize(52))
@@ -528,10 +550,9 @@ export class SchemaControls {
       .gap(uiSize(12))
       .items_start()
       .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(10)).opacity(state.pending ? 0.6 : 1)
-        .when(!repeats, el => el.child(div().text_size(uiText.body).text_color(t.foreground).child(row.label)))
         .children(lines)
         .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx)))
-      .when(!state.locked, el => el.child(div().flex_none().child(this.resetButton(t, page, row, state, cx))));
+      .when(!state.locked, el => el.child(reset()));
   }
 
   /** The groups of a page: a heading, a card of rows, the section's description under it. */
