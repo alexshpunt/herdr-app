@@ -51,6 +51,14 @@ test("describeConnection: identity, method, state and capabilities in plain word
   expect(summaryLine(c)).toBe("Ada · ada@example.com · Acme (acme) · Signed in with Linear");
   expect(describeConnection(row("b", { identity: undefined, state: "weird" }))).toMatchObject({ person: null, workspace: null, stateLabel: "Needs attention" });
 });
+test("a broken connection gets its own status words and tone for the row's chip, a working one the green Connected chip", () => {
+  const status = (state: string) => { const c = describeConnection(row("a", { state })); return [c.state, c.stateLabel, c.tone]; };
+  expect(status("connected")).toEqual(["connected", "Connected", "good"]);
+  expect(status("expired")).toEqual(["expired", "Expired", "warn"]);
+  expect(status("error")).toEqual(["error", "Needs attention", "error"]);
+  expect(status("signed-out")).toEqual(["signed-out", "Signed out", "dim"]);
+  expect(status("something-new")).toEqual(["something-new", "Needs attention", "error"]);
+});
 
 test("errorText never repeats a value and names what to do", () => {
   expect(errorText(hostError("CREDENTIAL_REJECTED", { reason: "invalid" }))).toContain("nothing was saved");
