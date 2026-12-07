@@ -4,7 +4,6 @@
 import { div } from "gpui-kit";
 import { modSettings, shared, setShared, uiText, uiSize } from "herdr";
 import { ModSettingsModel, modPageKey, modIcon } from "./mod-model.js";
-import { INTRO_GAP } from "./schema-controls.js";
 
 export const isModSection = section => String(section).startsWith("mod:");
 
@@ -58,7 +57,7 @@ export class ModSettings {
     if (!page) return [this.controls.message(t, "These settings are not available", "The mod that adds them is not running in this window.")];
     const { title, description } = page.schema.extension;
     return [
-      this.controls.title(t, title, description).mb(uiSize(INTRO_GAP)),
+      this.controls.pageHeader(t, { text: title, about: description, icon: modIcon(page.schema.extension.icon) }),
       ...this.controls.groups(t, page, cx),
       div().px(uiSize(2)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child("Changes apply as you edit."),
     ];
