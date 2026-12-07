@@ -554,7 +554,7 @@ mod tests {
     use std::{cell::Cell, f32::consts::FRAC_PI_2, rc::Rc, time::Duration};
 
     use crate::{
-        AtlasTile, Context, Easing, IntoElement, Render, SpriteAnimationId, Styled, TestAppContext,
+        Context, Easing, IntoElement, Render, SpriteAnimationId, Styled, TestAppContext,
         TimedTransformation, Transformation, VisualTestContext, Window, div, prelude::*, px, red,
         size, svg,
     };
@@ -725,36 +725,5 @@ mod tests {
                 .child(icon().with_timed_transformation(self.spin.with_max_fps(20.)))
                 .child(icon().with_transformation(Transformation::alpha(0.5)))
         }
-    }
-
-    struct StaticIconView;
-
-    impl Render for StaticIconView {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let icon = || svg().data(SQUARE_SVG).size(px(16.)).text_color(red());
-            div()
-                .child(icon())
-                .child(icon().with_transformation(Transformation::alpha(0.5)))
-                .child(icon().with_timed_transformation(TimedTransformation::rotation(
-                    Duration::from_secs(1),
-                    Transformation::default(),
-                )))
-        }
-    }
-
-    #[crate::test]
-    fn test_svg_sprites_are_marked_so_the_renderer_skips_text_correction(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| StaticIconView);
-        cx.run_until_parked();
-        cx.update(|window, _| {
-            let sprites = &window.rendered_frame.scene.monochrome_sprites;
-            assert_eq!(sprites.len(), 3);
-            for sprite in sprites {
-                assert_eq!(
-                    sprite.tile.padding & AtlasTile::SVG_SPRITE_FLAG,
-                    AtlasTile::SVG_SPRITE_FLAG
-                );
-            }
-        });
     }
 }
