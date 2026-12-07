@@ -14,6 +14,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const client = `export { workflowSelectionError } from ${JSON.stringify(new URL('../client.mjs', import.meta.url).href)};
 export function importFresh(url){return import(url)}
 export function ownsTerminal(terminal,pid){return terminal.pid===pid}
+export class CoreRpc { close(){} }
 export class AppClient {
  close(){}
  async terminal(){return {pid:process.pid,labels:{}}}
