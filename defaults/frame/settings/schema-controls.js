@@ -319,7 +319,7 @@ export class SchemaControls {
               const state = this.rowState(page, row);
               const shown = typeof state.draft?.value === "number" ? state.draft.value : state.value;
               return { value: shown, min: row.min ?? -Number.MAX_SAFE_INTEGER, max: row.max ?? Number.MAX_SAFE_INTEGER,
-                unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true };
+                unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true, words: true };
             },
             (value, kx) => this.save(page, row, value, kx),
           ));
@@ -479,6 +479,7 @@ export class SchemaControls {
   row(t, page, row, cx, section) {
     const state = this.rowState(page, row);
     const id = `schema-${slug(page.key)}-${row.id}`;
+    const rejection = this.editors.get(`${page.key}:${row.id}`)?.rejected;
     const lines = [
       ...(row.description ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(row.description)] : []),
       ...(this.showsDefault(page, row) && !isRadio(row) ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
@@ -486,6 +487,8 @@ export class SchemaControls {
       // What the adapter says about the row beyond its value, as plain text ("Effective: off. Disabled in Global.").
       ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(state.note)] : []),
       ...(state.error ? [div().id(`${id}-error`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(state.error)] : []),
+      // A number the person typed that is no number, or outside the range: said here, and the field shows what is saved.
+      ...(rejection ? [div().id(`${id}-rejected`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(rejection)] : []),
     ];
     if (isRadio(row)) return this.radioRow(t, page, row, state, cx, section, lines);
     const copy = v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(COPY_GAP))
@@ -501,8 +504,14 @@ export class SchemaControls {
       .flex_wrap()
       .child(copy)
       .child(h_flex().flex_none().max_w_full().gap(uiSize(8)).items_center().opacity(state.pending ? 0.6 : 1)
-        .child(this.control(t, page, row, state, cx))
-        .child(this.resetButton(t, page, row, state, cx)));
+        .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx))
+        .when(!state.locked, el => el.child(this.resetButton(t, page, row, state, cx))));
+  }
+
+  /** What a row shows while its page cannot be changed (see the source's `locked`): the value as plain text, with no
+   *  control to click or Tab to. A value that was never read is not guessed. */
+  lockedValue(t, row, state) {
+    return div().id(`schema-locked-${slug(row.id)}`).text_size(uiText.body).text_color(t.muted).child(state.unreadable ? "Not read" : describeValue(row, state.value));
   }
 
   /** A row whose choices explain themselves: the choices take the row's width and the reset sits at its end. The
@@ -519,8 +528,8 @@ export class SchemaControls {
       .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(10)).opacity(state.pending ? 0.6 : 1)
         .when(!repeats, el => el.child(div().text_size(uiText.body).text_color(t.foreground).child(row.label)))
         .children(lines)
-        .child(this.control(t, page, row, state, cx)))
-      .child(div().flex_none().child(this.resetButton(t, page, row, state, cx)));
+        .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx)))
+      .when(!state.locked, el => el.child(div().flex_none().child(this.resetButton(t, page, row, state, cx))));
   }
 
   /** The groups of a page: a heading, a card of rows, the section's description under it. */
