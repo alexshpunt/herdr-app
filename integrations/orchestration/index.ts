@@ -209,8 +209,11 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   // A recovered Pi continues the turn the loss cut off and otherwise waits. Only the session file
   // tells, so nothing is recorded per turn. A session that never got a first answer keeps its own
   // handling below (startup 'interrupted'): its first task is not silently replayed.
+  // The terminal and the GUI v2 child (`--mode rpc`, behind the Stereo broker) are gated the same way:
+  // the recovery flag. The broker passes it only when the Core's recovery command started the pane, so
+  // a headless RPC helper, a fresh GUI v2 switch and a reload never get the prompt.
   pi.on('session_start', async (event, ctx) => {
-    if (event.reason !== 'startup' || !pi.getFlag('herdr-workflow-recovery') || !process.env.HC_TERMINAL_ID || !ctx.hasUI || ctx.mode === 'rpc' || !hasStarted(ctx)) return;
+    if (event.reason !== 'startup' || !pi.getFlag('herdr-workflow-recovery') || !process.env.HC_TERMINAL_ID || !ctx.hasUI || !hasStarted(ctx)) return;
     if (!interruptedTurn(ctx.sessionManager.getBranch())) return;
     // Pi finishes its own start first; the core staggers recovered Pis, and Pi retries provider errors itself.
     setTimeout(() => {
