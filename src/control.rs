@@ -134,13 +134,23 @@ fn raise_running_at(path: &std::path::Path) -> bool {
     true
 }
 
+/// The command list of the window serving this home, if one answers.
+fn running_commands() -> Option<Value> {
+    let mut stream = UnixStream::connect(socket()).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    stream.write_all(format!("{}\n", json!({ "commands": true })).as_bytes()).ok()?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).ok()?;
+    serde_json::from_str::<Value>(&line).ok().filter(Value::is_array)
+}
+
 /// The client side; returns the process exit code.
 pub fn client(args: &[String]) -> i32 {
     if args == ["commands"] {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&crate::commands::listing()).unwrap()
-        );
+        // A running window knows whether its test gate is open (HERDR_TEST_INPUT, LPT-2304);
+        // without one, the list is this process's own.
+        let listing = running_commands().unwrap_or_else(crate::commands::listing);
+        println!("{}", serde_json::to_string_pretty(&listing).unwrap());
         return 0;
     }
     let cmd = match args {
