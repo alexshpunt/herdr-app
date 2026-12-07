@@ -3,26 +3,17 @@
 // Read requests from stdin; never interpolate user text into a shell/argv.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { connect } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { MESSAGE_LIMIT, isOwnershipReply, matchesOwnershipRecipient, requestAgentMessage } from './ipc.mjs';
+import { rpcChildOf } from './rpc-owner.mjs';
 
 export function reachable(record, pid, session) {
   let label;
   try { label = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { return null; }
-  return record?.state === 'live' && (record.pid === pid || record.foreground?.pid === pid || rpcOwner(record, label, pid, session)) && label?.version === 1 && label.pid === pid && label.session === session
+  return record?.state === 'live' && (record.pid === pid || record.foreground?.pid === pid || rpcChildOf(record, label, pid, session)) && label?.version === 1 && label.pid === pid && label.session === session
     && ['socket', 'token', 'node', 'request', 'hc'].every(key => typeof label[key] === 'string' && label[key]) ? label : null;
-}
-
-function rpcOwner(record, label, pid, session) {
-  const owner = label?.rpcOwner;
-  if (process.platform !== 'linux' || !Number.isSafeInteger(owner) || owner !== record?.pid || label.pid !== pid || label.session !== session) return false;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const [state, parent] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return state !== 'Z' && state !== 'X' && Number(parent) === owner;
-  } catch { return false; }
 }
 
 function stopViaBroker(record, identity) {

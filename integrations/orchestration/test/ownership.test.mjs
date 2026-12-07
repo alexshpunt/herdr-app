@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 import { ownership } from '../ownership.mjs';
 
@@ -159,4 +161,43 @@ test('initial launch ownership does not carry into a replacement session', async
   core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...replacement, helperSession: target.session });
   assert.equal((await run(core, 'read', bob, replacement)).owner, null);
   assert.equal((await run(core, 'claim', bob, replacement)).owner.session, bob.session);
+});
+
+// GUI v2: the terminal's process is the broker and the Pi is the broker's child.
+const linux = { skip: process.platform !== 'linux' && 'GUI v2 runs on Linux only' };
+async function guiV2(core, body) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    core.record.pid = process.pid;
+    core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: child.pid, session: target.session, rpcOwner: process.pid });
+    return await body({ pid: child.pid, session: target.session });
+  } finally { child.kill('SIGKILL'); await once(child, 'exit'); }
+}
+
+test('a GUI v2 helper whose Pi is its broker\'s child can be read and claimed', linux, async () => {
+  const core = fixture({ marker: alice });
+  await guiV2(core, async identity => {
+    assert.equal((await run(core, 'read', alice, identity)).owner.session, alice.session);
+    await assert.rejects(run(core, 'claim', bob, identity), error => error.code === 'HERDR_OWNERSHIP_BUSY');
+    await run(core, 'release', alice, identity, 0);
+    assert.equal((await run(core, 'claim', bob, identity)).owner.session, bob.session);
+  });
+});
+
+test('a GUI v2 identity is refused when its parent is not the recorded broker', linux, async () => {
+  const core = fixture({ marker: alice });
+  await guiV2(core, async identity => {
+    core.record.pid = process.ppid;
+    await assert.rejects(run(core, 'read', alice, identity), error => error.code === 'HERDR_OWNERSHIP_STALE');
+    core.record.pid = process.pid;
+    core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...identity, rpcOwner: process.ppid });
+    await assert.rejects(run(core, 'read', alice, identity), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  });
+});
+
+test('a GUI v2 identity is refused once its Pi has exited', linux, async () => {
+  const core = fixture({ marker: alice });
+  let identity;
+  await guiV2(core, async value => { identity = value; });
+  await assert.rejects(run(core, 'read', alice, identity), error => error.code === 'HERDR_OWNERSHIP_STALE');
 });

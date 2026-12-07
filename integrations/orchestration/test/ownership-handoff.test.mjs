@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 import { ownership, teleportOwnership, helperLocate } from '../ownership.mjs';
 
@@ -111,4 +113,19 @@ test('a replacement session does not inherit a moved helper owner', async () => 
   const input = { terminal: destination, expected: replacement, caller: owner };
   assert.equal((await ownership(core, { ...input, action: 'read' })).owner, null);
   assert.deepEqual((await ownership(core, { ...input, action: 'claim' })).owner, owner);
+});
+
+test('a GUI v2 helper can prepare a handoff only as its broker\'s live child', { skip: process.platform !== 'linux' && 'GUI v2 runs on Linux only' }, async () => {
+  const core = fixture();
+  const record = core.records.get(root);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    record.pid = process.pid;
+    record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: child.pid, session, rpcOwner: process.pid });
+    const prepare = pid => teleportOwnership(core, { action: 'prepare', operationId: 'gui', caller: { terminal: root, session }, pid });
+    assert.match((await prepare(child.pid)).token, /^[a-f0-9]{64}$/);
+    await assert.rejects(prepare(child.pid + 1), error => error.code === 'HERDR_OWNERSHIP_STALE');
+    record.pid = process.ppid;
+    await assert.rejects(prepare(child.pid), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  } finally { child.kill('SIGKILL'); await once(child, 'exit'); }
 });
