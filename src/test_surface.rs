@@ -1188,6 +1188,59 @@ mod tests {
 
     #[test]
     fn a_missing_command_is_unknown_not_a_panic() {
-        assert!(parse("ui.find", &json!({})).unwrap_err().contains("unknown test command"));
+        assert!(parse("ui.swipe", &json!({})).unwrap_err().contains("unknown test command"));
+    }
+
+    #[test]
+    fn a_lookup_needs_something_to_look_for_and_checks_its_arguments() {
+        for name in ["ui.find", "ui.click", "ui.hover", "ui.wait"] {
+            assert!(parse(name, &json!({})).unwrap_err().contains("needs one of id, label, contains or role"), "{name}");
+            assert!(parse(name, &json!({ "id": 3 })).unwrap_err().contains("id must be a string"), "{name}");
+            assert!(parse(name, &json!({ "id": "a", "nth": -1 })).unwrap_err().contains("nth"), "{name}");
+            assert!(parse(name, &json!({ "id": "a", "nht": 1 })).is_err(), "{name}");
+        }
+        let Plan::Find(selector) = parse("ui.find", &json!({ "id": "a", "role": "RadioButton", "nth": 2 })).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(selector.id.as_deref(), Some("a"));
+        assert_eq!(selector.role.as_deref(), Some("radio_button"));
+        assert_eq!(selector.nth, Some(2));
+    }
+
+    #[test]
+    fn click_and_hover_make_a_pointer_action_at_the_element() {
+        let Plan::Act { pointer, .. } = parse("ui.click", &json!({ "label": "Close" })).unwrap() else { unreachable!() };
+        assert_eq!((pointer.action, pointer.button), (Action::Click, Button::Left));
+        let Plan::Act { pointer, .. } =
+            parse("ui.click", &json!({ "label": "Close", "double": true, "button": "right", "modifiers": ["ctrl"], "settle_ms": 50 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((pointer.action, pointer.button, pointer.settle_ms), (Action::Dblclick, Button::Right, 50));
+        assert!(pointer.modifiers.control);
+        let Plan::Act { pointer, .. } = parse("ui.hover", &json!({ "label": "Close" })).unwrap() else { unreachable!() };
+        assert_eq!(pointer.action, Action::Move);
+        assert!(parse("ui.click", &json!({ "label": "x", "double": "yes" })).unwrap_err().contains("true or false"));
+    }
+
+    #[test]
+    fn a_wait_has_a_default_a_limit_and_a_known_state() {
+        let Plan::Wait { until, timeout_ms, .. } = parse("ui.wait", &json!({ "id": "a" })).unwrap() else { unreachable!() };
+        assert_eq!((until, timeout_ms), (Until::Present, DEFAULT_WAIT_MS));
+        let Plan::Wait { until, timeout_ms, .. } =
+            parse("ui.wait", &json!({ "id": "a", "until": "stable", "timeout_ms": 30000 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((until, timeout_ms), (Until::Stable, 30_000));
+        assert!(parse("ui.wait", &json!({ "id": "a", "timeout_ms": 30001 })).unwrap_err().contains("timeout_ms"));
+        assert!(parse("ui.wait", &json!({ "id": "a", "until": "gone" })).unwrap_err().contains("present, absent or stable"));
+        assert!(parse("ui.wait", &json!({ "id": "a", "until": "absent", "nth": 0 })).unwrap_err().contains("nth"));
+    }
+
+    #[test]
+    fn a_tree_may_be_limited_to_a_role() {
+        assert_eq!(parse("ui.tree", &json!({})).unwrap(), Plan::Tree { role: None });
+        assert_eq!(parse("ui.tree", &json!({ "role": "tab" })).unwrap(), Plan::Tree { role: Some("tab".into()) });
     }
 }
