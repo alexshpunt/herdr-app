@@ -16,7 +16,7 @@ Test commands run only through `herdr-app do` (the control socket). Keys, mods a
 
 ## Commands
 
-All coordinates are pixels of the window's client area, as in `herdr-app shot` frames (physical pixels at the current render scale). The App converts them to logical pixels with its own scale, the way the platform converts a real mouse position.
+All coordinates are pixels of the window's client area, as in `herdr-app shot` frames (physical pixels at the current render scale); `window.state` reports that size as `client`. The App converts them to logical pixels with its own scale, the way the platform converts a real mouse position. `x` and `y` may be fractional. Take the size from `window.state` or a shot, not from Win32 `GetClientRect` in a script that is not DPI-aware: Windows virtualizes that size (1860x1020 for a 2790x1530 client at 150%).
 
 | Command | Arguments | What it does |
 |---|---|---|
@@ -31,5 +31,7 @@ All coordinates are pixels of the window's client area, as in `herdr-app shot` f
 ## How it relates to posted window messages
 
 Input goes through `Window::dispatch_event`, the call the platform's own input callback makes for every OS mouse and key message. A click here and a posted `WM_LBUTTONDOWN` reach the same handlers with the same events. What the posted path adds on top is OS state the App does not read for these events: the capture, the double-click timer and the real modifier state. `ui.pointer` counts clicks itself (`dblclick` sends click counts 1 and 2) and sends the held modifiers with each event.
+
+Measured on the LPT-2273 sidebar-switch states (hover, tooltip, focus ring, click; widths 300 to 170, scales 100, 150, 175; 84 frames) on a private Windows desktop: the frames of a posted run and a `ui.*` run on the same build are equal apart from animation noise (spinners and clock text, which also differ between two posted runs) in 73 frames; the other 11 differ by a tooltip that sits 1 px off at 175% (a tooltip is anchored to the pointer, and the platform rounds a posted position to whole pixels of the window's own client size) or that is shown or not because the dwell time crossed the 500 ms tooltip delay, or by an 8 px strip of spinner rows in another animation phase. Time-sensitive checks should dwell well past or well short of the delay.
 
 What still needs the visible desktop and its lock: the OS cursor shape and cursor position, real drag capture outside the window, IME, real focus and foreground behaviour, the clipboard, real DPI changes between monitors, frame timing on the visible monitor and adopted native windows (see LPT-2285).
