@@ -127,6 +127,11 @@ pub fn force_a11y_active(on: bool) {
     FORCED_ACTIVE.store(on, Ordering::SeqCst);
 }
 
+/// Whether a harness forced the tree on with [`force_a11y_active`].
+pub(crate) fn forced() -> bool {
+    FORCED_ACTIVE.load(Ordering::Relaxed)
+}
+
 /// One node of the last drawn accessibility tree, in window pixels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct A11yNodeInfo {
