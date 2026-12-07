@@ -154,8 +154,8 @@ export class LinearConnections {
     if (this.pendingFocus) {
       const target = this.pendingFocus;
       const handle = target.id ? this.account.controls.handles.get(target.id) : null;
-      if (target.input) { target.input.focus(); this.pendingFocus = null; }
-      else if (handle) { handle.focus(); this.pendingFocus = null; }
+      if (target.input) { target.input.focus(); this.pendingFocus = null; this.account.repaint(); }
+      else if (handle) { handle.focus(); this.pendingFocus = null; this.account.repaint(); }
     }
   }
 
@@ -257,7 +257,7 @@ export class LinearConnections {
           .child(h_flex().gap(uiSize(8)).items_center().min_w(0)
             .child(div().id(`linear-name-${connection.id}`).min_w(0).text_size(uiText.body).font_medium().text_color(t.foreground).truncate().tooltip(connection.name).child(connection.name))
             .when(connection.isDefault, el => el.child(this.chip(t, "Default", "dim"))))
-          .child(div().id(`linear-sum-${connection.id}`).text_size(uiText.secondary).text_color(t.muted).truncate().tooltip(summary || connection.method).child(summary || connection.method))))
+          .child(div().id(`linear-sum-${connection.id}`).text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.muted).child(summary || connection.method))))
       .child(h_flex().flex_none().gap(uiSize(ROW_GAP)).items_center()
         .child(state)
         .child(controls.button(t, `linear-manage-${connection.id}`, "Manage", (_e, kx) => { this.opener = `linear-manage-${connection.id}`; this.model.openManage(connection.id); kx.notify(); }, { wide: true })));
@@ -325,8 +325,8 @@ export class LinearConnections {
   get place() { return this.account.pi.model.choice?.machine ?? "this computer"; }
 
   /** One panel of the sheet: its title, the body's items and the buttons. The close button does what Escape does. */
-  frame(t, title, body, actions, id = "linear-sheet") {
-    return this.sheet.render(t, { id, title, body, actions, onClose: kx => this.closeSheet(kx) });
+  frame(t, title, body, actions, id = "linear-sheet", icon = "user") {
+    return this.sheet.render(t, { id, title, icon, body, actions, onClose: kx => this.closeSheet(kx) });
   }
 
   button(t, id, label, act, options = {}) { return this.account.controls.button(t, id, label, act, { behind: false, ...options }); }
@@ -379,7 +379,7 @@ export class LinearConnections {
         this.fieldBlock(t, { id: "name", label: "Name", input: this.fields.name, help: "Shown in the list. Left empty, it is taken from your Linear workspace." }),
         this.fieldBlock(t, { id: "key", label: "Personal API key", input: this.fields.key, eye: true, error: flow.error }),
         ...(flow.busy ? [this.pending(t, "Checking the key with Linear…")] : [this.hint(t, `The key is checked with Linear, then saved on ${this.place}. It is not shown again.`)]),
-      ], [back, this.button(t, "linear-sheet-submit", flow.busy ? "Checking…" : "Add connection", (_e, kx) => this.submitKey(kx), { primary: true, enabled: !flow.busy })]);
+      ], [back, this.button(t, "linear-sheet-submit", flow.busy ? "Checking…" : "Add connection", (_e, kx) => this.submitKey(kx), { primary: true, enabled: !flow.busy })], "linear-sheet", "key");
     }
     if (flow.step === "browser") {
       return this.frame(t, "Sign in with Linear", [
@@ -451,7 +451,7 @@ export class LinearConnections {
         : "Access at the provider is not revoked: the key or token keeps working until you revoke it in Linear."),
       ...(flow.busy ? [this.pending(t, revoke ? "Revoking and removing…" : "Removing…")] : []),
       ...(flow.error ? [this.hint(t, flow.error, "error")] : []),
-    ], [cancel, this.button(t, "linear-sheet-submit", flow.busy ? "Removing…" : "Remove", (_e, kx) => { this.model.confirmRemove().then(() => this.account.repaint()); kx.notify(); }, { danger: true, enabled: !flow.busy })]);
+    ], [cancel, this.button(t, "linear-sheet-submit", flow.busy ? "Removing…" : "Remove", (_e, kx) => { this.model.confirmRemove().then(() => this.account.repaint()); kx.notify(); }, { danger: true, enabled: !flow.busy })], "linear-sheet", "shield");
   }
 }
 
