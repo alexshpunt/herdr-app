@@ -3467,7 +3467,19 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, None, None, window)
+        self.spawn_owned(argv, cwd, follow, space, ctx, on, size, None, None, None, &crate::hc::Relaunch::default(), window)
+    }
+
+    /// What the core needs to bring a launched agent back: its name, and for a direct Pi the
+    /// command that reopens it before the Pi has set a better one. The first task message is
+    /// never part of it, and the recovery flag makes the reopened Pi wait for the user.
+    fn relaunch(argv: Option<&Vec<String>>, on: Option<&str>, name: Option<&str>) -> crate::hc::Relaunch {
+        let Some(argv) = argv.filter(|argv| !argv.is_empty()) else { return crate::hc::Relaunch::default() };
+        let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+        let command = Self::agent_argv(Some(argv.clone()), None, on)
+            .filter(|cmd| crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
+            .map(|mut cmd| { cmd.push("--herdr-workflow-recovery".into()); cmd });
+        crate::hc::Relaunch { name, command }
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
@@ -3480,17 +3492,19 @@ impl AppWindow {
         labels
     }
 
-    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, window: &Window) -> Result<(String, String), String> {
+    fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, relaunch: &crate::hc::Relaunch, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
         if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
             labels["herdr.launch-assignment"] = json!(task.chars().take(1024).collect::<String>());
         }
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
-            // An agent on a machine without `sh` (Windows): in its PowerShell instead.
+        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run_agent(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window), relaunch) {
+            // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
+            // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                self.core.run(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), command: None };
+                self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
         })
@@ -3545,7 +3559,9 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, here, on.is_some(), home);
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name)), task, window)?;
+        let agent_name = ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name));
+        let relaunch = Self::relaunch(argv.as_ref(), on, agent_name);
+        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, agent_name, task, &relaunch, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3566,7 +3582,8 @@ impl AppWindow {
         let folder = new_terminal_folder(folder, || Some(self.folder_for(&space)), on.is_some(), home);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), task, window)?;
+        let relaunch = Self::relaunch(argv.as_ref(), on.as_deref(), Some(name));
+        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), task, &relaunch, window)?;
         self.add_new_tab_in_group(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus, group);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -8659,6 +8676,38 @@ mod tests {
         let actual = super::AppWindow::agent_argv(Some(expected.clone()), None, Some("remote")).unwrap();
         assert_eq!(&actual[4..], command.as_slice());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn an_agent_launch_names_the_terminal_and_records_a_command_without_the_task() {
+        let runtime = ["/relaunch/node", "/relaunch/pi.js"].map(str::to_owned);
+        crate::pi_install::remember_runtime(&serde_json::json!({"launch":runtime}));
+        let mut argv = runtime.to_vec();
+        argv.extend(["--model", "fixture/success", "--herdr-depth", "1"].map(str::to_owned));
+        // The task travels as its own argument at launch and is never part of the record.
+        let launched = super::AppWindow::agent_argv(Some(argv.clone()), Some("do the secret task"), None).unwrap();
+        assert_eq!(launched.last().unwrap(), "do the secret task");
+        let relaunch = super::AppWindow::relaunch(Some(&argv), None, Some(" Exec LPT-2249 "));
+        assert_eq!(relaunch.name.as_deref(), Some("Exec LPT-2249"));
+        let command = relaunch.command.unwrap();
+        assert_eq!(&command[..argv.len()], argv.as_slice());
+        assert_eq!(command.last().unwrap(), "--herdr-workflow-recovery");
+        assert!(!command.iter().any(|part| part.contains("secret")));
+
+        // A sidebar chat keeps its shell wrapper; the Pi inside is what the record reopens.
+        let mut hosted = argv.clone();
+        hosted.push("--herdr-shell-hosted".into());
+        let wrapped = crate::remote_shell::launch(hosted.clone());
+        let command = super::AppWindow::relaunch(Some(&wrapped), Some("remote"), Some("chat")).command.unwrap();
+        assert_eq!(&command[..wrapped.len()], wrapped.as_slice());
+        assert_eq!(command.last().unwrap(), "--herdr-workflow-recovery");
+
+        // Not a Pi (a plain program or a shell): named, but nothing to record.
+        let other = vec!["cursor-agent".to_owned()];
+        let relaunch = super::AppWindow::relaunch(Some(&other), None, Some("cursor"));
+        assert_eq!((relaunch.name.as_deref(), relaunch.command), (Some("cursor"), None));
+        let plain = super::AppWindow::relaunch(None, None, Some("tab"));
+        assert_eq!((plain.name, plain.command), (None, None));
     }
 
     #[test]

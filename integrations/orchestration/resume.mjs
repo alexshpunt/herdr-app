@@ -1,28 +1,49 @@
 // A kept Herdr terminal gets a plain shell after its program is lost to a
-// reboot, a stopped core or a lost holder. This module tells the core how to
-// reopen this Pi's session there instead (`terminal.keep` with `recover`).
-// The core runs that command once, only after a loss; ordinary exits and kills
-// stay final. A deliberate quit forgets it, so a closed Pi does not come back.
+// reboot, a stopped core or a lost holder, unless the core knows how to reopen
+// this Pi's session there. This module tells it.
+//
+// With the core feature `recovery_record` the command is a durable record
+// (`terminal.keep` with `recover: {command, folder, env}`): the core relaunches
+// it after every loss, retries a failed relaunch with backoff and never consumes
+// it. The record is sent as soon as the session starts and again on every change
+// of session, folder, model, thinking level or profile, debounced and as a
+// compare-and-set on its revision. A core that is not reachable is retried.
+// Without the feature the old one-shot `recover` argv is set exactly as before.
+//
+// Either way a deliberate quit forgets it, so a closed Pi does not come back;
+// a signal, a hang-up or a reload keeps it.
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runJson, resolveHc, ownsTerminal } from './client.mjs';
+import { CoreRpc, runJson, resolveHc, ownsTerminal } from './client.mjs';
+import { launchEnv } from './recovery-record.mjs';
 
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
+export const RECOVERY_FEATURE = 'recovery_record';
 function inShell(argv) {
   const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
   return ['sh', '-c', launcher, 'sh', ...argv];
 }
 
-/** The command that reopens this Pi's session file with Herdr's own launch flags, never a task message. */
-export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false }) {
+/**
+ * The command that reopens this Pi's session file with Herdr's own launch flags, never a task message.
+ * `record`: for the core's durable record, which always names the model and thinking level the Pi
+ * has now and carries `--herdr-workflow-recovery`, so the recovered Pi knows it was recovered.
+ */
+export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false, model, thinking, record = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
   const herdr = HERDR_SESSION_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
-  const startup = !started && flags['herdr-workflow-model']
-    ? ['--model', flags['herdr-workflow-model'],
-       ...(flags['herdr-workflow-thinking'] ? ['--thinking', flags['herdr-workflow-thinking']] : []),
-       '--herdr-workflow-recovery']
-    : [];
+  const chosenModel = model || flags['herdr-workflow-model'];
+  const chosenThinking = thinking || flags['herdr-workflow-thinking'];
+  let startup = [];
+  if (record) {
+    startup = [...(chosenModel ? ['--model', chosenModel] : []), ...(chosenThinking ? ['--thinking', chosenThinking] : []),
+      '--herdr-workflow-recovery'];
+  } else if (!started && flags['herdr-workflow-model']) {
+    startup = ['--model', flags['herdr-workflow-model'],
+      ...(flags['herdr-workflow-thinking'] ? ['--thinking', flags['herdr-workflow-thinking']] : []),
+      '--herdr-workflow-recovery'];
+  }
   const argv = [execPath, script, '--session', sessionFile, ...startup, ...herdr];
   return shellHosted ? inShell([...argv, SHELL_HOSTED]) : argv;
 }
@@ -50,13 +71,37 @@ function watchSignals(processObject) {
   return state;
 }
 
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sameEnv = (a = {}, b = {}) => sameJson(Object.entries(a).sort(), Object.entries(b).sort());
+/** Whether the core's record already holds what we want; an unset folder means "wherever it was". */
+function sameRecord(recovery, wanted) {
+  return !!recovery && sameJson(recovery.command, wanted.command) && sameEnv(recovery.env, wanted.env)
+    && (wanted.folder === undefined || recovery.folder === wanted.folder);
+}
+const isConflict = error => error?.code === 'conflict' || /revision/i.test(error?.message ?? '');
+
 /**
  * Keep the core's recovery command in step with the session this Pi shows.
- * `core(method, params)` reaches the terminal's core; tests replace it.
+ * `core(method, params)` reaches the terminal's core; tests replace it. It answers `hello`,
+ * `terminal.get` and `terminal.keep`.
  */
-export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false } = {}) {
+export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false,
+  debounceMs = 300, retryBaseMs = 1500, retryCapMs = 60000, report } = {}) {
   const terminal = env.HC_TERMINAL_ID;
-  const call = core ?? ((method, params) => {
+  // One connection to the core serves hello and the record; it closes when idle.
+  let rpc, rpcIdle;
+  const closeRpc = () => { clearTimeout(rpcIdle); rpc?.close(); rpc = undefined; };
+  const connection = () => {
+    if (!rpc || rpc.closed) rpc = new CoreRpc();
+    clearTimeout(rpcIdle);
+    rpcIdle = setTimeout(closeRpc, 30000);
+    rpcIdle.unref?.();
+    return rpc;
+  };
+  const call = core ?? (async (method, params) => {
+    if (method === 'hello') return connection().ready;
+    // The record is not an argv, which `hc keep` cannot carry.
+    if (method === 'terminal.keep' && !Array.isArray(params.recover)) return connection().call(method, params, 5000);
     const hc = resolveHc({ env });
     // Short: a deliberate quit waits for the last call.
     const options = { timeout: 5000 };
@@ -72,6 +117,13 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   let current;
   let queue = Promise.resolve();
   const enqueue = work => (queue = queue.catch(() => {}).then(work));
+  // 'record', 'legacy', or 'unknown' until the core has answered hello.
+  let mode = 'unknown';
+  const recordSupported = async () => {
+    const hello = await call('hello', {});
+    mode = Array.isArray(hello?.features) && hello.features.includes(RECOVERY_FEATURE) ? 'record' : 'legacy';
+    return mode === 'record';
+  };
   // Only a terminal the App keeps: setting a recovery command must not make another terminal kept.
   const ownedKeptTerminal = async () => {
     // Core samples Unix foreground jobs. The first session event can beat
@@ -84,21 +136,104 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     }
     return undefined;
   };
+
+  async function applyLegacy({ sessionFile, flags, started }) {
+    const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted });
+    if (!wanted) return false;
+    if (JSON.stringify(wanted) === current) return true;
+    if (!await ownedKeptTerminal()) return false;
+    await call('terminal.keep', { terminal, recover: wanted });
+    current = JSON.stringify(wanted);
+    return true;
+  }
+
+  async function applyRecord({ sessionFile, flags, started, model, thinking, folder }) {
+    const command = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted, model, thinking, record: true });
+    if (!command) return false;
+    const wanted = { command, ...(folder ? { folder } : {}), env: launchEnv(env) };
+    if (JSON.stringify(wanted) === current) return true;
+    let owned = await ownedKeptTerminal();
+    if (!owned) return false;
+    for (let attempt = 0; attempt < 4; ++attempt) {
+      if (sameRecord(owned.recovery, wanted)) { current = JSON.stringify(wanted); return true; }
+      try {
+        await call('terminal.keep', { terminal, recover: wanted, expect_revision: owned.recovery?.revision ?? 0 });
+        current = JSON.stringify(wanted);
+        return true;
+      } catch (error) {
+        if (!isConflict(error)) throw error;
+        // Somebody else (the App's launch, GUI v2) changed it: compare again against what is there now.
+        owned = await ownedKeptTerminal();
+        if (!owned) return false;
+      }
+    }
+    throw new Error('The terminal recovery record keeps changing; it was not updated');
+  }
+
+  const apply = async state => (await recordSupported()) ? applyRecord(state) : applyLegacy(state);
+
+  // The first update goes at once; later changes wait for a quiet 300 ms. A state the core
+  // already holds is not sent again, so every turn's end costs nothing.
+  let settledState;
+  let timer, latest, waiters = [], sentOnce = false, failures = 0, retryTimer, generation = 0;
+  const stopRetry = () => { clearTimeout(retryTimer); retryTimer = undefined; };
+  function retryLater(state, mine) {
+    failures++;
+    const wait = Math.min(retryCapMs, retryBaseMs * 2 ** (failures - 1));
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (mine !== generation) return;
+      enqueue(() => apply(state)).then(applied => { failures = 0; if (applied) settledState = JSON.stringify(state); }, error => { report?.(error, failures + 1); retryLater(state, mine); });
+    }, wait);
+    retryTimer.unref?.();
+  }
+  function flush() {
+    clearTimeout(timer); timer = undefined;
+    if (!latest) return;
+    const state = latest, done = waiters;
+    latest = undefined; waiters = [];
+    sentOnce = true;
+    const mine = ++generation;
+    const key = JSON.stringify(state);
+    if (key === settledState) { for (const waiter of done) waiter.resolve(); return; }
+    enqueue(() => apply(state)).then(applied => {
+      failures = 0;
+      settledState = applied ? key : undefined;
+      for (const waiter of done) waiter.resolve();
+    }, error => {
+      if (mode === 'legacy') { for (const waiter of done) waiter.reject(error); return; }
+      // The core may be down, or restarting: keep trying instead of giving up after one attempt.
+      report?.(error, failures + 1);
+      retryLater(state, mine);
+      for (const waiter of done) waiter.resolve();
+    });
+  }
+
   return {
     /** Point the recovery command at this session; a nested Pi leaves the terminal's own alone. */
-    update({ sessionFile, flags, started }) {
+    update(state) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
-      const wanted = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted });
-      return enqueue(async () => {
-        if (!wanted || JSON.stringify(wanted) === JSON.stringify(current)) return;
-        if (!await ownedKeptTerminal()) return;
-        await call('terminal.keep', { terminal, recover: wanted });
-        current = wanted;
-      });
+      latest = state;
+      stopRetry();
+      clearTimeout(timer);
+      timer = setTimeout(flush, sentOnce ? debounceMs : 0);
+      return new Promise((resolve, reject) => { waiters.push({ resolve, reject }); });
+    },
+    /** Send what is pending now and wait for the core, up to `ms`: the record must exist before a model call. */
+    async settled(ms = 2000) {
+      if (!terminal || !env.HC_TERMINAL_SOCKET) return;
+      flush();
+      let timeout;
+      await Promise.race([queue.catch(() => {}), new Promise(resolve => { timeout = setTimeout(resolve, ms); })]);
+      clearTimeout(timeout);
     },
     /** Forget it after a deliberate quit; a signal or a session switch keeps it. */
     shutdown(reason) {
-      if (!terminal || !env.HC_TERMINAL_SOCKET || reason !== 'quit' || signals.signalled) return queue;
+      if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
+      stopRetry();
+      generation++;
+      flush();
+      if (reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
         if (!current) {
           if (!inherited) return;
@@ -106,8 +241,10 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
           if (!record || JSON.stringify(record.recover) !== inherited) return;
         }
         if (signals.signalled) return;
-        await call('terminal.keep', { terminal, recover: [] });
+        const durable = mode === 'record' || (mode === 'unknown' && await recordSupported());
+        await call('terminal.keep', { terminal, recover: durable ? { command: [] } : [] });
         current = undefined;
+        settledState = undefined;
       });
     },
   };
