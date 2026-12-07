@@ -291,8 +291,10 @@ test('a newer state replaces a retry that is still waiting', async () => {
 test('a retry of a Pi that was reloaded does not overwrite what the next Pi set', async () => {
   const core = recordCore({ failures: [new Error('Core connection closed')] });
   const resume = recorded(core);
-  await resume.update(state());
-  await resume.shutdown('reload');
+  const pending = resume.update(state());
+  // The shutdown sends the waiting state, which fails; the retry it schedules must not outlive it.
+  await resume.shutdown('reload').catch(() => {}); // The caller of a shutdown ignores a failure.
+  await pending;
   const next = recorded(core);
   await next.update(state({ model: 'p/next' }));
   await delay(30);
