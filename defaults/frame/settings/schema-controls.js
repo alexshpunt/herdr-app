@@ -224,6 +224,7 @@ export class SchemaControls {
     const entry = this.active;
     if (entry) {
       const state = this.rowState(entry.page, entry.row);
+      entry.discarding = true;
       entry.programmatic = fieldText(entry.row, state.value);
       entry.input.set_value(entry.programmatic);
       entry.page.source.discardDraft?.(entry.page, entry.row.id);
@@ -232,7 +233,18 @@ export class SchemaControls {
       const page = this.page;
       const refused = Object.keys(page?.drafts ?? {});
       if (refused.length === 0) return false;
-      for (const rowId of refused) page.source.discardDraft?.(page, rowId);
+      for (const rowId of refused) {
+        // The field may still hold the refused text (and the keyboard): it shows the saved value and does not save again.
+        const entry = this.texts.get(`${page.key}:${rowId}`);
+        const row = page.schema.sections.flatMap(section => section.rows).find(candidate => candidate.id === rowId);
+        if (entry && row) {
+          entry.discarding = true;
+          entry.programmatic = fieldText(row, this.rowState(page, row).value);
+          entry.input.set_value(entry.programmatic);
+        }
+        page.source.discardDraft?.(page, rowId);
+      }
+      this.view.handle.focus();
     }
     kx.notify();
     kx.stop_propagation();
@@ -337,11 +349,14 @@ export class SchemaControls {
       }
       this.save(page, row, next, kx);
     };
-    input.on("focus", (_e, kx) => { entry.focused = true; this.active = entry; kx.notify(); });
+    input.on("focus", (_e, kx) => { entry.focused = true; entry.discarding = false; this.active = entry; kx.notify(); });
     input.on("blur", (_e, kx) => {
       entry.focused = false;
       if (this.active === entry) this.active = null;
-      commit(kx);
+      // Escape gave the text up: the blur that follows must not save it, and the field shows the saved value again.
+      const given = entry.discarding;
+      entry.discarding = false;
+      if (!given) commit(kx);
       kx.notify();
     });
     input.on("change", (_e, kx) => {
