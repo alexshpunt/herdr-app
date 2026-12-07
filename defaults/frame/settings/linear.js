@@ -234,6 +234,15 @@ export class LinearConnections {
       .text_color(color).whitespace_nowrap().child(text);
   }
 
+  /** The mockup's good status: a green check and the word on a green tint (as the Extension keys row). */
+  connectedChip(t, connection) {
+    const green = /^#[0-9a-f]{6}$/iu.test(t.ansi2) ? `${t.ansi2}26` : t.ansi2;
+    return h_flex().id(`linear-ok-${connection.id}`).flex_none().gap(uiSize(4)).items_center().px(uiSize(6)).py(uiSize(2)).rounded(uiSize(CHIP_RADIUS))
+      .bg(green).text_color(t.ansi2).text_size(uiText.secondary).whitespace_nowrap()
+      .child(svg(I("check")).size(uiSize(11)).flex_none())
+      .child(connection.stateLabel);
+  }
+
   spinner(t) {
     return svg("mods/workspace-chrome/spinner.svg").size(uiSize(SPIN_SIZE)).flex_none().text_color(t.working).spin(SPIN_MS);
   }
@@ -248,8 +257,7 @@ export class LinearConnections {
   connectionRow(t, connection) {
     const controls = this.account.controls;
     const summary = summaryLine(connection);
-    const state = connection.state === "connected" ? svg("mods/workspace-chrome/check.svg").size(uiSize(14)).flex_none().text_color(t.done).id(`linear-ok-${connection.id}`).tooltip("Connected")
-      : this.chip(t, connection.stateLabel, connection.tone);
+    const state = connection.state === "connected" ? this.connectedChip(t, connection) : this.chip(t, connection.stateLabel, connection.tone);
     return h_flex().w_full().min_h(uiSize(52)).px(uiSize(12)).py(uiSize(10)).gap(uiSize(ROW_GAP)).items_center().flex_wrap()
       .child(h_flex().flex_grow(1).flex_basis(200).min_w(0).gap(uiSize(ROW_GAP)).items_center()
         .child(this.mark(t))
