@@ -3,24 +3,28 @@
 // only keeps what the service last said and says plainly when a write did not happen. No Herdr imports: it runs
 // under `bun test` and in the Settings window.
 import { HostClient, HostError } from "./pi-host.js";
-const SEGMENT_MAX = 3; // most choices a segmented control carries
-const SEGMENT_WIDTH = 250; // widest a segmented control may be, in logical pixels, so it never wraps
+import { validateSchema } from "./schema.js";
 
-/** A segmented control for 2-3 short choices that fit on one line at every width; a dropdown otherwise. The width is
- *  estimated from the labels (about 7.5 px a character, 24 px padding and a 2 px gap a segment). */
-export function fitsSegmented(choices) {
-  if (choices.length < 2 || choices.length > SEGMENT_MAX) return false;
-  const width = choices.reduce((sum, choice) => sum + String(choice.label).length * 7.5 + 24 + 2, 4);
-  return width <= SEGMENT_WIDTH;
-}
+// The schema rules moved to schema.js, which every source shares; the old names stay importable from here.
+export { fitsSegmented, describeValue } from "./schema.js";
 
-/** A schema row's displayed value for a value the service reported. */
-export function describeValue(row, value) {
-  if (row.type === "boolean") return value ? "On" : "Off";
-  if (row.type === "enum") return row.choices.find(choice => choice.value === value)?.label ?? String(value);
-  if (row.type === "number") return `${value}${row.unit ? ` ${row.unit}` : ""}`;
-  return value === "" ? "Not set" : String(value);
-}
+/**
+ * What the shared schema renderer (schema-controls.js) asks of a source of settings pages: the Pi settings service
+ * (`PiSettingsModel`) and the mods that declare settings (`ModSettingsModel`) both are one. A `page` is the source's
+ * own object for one schema; the renderer only passes it back.
+ *
+ * @typedef {object} SettingsSource
+ * @property {(page: object) => string[]} scopes the scopes a person can pick on the page (`["global"]` for most)
+ * @property {(page: object, row: object) => { value: unknown, overridden: boolean, origin: string,
+ *   fallback: { label: string, value: unknown }, error: string | null, pending: boolean }} rowState
+ *   `pending` is optional: a synchronous source is never pending
+ * @property {(page: object, rowId: string, value: unknown) => unknown} set may return a promise or nothing
+ * @property {(page: object, rowId: string) => unknown} resetRow removes the page's own value of one row
+ * @property {(page: object, sectionId: string) => unknown} resetSection
+ * @property {(page: object) => boolean} anyOverridden
+ * @property {(page: object, scope?: string) => { revision: string, values: object } | undefined} store
+ * @property {(page: object, scope: string) => void} setScope
+ */
 
 /** What to tell the person when a request failed. The service never puts a setting value in an error message. */
 export function errorText(error) {
@@ -116,7 +120,8 @@ export class PiSettingsModel {
     let page = this.pages.get(extensionId);
     const fresh = !page;
     if (fresh) {
-      page = { id: extensionId, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, pending: new Set(), notice: null };
+      // `source` and `key` are what the shared renderer reads: who answers for the page, and its name among all sources.
+      page = { id: extensionId, key: `pi:${extensionId}`, source: this, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, pending: new Set(), notice: null };
       this.pages.set(extensionId, page);
     }
     this.changed();
@@ -125,6 +130,8 @@ export class PiSettingsModel {
       if (!page.schema) {
         const described = await this.client.call("settings.describe", { target: this.target, extensionId });
         if (generation !== this.generation) return;
+        const checked = validateSchema(described.schema);
+        if (!checked.ok) throw Object.assign(new Error(`This extension published settings that Herdr cannot draw: ${checked.errors[0]}.`), { code: "SCHEMA_INVALID" });
         page.schema = described.schema;
         page.scope = "global";
       }
