@@ -87,6 +87,11 @@ export function sectionsInScope(schema, scope) {
   return schema.sections.map(section => ({ section, rows: rowsInScope(section, scope) })).filter(entry => entry.rows.length > 0);
 }
 
+// The icons an extension page may ask for with `extension.icon` (the fixed set of the settings contract, drawn from the
+// files in this folder). A missing or unknown name gets the plain package icon, so no extension borrows another's.
+const EXTENSION_ICONS = new Set(["package", "layers", "keyboard", "palette", "bell", "shield", "server", "integrations"]);
+export const extensionIcon = name => (EXTENSION_ICONS.has(name) ? name : "package");
+
 const joinNames = names => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 /**

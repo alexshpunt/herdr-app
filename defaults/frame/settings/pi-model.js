@@ -40,6 +40,7 @@ export function errorText(error) {
     case "TARGET_NOT_FOUND": return "That folder is not on this machine any more. Choose another one.";
     case "TARGET_AMBIGUOUS": return "That Pi did not say which settings folder it uses. Choose its machine and project instead.";
     case "UNSUPPORTED_VERSION": return "The settings service and this Herdr App speak different versions. Update Pierdr on that machine.";
+    case "EXTENSION_NOT_FOUND": return "This extension is not installed or enabled for this Pi any more.";
     // The adapter's own reason, which never contains the value; a list names the item it refused.
     case "INVALID_VALUE": {
       const index = error.details?.index;
@@ -150,10 +151,41 @@ export class PiSettingsModel {
       page.error = null;
     } catch (error) {
       if (generation !== this.generation) return;
+      if (error?.code === "EXTENSION_NOT_FOUND") { this.markGone(extensionId); this.changed(); return; }
       page.status = page.schema ? "stale" : "failed";
       page.error = errorText(error);
     }
     this.changed();
+  }
+
+  /** The service says the extension is not installed or enabled for this Pi any more: it leaves the list (so the
+   *  navigation drops it), and its page says so instead of offering controls that cannot work. */
+  markGone(extensionId) {
+    this.extensions = this.extensions.filter(extension => extension.id !== extensionId);
+    this.pages.delete(extensionId);
+  }
+
+  /** List the extensions again (the page list and the problems), as the window is looked at: a package installed or
+   *  broken since Settings opened shows up without reopening. Quiet when nothing changed or the service is busy. */
+  async relist() {
+    if (this.phase !== "ready" || this.relisting || !this.client || this.client.exited) return;
+    this.relisting = true;
+    const generation = this.generation;
+    try {
+      const listing = await this.client.call("settings.list", { target: this.target });
+      if (generation !== this.generation) return;
+      const extensions = listing.extensions.filter(extension => extension.enabled !== false);
+      const problems = listing.problems ?? [];
+      if (JSON.stringify([extensions, problems]) !== JSON.stringify([this.extensions, this.problems])) {
+        this.extensions = extensions;
+        this.problems = problems;
+        this.changed();
+      }
+    } catch {
+      // The next look tries again; a listing that fails keeps what the page shows.
+    } finally {
+      this.relisting = false;
+    }
   }
 
   /** The scopes a person can pick on this page: only what the extension offers and the target has. */
@@ -270,6 +302,7 @@ export class PiSettingsModel {
         // Read again first: a read that works clears the errors of earlier failures, and this one is set after it.
         if (UNKNOWN_OUTCOME.has(error?.code) || REREAD.has(error?.code)) await this.refresh(page, error);
         if (generation !== this.generation) return;
+        if (error?.code === "EXTENSION_NOT_FOUND") { this.markGone(page.id); return; }
         if (page.scope === scope) {
           page.rowErrors[rowId] = errorText(error);
           // A value the extension refused stays until it is edited; any other failure is about the state of the store

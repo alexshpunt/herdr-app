@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
 import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
-import { describeValue, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
+import { describeValue, extensionIcon, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
 
 // A scripted settings service on the other end of a Herdr `Stream`: it answers the way the real host does
 // (docs/settings-service/contract-v1.md in the pierdr repository), and tests change what it does next.
@@ -24,6 +24,7 @@ function service() {
     fail: null as null | { code: string; retryable?: boolean; message?: string; details?: object },
     reload: "live" as string,
     problems: [] as object[],
+    extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }] as object[],
     silent: false,
     seen: [] as any[],
     exit: null as null | ((exit: unknown) => void),
@@ -45,7 +46,7 @@ function service() {
       switch (op) {
         case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: [] } });
         case "target.resolve": return reply(id, { ok: true, result: { target: { agentDir: "/a", projectRoot: "/p", scopes: ["global", "project"], projectWritable: true }, targetId: "t1:x" } });
-        case "settings.list": return reply(id, { ok: true, result: { extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }], problems: state.problems } });
+        case "settings.list": return reply(id, { ok: true, result: { extensions: state.extensions, problems: state.problems } });
         case "settings.describe": return reply(id, { ok: true, result: { schema } });
         case "settings.read": return reply(id, { ok: true, result: { scope: params.scope, ...state.stores[params.scope as "global"] } });
         case "settings.set":
@@ -469,4 +470,38 @@ test("a project that is not trusted is read-only: values shown, writes refused b
   expect(page.rowErrors.flag).toContain("cannot be changed here");
   model.setScope(page, "global");
   expect(model.locked(page)).toBeNull();
+});
+test("an extension icon is one of the fixed set; anything else is the plain package icon", () => {
+  for (const name of ["package", "layers", "keyboard", "palette", "bell", "shield", "server", "integrations"]) expect(extensionIcon(name)).toBe(name);
+  for (const name of [undefined, "", "rocket", "../bell", 3]) expect(extensionIcon(name as any)).toBe("package");
+});
+
+test("an extension the service no longer knows leaves the list, with a plain sentence and no technical text", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  expect(errorText({ code: "EXTENSION_NOT_FOUND", message: "No installed extension with that id publishes settings for this target." }))
+    .toBe("This extension is not installed or enabled for this Pi any more.");
+  // A write the service refuses with EXTENSION_NOT_FOUND shows no row error: the extension leaves the list instead.
+  fake.state.fail = { code: "EXTENSION_NOT_FOUND", message: "No installed extension with that id publishes settings for this target." };
+  await model.set(page, "flag", true);
+  expect(page.rowErrors.flag).toBeUndefined();
+  expect(model.extensions.map((extension: any) => extension.id)).toEqual([]);
+  expect(model.page("demo")).toBeUndefined();
+});
+
+test("listing again shows a package that was installed or broke since Settings opened, and is quiet when nothing changed", async () => {
+  const { fake, model, notified } = rig();
+  await model.select(choice);
+  expect(model.problems).toEqual([]);
+  const before = notified();
+  await model.relist();
+  expect(notified()).toBe(before); // nothing changed: no repaint
+  fake.state.problems = [{ package: "late-broken", code: "ADAPTER_INCOMPATIBLE", message: "late-broken needs a newer settings service. Update Pierdr on this machine." }];
+  fake.state.extensions = [{ id: "demo", title: "Demo", icon: "bell", scopes: ["global", "project"], enabled: true }];
+  await model.relist();
+  expect(model.problems.map((problem: any) => problem.package)).toEqual(["late-broken"]);
+  expect(model.extensions[0]).toMatchObject({ id: "demo", icon: "bell" });
+  expect(notified()).toBeGreaterThan(before);
 });

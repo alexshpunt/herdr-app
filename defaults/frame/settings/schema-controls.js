@@ -19,6 +19,8 @@ const LIST_MIN_ROWS = 2; // a list field shows two lines when empty or short ...
 const LIST_MAX_ROWS = 6; // ... grows with its content up to six, then scrolls
 const LIST_LINE_HEIGHT = 18;
 const HEADER_GAP = 4; // between the title and its description
+const HEADER_ICON = 20; // the extension's icon before the page title
+const HEADER_ICON_GAP = 10;
 export const SECTION_GAP = 22; // between groups (the mockup's 22)
 export const INTRO_GAP = 16; // under the page title and the target header (the mockup's 16)
 const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
@@ -546,10 +548,10 @@ export class SchemaControls {
     const rows = shown.map(row => this.row(t, page, row, cx, section));
     const head = section.advanced === true
       ? this.focusable(t, h_flex(), `schema-${slug(page.key)}-${section.id}-fold`, cx, (_e, kx) => { this.collapsed.set(key, !collapsed); kx.notify(); })
-        .items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).cursor_pointer().text_size(uiText.body).font_semibold().text_color(t.foreground)
+        .items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).cursor_pointer().text_size(uiText.body).font_semibold().text_color(t.accent)
         .child(svg(I(collapsed ? "chevron-right" : "chevron-down")).size(uiSize(ICON)).text_color(t.dim))
         .child(section.title)
-      : this.view.heading(t, section.title);
+      : this.sectionHeading(t, section.title);
     return v_flex().w_full()
       .child(head)
       .when(!collapsed, el => el.child(this.view.card(t, rows)))
@@ -565,7 +567,34 @@ export class SchemaControls {
 
   title(t, text, about) {
     return v_flex().gap(uiSize(HEADER_GAP))
-      .child(div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text))
-      .when(Boolean(about), el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about)));
+      .child(this.titleLine(t, text))
+      .when(Boolean(about), el => el.child(this.about(t, about)));
+  }
+
+  /** The page title, with the extension's own icon before it when it has one. */
+  titleLine(t, text, icon) {
+    const title = div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text);
+    return icon
+      ? h_flex().items_center().gap(uiSize(HEADER_ICON_GAP)).child(div().flex_none().child(svg(I(icon)).size(uiSize(HEADER_ICON)).text_color(t.accent))).child(title)
+      : title;
+  }
+
+  about(t, text) {
+    return div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(text);
+  }
+
+  /** The head of an extension page: the title and the page's actions (scope, reset) on one line, the description under
+   *  both at the page's full width, so a long description never gets squeezed beside the buttons. */
+  pageHeader(t, { text, about, icon, actions }) {
+    return v_flex().w_full().gap(uiSize(HEADER_GAP)).mb(uiSize(INTRO_GAP))
+      .child(h_flex().w_full().gap(uiSize(12)).items_center().flex_wrap()
+        .child(div().flex_grow(1).flex_basis(160).min_w(0).child(this.titleLine(t, text, icon)))
+        .child(actions))
+      .when(Boolean(about), el => el.child(this.about(t, about)));
+  }
+
+  /** A section's heading: the accent colour, as in the mockup (other Settings pages keep the plain one). */
+  sectionHeading(t, text) {
+    return h_flex().items_center().px(uiSize(2)).pb(uiSize(8)).text_size(uiText.body).font_semibold().text_color(t.accent).child(text);
   }
 }
