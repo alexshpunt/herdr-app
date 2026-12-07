@@ -57,7 +57,7 @@ async function run(messages, { recovered }) {
   const log = path.join(root, 'events.jsonl');
   const prior = new Map(['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'PI_CODING_AGENT_DIR'].map(key => [key, process.env[key]]));
   let session;
-  const notices = [];
+  const notices = [], errors = [];
   const entries = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
   const cleanup = async () => {
     if (session) { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
@@ -81,8 +81,8 @@ async function run(messages, { recovered }) {
     for (const message of messages) sessionManager.appendMessage(message);
     ({ session } = await createAgentSession({ cwd: root, agentDir: root, resourceLoader: loader, settingsManager: settings, sessionManager }));
     if (recovered) session.extensionRunner.setFlagValue('herdr-workflow-recovery', true);
-    await session.bindExtensions({ uiContext: ui(notices), onError: error => { throw error; } });
-    return { root, entries, notices, session, cleanup };
+    await session.bindExtensions({ uiContext: ui(notices), onError: error => errors.push(error) });
+    return { root, entries, notices, errors, session, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }
 
@@ -90,6 +90,7 @@ test('the extension tells the core at session start, again on a model or thinkin
   const wiring = await run([user('Start'), assistant('stop')], { recovered: false });
   try {
     await delay(50);
+    assert.deepEqual(wiring.errors, [], 'no extension handler failed while the session ran');
     let seen = (await wiring.entries()).filter(([name]) => name === 'update');
     assert.equal(seen.length, 1, 'one update when the session starts');
     assert.equal(seen[0][1].folder, wiring.root, 'the folder is the session\'s working folder');
