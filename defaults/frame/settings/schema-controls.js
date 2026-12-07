@@ -605,12 +605,13 @@ export class SchemaControls {
   }
 
   /** The head of an extension page: the title and the page's actions (scope, reset) on one line, the description under
-   *  both at the page's full width, so a long description never gets squeezed beside the buttons. */
+   *  both at the page's full width, so a long description never gets squeezed beside the buttons. A page with no
+   *  actions, such as a mod's, passes none. */
   pageHeader(t, { text, about, icon, actions }) {
     return v_flex().w_full().gap(uiSize(HEADER_GAP)).mb(uiSize(INTRO_GAP))
       .child(h_flex().w_full().gap(uiSize(12)).items_center().flex_wrap()
         .child(div().flex_grow(1).flex_basis(160).min_w(0).child(this.titleLine(t, text, icon)))
-        .child(actions))
+        .when(Boolean(actions), el => el.child(actions)))
       .when(Boolean(about), el => el.child(this.about(t, about)));
   }
 
