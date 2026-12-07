@@ -47,17 +47,18 @@ export class HostClient {
     return this.hello;
   }
 
-  /** Sends one request and resolves with its result; rejects with a HostError. */
-  call(op, params) {
-    return this.send(op, params);
+  /** Sends one request and resolves with its result; rejects with a HostError. `timeoutMs` lets a request that
+   *  waits on purpose (`account.login.events` long-polls) outlive the default limit. */
+  call(op, params, { timeoutMs } = {}) {
+    return this.send(op, params, timeoutMs);
   }
 
-  send(op, params) {
+  send(op, params, timeoutMs) {
     if (this.exited) return Promise.reject(this.exitedError());
     const id = this.nextId++;
     const request = { v: CONTRACT_VERSION, id, op, params };
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, op, at: Date.now(), written: false });
+      this.pending.set(id, { resolve, reject, op, at: Date.now(), written: false, limit: timeoutMs });
       try {
         this.stream.write(JSON.stringify(request));
         this.pending.get(id).written = true;
@@ -105,7 +106,7 @@ export class HostClient {
   /** Rejects every request older than `limit` ms; their outcome is unknown. Call from the window's timer. */
   sweep(now = Date.now(), limit = REQUEST_TIMEOUT_MS) {
     for (const [id, entry] of this.pending) {
-      if (now - entry.at < limit) continue;
+      if (now - entry.at < (entry.limit ?? limit)) continue;
       this.pending.delete(id);
       entry.reject(new HostError("TIMEOUT", "The settings service did not answer; the outcome is unknown.", { retryable: true, details: { op: entry.op } }));
     }
