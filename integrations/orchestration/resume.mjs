@@ -233,8 +233,11 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     shutdown(reason) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
       stopRetry();
-      generation++;
       flush();
+      // A retry of this instance must not land after the next instance (a reload, a new session)
+      // has set a newer record.
+      generation++;
+      stopRetry();
       if (reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
         if (!current) {

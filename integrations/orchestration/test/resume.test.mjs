@@ -288,6 +288,17 @@ test('a newer state replaces a retry that is still waiting', async () => {
   assert.deepEqual(core.keeps.map(keep => keep.recover.command[5]), ['p/new']);
 });
 
+test('a retry of a Pi that was reloaded does not overwrite what the next Pi set', async () => {
+  const core = recordCore({ failures: [new Error('Core connection closed')] });
+  const resume = recorded(core);
+  await resume.update(state());
+  await resume.shutdown('reload');
+  const next = recorded(core);
+  await next.update(state({ model: 'p/next' }));
+  await delay(30);
+  assert.deepEqual(core.keeps.map(keep => keep.recover.command[5]), ['p/next']);
+});
+
 test('a deliberate quit clears the record; a signal, a reload and a session switch keep it', async () => {
   for (const reason of ['reload', 'new', 'resume', 'fork']) {
     const core = recordCore();
