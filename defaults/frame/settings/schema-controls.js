@@ -211,6 +211,12 @@ export class SchemaControls {
     return true;
   }
 
+  /** True while Escape has something to give up (an open menu, a field in use, refused values on the page): Settings
+   *  then takes the Escape for itself instead of closing. */
+  escapable() {
+    return Boolean(this.menu || this.active || Object.keys(this.page?.drafts ?? {}).length > 0);
+  }
+
   /** Escape in a field gives up what was typed there: the field shows the saved value again and the keyboard goes back
    *  to the window. With no field in use, it drops the values the service refused on the page. Either way it is taken,
    *  so Settings stays open; the next Escape closes it. */
