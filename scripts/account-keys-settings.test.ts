@@ -62,8 +62,12 @@ test("a connections credential (Linear) is one row that summarizes its connectio
   expect(status([])).toMatchObject({ kind: "none", label: "Not connected" });
   expect(status([connection("Work")])).toMatchObject({ kind: "connected", label: "Connected", mask: null });
   expect(status([connection("Work"), connection("Home")])).toMatchObject({ kind: "connected", label: "2 connections" });
-  expect(status([connection("Work"), connection("Home", "expired")])).toMatchObject({ kind: "connected", label: "2 connections, 1 need attention" });
-  expect(status([connection("Work", "expired")])).toMatchObject({ kind: "attention", label: "Sign-in expired" });
+  expect(status([connection("Work"), connection("Home", "expired")])).toMatchObject({ kind: "attention", tone: "warn", label: "2 connections, 1 needs attention", working: true });
+  expect(status([connection("Work", "expired"), connection("Home", "signed-out"), connection("Away")])).toMatchObject({ kind: "attention", tone: "warn", label: "3 connections, 2 need attention" });
+  expect(status([connection("Work"), connection("Home", "error")])).toMatchObject({ kind: "attention", tone: "error", label: "2 connections, 1 needs attention" });
+  expect(status([connection("Work", "expired")])).toMatchObject({ kind: "attention", tone: "warn", label: "Sign-in expired" });
+  expect(status([connection("Work", "error")])).toMatchObject({ kind: "attention", tone: "error", label: "Needs attention" });
+  expect(status([connection("Work"), connection("Home")]).tone).toBeUndefined();
   expect(isConnected(status([connection("Work")]))).toBe(true);
   expect(isConnected(status([]))).toBe(false);
   expect(filterRows(rows, "", "connected").map(row => row.credential.id)).toEqual(["serper", "connections"]);

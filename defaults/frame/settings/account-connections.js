@@ -17,9 +17,11 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { uiText, uiSize } from "herdr";
 import { AccountSheet } from "./account-sheet.js";
+import { LinearConnections } from "./linear.js";
 
 // One extension per line, so a sheet that lands next to this one only adds a line.
 export const CONNECTION_SHEETS = {
+  "pi-agent-linear": account => new LinearConnections(account),
 };
 
 const STATES = { connected: "Connected", expired: "Sign-in expired", error: "Needs attention", "signed-out": "Signed out" };

@@ -78,16 +78,19 @@ const CONNECTION_STATES = { expired: "Sign-in expired", error: "Needs attention"
 
 /**
  * The summary of a `connections` credential (Linear's named connections): "Connected" for one working connection, "2
- * connections" for several, "Not connected" for none. kind "connected" when any connection works, else "attention".
+ * connections" for several that all work, "Not connected" for none. kind "connected" only when every connection works;
+ * otherwise kind "attention" with `tone` "warn" (expired or signed out) or "error" (a connection in error), and the count
+ * of those that need it ("2 connections, 1 needs attention").
  */
 export function connectionsStatus(credential) {
   const list = credential.connections ?? [];
   if (list.length === 0) return { kind: "none", label: "Not connected", mask: null, source: null };
-  const working = list.filter(connection => connection.state === "connected");
-  const kind = working.length > 0 ? "connected" : "attention";
-  if (list.length === 1) return { kind, label: working.length ? "Connected" : CONNECTION_STATES[list[0].state] ?? "Needs attention", mask: null, source: null };
-  const label = `${list.length} connections`;
-  return { kind, label: working.length === list.length ? label : `${label}, ${list.length - working.length} need attention`, mask: null, source: null };
+  const broken = list.filter(connection => connection.state !== "connected");
+  if (broken.length === 0) return { kind: "connected", label: list.length === 1 ? "Connected" : `${list.length} connections`, mask: null, source: null };
+  const tone = broken.some(connection => connection.state === "error" || !(connection.state in CONNECTION_STATES)) ? "error" : "warn";
+  if (list.length === 1) return { kind: "attention", tone, label: CONNECTION_STATES[list[0].state] ?? "Needs attention", mask: null, source: null };
+  const label = `${list.length} connections, ${broken.length} ${broken.length === 1 ? "needs" : "need"} attention`;
+  return { kind: "attention", tone, label, working: broken.length < list.length, mask: null, source: null };
 }
 
 /** Whether a status counts as connected for the filter and for "Manage" instead of "Connect". */
@@ -111,7 +114,7 @@ export const FILTERS = [{ value: "all", label: "All connections" }, { value: "co
 export function filterRows(rows, query, filter) {
   const words = String(query ?? "").toLowerCase().trim();
   return rows.filter(row => {
-    const connected = row.status.kind === "saved" || row.status.kind === "external" || row.status.kind === "connected";
+    const connected = row.status.kind === "saved" || row.status.kind === "external" || row.status.kind === "connected" || row.status.working === true;
     if (filter === "connected" && !connected) return false;
     if (filter === "available" && connected) return false;
     return `${row.credential.label} ${row.extensionTitle} ${row.credential.id} ${row.credential.description ?? ""}`.toLowerCase().includes(words);

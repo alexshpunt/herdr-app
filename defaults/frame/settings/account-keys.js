@@ -213,21 +213,26 @@ export class ExtensionKeysPage {
    *  key tail first and then the words, so a row stays on one line; the words stay as the mark's tooltip. */
   statusChip(t, status, fit = "full") {
     const good = status.kind === "saved" || status.kind === "connected";
-    const bad = status.kind === "unavailable" || status.kind === "attention";
+    const attention = status.kind === "attention";
+    const bad = status.kind === "unavailable" || attention;
+    // An attention status (a connection to sign in again or to fix) is a tinted amber or red pill without the green check.
+    const alert = attention ? (status.tone === "error" ? t.blocked : t.working) : null;
     const full = [status.label, status.mask].filter(Boolean).join(" ");
     if (fit === "icon") {
+      const tile = div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center();
       const mark = good
-        ? div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center().rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
-          .child(svg(I("check")).size(uiSize(ICON - 3)))
-        : div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center()
-          .child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).border_1().border_color(bad ? t.blocked : t.muted));
+        ? tile.rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2).child(svg(I("check")).size(uiSize(ICON - 3)))
+        : attention
+          ? tile.rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert).text_size(uiText.secondary).font_semibold().child("!")
+          : tile.child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).border_1().border_color(bad ? t.blocked : t.muted));
       return mark.id(`keys-status-${status.kind}`).flex_none().tooltip(full);
     }
     return h_flex().gap(uiSize(6)).items_center().justify_end().flex_none()
       .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().text_size(uiText.secondary)
         .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
           .child(svg(I("check")).size(uiSize(ICON - 3)).flex_none()))
-        .when(!good, el => el.text_color(bad ? t.blocked : t.muted))
+        .when(attention, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert))
+        .when(!good && !attention, el => el.text_color(bad ? t.blocked : t.muted))
         .child(status.label))
       .when(Boolean(status.mask) && fit === "full", el => el.child(div().whitespace_nowrap().font_family(MONO).text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
   }
