@@ -3,9 +3,9 @@
 // (`page.source`, see `SettingsSource` in pi-model.js) and the controls ask it for values and tell it what changed.
 // Used by the Pi extensions pages (pi-extensions.js) and by the pages mods declare (mod-settings.js).
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
 import { uiText, uiSize } from "herdr";
-import { describeValue, fitsSegmented, isRadio } from "./schema.js";
+import { describeValue, fieldText, fitsSegmented, isRadio, neighbour, parseList, sameList, sectionsInScope } from "./schema.js";
 
 const I = name => `frame/settings/${name}.svg`;
 
@@ -14,11 +14,17 @@ const CONTROL_HEIGHT = 28; // text fields
 const HIT = 28; // the reset button's hit area: at least 24 for WCAG 2.5.8
 const ICON = 14; // the reset icon
 const TEXT_FIELD_WIDTH = 112; // string rows
+const LIST_FIELD_WIDTH = 158; // list rows (the mockup's 158 px textarea); wraps below the text when the row is narrow
+const LIST_MIN_ROWS = 2; // a list field shows two lines when empty or short ...
+const LIST_MAX_ROWS = 6; // ... grows with its content up to six, then scrolls
+const LIST_LINE_HEIGHT = 18;
 const HEADER_GAP = 4; // between the title and its description
 export const SECTION_GAP = 22; // between groups (the mockup's 22)
 export const INTRO_GAP = 16; // under the page title and the target header (the mockup's 16)
 const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
-const HANDLE_POOL = 96; // focus handles made at start: more than the controls of the longest page
+const HANDLE_POOL = 96; // focus handles made at start; a page that needs more grows the pool when its schema arrives
+const HANDLES_PER_ROW = 2; // a control and its reset
+const HANDLES_CHROME = 16; // header buttons, the scope switch and the reset-page buttons
 const DROPDOWN_WIDTH = 220;
 const RADIO = 16; // the radio circle of a described choice
 const RADIO_DOT = 8;
@@ -37,6 +43,8 @@ export class SchemaControls {
     // controls keep their order.
     this.pool = [];
     this.cursor = 0;
+    this.active = null; // the text or list field that has the keyboard: { input, page, row, ... }
+    this.page = null; // the page being drawn, for keys that act on it
     this.menu = null; // the open dropdown: { id, choices, choose, current, selected }
     this.collapsed = new Map(); // "page:section" -> bool (advanced sections start collapsed)
   }
@@ -45,6 +53,22 @@ export class SchemaControls {
   start(cx) {
     this.cx = cx;
     while (this.pool.length < HANDLE_POOL) this.pool.push(cx.focus_handle());
+  }
+
+  /** Make sure the pool covers a page: about two handles a row (the control and its reset), one more for each choice
+   *  of a segmented or radio row, one for each section's fold, and the page's own buttons. Handles cannot be made
+   *  while drawing, so this runs when the page's schema arrives; the pool only grows. */
+  ensurePool(schema, cx = this.cx) {
+    let need = HANDLES_CHROME;
+    for (const section of schema?.sections ?? []) {
+      need += 1;
+      for (const row of section.rows) need += HANDLES_PER_ROW + (row.type === "enum" ? row.choices.length : 0);
+    }
+    try {
+      while (this.pool.length < need) this.pool.push(cx.focus_handle());
+    } catch {
+      // A context that cannot make handles now keeps the pool it has; the rest of the page stays clickable.
+    }
   }
 
   /** A page starts drawing: its controls take handles from the first one again. */
@@ -65,8 +89,9 @@ export class SchemaControls {
     return this.pool[this.cursor++] ?? null;
   }
 
-  /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. */
-  focusable(t, el, id, cx, act, ring = t.accent) {
+  /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. `step` (a
+   *  member of a group) takes the arrow keys too: it gets the key's name and returns true when it moved the focus. */
+  focusable(t, el, id, cx, act, ring = t.accent, step = null, stay = false) {
     const handle = this.handle();
     const control = el.id(id).border_1().border_color("#00000000").on_click(act);
     if (!handle) return control;
@@ -75,10 +100,25 @@ export class SchemaControls {
       .tab_stop(true)
       .focus_visible(s => s.border_color(ring))
       .on_key_down((e, kx) => {
-        if (e.key !== "enter" && e.key !== "space" && e.key !== " ") return;
-        act(e, kx);
+        if (e.key === "enter" || e.key === "space" || e.key === " ") {
+          act(e, kx);
+          if (stay) handle.focus(); // choosing redraws the page; the keyboard stays on the control
+        } else if (!step || !step(e.key, kx)) return;
         kx.stop_propagation();
       });
+  }
+
+  /** The arrow keys of a group of focusables: Left/Right (and Up/Down in a column) move the focus to the neighbour,
+   *  stopping at the ends; nothing is chosen until Enter or Space. The members are consecutive tab stops, so the
+   *  window moves the focus the way Tab does, which also draws the focus ring (a handle focused directly shows none). */
+  stepper(count, vertical = false) {
+    return index => key => {
+      const target = neighbour(index, count(), key, vertical);
+      if (target === null) return false;
+      if (target > index) globalThis.window.focus_next();
+      else if (target < index) globalThis.window.focus_prev();
+      return true;
+    };
   }
 
   button(t, id, label, cx, act, { primary = false, enabled = true } = {}) {
@@ -100,7 +140,7 @@ export class SchemaControls {
   toggle(t, id, on, cx, act, label) {
     const knob = div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted);
     // The On track is the accent colour, so the ring uses the text colour to stay visible in both states.
-    return this.focusable(t, div(), id, cx, act, t.foreground)
+    return this.focusable(t, div(), id, cx, act, t.foreground, null, true)
       .w(uiSize(40))
       .h(uiSize(24))
       .rounded(uiSize(12))
@@ -160,7 +200,7 @@ export class SchemaControls {
   /** Keys while a dropdown is open; Settings' key handler calls this first. Returns true when it took the key. */
   keyDown(event, kx) {
     const menu = this.menu;
-    if (!menu) return false;
+    if (!menu) return event.key === "escape" ? this.escape(kx) : false;
     const count = menu.choices.length;
     if (event.key === "down" || event.key === "up") menu.selected = (menu.selected + (event.key === "down" ? 1 : count - 1)) % count;
     else if (event.key === "enter" || event.key === "space" || event.key === " ") this.pick(menu, menu.selected, kx);
@@ -171,10 +211,51 @@ export class SchemaControls {
     return true;
   }
 
+  /** True while Escape has something to give up (an open menu, a field in use, refused values on the page): Settings
+   *  then takes the Escape for itself instead of closing. */
+  escapable() {
+    return Boolean(this.menu || this.active || Object.keys(this.page?.drafts ?? {}).length > 0);
+  }
+
+  /** Escape in a field gives up what was typed there: the field shows the saved value again and the keyboard goes back
+   *  to the window. With no field in use, it drops the values the service refused on the page. Either way it is taken,
+   *  so Settings stays open; the next Escape closes it. */
+  escape(kx) {
+    const entry = this.active;
+    if (entry) {
+      const state = this.rowState(entry.page, entry.row);
+      entry.discarding = true;
+      entry.programmatic = fieldText(entry.row, state.value);
+      entry.input.set_value(entry.programmatic);
+      entry.page.source.discardDraft?.(entry.page, entry.row.id);
+      this.view.handle.focus(); // the field's blur then finds nothing to save
+    } else {
+      const page = this.page;
+      const refused = Object.keys(page?.drafts ?? {});
+      if (refused.length === 0) return false;
+      for (const rowId of refused) {
+        // The field may still hold the refused text (and the keyboard): it shows the saved value and does not save again.
+        const entry = this.texts.get(`${page.key}:${rowId}`);
+        const row = page.schema.sections.flatMap(section => section.rows).find(candidate => candidate.id === rowId);
+        if (entry && row) {
+          entry.discarding = true;
+          entry.programmatic = fieldText(row, this.rowState(page, row).value);
+          entry.input.set_value(entry.programmatic);
+        }
+        page.source.discardDraft?.(page, rowId);
+      }
+      this.view.handle.focus();
+    }
+    kx.notify();
+    kx.stop_propagation();
+    return true;
+  }
+
   /** Choices side by side; one is selected. Every choice is a tab stop. */
   segmented(t, id, choices, selected, cx, choose) {
     // Never wraps: fitsSegmented only allows labels that fit one line, and the row moves the whole control below the
     // text when the row is too narrow for both.
+    const step = this.stepper(() => choices.length);
     return h_flex()
       .flex_none()
       .p(uiSize(2))
@@ -185,7 +266,7 @@ export class SchemaControls {
       .bg(t.background)
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
-        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value))
+        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
           .whitespace_nowrap()
           .px(uiSize(12))
           .py(uiSize(4))
@@ -201,13 +282,14 @@ export class SchemaControls {
   /** Choices one under the other, each with its own explanation; one is selected. Every choice is a tab stop. The
    *  default says so in its explanation, so no "Default" line is needed under the row. */
   radio(t, id, row, selected, cx, choose) {
+    const step = this.stepper(() => row.choices.length, true);
     return v_flex().w_full().gap(uiSize(10)).children(row.choices.map(({ value, label, description }, index) => {
       const on = selected === value;
       const note = value === row.default ? `${description} (Default)` : description;
       const circle = div().flex_none().w(uiSize(RADIO)).h(uiSize(RADIO)).mt(uiSize(2)).rounded(uiSize(RADIO / 2)).border_1()
         .border_color(on ? t.accent : t.muted).flex().items_center().justify_center()
         .when(on, el => el.child(div().w(uiSize(RADIO_DOT)).h(uiSize(RADIO_DOT)).rounded(uiSize(RADIO_DOT / 2)).bg(t.accent)));
-      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value))
+      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
         .w_full()
         .items_start()
         .gap(uiSize(10))
@@ -224,32 +306,77 @@ export class SchemaControls {
   /** Make the input states of a page's number and text rows. Inputs cannot be made while rendering, so a source
    *  calls this when a page's schema arrives (a page that is known at start, as a mod's, at start); render only
    *  looks them up. */
-  prepare(page) {
+  prepare(page, cx) {
     if (!page?.schema) return;
+    this.ensurePool(page.schema, cx);
     for (const section of page.schema.sections) {
       for (const row of section.rows) {
         const key = `${page.key}:${row.id}`;
         if (row.type === "number" && !this.editors.has(key)) {
           this.editors.set(key, this.view.numberEditor(
-            () => ({ value: this.rowState(page, row).value, min: row.min ?? -Number.MAX_SAFE_INTEGER, max: row.max ?? Number.MAX_SAFE_INTEGER,
-              unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true }),
+            () => {
+              // A number the service refused stays shown, beside the reason, until it is edited or Escape is pressed.
+              const state = this.rowState(page, row);
+              const shown = typeof state.draft?.value === "number" ? state.draft.value : state.value;
+              return { value: shown, min: row.min ?? -Number.MAX_SAFE_INTEGER, max: row.max ?? Number.MAX_SAFE_INTEGER,
+                unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true, words: true };
+            },
             (value, kx) => this.save(page, row, value, kx),
           ));
         }
-        if (row.type === "string" && !this.texts.has(key)) {
-          const input = InputState.new({ placeholder: String(row.default ?? "") });
-          const entry = { input, focused: false };
-          const commit = kx => {
-            const value = input.value().trim();
-            if (value !== String(this.rowState(page, row).value)) this.save(page, row, value, kx);
-          };
-          input.on("focus", (_e, kx) => { entry.focused = true; kx.notify(); });
-          input.on("blur", (_e, kx) => { entry.focused = false; commit(kx); kx.notify(); });
-          input.on("submit", (_e, kx) => { commit(kx); this.view.handle.focus(); });
-          this.texts.set(key, entry);
-        }
+        if ((row.type === "string" || row.type === "list") && !this.texts.has(key)) this.texts.set(key, this.fieldEntry(page, row));
       }
     }
+  }
+
+  /** The state behind a string or list row's field: an input, or a textarea that grows between two and six lines.
+   *  What the person types is saved when the field loses the keyboard or Enter is pressed in a one-line field; a
+   *  value the service refuses stays in the field (`draft`) with the reason until it is edited or Escape is pressed. */
+  fieldEntry(page, row) {
+    const list = row.type === "list";
+    const input = list ? TextareaState.new({ rows: LIST_MIN_ROWS }) : InputState.new({ placeholder: String(row.default ?? "") });
+    if (list) input.set_auto_grow(LIST_MIN_ROWS, LIST_MAX_ROWS);
+    const entry = { input, focused: false, page, row, programmatic: null };
+    const commit = kx => {
+      const state = this.rowState(page, row);
+      const text = input.value();
+      // A refused value is not sent again by leaving the field; it goes when it is edited.
+      if (state.draft && text === fieldText(row, state.draft.value)) return;
+      const next = list ? parseList(row, text) : text.trim();
+      if (list ? sameList(next, state.value) : next === String(state.value)) {
+        if (state.draft || state.error) page.source.discardDraft?.(page, row.id);
+        return;
+      }
+      this.save(page, row, next, kx);
+    };
+    input.on("focus", (_e, kx) => { entry.focused = true; entry.discarding = false; this.active = entry; kx.notify(); });
+    input.on("blur", (_e, kx) => {
+      entry.focused = false;
+      if (this.active === entry) this.active = null;
+      // Escape gave the text up: the blur that follows must not save it, and the field shows the saved value again.
+      const given = entry.discarding;
+      entry.discarding = false;
+      if (!given) commit(kx);
+      kx.notify();
+    });
+    input.on("change", (_e, kx) => {
+      // Typing into a refused value ends its error; the field's own `set_value` is not typing.
+      if (input.value() === entry.programmatic) return;
+      const state = this.rowState(page, row);
+      if (state.draft || state.error) page.source.discardDraft?.(page, row.id);
+      kx.notify();
+    });
+    input.on("submit", (_e, kx) => { commit(kx); this.view.handle.focus(); });
+    return entry;
+  }
+
+  /** The field shows what is saved, or the refused value while there is one; never while the person is typing or
+   *  while a save is on its way. */
+  syncField(entry, row, state) {
+    const wanted = fieldText(row, state.draft ? state.draft.value : state.value);
+    if (entry.focused || state.pending || entry.input.value() === wanted) return;
+    entry.programmatic = wanted;
+    entry.input.set_value(wanted);
   }
 
   numberControl(t, page, row) {
@@ -267,8 +394,7 @@ export class SchemaControls {
     const key = `${page.key}:${row.id}`;
     const entry = this.texts.get(key);
     if (!entry) return div().text_size(uiText.body).text_color(t.muted).child(String(state.value));
-    // Follow the saved value until the person types.
-    if (!entry.focused && entry.input.value() !== String(state.value)) entry.input.set_value(String(state.value));
+    this.syncField(entry, row, state);
     return Input.new(entry.input)
       .w(uiSize(TEXT_FIELD_WIDTH))
       .h(uiSize(CONTROL_HEIGHT))
@@ -278,6 +404,25 @@ export class SchemaControls {
       .border_color(state.error ? t.blocked : entry.focused ? t.accent : t.border)
       .bg(t.raised)
       .text_size(uiText.body)
+      .text_color(t.foreground);
+  }
+
+  /** A list row: its items in a small multi-line field, one per line or separated by commas as the row says. */
+  listControl(t, page, row, state) {
+    const entry = this.texts.get(`${page.key}:${row.id}`);
+    if (!entry) return div().text_size(uiText.body).text_color(t.muted).child(describeValue(row, state.value));
+    this.syncField(entry, row, state);
+    return Textarea.new(entry.input)
+      .w(uiSize(LIST_FIELD_WIDTH))
+      .max_w_full()
+      .px(uiSize(8))
+      .py(uiSize(5))
+      .rounded(uiSize(7))
+      .border_1()
+      .border_color(state.error ? t.blocked : entry.focused ? t.accent : t.border)
+      .bg(t.raised)
+      .text_size(uiText.body)
+      .line_height(uiSize(LIST_LINE_HEIGHT))
       .text_color(t.foreground);
   }
 
@@ -292,6 +437,7 @@ export class SchemaControls {
           ? this.segmented(t, id, row.choices, state.value, cx, save)
           : this.dropdown(t, id, row.choices, state.value, cx, save);
       case "number": return this.numberControl(t, page, row);
+      case "list": return this.listControl(t, page, row, state);
       default: return this.textControl(t, page, row, state);
     }
   }
@@ -333,11 +479,16 @@ export class SchemaControls {
   row(t, page, row, cx, section) {
     const state = this.rowState(page, row);
     const id = `schema-${slug(page.key)}-${row.id}`;
+    const rejection = this.editors.get(`${page.key}:${row.id}`)?.rejected;
     const lines = [
       ...(row.description ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(row.description)] : []),
       ...(this.showsDefault(page, row) && !isRadio(row) ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
         .child(`${state.fallback.label}: ${describeValue(row, state.fallback.value)}`)] : []),
+      // What the adapter says about the row beyond its value, as plain text ("Effective: off. Disabled in Global.").
+      ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(state.note)] : []),
       ...(state.error ? [div().id(`${id}-error`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(state.error)] : []),
+      // A number the person typed that is no number, or outside the range: said here, and the field shows what is saved.
+      ...(rejection ? [div().id(`${id}-rejected`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(rejection)] : []),
     ];
     if (isRadio(row)) return this.radioRow(t, page, row, state, cx, section, lines);
     const copy = v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(COPY_GAP))
@@ -353,8 +504,14 @@ export class SchemaControls {
       .flex_wrap()
       .child(copy)
       .child(h_flex().flex_none().max_w_full().gap(uiSize(8)).items_center().opacity(state.pending ? 0.6 : 1)
-        .child(this.control(t, page, row, state, cx))
-        .child(this.resetButton(t, page, row, state, cx)));
+        .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx))
+        .when(!state.locked, el => el.child(this.resetButton(t, page, row, state, cx))));
+  }
+
+  /** What a row shows while its page cannot be changed (see the source's `locked`): the value as plain text, with no
+   *  control to click or Tab to. A value that was never read is not guessed. */
+  lockedValue(t, row, state) {
+    return div().id(`schema-locked-${slug(row.id)}`).text_size(uiText.body).text_color(t.muted).child(state.unreadable ? "Not read" : describeValue(row, state.value));
   }
 
   /** A row whose choices explain themselves: the choices take the row's width and the reset sits at its end. The
@@ -371,19 +528,22 @@ export class SchemaControls {
       .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(10)).opacity(state.pending ? 0.6 : 1)
         .when(!repeats, el => el.child(div().text_size(uiText.body).text_color(t.foreground).child(row.label)))
         .children(lines)
-        .child(this.control(t, page, row, state, cx)))
-      .child(div().flex_none().child(this.resetButton(t, page, row, state, cx)));
+        .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx)))
+      .when(!state.locked, el => el.child(div().flex_none().child(this.resetButton(t, page, row, state, cx))));
   }
 
   /** The groups of a page: a heading, a card of rows, the section's description under it. */
   groups(t, page, cx) {
-    return page.schema.sections.map(section => this.group(t, page, section, cx).mb(uiSize(SECTION_GAP)));
+    this.page = page;
+    // Only the rows the scope offers: a row that exists only globally is not shown (or offered) in a project, and a
+    // section left without rows is not drawn.
+    return sectionsInScope(page.schema, page.scope).map(({ section, rows }) => this.group(t, page, section, cx, rows).mb(uiSize(SECTION_GAP)));
   }
 
-  group(t, page, section, cx) {
+  group(t, page, section, cx, shown = section.rows) {
     const key = `${page.key}:${section.id}`;
     const collapsed = this.collapsed.has(key) ? this.collapsed.get(key) : section.advanced === true;
-    const rows = section.rows.map(row => this.row(t, page, row, cx, section));
+    const rows = shown.map(row => this.row(t, page, row, cx, section));
     const head = section.advanced === true
       ? this.focusable(t, h_flex(), `schema-${slug(page.key)}-${section.id}-fold`, cx, (_e, kx) => { this.collapsed.set(key, !collapsed); kx.notify(); })
         .items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).cursor_pointer().text_size(uiText.body).font_semibold().text_color(t.foreground)

@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
 import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
+import { describeValue, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
 
 // A scripted settings service on the other end of a Herdr `Stream`: it answers the way the real host does
 // (docs/settings-service/contract-v1.md in the pierdr repository), and tests change what it does next.
@@ -11,7 +12,8 @@ const schema = {
   scopes: ["global", "project"],
   sections: [{ id: "main", title: "Main", rows: [
     { id: "flag", label: "Flag", type: "boolean", default: false, scopes: ["global", "project"] },
-    { id: "size", label: "Size", type: "number", integer: true, min: 1, max: 10, default: 3, unit: "rows", scopes: ["global"] },
+    { id: "size", label: "Size", type: "number", integer: true, min: 1, max: 10, default: 3, unit: "rows", scopes: ["global"], reload: "live" },
+    { id: "keys", label: "Keys", type: "list", separator: "comma", default: ["tab"], scopes: ["global"], reload: "reload" },
   ] }],
 };
 
@@ -19,7 +21,9 @@ function service() {
   const state = {
     stores: { global: { revision: "r1:a", values: { flag: { value: false, origin: "default", overridden: false }, size: { value: 3, origin: "default", overridden: false } } },
       project: { revision: "r1:p", values: { flag: { value: false, origin: "default", overridden: false } } } },
-    fail: null as null | { code: string; retryable?: boolean },
+    fail: null as null | { code: string; retryable?: boolean; message?: string; details?: object },
+    reload: "live" as string,
+    problems: [] as object[],
     silent: false,
     seen: [] as any[],
     exit: null as null | ((exit: unknown) => void),
@@ -37,11 +41,11 @@ function service() {
       state.seen.push(request);
       if (state.silent) return;
       const { id, op, params } = request;
-      if (state.fail && op.startsWith("settings.set")) { reply(id, { ok: false, error: { code: state.fail.code, message: "refused", retryable: state.fail.retryable ?? false } }); return; }
+      if (state.fail && op.startsWith("settings.set")) { reply(id, { ok: false, error: { code: state.fail.code, message: state.fail.message ?? "refused", retryable: state.fail.retryable ?? false, details: state.fail.details } }); return; }
       switch (op) {
         case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: [] } });
         case "target.resolve": return reply(id, { ok: true, result: { target: { agentDir: "/a", projectRoot: "/p", scopes: ["global", "project"], projectWritable: true }, targetId: "t1:x" } });
-        case "settings.list": return reply(id, { ok: true, result: { extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }], problems: [] } });
+        case "settings.list": return reply(id, { ok: true, result: { extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }], problems: state.problems } });
         case "settings.describe": return reply(id, { ok: true, result: { schema } });
         case "settings.read": return reply(id, { ok: true, result: { scope: params.scope, ...state.stores[params.scope as "global"] } });
         case "settings.set":
@@ -50,7 +54,7 @@ function service() {
           if (params.expectedRevision !== store.revision) return reply(id, { ok: false, error: { code: "STALE_REVISION", message: "stale", retryable: true, details: { currentRevision: store.revision } } });
           store.revision = `r1:${++counter}`;
           store.values[params.rowId as "flag"] = op === "settings.set" ? { value: params.value, origin: params.scope, overridden: true } : { value: schema.sections[0].rows.find(r => r.id === params.rowId)!.default, origin: "default", overridden: false };
-          return reply(id, { ok: true, result: { scope: params.scope, revision: store.revision, values: { [params.rowId]: store.values[params.rowId as "flag"] }, reload: "live" } });
+          return reply(id, { ok: true, result: { scope: params.scope, revision: store.revision, values: { [params.rowId]: store.values[params.rowId as "flag"] }, reload: state.reload } });
         }
       }
     },
@@ -217,4 +221,252 @@ test("the picker lists running Pis, then each machine's default Pi and its open 
   expect(found[0]).toMatchObject({ kind: "pi", machine: "zinpc", request: { agentDir: "/home/u/.pi/agent", pi: { pid: 4242 } } });
   expect(found[3].request).toEqual({});
   expect(found[4].request).toEqual({ projectRoot: "/home/u/proj" });
+});
+// LPT-2240: list rows, kept drafts, row notes, reload sentences, scope-aware rows, the session in the target, problems.
+
+const listRow = (extra: object = {}) => ({ id: "keys", label: "Keys", type: "list", separator: "comma", default: ["tab", "right"], ...extra });
+const schemaWith = (...rows: object[]) => ({ version: 1, extension: { id: "x", title: "X" }, sections: [{ id: "s", title: "S", rows }] });
+
+test("arrow keys move within a group of choices and stop at its ends; other keys are not the group's", () => {
+  expect(neighbour(0, 3, "right")).toBe(1);
+  expect(neighbour(1, 3, "left")).toBe(0);
+  expect(neighbour(2, 3, "right")).toBe(2);
+  expect(neighbour(0, 3, "left")).toBe(0);
+  // A row of segments ignores Up/Down (the page scrolls); a column of radios takes them too.
+  expect(neighbour(0, 3, "down")).toBeNull();
+  expect(neighbour(0, 3, "down", true)).toBe(1);
+  expect(neighbour(1, 3, "up", true)).toBe(0);
+  expect(neighbour(1, 3, "tab")).toBeNull();
+  expect(neighbour(1, 3, "enter", true)).toBeNull();
+});
+
+test("an adapter message that names the item is not prefixed again", () => {
+  expect(errorText({ code: "INVALID_VALUE", message: "Not allowed.", details: { index: 1 } })).toBe("Item 2: Not allowed.");
+  expect(errorText({ code: "INVALID_VALUE", message: "Invalid value for x: item 2 is not bell.", details: { index: 1 } })).toBe("Invalid value for x: item 2 is not bell.");
+});
+
+test("a list row is a valid schema row with a separator, and nothing else is", () => {
+  expect(validateSchema(schemaWith(listRow())).ok).toBe(true);
+  expect(validateSchema(schemaWith(listRow({ separator: "line", default: [], minItems: 0, maxItems: 5, itemMaxLength: 40 }))).ok).toBe(true);
+  expect(validateSchema(schemaWith(listRow({ separator: undefined }))).errors[0]).toContain("separator");
+  expect(validateSchema(schemaWith(listRow({ separator: "tab" }))).ok).toBe(false);
+  expect(validateSchema(schemaWith(listRow({ default: "tab" }))).errors[0]).toContain("list of text items");
+  expect(validateSchema(schemaWith(listRow({ default: [1] }))).ok).toBe(false);
+  expect(validateSchema(schemaWith(listRow({ maxItems: 0 }))).ok).toBe(false);
+  expect(validateSchema(schemaWith(listRow({ minItems: 3, maxItems: 2 }))).ok).toBe(false);
+  expect(validateSchema(schemaWith(listRow({ minItems: 2, default: ["a"] }))).errors[0]).toContain("default that the row itself refuses");
+});
+
+test("a list's field text and items convert both ways: trimmed, blanks dropped, the row's separator", () => {
+  const comma = listRow();
+  const line = listRow({ separator: "line", default: [] });
+  expect(formatList(comma, ["tab", "ctrl+q"])).toBe("tab, ctrl+q");
+  expect(formatList(line, ["bell", "command: say hi, there"])).toBe("bell\ncommand: say hi, there");
+  expect(parseList(comma, " tab ,ctrl+q,, \n shift+tab ")).toEqual(["tab", "ctrl+q", "shift+tab"]);
+  expect(parseList(line, "bell\r\n\n command: say hi, there \n")).toEqual(["bell", "command: say hi, there"]);
+  expect(parseList(comma, "")).toEqual([]);
+  expect(fieldText(comma, ["a", "b"])).toBe("a, b");
+  expect(fieldText(listRow({ type: "string" }), "text")).toBe("text");
+  expect(describeValue(comma, ["a", "b"])).toBe("a, b");
+  expect(describeValue(comma, [])).toBe("None");
+  expect(sameList(["a", "b"], ["a", "b"])).toBe(true);
+  expect(sameList(["a", "b"], ["b", "a"])).toBe(false);
+  expect(sameList(["a"], "a")).toBe(false);
+});
+
+test("a list value fits its row by its item and size limits", () => {
+  const row = listRow({ minItems: 1, maxItems: 2, itemMaxLength: 4 });
+  expect(fitsRow(row, ["tab"])).toBe(true);
+  expect(fitsRow(row, [])).toBe(false);
+  expect(fitsRow(row, ["a", "b", "c"])).toBe(false);
+  expect(fitsRow(row, ["toolong"])).toBe(false);
+  expect(fitsRow(row, ["a", " "])).toBe(false);
+  expect(fitsRow(row, "tab")).toBe(false);
+});
+
+test("a row's scopes decide what a scope shows: rows that exist only globally and sections left empty are left out", () => {
+  const two = { version: 1, extension: { id: "x", title: "X" }, sections: [
+    { id: "a", title: "A", rows: [{ id: "q", label: "Q", type: "boolean", default: false, scopes: ["global", "project"] }, { id: "n", label: "N", type: "boolean", default: false, scopes: ["global"] }] },
+    { id: "b", title: "B", rows: [{ id: "m", label: "M", type: "boolean", default: false, scopes: ["global"] }] },
+    { id: "c", title: "C", rows: [{ id: "free", label: "Free", type: "boolean", default: false }] },
+  ] };
+  expect(sectionsInScope(two, "global").map(entry => entry.rows.map(row => row.id))).toEqual([["q", "n"], ["m"], ["free"]]);
+  expect(sectionsInScope(two, "project").map(entry => [entry.section.id, entry.rows.map(row => row.id)])).toEqual([["a", ["q"]], ["c", ["free"]]]);
+});
+
+test("the page says when changes apply from the rows' own reload levels, naming rows or sections", () => {
+  const rows = (...levels: (string | undefined)[]) => levels.map((reload, index) => ({ id: `r${index}`, label: `Row ${index}`, type: "boolean", default: false, reload }));
+  const page = (...sections: object[][]) => ({ version: 1, extension: { id: "x", title: "X" }, sections: sections.map((section, index) => ({ id: `s${index}`, title: `Section ${index}`, rows: section })) });
+  expect(reloadSummary(page(rows("live", undefined)), "global")).toBe("Changes apply as you edit.");
+  expect(reloadSummary(page(rows("live", "reload")), "global")).toBe("Changes apply as you edit, except Row 1 after you reload Pi (/reload).");
+  expect(reloadSummary(page(rows("reload", "reload")), "global")).toBe("Changes apply after you reload Pi (/reload).");
+  expect(reloadSummary(page(rows("restart")), "global")).toBe("Changes apply after you restart Pi.");
+  expect(reloadSummary(page(rows("live", "reload", "reload", "reload", "reload", "restart"), rows("live")), "global"))
+    .toBe("Changes apply as you edit, except Section 0 after you restart Pi.");
+  expect(reloadSummary(page(rows("live", "reload", "reload", "reload", "reload"), rows("live", "restart")), "global"))
+    .toBe("Changes apply as you edit, except Section 0 after you reload Pi (/reload); Row 1 after you restart Pi.");
+  // A row the scope does not offer does not count in it.
+  const scoped = page([{ id: "g", label: "G", type: "boolean", default: false, reload: "reload", scopes: ["global"] }, { id: "p", label: "P", type: "boolean", default: false, scopes: ["global", "project"] }]);
+  expect(reloadSummary(scoped, "project")).toBe("Changes apply as you edit.");
+  expect(reloadSummary(scoped, "global")).toBe("Changes apply as you edit, except G after you reload Pi (/reload).");
+});
+
+test("a row's note comes from the read values as plain text and is empty otherwise", async () => {
+  const { fake, model } = rig();
+  fake.state.stores.global.values.flag = { value: false, origin: "global", overridden: true, note: "Effective: off. Disabled in Global." } as any;
+  fake.state.stores.global.values.size = { value: 3, origin: "default", overridden: false, note: "   " } as any;
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  expect(model.rowState(page, schema.sections[0].rows[0]).note).toBe("Effective: off. Disabled in Global.");
+  expect(model.rowState(page, schema.sections[0].rows[1]).note).toBeNull();
+  expect(model.rowState(page, schema.sections[0].rows[2]).note).toBeNull();
+});
+
+test("a refused list keeps what was typed with the reason and the item until it is edited, and a save clears it", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const keys = schema.sections[0].rows[2];
+  fake.state.fail = { code: "INVALID_VALUE", message: "That shortcut is already used by Confirm.", details: { rowId: "keys", index: 1 } };
+  await model.set(page, "keys", ["tab", "enter"]);
+  const refused = model.rowState(page, keys);
+  expect(refused.error).toBe("Item 2: That shortcut is already used by Confirm.");
+  expect(refused.draft).toEqual({ value: ["tab", "enter"] });
+  expect(refused.value).toEqual(["tab"]); // what is saved is unchanged
+  expect(refused.overridden).toBe(false);
+  // Refreshing the page does not drop the draft.
+  await model.load("demo");
+  expect(model.rowState(page, keys).draft).toEqual({ value: ["tab", "enter"] });
+  // Editing it (or Escape) drops draft and error together.
+  model.discardDraft(page, "keys");
+  expect(model.rowState(page, keys)).toMatchObject({ error: null, draft: undefined, value: ["tab"] });
+  // A later save that the service accepts leaves no draft behind.
+  fake.state.fail = null;
+  await model.set(page, "keys", ["tab", "x"]);
+  expect(model.rowState(page, keys)).toMatchObject({ value: ["tab", "x"], draft: undefined, error: null, overridden: true });
+});
+
+test("a refused value of a number or text row is kept the same way, and a refused scope's value does not follow into another", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const size = schema.sections[0].rows[1];
+  fake.state.fail = { code: "WRITE_FAILED", retryable: true };
+  await model.set(page, "size", 8);
+  expect(model.rowState(page, size)).toMatchObject({ value: 3, draft: { value: 8 } });
+  expect(model.rowState(page, size).error).toBe(errorText({ code: "WRITE_FAILED" }));
+  model.setScope(page, "project");
+  model.setScope(page, "global");
+  expect(model.rowState(page, size)).toMatchObject({ draft: undefined, error: null });
+});
+
+test("an error about the store goes with the next read that works; the error of a refused value stays until it is edited", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const size = schema.sections[0].rows[1];
+  const keys = schema.sections[0].rows[2];
+  fake.state.fail = { code: "WRITE_FAILED", retryable: true };
+  await model.set(page, "size", 8);
+  fake.state.fail = { code: "INVALID_VALUE", message: "Not allowed.", details: { index: 0 } };
+  await model.set(page, "keys", ["x"]);
+  expect(model.rowState(page, size)).toMatchObject({ error: errorText({ code: "WRITE_FAILED" }), draft: { value: 8 } });
+  await model.load("demo"); // Reload: the stores read fine
+  expect(model.rowState(page, size)).toMatchObject({ error: null, draft: undefined });
+  expect(model.rowState(page, keys)).toMatchObject({ error: "Item 1: Not allowed.", draft: { value: ["x"] } });
+});
+
+test("a write in one scope reads the other scopes again, so their effective values follow it", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const flag = schema.sections[0].rows[0];
+  model.setScope(page, "project");
+  expect(model.rowState(page, flag).value).toBe(false);
+  model.setScope(page, "global");
+  fake.state.stores.project.values.flag = { value: true, origin: "global", overridden: false } as any; // what the project now inherits
+  await model.set(page, "size", 5);
+  model.setScope(page, "project");
+  expect(model.rowState(page, flag)).toMatchObject({ value: true, overridden: false });
+  expect(fake.state.seen.filter(request => request.op === "settings.read" && request.params.scope === "project").length).toBeGreaterThan(1);
+});
+
+test("what a write still needs is told by row, and a write that needs nothing ends the wait", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  expect(model.reloadNotice(page)).toBeNull();
+  fake.state.reload = "reload";
+  await model.set(page, "keys", ["a"]);
+  expect(model.reloadNotice(page)).toBe("Reload Pi (/reload) to apply: Keys.");
+  fake.state.reload = "restart";
+  await model.set(page, "flag", true);
+  expect(model.reloadNotice(page)).toBe("Restart Pi to apply: Flag. Reload Pi (/reload) to apply: Keys.");
+  fake.state.reload = "live"; // the adapter says this write put the row back to what the running Pi has
+  await model.set(page, "keys", ["tab"]);
+  expect(model.reloadNotice(page)).toBe("Restart Pi to apply: Flag.");
+});
+
+test("the Pi's session reaches the target from its label, only as absolute paths", () => {
+  const located = (extra: object) => locateTarget({ address: "t1", state: "live", pid: 4242, labels: { "pierdr.target": label(extra) } }) as any;
+  expect(located({ sessionFile: "/home/u/.pi/agent/sessions/a.jsonl", sessionLeaf: "leaf1" }).target)
+    .toMatchObject({ sessionFile: "/home/u/.pi/agent/sessions/a.jsonl", sessionLeaf: "leaf1" });
+  expect(located({ sessionFile: "/s.jsonl" }).target).toMatchObject({ sessionFile: "/s.jsonl" });
+  expect("sessionLeaf" in located({ sessionFile: "/s.jsonl" }).target).toBe(false);
+  expect("sessionFile" in located({ sessionFile: "relative.jsonl", sessionLeaf: "leaf1" }).target).toBe(false);
+  expect("sessionLeaf" in located({ sessionFile: "relative.jsonl", sessionLeaf: "leaf1" }).target).toBe(false);
+  expect("sessionFile" in located({}).target).toBe(false);
+  // The picker's request carries it to the host.
+  const [entry] = candidates({ terminals: [{ address: "t1", state: "live", pid: 4242, labels: { "pierdr.target": label({ sessionFile: "/s.jsonl", sessionLeaf: "l" }) } }] });
+  expect(entry.request).toMatchObject({ sessionFile: "/s.jsonl", sessionLeaf: "l", pi: { pid: 4242 } });
+});
+
+test("the service's problems stay on the model for the page list, beside the extensions that work", async () => {
+  const { fake, model } = rig();
+  fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service. Update Pierdr on this machine." }];
+  await model.select(choice);
+  expect(model.phase).toBe("ready");
+  expect(model.extensions.map((extension: any) => extension.id)).toEqual(["demo"]);
+  expect(model.problems).toEqual(fake.state.problems);
+});
+test("a page with no store refuses to write, plainly, and its rows are locked and unread", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const row = schema.sections[0].rows[0];
+  delete page.stores.global; // the read never worked in this scope
+  expect(model.locked(page)).toMatchObject({ kind: "unreadable" });
+  expect(model.rowState(page, row)).toMatchObject({ locked: true, unreadable: true });
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", true);
+  expect(fake.state.seen.length).toBe(before); // nothing was sent
+  expect(page.rowErrors.flag).toContain("Nothing can be changed");
+  expect(page.rowErrors.flag).not.toContain("revision");
+});
+
+test("a project that is not trusted is read-only: values shown, writes refused before the service", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  model.resolved.projectWritable = false;
+  await model.load("demo");
+  const page = model.page("demo");
+  const row = schema.sections[0].rows[0];
+  expect(model.locked(page)).toBeNull(); // global is still writable
+  model.setScope(page, "project");
+  expect(model.locked(page)).toMatchObject({ kind: "untrusted" });
+  expect(model.rowState(page, row)).toMatchObject({ locked: true, unreadable: false, value: false });
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", true);
+  await model.resetRow(page, "flag");
+  expect(fake.state.seen.length).toBe(before);
+  expect(page.rowErrors.flag).toContain("cannot be changed here");
+  model.setScope(page, "global");
+  expect(model.locked(page)).toBeNull();
 });

@@ -2,7 +2,11 @@
 // shows as text. Sources are the Pi settings service (pi-model.js) and the mods that declare settings in their
 // mod.json (mod-model.js). No Herdr imports: it runs under `bun test` and in the Settings window.
 
-export const ROW_TYPES = ["boolean", "number", "string", "enum"];
+export const ROW_TYPES = ["boolean", "number", "string", "enum", "list"];
+
+export const LIST_SEPARATORS = ["line", "comma"];
+const LIST_DEFAULT_MAX_ITEMS = 200;
+const LIST_DEFAULT_ITEM_LENGTH = 400;
 
 const ID = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const MAX_TITLE = 200;
@@ -26,6 +30,15 @@ export function fitsSegmented(choices) {
   return width <= SEGMENT_WIDTH;
 }
 
+/** Arrow keys inside a group of choices: Left/Right (and Up/Down in a column) give the neighbour to focus, stopping at
+ *  the ends; the first or last stays where it is. Any other key is null: the group does not take it. */
+export function neighbour(index, count, key, vertical = false) {
+  const forward = key === "right" || (vertical && key === "down");
+  const backward = key === "left" || (vertical && key === "up");
+  if (!forward && !backward) return null;
+  return Math.min(count - 1, Math.max(0, index + (forward ? 1 : -1)));
+}
+
 /** An enum whose choices all explain themselves is a radio list: the explanations need room a segment lacks. */
 export function isRadio(row) {
   return row.type === "enum" && Array.isArray(row.choices) && row.choices.length >= 2
@@ -37,7 +50,68 @@ export function describeValue(row, value) {
   if (row.type === "boolean") return value ? "On" : "Off";
   if (row.type === "enum") return row.choices.find(choice => choice.value === value)?.label ?? String(value);
   if (row.type === "number") return `${value}${row.unit ? ` ${row.unit}` : ""}`;
+  if (row.type === "list") return Array.isArray(value) && value.length > 0 ? value.join(", ") : "None";
   return value === "" ? "Not set" : String(value);
+}
+
+/** The text a list row's field shows: one item per line, or the items separated by a comma and a space. */
+export function formatList(row, items) {
+  const list = Array.isArray(items) ? items : [];
+  return list.join(row.separator === "comma" ? ", " : "\n");
+}
+
+/** The items of a list row's field text: split on the row's separator, trimmed, blanks dropped. The service checks the
+ *  items; this only turns what was typed into the array it expects (an empty field is an empty list). */
+export function parseList(row, text) {
+  return String(text ?? "").split(row.separator === "comma" ? /[,\n]/ : /\r?\n/).map(item => item.trim()).filter(item => item !== "");
+}
+
+/** Whether two list values are the same items in the same order. */
+export function sameList(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/** A row's value as the draft text of its field: what a person types is text, whatever the row's type. */
+export function fieldText(row, value) {
+  if (row.type === "list") return formatList(row, value);
+  return String(value ?? "");
+}
+
+/** The rows of a section that the scope offers. A row that names no scopes is offered in every one. */
+export function rowsInScope(section, scope) {
+  return section.rows.filter(row => !Array.isArray(row.scopes) || row.scopes.includes(scope));
+}
+
+/** The sections of a schema that have something to show in the scope, each with only its rows of that scope. */
+export function sectionsInScope(schema, scope) {
+  return schema.sections.map(section => ({ section, rows: rowsInScope(section, scope) })).filter(entry => entry.rows.length > 0);
+}
+
+const joinNames = names => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/**
+ * What the page says about when changes apply, from the rows' own `reload` levels: "live" rows apply at once, the
+ * others after Pi reloads or restarts. A section is named instead of its rows when all of its rows wait or when more
+ * than three do. Always a sentence, so the page never promises "Changes apply as you edit" about a row that does not.
+ */
+export function reloadSummary(schema, scope) {
+  const waits = { reload: [], restart: [] };
+  let live = 0;
+  for (const { section, rows } of sectionsInScope(schema, scope)) {
+    const late = rows.filter(row => row.reload === "reload" || row.reload === "restart");
+    live += rows.length - late.length;
+    if (late.length === 0) continue;
+    const names = late.length === rows.length || late.length > 3 ? [section.title] : late.map(row => row.label);
+    waits[late.some(row => row.reload === "restart") ? "restart" : "reload"].push(...names);
+  }
+  const parts = [
+    ...(waits.reload.length ? [`${joinNames(waits.reload)} after you reload Pi (/reload)`] : []),
+    ...(waits.restart.length ? [`${joinNames(waits.restart)} after you restart Pi`] : []),
+  ];
+  if (parts.length === 0) return "Changes apply as you edit.";
+  if (live === 0 && waits.restart.length === 0) return "Changes apply after you reload Pi (/reload).";
+  if (live === 0 && waits.reload.length === 0) return "Changes apply after you restart Pi.";
+  return `Changes apply as you edit, except ${parts.join("; ")}.`;
 }
 
 /** Whether `value` is a legal value of the row: the right type and inside the row's own limits. */
@@ -54,6 +128,11 @@ export function fitsRow(row, value) {
       if (row.pattern !== undefined && !new RegExp(row.pattern).test(value)) return false;
       return true;
     case "enum": return Array.isArray(row.choices) && row.choices.some(choice => choice.value === value);
+    case "list": {
+      if (!Array.isArray(value) || !value.every(item => typeof item === "string" && item.trim() !== "")) return false;
+      if (value.length < (row.minItems ?? 0) || value.length > (row.maxItems ?? LIST_DEFAULT_MAX_ITEMS)) return false;
+      return value.every(item => item.length <= (row.itemMaxLength ?? LIST_DEFAULT_ITEM_LENGTH));
+    }
     default: return false;
   }
 }
@@ -97,6 +176,14 @@ function checkRow(row, where, problems) {
       }
       break;
     }
+    case "list":
+      if (!LIST_SEPARATORS.includes(row.separator)) problems.push(`${name} needs a separator of "line" or "comma"`);
+      for (const key of ["minItems", "maxItems", "itemMaxLength"]) {
+        if (row[key] !== undefined && !(Number.isInteger(row[key]) && row[key] >= (key === "minItems" ? 0 : 1))) problems.push(`${name} has a ${key} that is not a whole number`);
+      }
+      if (Number.isInteger(row.minItems) && Number.isInteger(row.maxItems) && row.minItems > row.maxItems) problems.push(`${name} has a minItems above its maxItems`);
+      if (!Array.isArray(row.default) || !row.default.every(item => typeof item === "string")) problems.push(`${name} has a default that is not a list of text items`);
+      break;
     default:
   }
   if (problems.some(problem => problem.startsWith(name))) return;

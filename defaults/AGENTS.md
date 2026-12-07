@@ -1939,8 +1939,10 @@ All of it is in `herdr.d.ts`. In short:
 - Settings of your own: a mod adds global settings to App Settings with `"settings": { "storage":
   "<shared key>", "schema": {...} }` in its `mod.json`. `schema` is a version 1 settings schema
   (`extension: { id, title, description? }`, `sections: [{ id, title, description?, rows }]`; row types
-  `boolean`, `number`, `string` and `enum`, each with `label`, `description?` and a mandatory `default`;
-  an enum whose choices all have a `description` shows as a radio list). Settings shows a page titled
+  `boolean`, `number`, `string`, `enum` and `list`, each with `label`, `description?` and a mandatory `default`;
+  an enum whose choices all have a `description` shows as a radio list; a `list` holds an array of text
+  items, needs `separator: "line"` or `"comma"` (one item per line, or comma-separated in a small
+  multi-line field) and may limit itself with `minItems`, `maxItems` and `itemMaxLength`). Settings shows a page titled
   `extension.title` while the mod is loaded and keeps every value as a field of the object under
   `storage` (`setShared`), so the mod reads `shared(storage)?.[rowId] ?? default` and re-renders at
   once, and the values survive a restart. A missing, wrongly typed or out-of-range field means the row's

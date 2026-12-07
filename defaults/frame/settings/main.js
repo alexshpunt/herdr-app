@@ -56,6 +56,16 @@ function sleepNumber(seconds) {
     label: seconds === 0 ? "Off" : null };
 }
 
+/** What to tell the person whose number was refused. A page that names its range in words (`words`, an extension's
+ *  number row) says what kind of number and from where to where; Look keeps its short form. */
+function rejectedNumber({ min, max, unit, fractional, words }) {
+  if (!words) return `Enter ${min}–${max}${unit}.`;
+  const low = min > -Number.MAX_SAFE_INTEGER;
+  const high = max < Number.MAX_SAFE_INTEGER;
+  const range = low && high ? ` from ${min} to ${max}` : low ? ` of at least ${min}` : high ? ` of at most ${max}` : "";
+  return `Enter ${fractional === false ? "a whole number" : "a number"}${range}${unit}.`;
+}
+
 function parseNumber(draft, { min, max, fractional, scale = 1 }) {
   const text = draft.trim();
   if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return null;
@@ -341,7 +351,7 @@ export default class Settings extends View {
       if (draft.trim() !== String(shown.value)) {
         const value = parseNumber(draft, shown);
         if (value === null) {
-          editor.rejected = `Enter ${shown.min}–${shown.max}${shown.unit}.`;
+          editor.rejected = rejectedNumber(shown);
         } else if (value !== shown.value * (shown.scale ?? 1)) {
           editor.save(value, cx);
         }
@@ -1419,6 +1429,14 @@ export default class Settings extends View {
       .children(
         [...SECTIONS, ...this.providers.flatMap((source) => source.navGroups().flatMap((group) => [...(group.heading ? [{ heading: group.heading }] : []), ...group.entries]))].map((s) => {
           if (s.heading) return div().px(uiSize(10)).pt(uiSize(14)).pb(uiSize(4)).text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
+          // An entry that cannot be opened (an extension the service could not read): muted, with why under its name.
+          if (s.disabled) {
+            return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_start().rounded(uiSize(7)).tooltip(s.hint ?? s.title)
+              .child(div().mt(uiSize(2)).flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(t.dim)))
+              .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
+                .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
+                .when(Boolean(s.hint), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
+          }
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
@@ -1431,16 +1449,18 @@ export default class Settings extends View {
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
             .on_click((_e, cx) => this.showSection(s.id, cx))
-            .child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
+            // The icon never shrinks away; a long title is cut with an ellipsis instead.
+            .child(div().flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim)))
+            .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
+            .when(s.id === "updates" && waiting, (el) => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
         }),
       );
     return h_flex()
       .id("settings")
       .track_focus(this.handle)
-      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel())), (el) => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || this.owner(this.section)?.escapable?.()), (el) => el.on_action("overlay.close", (_e, cx) => {
         if (this.numberEdit) this.cancelNumber(cx);
+        else if (this.owner(this.section)?.escapable?.()) this.owner(this.section).keyDown({ key: "escape" }, cx);
         else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
         else {
           this.picking = null;
