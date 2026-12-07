@@ -25,6 +25,27 @@ const proof = (hash, token) => hashValid(hash) && typeof token === 'string' && /
 const validV2 = value => value?.version === 2 && typeof value.targetSession === 'string' && value.targetSession && (value.owner === null || identity(value.owner)) && address(value.active) && Number.isSafeInteger(value.ownerRevision) && value.ownerRevision >= 0 && (value.pending === null || (value.pending && typeof value.pending.operationId === 'string' && value.pending.operationId && address(value.pending.source) && hashValid(value.pending.tokenHash))) && (value.arrival === null || (value.arrival && typeof value.arrival.operationId === 'string' && address(value.arrival.terminal) && hashValid(value.arrival.tokenHash)));
 
 /**
+ * Whether a recorded owner is provably gone: its terminal no longer exists or finished, or its Pi exited
+ * and left the terminal to another process. A sleeping or waking owner is alive, and anything that cannot
+ * be told (a failed read, a Pi still starting, a replaced session) counts as alive.
+ */
+async function ownerGone(core, owner) {
+  let record;
+  try { record = await core.call('terminal.get', { terminal: owner.terminal }); }
+  catch (cause) { return cause?.code === 'not_found'; }
+  if (record?.state === 'finished') return true;
+  if (record?.state !== 'live') return false;
+  let pi;
+  try { pi = JSON.parse(record.labels?.['herdr.pi'] ?? 'null'); } catch { return false; }
+  if (pi?.version !== 1 || !Number.isSafeInteger(pi.pid) || typeof pi.session !== 'string' || !pi.session || pi.session !== owner.session) return false;
+  if (record.pid === pi.pid || record.foreground?.pid === pi.pid || rpcChildOf(record, pi, pi.pid, pi.session)) return false;
+  const crash = record._herdr_pi_crash;
+  if (Number.isInteger(crash?.signal) && crash.pid === pi.pid && crash.session === pi.session) return true;
+  // The terminal's own process is in the foreground again: the shell the Pi was started from.
+  return Number.isSafeInteger(record.pid) && record.foreground?.pid === record.pid;
+}
+
+/**
  * Persist ownership on the target core. The immutable launch label supplies the
  * first owner before any document exists; a released document must remain explicit.
  * `caller` is authenticated by the bridge, and `expected` is an inspected Pi identity.
@@ -84,9 +105,12 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     // The next claim replaces it using the same CAS revision.
     const owner = stored ? (stored.targetSession === targetSession ? stored.owner : null) : initial;
     if (action === 'read') return { owner, revision: logicalRevision };
+    // An owner that no longer exists cannot release or answer for its agents; anyone may take over or
+    // release them, still under the revision check below.
+    const departed = !!owner && owner.session !== caller.session && await ownerGone(core, owner);
     if (action === 'claim' && owner?.session === caller.session) return { owner, revision: logicalRevision };
-    if (action === 'claim' && owner) throw error('HERDR_OWNERSHIP_BUSY', 'Another agent owns this agent; its owner must release it first');
-    if (action === 'release' && owner?.session !== caller.session)
+    if (action === 'claim' && owner && !departed) throw error('HERDR_OWNERSHIP_BUSY', 'Another agent owns this agent; its owner must release it first');
+    if (action === 'release' && owner?.session !== caller.session && !departed)
       throw error('HERDR_OWNERSHIP_NOT_OWNER', 'Only the current owner can release this agent');
     if (action === 'release' && revision !== logicalRevision)
       throw error('HERDR_OWNERSHIP_STALE', 'Ownership changed; inspect it before releasing the agent');

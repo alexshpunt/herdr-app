@@ -24,11 +24,11 @@ struct Edge {
 
 /// The same terminal under any spelling: a bare id matches that id on any machine, a qualified one only its machine.
 fn same(a: &str, b: &str) -> bool {
-    let split = |address: &str| {
+    fn split(address: &str) -> (Option<&str>, &str) {
         address
             .split_once('/')
             .map_or((None, address), |(m, id)| (Some(m), id))
-    };
+    }
     let ((ma, ia), (mb, ib)) = (split(a), split(b));
     ia == ib && (ma == mb || ma.is_none() || mb.is_none())
 }

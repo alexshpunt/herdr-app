@@ -7,7 +7,7 @@ import { ownership } from '../ownership.mjs';
 const target = { pid: 22, session: 'worker' };
 const alice = { terminal: 'workstation/t1', session: 'alice' };
 const bob = { terminal: 'workstation/t2', session: 'bob' };
-function fixture({ marker, unknown = false } = {}) {
+function fixture({ marker, unknown = false, others = {} } = {}) {
   let value = null, version = 0, writes = 0;
   const record = { address: 't9', state: 'live', pid: 22, labels: {
     'herdr.pi': JSON.stringify({ version: 1, ...target }),
@@ -16,6 +16,10 @@ function fixture({ marker, unknown = false } = {}) {
   const calls = [];
   return { record, calls, get writes() { return writes; }, async call(method, args) {
     calls.push([method, structuredClone(args)]);
+    if (method === 'terminal.get' && args.terminal in others) {
+      if (others[args.terminal] instanceof Error) throw others[args.terminal];
+      return structuredClone(others[args.terminal]);
+    }
     if (method === 'terminal.get') return structuredClone(record);
     if (method === 'doc.get') return { value: structuredClone(value), version };
     if (method === 'doc.set') {
@@ -61,6 +65,48 @@ test('initial launch ownership prevents adoption until the owner releases it', a
   assert.equal((await run(core, 'read')).owner, null);
   assert.equal((await run(core, 'claim', bob)).owner.session, bob.session);
   await assert.rejects(run(core, 'release', alice));
+});
+
+const ownerPi = { version: 1, pid: 7, session: alice.session };
+const ownerRecord = (extra = {}) => ({ address: 't1', state: 'live', pid: 7, foreground: { pid: 7 }, labels: { 'herdr.pi': JSON.stringify(ownerPi) }, ...extra });
+const gone = {
+  'a terminal that no longer exists': Object.assign(new Error('not found'), { code: 'not_found' }),
+  'a finished terminal': ownerRecord({ state: 'finished', pid: null, foreground: null }),
+  'a Pi that exited and left its shell': ownerRecord({ pid: 3, foreground: { pid: 3 } }),
+  'a Pi killed by a signal': ownerRecord({ pid: 3, foreground: { pid: 5 }, _herdr_pi_crash: { signal: 9, pid: 7, session: alice.session } }),
+};
+for (const [name, state] of Object.entries(gone)) {
+  test(`${name} no longer owns its helper: another agent claims it and releases it`, async () => {
+    const core = fixture({ marker: alice, others: { [alice.terminal]: state } });
+    const claimed = await run(core, 'claim', bob);
+    assert.equal(claimed.owner.session, bob.session);
+    const released = await run(core, 'release', bob, target, claimed.revision);
+    assert.equal(released.owner, null);
+  });
+  test(`${name} can have its helper released by someone else, once, at the read revision`, async () => {
+    const core = fixture({ marker: alice, others: { [alice.terminal]: state } });
+    const { revision } = await run(core, 'read');
+    await assert.rejects(run(core, 'release', bob, target, revision + 1), error => error.code === 'HERDR_OWNERSHIP_STALE');
+    assert.equal((await run(core, 'release', bob, target, revision)).owner, null);
+  });
+}
+
+test('a live, sleeping, replaced or unreadable owner keeps its helper', async () => {
+  const alive = {
+    'a running Pi': ownerRecord(),
+    'a foreground process that is not the terminal shell': ownerRecord({ pid: 3, foreground: { pid: 5 } }),
+    'a sleeping owner': ownerRecord({ state: 'asleep', pid: null, foreground: null }),
+    'a waking owner': ownerRecord({ state: 'waking', pid: null, foreground: null }),
+    'a replaced session': ownerRecord({ pid: 3, foreground: { pid: 3 }, labels: { 'herdr.pi': JSON.stringify({ ...ownerPi, session: 'replacement' }) } }),
+    'a Pi still starting': ownerRecord({ labels: {} , pid: 3, foreground: { pid: 3 } }),
+    'a failed read': Object.assign(new Error('transport failed'), { code: 'transport' }),
+  };
+  for (const [name, state] of Object.entries(alive)) {
+    const core = fixture({ marker: alice, others: { [alice.terminal]: state } });
+    await assert.rejects(run(core, 'claim', bob), error => error.code === 'HERDR_OWNERSHIP_BUSY', name);
+    await assert.rejects(run(core, 'release', bob, target, 0), error => error.code === 'HERDR_OWNERSHIP_NOT_OWNER', name);
+    assert.equal(core.writes, 0, name);
+  }
 });
 
 test('repeating a claim by the owner does not write again', async () => {
