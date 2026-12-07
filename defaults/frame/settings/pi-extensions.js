@@ -9,6 +9,7 @@ import { HOST_COMMAND } from "./pi-host.js";
 import { PiSettingsModel } from "./pi-model.js";
 import { locateTarget, candidates } from "./pi-target.js";
 import { SECTION_GAP, INTRO_GAP } from "./schema-controls.js";
+import { reloadSummary } from "./schema.js";
 
 const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
 
@@ -89,7 +90,14 @@ export class PiExtensionsSettings {
 
   /** Entries under the "Pi extensions" heading: the Pi's extensions, or one entry that leads to choosing a Pi. */
   navEntries() {
-    if (this.model.phase === "ready") return this.model.extensions.map(extension => ({ id: piSection(extension.id), title: extension.title, icon: "package" }));
+    if (this.model.phase === "ready") {
+      // An extension the service could not read has no page: it is listed muted, with the service's own sentence under
+      // it, and cannot be opened. It never hides the extensions that work.
+      return [
+        ...this.model.extensions.map(extension => ({ id: piSection(extension.id), title: extension.title, icon: "package" })),
+        ...this.model.problems.map(problem => ({ id: `pi-problem:${problem.package}`, title: problem.package, icon: "package", disabled: true, hint: problem.message })),
+      ];
+    }
     return [{ id: PI_SECTION, title: this.model.phase === "connecting" ? "Connecting…" : "Choose a Pi", icon: "package" }];
   }
 
@@ -103,6 +111,7 @@ export class PiExtensionsSettings {
     this.choosing = section === PI_SECTION && this.model.choice != null;
     if (!section.startsWith("pi:") || this.model.phase !== "ready") return;
     const id = section.slice(3);
+    this.refreshSession();
     cx.spawn(async cx => {
       this.cx = cx;
       await this.model.load(id);
@@ -111,9 +120,19 @@ export class PiExtensionsSettings {
     });
   }
 
+  /** The Pi may have started another session since this one was chosen (/new, /resume); its label says which one it is
+   *  in now. Pages that show what only the session overrides read it with the next request. */
+  refreshSession() {
+    const choice = this.model.choice;
+    if (choice?.kind !== "pi") return;
+    const record = terminals().find(terminal => terminal.address === choice.terminal);
+    const located = record ? locateTarget(record) : null;
+    if (located?.kind === "pi" && located.target.pi.pid === choice.request.pi?.pid) choice.request = located.target;
+  }
+
   /** Make the input states of a page's number and text rows once its schema has arrived. */
-  prepare(pageId) {
-    this.controls.prepare(this.model.page(pageId));
+  prepare(pageId, cx = this.cx) {
+    this.controls.prepare(this.model.page(pageId), cx);
   }
 
   /** Keys while a dropdown is open. */
@@ -205,8 +224,9 @@ export class PiExtensionsSettings {
     const items = [header, intro];
     if (page.status === "stale") items.push(controls.message(t, "Showing the last values read", page.error, [controls.button(t, "pi-refresh", "Reload", cx, (_e, kx) => this.show(section, kx))]).mb(uiSize(SECTION_GAP)));
     items.push(...controls.groups(t, page, cx));
+    // When changes apply comes from the rows' own reload levels; what the service said a write still needs follows it.
     const footer = [schema.extension.storage ? `Saved in ${schema.extension.storage}.` : null,
-      page.scope === "project" ? "Project values take priority." : "Changes apply as you edit.", page.notice].filter(Boolean).join(" ");
+      page.scope === "project" ? "Project values take priority." : null, reloadSummary(schema, page.scope), m.reloadNotice(page)].filter(Boolean).join(" ");
     items.push(div().px(uiSize(2)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(footer));
     return items;
   }

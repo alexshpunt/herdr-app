@@ -21,7 +21,7 @@ const absolutePath = value => typeof value === "string" && value.length > 1 && v
 /**
  * @param {{address?: string, state?: string, pid?: number, foreground?: {pid?: number}, labels?: Record<string, string>}} terminal
  * @returns {{kind: "pi", machine: string | null, terminal?: string, view: "tui"|"gui-v2", pi: {pid: number, mode?: string, version?: string},
- *            target: {agentDir: string, projectRoot?: string, trusted: boolean, piPackage?: string, pi: {pid: number}}}
+ *            target: {agentDir: string, projectRoot?: string, trusted: boolean, piPackage?: string, sessionFile?: string, sessionLeaf?: string, pi: {pid: number}}}
  *          | {kind: "none", reason: string}}
  */
 export function locateTarget(terminal) {
@@ -41,7 +41,11 @@ export function locateTarget(terminal) {
     kind: "pi", machine: machineOf(terminal.address), terminal: terminal.address, view,
     pi: { pid: label.pid, ...(typeof label.mode === "string" ? { mode: label.mode } : {}), ...(typeof label.piVersion === "string" ? { version: label.piVersion } : {}) },
     target: { agentDir: label.agentDir, projectRoot: absolutePath(label.cwd) ? label.cwd : undefined, trusted: label.trusted,
-      ...(absolutePath(label.piPackage) ? { piPackage: label.piPackage } : {}), pi: { pid: label.pid } },
+      ...(absolutePath(label.piPackage) ? { piPackage: label.piPackage } : {}),
+      // Amendment A2: where this Pi's session is, so an adapter can show values that only the session overrides.
+      ...(absolutePath(label.sessionFile) ? { sessionFile: label.sessionFile } : {}),
+      ...(absolutePath(label.sessionFile) && typeof label.sessionLeaf === "string" && label.sessionLeaf ? { sessionLeaf: label.sessionLeaf } : {}),
+      pi: { pid: label.pid } },
   };
 }
 

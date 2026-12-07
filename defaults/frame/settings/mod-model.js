@@ -4,7 +4,7 @@
 // storage every mod already reads and re-renders on. A field that is missing, of the wrong type or outside its row's
 // limits means the row's default, so the mod and this page always agree on what is in effect.
 // No Herdr imports: the Settings window passes `shared`, `setShared` and `modSettings` in, and `bun test` passes fakes.
-import { validateSchema, fitsRow } from "./schema.js";
+import { validateSchema, fitsRow, sameList } from "./schema.js";
 
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -88,8 +88,13 @@ export class ModSettingsModel {
       fallback: { label: "Default", value: row.default },
       error: null,
       pending: false,
+      note: null,
+      draft: undefined,
     };
   }
+
+  /** A mod's page never refuses a value after the fact, so there is no draft to drop. */
+  discardDraft() {}
 
   /** What `resetAll` and the page header read: each row's state under its id. */
   store(page) {
@@ -108,7 +113,7 @@ export class ModSettingsModel {
     const row = this.rows(page).find(candidate => candidate.id === rowId);
     if (!row || row.readOnly === true || !fitsRow(row, value)) return false;
     const saved = this.saved(page);
-    if (Object.hasOwn(saved, rowId) && Object.is(saved[rowId], value)) return false;
+    if (Object.hasOwn(saved, rowId) && (Object.is(saved[rowId], value) || sameList(saved[rowId], value))) return false;
     this.write(page.storage, { ...saved, [rowId]: value });
     return true;
   }
