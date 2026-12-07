@@ -135,6 +135,7 @@ import {
   feedbackClearImages,
   sendFeedback,
   settings,
+  modSettings,
   uiText,
   uiSize,
   uiPixels,
@@ -482,6 +483,7 @@ export default class KitchenSink extends View {
     void feedbackAttachImages(["pixel.png"]);
     feedbackClearImages();
     void settings();
+    void modSettings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
     closeOverlay(overlayId);
