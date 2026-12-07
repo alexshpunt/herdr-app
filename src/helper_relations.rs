@@ -896,13 +896,18 @@ mod tests {
     }
 
     #[test]
-    fn recovered_shell_waits_when_agent_status_changes_during_ownership_read() {
+    fn recovered_shell_waits_when_the_foreground_changes_during_ownership_read() {
         let mut before = record();
         before["pid"] = json!(99);
         before["foreground"] = json!({"pid":99});
         before["status"] = json!({"state":"working","app":"pi"});
+        // The Pi's last report outlives it, so clearing the status does not change what was read.
+        let mut cleared = before.clone();
+        cleared["status"] = Value::Null;
+        assert_eq!(observation(&before), observation(&cleared));
+        // A Pi taking the foreground back does.
         let mut after = before.clone();
-        after["status"] = Value::Null;
+        after["foreground"] = json!({"pid":7});
         assert_eq!(
             normalize_read("t1", &before, &after, &json!({"version":0,"value":null})).unwrap(),
             json!({"pending":true})
