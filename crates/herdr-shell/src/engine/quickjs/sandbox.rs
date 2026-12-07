@@ -929,6 +929,28 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
+    /// The sidebar mod finds a render the host interrupted by a flag its render
+    /// sets on entry and clears in `finally` (LPT-2271). That works only because
+    /// an interrupt unwinds past `finally` as well as past `catch`.
+    #[test]
+    fn an_interrupt_unwinds_past_finally_blocks_too() {
+        let runtime = interrupting_runtime(Duration::from_millis(20));
+        let context = JsContext::full(&runtime).unwrap();
+
+        let cleaned_up = context.with(|ctx| {
+            ctx.eval::<(), _>("globalThis.cleaned = false;").unwrap();
+            let interrupted = ctx
+                .eval::<Value, _>("try { while (true) {} } finally { globalThis.cleaned = true; }")
+                .is_err();
+            assert!(interrupted);
+            let _ = ctx.catch();
+            begin_host_execution();
+            ctx.eval::<bool, _>("globalThis.cleaned").unwrap()
+        });
+
+        assert!(!cleaned_up, "an interrupt must not run `finally`");
+    }
+
     fn fake_clocks() -> (Rc<Cell<Duration>>, Rc<Cell<Option<Duration>>>, Clocks) {
         let wall = Rc::new(Cell::new(Duration::ZERO));
         let cpu = Rc::new(Cell::new(Some(Duration::ZERO)));
