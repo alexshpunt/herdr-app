@@ -257,7 +257,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "maximized": false,
                 "fullscreen": false,
                 "active": true,
-                "visible": true
+                "visible": true,
+                "scale_factor": 1.0
             }),
         ),
         ("placement", Value::Null),

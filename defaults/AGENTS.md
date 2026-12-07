@@ -1949,8 +1949,10 @@ All of it is in `herdr.d.ts`. In short:
   `extension.title` while the mod is loaded and keeps every value as a field of the object under
   `storage` (`setShared`), so the mod reads `shared(storage)?.[rowId] ?? default` and re-renders at
   once, and the values survive a restart. A missing, wrongly typed or out-of-range field means the row's
-  default. `modSettings()` lists the declarations; it is absent on older Apps, where the mod keeps its
-  own default (`typeof host.modSettings === 'function'`).
+  default. The page's "Reset section" removes every declared field from that object (fields the mod keeps
+  there for itself stay) in one write, so the mod sees one change back to its defaults. `modSettings()`
+  lists the declarations; it is absent on older Apps, where the mod keeps its own default
+  (`typeof host.modSettings === 'function'`).
 - A pane's mod copy starts the first time its tab is shown, then lives while
   the pane does. After a restart, what a copy records in `init` (such as its
   `shared()` entry) appears only once its tab has been shown again.

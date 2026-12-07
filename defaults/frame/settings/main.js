@@ -32,6 +32,10 @@ const APPEARANCES = [
 
 // Match the original pixel sizes at the default 13 px rem.
 
+// Below this width (in unscaled pixels) the navigation column shrinks from 190 to 148. It is the LPT-2231 mockup's
+// narrow breakpoint (`@container product (max-width: 590px)`); a 760 px window never reaches it at the default zoom.
+const NAV_NARROW_BELOW = 590;
+
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
 const DEFAULT_UI_FONT = "Geist";
@@ -1417,6 +1421,9 @@ export default class Settings extends View {
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
+    // The navigation keeps its full 190 column down to the mockup's narrow breakpoint (590) so every label reads in
+    // full at 760 px; only below it does the column shrink and long labels end in an ellipsis (full name on hover).
+    const narrowNav = viewport.width / zoom < NAV_NARROW_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
     const page = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
@@ -1524,7 +1531,7 @@ export default class Settings extends View {
       .child(div()
         .id("st-nav")
         .flex_none()
-        .w(uiSize(compact ? 148 : 190))
+        .w(uiSize(narrowNav ? 148 : 190))
         .h_full()
         .min_h(0)
         .border_r(1)

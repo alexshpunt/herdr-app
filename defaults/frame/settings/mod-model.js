@@ -132,6 +132,10 @@ export class ModSettingsModel {
 
   resetRow(page, rowId) { return this.clear(page, [rowId]); }
 
+  /** "Reset section" of the page header: every row of every group back to its default, in one write so the mod sees
+   *  one change. Fields the mod keeps in the same object stay. */
+  resetPage(page) { return this.clear(page, this.rows(page).map(row => row.id)); }
+
   resetSection(page, sectionId) {
     const section = page.schema.sections.find(candidate => candidate.id === sectionId);
     return section ? this.clear(page, section.rows.map(row => row.id)) : false;

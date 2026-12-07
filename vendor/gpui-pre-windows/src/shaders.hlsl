@@ -1293,8 +1293,12 @@ struct MonochromeSpriteFragmentInput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
+    nointerpolation uint is_svg: TEXCOORD0;
     float4 clip_distance: SV_ClipDistance;
 };
+
+// HERDR: bit 0 of the tile's padding marks a sprite that draws an SVG mask (AtlasTile::SVG_SPRITE_FLAG).
+static const uint SVG_SPRITE_FLAG = 1u;
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
 
@@ -1312,12 +1316,18 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
     output.position = device_position;
     output.tile_position = tile_position;
     output.color = color;
+    output.is_svg = sprite.tile.padding & SVG_SPRITE_FLAG;
     output.clip_distance = clip_distance;
     return output;
 }
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
     float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    // HERDR: an SVG mask is not text. DirectWrite's contrast and gamma correction would thicken
+    // its strokes and soften its edges, so its coverage goes to the blend as it is.
+    if (input.is_svg != 0u) {
+        return float4(input.color.rgb, input.color.a * sample);
+    }
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
     return float4(input.color.rgb, input.color.a * alpha_corrected);
 }

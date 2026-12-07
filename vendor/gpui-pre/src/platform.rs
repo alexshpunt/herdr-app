@@ -2097,9 +2097,19 @@ pub struct AtlasTile {
     /// The unique ID of this tile within its texture.
     pub tile_id: TileId,
     /// Padding around the tile content in pixels.
+    ///
+    /// HERDR: bit 0 is [`AtlasTile::SVG_SPRITE_FLAG`] on the copy of a tile that an SVG sprite
+    /// holds. No atlas allocates a non-zero padding, so the bit is free.
     pub padding: u32,
     /// The bounds of this tile within the texture.
     pub bounds: Bounds<DevicePixels>,
+}
+
+impl AtlasTile {
+    /// HERDR: set in [`AtlasTile::padding`] of the tile of a monochrome sprite that draws an SVG
+    /// mask, not a glyph. The Windows shader skips the text contrast and gamma correction for
+    /// such a sprite, so an icon is as thin and sharp as its vector shape.
+    pub const SVG_SPRITE_FLAG: u32 = 1;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

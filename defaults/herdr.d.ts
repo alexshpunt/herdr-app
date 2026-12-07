@@ -576,6 +576,11 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** Device pixels per logical pixel of the window (1 at 100 %, 1.5 at 150 %), live: it follows a move to another
+   *  monitor and the render scale. Layout lengths a mod writes are logical px; read this to draw something whose
+   *  unit is a device pixel, such as a one-pixel hatch whose period must keep its proportion to the text.
+   *  Absent in Apps before it was added: read it as `window()?.scale_factor ?? null`. */
+  scale_factor: number;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last

@@ -19,6 +19,8 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
+        // Test input waits a frame per event and up to its own settle time.
+        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
         Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove") => 30,
         _ if cmd.get("shot").is_some() => 30,
         _ => 5,
@@ -46,6 +48,10 @@ mod request_timeout_tests {
         assert_eq!(
             request_timeout(&json!({"do":"workflow.get"})),
             Duration::from_secs(5)
+        );
+        assert_eq!(
+            request_timeout(&json!({"do":"ui.pointer"})),
+            Duration::from_secs(30)
         );
         assert_eq!(
             request_timeout(&json!({"shot":"proof.png"})),
@@ -128,13 +134,23 @@ fn raise_running_at(path: &std::path::Path) -> bool {
     true
 }
 
+/// The command list of the window serving this home, if one answers.
+fn running_commands() -> Option<Value> {
+    let mut stream = UnixStream::connect(socket()).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    stream.write_all(format!("{}\n", json!({ "commands": true })).as_bytes()).ok()?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).ok()?;
+    serde_json::from_str::<Value>(&line).ok().filter(Value::is_array)
+}
+
 /// The client side; returns the process exit code.
 pub fn client(args: &[String]) -> i32 {
     if args == ["commands"] {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&crate::commands::listing()).unwrap()
-        );
+        // A running window knows whether its test gate is open (HERDR_TEST_INPUT, LPT-2304);
+        // without one, the list is this process's own.
+        let listing = running_commands().unwrap_or_else(crate::commands::listing);
+        println!("{}", serde_json::to_string_pretty(&listing).unwrap());
         return 0;
     }
     let cmd = match args {

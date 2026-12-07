@@ -5,6 +5,12 @@ use gpui::{prelude::*, *};
 #[allow(unused_imports)]
 mod sprites;
 
+/// A 16x16 icon whose rect is 8.5 px wide: the column at x = 8 is half covered, whatever the scale.
+const SVG_HALF_COLUMN: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="8.5" height="16"/></svg>"#;
+/// Chosen so that `SVG_LEFT * scale` is a whole number at 1, 1.25, 1.5 and 1.75.
+const SVG_LEFT: f32 = 152.;
+
 struct Scene;
 impl Render for Scene {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -51,6 +57,16 @@ impl Render for Scene {
                     .top(px(8.))
                     .size(px(4.))
                     .bg(rgb(0xf08020)),
+            )
+            // An SVG whose right edge covers half a pixel column: its coverage reaches the blend as it is.
+            .child(
+                svg()
+                    .data(SVG_HALF_COLUMN)
+                    .absolute()
+                    .left(px(SVG_LEFT))
+                    .top(px(32.))
+                    .size(px(16.))
+                    .text_color(rgb(0xffffff)),
             )
             .child(
                 canvas(
@@ -103,6 +119,31 @@ fn check(window: &mut Window, cx: &mut App) {
             expected,
             "pixel ({x}, {y}) at scale {scale}"
         );
+    }
+    // LPT-2320: the Windows shader must not run an SVG sprite through the text contrast and gamma correction, which
+    // would push a half-covered column to about 0.6. Coverage c of the column at `x` gives bg + (white - bg) * c.
+    #[cfg(windows)]
+    {
+        let edge = 8.5 * scale;
+        let whole = edge.floor();
+        let left = (SVG_LEFT * scale) as u32;
+        let y = (40. * scale) as u32;
+        let bg = [0x12u8, 0x34, 0x56];
+        for (column, coverage) in [
+            (left + whole as u32 - 2, 1.0),
+            (left + whole as u32, edge - whole),
+            (left + whole as u32 + 2, 0.0),
+        ] {
+            let pixel = image.get_pixel(column, y).0;
+            for channel in 0..3 {
+                let expected = bg[channel] as f32 + (255. - bg[channel] as f32) * coverage;
+                assert!(
+                    (pixel[channel] as f32 - expected).abs() <= 5.,
+                    "SVG column {column}: channel {channel} is {} but linear coverage {coverage} gives {expected} (scale {scale})",
+                    pixel[channel]
+                );
+            }
+        }
     }
     // The four dots in each Braille row should keep the same spacing across rows.
     for x in [112., 121.5] {

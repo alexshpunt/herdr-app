@@ -55,7 +55,7 @@ const ui = notices => ({
   ...Object.fromEntries(['select', 'confirm', 'input', 'onTerminalInput', 'setStatus', 'setWorkingMessage', 'setWidget', 'setFooter', 'setHeader', 'setTitle', 'setEditorText', 'setEditorComponent', 'custom'].map(name => [name, () => undefined])),
 });
 
-async function run(messages, { recovered }) {
+async function run(messages, { recovered, mode }) {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-resume-wiring-'));
   const log = path.join(root, 'events.jsonl');
   const prior = new Map(['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'PI_CODING_AGENT_DIR'].map(key => [key, process.env[key]]));
@@ -84,7 +84,7 @@ async function run(messages, { recovered }) {
     for (const message of messages) sessionManager.appendMessage(message);
     ({ session } = await createAgentSession({ cwd: root, agentDir: root, resourceLoader: loader, settingsManager: settings, sessionManager }));
     if (recovered) session.extensionRunner.setFlagValue('herdr-workflow-recovery', true);
-    await session.bindExtensions({ uiContext: ui(notices), onError: error => errors.push(error) });
+    await session.bindExtensions({ uiContext: ui(notices), onError: error => errors.push(error), ...(mode ? { mode } : {}) });
     return { root, entries, notices, errors, session, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }
@@ -111,17 +111,45 @@ test('the extension tells the core at session start, again on a model or thinkin
   } finally { await wiring.cleanup(); }
 });
 
-test('a recovered Pi continues the turn that was cut off, once', { timeout: 30000 }, async () => {
-  for (const [label, messages] of [
-    ['an unanswered prompt', [user('First'), assistant('stop'), user('Second')]],
-    ['an unanswered tool result', [user('First'), assistant('stop'), user('Run it'), assistant('toolUse', [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }]), { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: Date.now() }]],
-  ]) {
-    const wiring = await run(messages, { recovered: true });
+const INTERRUPTED = [
+  ['an unanswered prompt', [user('First'), assistant('stop'), user('Second')]],
+  ['an unanswered tool result', [user('First'), assistant('stop'), user('Run it'), assistant('toolUse', [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }]), { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: Date.now() }]],
+];
+const inputsOf = async wiring => (await wiring.entries()).filter(([name]) => name === 'input');
+
+// The terminal and the GUI v2 child (`pi --mode rpc` behind the Stereo broker) are gated the same way (LPT-2249).
+test('a recovered Pi continues the turn that was cut off, once, in the terminal and as the GUI v2 child', { timeout: 60000 }, async () => {
+  for (const mode of ['tui', 'rpc']) for (const [label, messages] of INTERRUPTED) {
+    const wiring = await run(messages, { recovered: true, mode });
     try {
-      for (let waited = 0; waited < 3000 && !(await wiring.entries()).some(([name]) => name === 'input'); waited += 50) await delay(50);
-      const inputs = (await wiring.entries()).filter(([name]) => name === 'input');
-      assert.equal(inputs.length, 1, label);
-      assert.equal(inputs[0][1], RESUME_TURN_PROMPT, label);
+      for (let waited = 0; waited < 3000 && !(await inputsOf(wiring)).length; waited += 50) await delay(50);
+      await delay(700);
+      const inputs = await inputsOf(wiring);
+      assert.equal(inputs.length, 1, `${mode}: ${label}`);
+      assert.equal(inputs[0][1], RESUME_TURN_PROMPT, `${mode}: ${label}`);
+    } finally { await wiring.cleanup(); }
+  }
+});
+
+test('an RPC Pi that Herdr did not recover is never told to continue', { timeout: 30000 }, async () => {
+  // A headless RPC helper, a fresh GUI v2 switch (the broker passes no recovery flag) and a plain GUI v2 start.
+  for (const [label, messages] of INTERRUPTED) {
+    const wiring = await run(messages, { recovered: false, mode: 'rpc' });
+    try {
+      await delay(900);
+      assert.deepEqual(await inputsOf(wiring), [], label);
+    } finally { await wiring.cleanup(); }
+  }
+});
+
+test('a reload or a later session start does not repeat the prompt', { timeout: 30000 }, async () => {
+  for (const mode of ['tui', 'rpc']) {
+    const wiring = await run(INTERRUPTED[0][1], { recovered: true, mode });
+    try {
+      for (let waited = 0; waited < 3000 && !(await inputsOf(wiring)).length; waited += 50) await delay(50);
+      for (const reason of ['reload', 'new', 'resume']) await wiring.session.extensionRunner.emit({ type: 'session_start', reason });
+      await delay(900);
+      assert.equal((await inputsOf(wiring)).length, 1, mode);
     } finally { await wiring.cleanup(); }
   }
 });
