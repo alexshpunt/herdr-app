@@ -50,7 +50,10 @@ const assistant = (stopReason, content = [{ type: 'text', text: 'Done.' }]) => (
   role: 'assistant', content, api: 'openai-completions', provider: 'fixture', model: 'fixture', stopReason, timestamp: Date.now(),
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 });
-const ui = notices => new Proxy({}, { get: (_target, name) => name === 'notify' ? (message, kind) => notices.push([kind, message]) : () => undefined });
+const ui = notices => ({
+  notify: (message, kind) => notices.push([kind, message]),
+  ...Object.fromEntries(['select', 'confirm', 'input', 'onTerminalInput', 'setStatus', 'setWorkingMessage', 'setWidget', 'setFooter', 'setHeader', 'setTitle', 'setEditorText', 'setEditorComponent', 'custom'].map(name => [name, () => undefined])),
+});
 
 async function run(messages, { recovered }) {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-resume-wiring-'));
