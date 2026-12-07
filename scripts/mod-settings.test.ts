@@ -217,6 +217,24 @@ test("reset removes the page's own value; an emptied object is saved as nothing"
   expect(writes.length).toBe(3);
 });
 
+test("resetPage returns every row of every group to its default in one write and keeps the mod's other fields", () => {
+  const two = schema();
+  two.sections.push({ id: "more", title: "More", description: "", rows: [{ id: "flag", label: "Flag", type: "boolean", default: false }] } as any);
+  const { model, store, writes } = rig([{ mod: "project-spaces", storage: KEY, schema: two }]);
+  const page = model.list().pages[0];
+  expect(model.resetPage(page)).toBe(false); // nothing saved, nothing written
+  expect(writes).toEqual([]);
+  store.set(KEY, { keep: "mine", highlight: "icon", generated: false, flag: true });
+  writes.length = 0;
+  expect(model.resetPage(page)).toBe(true);
+  expect(store.get(KEY)).toEqual({ keep: "mine" });
+  expect(writes.length).toBe(1);
+  expect(model.anyOverridden(page)).toBe(false);
+  store.set(KEY, { highlight: "fill", flag: true });
+  expect(model.resetPage(page)).toBe(true);
+  expect(store.get(KEY)).toBeNull();
+});
+
 test("store reports each row's state under its id, for the page's reset", () => {
   const { model, store } = rig();
   const page = model.list().pages[0];

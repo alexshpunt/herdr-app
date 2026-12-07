@@ -2,6 +2,7 @@
 // and drawn by the shared schema controls. The App keeps no copy of a value: each is a field of the object the mod
 // reads with `shared(storage)`, so a change reaches the running mod at once and persists like every shared value.
 import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
 import { modSettings, shared, setShared, uiText, uiSize } from "herdr";
 import { ModSettingsModel, modPageKey, modIcon } from "./mod-model.js";
 
@@ -17,6 +18,7 @@ export class ModSettings {
       setShared,
     });
     this.reported = new Set(); // declarations already named in the log
+    this.confirmReset = null; // the page key whose "Reset section" waits for its confirmation
   }
 
   /** The section is one of this source's pages. */
@@ -43,7 +45,10 @@ export class ModSettings {
     return pages.length ? [{ heading: null, entries: pages.map(page => ({ id: page.key, title: page.schema.extension.title, icon: modIcon(page.schema.extension.icon) })) }] : [];
   }
 
-  show() { this.sync(); }
+  show() {
+    this.confirmReset = null;
+    this.sync();
+  }
 
   keyDown(event, kx) { return this.controls.keyDown(event, kx); }
   escapable() { return this.controls.escapable(); }
@@ -56,8 +61,16 @@ export class ModSettings {
     const page = this.model.list().pages.find(candidate => candidate.key === section);
     if (!page) return [this.controls.message(t, "These settings are not available", "The mod that adds them is not running in this window.")];
     const { title, description } = page.schema.extension;
+    const controls = this.controls;
+    // The same affordance as an extension page: "Reset section" asks once, then writes every default; it is inactive
+    // while nothing differs from the defaults.
+    const actions = this.confirmReset === page.key
+      ? h_flex().gap(uiSize(8)).items_center()
+        .child(controls.button(t, "mod-reset-confirm", "Reset section", cx, (_e, kx) => { this.confirmReset = null; this.model.resetPage(page); kx.notify(); }, { primary: true }))
+        .child(controls.button(t, "mod-reset-cancel", "Cancel", cx, (_e, kx) => { this.confirmReset = null; kx.notify(); }))
+      : controls.button(t, "mod-reset-page", "Reset section", cx, (_e, kx) => { this.confirmReset = page.key; kx.notify(); }, { enabled: this.model.anyOverridden(page) });
     return [
-      this.controls.pageHeader(t, { text: title, about: description, icon: modIcon(page.schema.extension.icon) }),
+      controls.pageHeader(t, { text: title, about: description, icon: modIcon(page.schema.extension.icon), actions }),
       ...this.controls.groups(t, page, cx),
       div().px(uiSize(2)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child("Changes apply as you edit."),
     ];
