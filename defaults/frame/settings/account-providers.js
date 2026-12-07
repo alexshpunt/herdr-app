@@ -46,6 +46,7 @@ export class ModelProvidersPage {
     this.copied = 0; // when the device code was copied (milliseconds), for the "Copied" label
     this.shownPrompt = null; // the prompt the fields were last reset for
     this.focusNext = null; // the field that takes the keyboard on the next tick
+    this.shownPhase = null; // the sign-in phase the sheet's keyboard focus was last placed for
     this.fieldFocused = false;
     this.shownNotice = null;
     this.lastSecond = null;
@@ -88,6 +89,7 @@ export class ModelProvidersPage {
     this.plain?.set_value("");
     this.secret?.set_masked(true);
     this.revealed = false;
+    this.fieldFocused = false;
     this.shownPrompt = null;
   }
 
@@ -115,7 +117,7 @@ export class ModelProvidersPage {
     if (this.focusNext) {
       const field = this.focusNext;
       this.focusNext = null;
-      if (this.sheetOpen) field.focus();
+      if (this.sheetOpen) { field.focus(); this.fieldFocused = true; this.account.repaint(); }
     }
     const prompt = model.view()?.prompts[0] ?? null;
     const key = prompt ? `${model.flow.operation.id}:${prompt.requestId}` : null;
@@ -131,9 +133,12 @@ export class ModelProvidersPage {
       if (prompt?.promptType === "secret" || prompt?.promptType === "manual_code") this.focusNext = this.secret;
       else if (prompt?.promptType === "text") this.focusNext = this.plain;
       else if (prompt) this.controls.restore(`acct-opt-${prompt.options?.[0]?.id}`);
+      else if (this.sheetOpen) this.controls.restore("acct-sheet-first"); // the question went away: so did what had the keyboard
       this.account.repaint();
     }
     const phase = model.phase();
+    if (this.sheetOpen && phase !== this.shownPhase && !prompt) this.controls.restore("acct-sheet-first"); // failed, expired, cancelled, connected
+    this.shownPhase = this.sheetOpen ? phase : null;
     const moving = phase === "waiting" || phase === "starting" || (this.copied && model.now() - this.copied < 2000);
     const second = moving ? Math.floor(model.now() / 1000) : null;
     if (second !== this.lastSecond) { this.lastSecond = second; this.account.repaint(); }
