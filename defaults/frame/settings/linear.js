@@ -258,16 +258,16 @@ export class LinearConnections {
     const controls = this.account.controls;
     const summary = summaryLine(connection);
     const state = connection.state === "connected" ? this.connectedChip(t, connection) : this.chip(t, connection.stateLabel, connection.tone);
-    return h_flex().w_full().min_h(uiSize(52)).px(uiSize(12)).py(uiSize(10)).gap(uiSize(ROW_GAP)).items_center().flex_wrap()
+    return h_flex().w_full().min_h(uiSize(52)).px(uiSize(12)).py(uiSize(10)).gap(uiSize(ROW_GAP)).items_center()
       .child(h_flex().flex_grow(1).flex_basis(200).min_w(0).gap(uiSize(ROW_GAP)).items_center()
         .child(this.mark(t))
         .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(COPY_GAP))
           .child(h_flex().gap(uiSize(8)).items_center().min_w(0)
             .child(div().id(`linear-name-${connection.id}`).min_w(0).text_size(uiText.body).font_medium().text_color(t.foreground).truncate().tooltip(connection.name).child(connection.name))
+            .child(state)
             .when(connection.isDefault, el => el.child(this.chip(t, "Default", "dim"))))
           .child(div().id(`linear-sum-${connection.id}`).text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.muted).child(summary || connection.method))))
       .child(h_flex().flex_none().gap(uiSize(ROW_GAP)).items_center()
-        .child(state)
         .child(controls.button(t, `linear-manage-${connection.id}`, "Manage", (_e, kx) => { this.opener = `linear-manage-${connection.id}`; this.model.openManage(connection.id); kx.notify(); }, { wide: true })));
   }
 
