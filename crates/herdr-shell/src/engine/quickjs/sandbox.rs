@@ -490,9 +490,97 @@ enum ExecutionWindow {
     Detached(u64),
 }
 
+/// How many times a budget the wall clock may run while the thread's CPU time stays inside it.
+///
+/// A budget exists to stop a script that loops; it is a bound on CPU time. Wall
+/// time says more than that: a thread that is preempted, waiting for memory to
+/// be paged back in, or blocked in a host call spends wall time that is not the
+/// script's. On a loaded machine that made a 5 ms render miss its 50 ms wall
+/// budget, and the banner "This view could not be re-rendered … interrupted"
+/// stayed over the view (LPT-2271). The wall clock is kept as a backstop for a
+/// script that is stuck rather than slow.
+const WALL_CAP_FACTOR: u32 = 10;
+
+/// The two clocks a budget reads. Injected so a test can starve a script
+/// without actually starving a thread.
+struct Clocks {
+    /// Wall time since an arbitrary fixed point.
+    wall: Box<dyn Fn() -> Duration>,
+    /// CPU time of the calling thread, or `None` where the platform has no
+    /// reading. Then the wall clock alone decides, as it always did.
+    cpu: Box<dyn Fn() -> Option<Duration>>,
+}
+
+impl Clocks {
+    fn system() -> Self {
+        let origin = Instant::now();
+        Self {
+            wall: Box::new(move || origin.elapsed()),
+            cpu: Box::new(thread_cpu_time),
+        }
+    }
+}
+
+/// CPU time used so far by the calling thread: everything it ran, script and
+/// host code alike, and nothing it spent waiting.
+#[cfg(unix)]
+fn thread_cpu_time() -> Option<Duration> {
+    let mut spec = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `spec` is a valid, writable timespec for the call's duration.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spec) };
+    (status == 0).then(|| Duration::new(spec.tv_sec as u64, spec.tv_nsec as u32))
+}
+
+/// On Windows the reading advances in system timer ticks (about 15.6 ms), which
+/// is coarse next to a 50 ms budget but unbiased: a thread is charged for the
+/// ticks it was running in.
+#[cfg(windows)]
+fn thread_cpu_time() -> Option<Duration> {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the pseudo-handle of the calling thread is always valid, and the
+    // four FILETIMEs are valid, writable outputs for the call's duration.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
+    let hundred_ns =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    Some(Duration::from_nanos(
+        (hundred_ns(kernel) + hundred_ns(user)).saturating_mul(100),
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn thread_cpu_time() -> Option<Duration> {
+    None
+}
+
 fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
+    deadline_with(budgets, Clocks::system())
+}
+
+fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'static {
     let mut window = None;
-    let mut started = Instant::now();
+    let mut started_wall = (clocks.wall)();
+    let mut started_cpu = (clocks.cpu)();
 
     move || {
         if scope::current_application_generation()
@@ -507,7 +595,8 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
         };
         if window != Some(current) {
             window = Some(current);
-            started = Instant::now();
+            started_wall = (clocks.wall)();
+            started_cpu = (clocks.cpu)();
         }
 
         let budget = match scope::current_phase() {
@@ -516,13 +605,28 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
             None => budgets.detached,
         };
 
-        started.elapsed() > budget
+        let wall = (clocks.wall)().saturating_sub(started_wall);
+        // Inside the budget on the wall clock means inside it on the CPU clock
+        // too: skip the second reading, which is a system call.
+        if wall <= budget {
+            return false;
+        }
+        if wall > budget.saturating_mul(WALL_CAP_FACTOR) {
+            return true;
+        }
+        match (started_cpu, (clocks.cpu)()) {
+            (Some(started), Some(now)) => now.saturating_sub(started) > budget,
+            _ => true,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard};
+    use std::{
+        rc::Rc,
+        sync::{Mutex, MutexGuard},
+    };
 
     use rquickjs::{Context as JsContext, Runtime as JsRuntime, Value};
 
@@ -823,6 +927,154 @@ mod tests {
 
         assert!(!escaped, "an interrupt must not be catchable from script");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn fake_clocks() -> (Rc<Cell<Duration>>, Rc<Cell<Option<Duration>>>, Clocks) {
+        let wall = Rc::new(Cell::new(Duration::ZERO));
+        let cpu = Rc::new(Cell::new(Some(Duration::ZERO)));
+        let clocks = Clocks {
+            wall: Box::new({
+                let wall = wall.clone();
+                move || wall.get()
+            }),
+            cpu: Box::new({
+                let cpu = cpu.clone();
+                move || cpu.get()
+            }),
+        };
+        (wall, cpu, clocks)
+    }
+
+    fn millis(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    fn fifty_millisecond_budgets() -> Budgets {
+        Budgets {
+            render: millis(50),
+            event: millis(50),
+            detached: millis(50),
+        }
+    }
+
+    /// LPT-2271: the banner "could not be re-rendered … interrupted" came from a
+    /// render that used a few milliseconds of CPU on a machine that was paging
+    /// and overloaded, so its 50 ms of wall time ran out. The budget is a bound
+    /// on what the script runs, not on how long the machine takes to let it.
+    #[test]
+    fn a_starved_script_keeps_its_budget_but_a_busy_one_does_not() {
+        let _policy = policy();
+        let (wall, cpu, clocks) = fake_clocks();
+        let mut over_budget = deadline_with(fifty_millisecond_budgets(), clocks);
+
+        assert!(!over_budget());
+        wall.set(millis(400));
+        cpu.set(Some(millis(5)));
+        assert!(
+            !over_budget(),
+            "400 ms of wall time on 5 ms of CPU is the machine's delay"
+        );
+
+        cpu.set(Some(millis(60)));
+        assert!(
+            over_budget(),
+            "60 ms of CPU is over a 50 ms budget however long the wall clock ran"
+        );
+    }
+
+    #[test]
+    fn a_script_that_is_stuck_rather_than_slow_is_still_cut_off_by_the_wall_clock() {
+        let _policy = policy();
+        let (wall, cpu, clocks) = fake_clocks();
+        let mut over_budget = deadline_with(fifty_millisecond_budgets(), clocks);
+
+        assert!(!over_budget());
+        wall.set(millis(50) * WALL_CAP_FACTOR + millis(1));
+        cpu.set(Some(millis(1)));
+        assert!(
+            over_budget(),
+            "blocked for ten budgets with no CPU is a stuck script"
+        );
+    }
+
+    #[test]
+    fn without_a_cpu_reading_the_wall_clock_decides_as_before() {
+        let _policy = policy();
+        let (wall, cpu, clocks) = fake_clocks();
+        cpu.set(None);
+        let mut over_budget = deadline_with(fifty_millisecond_budgets(), clocks);
+
+        assert!(!over_budget());
+        wall.set(millis(49));
+        assert!(!over_budget());
+        wall.set(millis(51));
+        assert!(over_budget());
+    }
+
+    #[test]
+    fn each_host_execution_restarts_both_clocks() {
+        let _policy = policy();
+        let (wall, cpu, clocks) = fake_clocks();
+        let mut over_budget = deadline_with(fifty_millisecond_budgets(), clocks);
+
+        assert!(!over_budget());
+        wall.set(millis(300));
+        cpu.set(Some(millis(100)));
+        assert!(over_budget());
+
+        begin_host_execution();
+        assert!(
+            !over_budget(),
+            "a new execution starts from the readings it finds"
+        );
+        wall.set(millis(340));
+        cpu.set(Some(millis(140)));
+        assert!(!over_budget(), "40 ms of CPU is inside the budget");
+        cpu.set(Some(millis(160)));
+        wall.set(millis(360));
+        assert!(over_budget());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_script_that_waits_in_a_host_call_is_not_interrupted() {
+        let _policy = policy();
+        let runtime = interrupting_runtime(millis(20));
+        let context = JsContext::full(&runtime).unwrap();
+
+        // 90 ms of wall time is over a 20 ms budget, and under its ten-budget
+        // backstop. The thread runs for none of it.
+        let outcome = context.with(|ctx| {
+            ctx.globals()
+                .set(
+                    "pause",
+                    Func::from(|ms: u64| std::thread::sleep(Duration::from_millis(ms))),
+                )
+                .unwrap();
+            ctx.eval::<(), _>("for (let i = 0; i < 6; i += 1) pause(15);")
+                .is_ok()
+        });
+
+        assert!(outcome, "waiting is not running");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_thread_cpu_clock_advances_while_the_thread_runs() {
+        let started = thread_cpu_time().expect("this platform reads thread CPU time");
+        let until = Instant::now() + millis(120);
+        while Instant::now() < until {
+            std::hint::black_box(0u64);
+        }
+        let spent = thread_cpu_time().unwrap().saturating_sub(started);
+        // Windows counts in 15.6 ms ticks.
+        assert!(spent >= millis(60), "120 ms of spinning read as {spent:?}");
+        let slept = thread_cpu_time().unwrap();
+        std::thread::sleep(millis(120));
+        assert!(
+            thread_cpu_time().unwrap().saturating_sub(slept) < millis(60),
+            "sleeping is not CPU time"
+        );
     }
 
     #[test]
