@@ -63,6 +63,14 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/resume.mjs"),
     ),
     (
+        "recovery-record.mjs",
+        include_str!("../integrations/orchestration/recovery-record.mjs"),
+    ),
+    (
+        "interrupted-turn.mjs",
+        include_str!("../integrations/orchestration/interrupted-turn.mjs"),
+    ),
+    (
         "pane-handoff.mjs",
         include_str!("../integrations/orchestration/pane-handoff.mjs"),
     ),
@@ -442,6 +450,47 @@ pub fn stage_workflow_prompt(core: &Core, on: Option<&str>, node: &str, bytes: &
     Ok(id)
 }
 
+/// The launch variables a durable recovery record may carry. This is the App's copy of
+/// `LAUNCH_ENV` in `integrations/orchestration/recovery-record.mjs`; a test keeps them equal.
+const RECOVERY_ENV: &[&str] = &[
+    "PI_CODING_AGENT_DIR",
+    "PI_OFFLINE",
+    "PI_SKIP_VERSION_CHECK",
+    "PI_TELEMETRY",
+    "HERDR_APP_BIN",
+    "HERDR_WINDOWS_POWERSHELL",
+    "HERDR_PLANNOTATOR_MODE",
+];
+/// Per-process and secret values that never go into a record, whatever else matches.
+const NEVER_RECORDED_ENV: &[&str] = &[
+    "PI_HERDR_RPC_OWNER",
+    "PI_HERDR_PANE_FENCE",
+    "PI_HERDR_PANE_VIEW",
+    "PI_HERDR_PANE_ERROR",
+    "PI_HERDR_PANE_RECOVERY",
+    "HERDR_PLANNOTATOR_SOCKET",
+    "HERDR_PLANNOTATOR_TOKEN",
+    "HERDR_PLANNOTATOR_SESSION_ID",
+    "HERDR_PLANNOTATOR_NODE",
+    "PI_CODING_AGENT",
+    "AI_AGENT",
+];
+
+fn recordable_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    RECOVERY_ENV.contains(&name)
+        && !NEVER_RECORDED_ENV.contains(&name)
+        && !["KEY", "TOKEN", "SECRET", "PASSW", "CREDENTIAL", "AUTH"].iter().any(|word| upper.contains(word))
+}
+
+/// The record's `env` for a Pi this App starts on this computer. Another machine's Pi gets its
+/// own from the Pi itself; the viewer's variables mean nothing there.
+pub fn recovery_env(on: Option<&str>, vars: impl Iterator<Item = (String, String)>) -> Value {
+    if on.is_some() { return json!({}); }
+    let record: std::collections::BTreeMap<String, String> = vars.filter(|(name, value)| !value.is_empty() && recordable_env(name)).collect();
+    json!(record)
+}
+
 fn runtime_argv(receipt: &Value) -> Result<Vec<String>, String> {
     let argv = receipt["launch"]
         .as_array()
@@ -639,6 +688,34 @@ mod tests {
         assert!(runtime_argv(&json!({"launchError":"unavailable"})).is_err());
         assert!(runtime_argv(&json!({"launch":["node"]})).is_err());
     }
+    /// The quoted names of `export const <name> = Object.freeze([ ... ]);` in the JavaScript module.
+    fn js_list(name: &str) -> Vec<String> {
+        let source = include_str!("../integrations/orchestration/recovery-record.mjs");
+        let start = source.find(&format!("export const {name} = Object.freeze([")).expect("list in recovery-record.mjs");
+        let body = &source[start..][..source[start..].find("]);").unwrap()];
+        body.lines().filter_map(|line| line.trim().strip_prefix('\'')?.split('\'').next().map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn the_recovery_env_lists_equal_the_pi_integrations() {
+        assert_eq!(js_list("LAUNCH_ENV"), RECOVERY_ENV);
+        assert_eq!(js_list("NEVER_STORED_ENV"), NEVER_RECORDED_ENV);
+    }
+
+    #[test]
+    fn a_recovery_record_carries_only_stable_launch_variables() {
+        let loaded = ["PI_CODING_AGENT_DIR", "PI_OFFLINE", "PATH", "OPENAI_API_KEY", "GITHUB_TOKEN", "PI_HERDR_RPC_OWNER", "PI_HERDR_PANE_RECOVERY",
+            "HERDR_PLANNOTATOR_TOKEN", "HERDR_PLANNOTATOR_SOCKET", "HERDR_PLANNOTATOR_SESSION_ID", "XDG_RUNTIME_DIR", "WSL_INTEROP", "SSH_AUTH_SOCK", "HC_SESSION"];
+        let vars = || loaded.iter().map(|name| (name.to_string(), "value".to_string()));
+        assert_eq!(recovery_env(None, vars()), json!({"PI_CODING_AGENT_DIR": "value", "PI_OFFLINE": "value"}));
+        assert_eq!(recovery_env(Some("box"), vars()), json!({}), "the viewer's environment means nothing on another machine");
+        assert_eq!(recovery_env(None, [("PI_OFFLINE".to_string(), String::new())].into_iter()), json!({}));
+        for name in RECOVERY_ENV {
+            assert!(!NEVER_RECORDED_ENV.contains(name), "{name}");
+            assert!(recordable_env(name), "{name}");
+        }
+    }
+
     #[test]
     fn parses_the_target_machine_confirmation_after_shell_greetings() {
         let expected = json!({ "state": "ready", "path": "C:\\Users\\Person\\.pi\\agent\\extensions\\herdr-orchestration", "revision": "a".repeat(64), "changed": true });

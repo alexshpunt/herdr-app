@@ -325,7 +325,10 @@ impl EventLines {
             "labels" => set(&["labels"]),
             "keep" => {
                 t["keep"] = data["keep"].clone();
-                if let Some(recover) = data.get("recover") { t["recover"] = recover.clone(); }
+                if let Some(recover) = data.get("recover") {
+                    // A core with the durable record may send the record itself: its command is what recovers.
+                    t["recover"] = recover.get("command").unwrap_or(recover).clone();
+                }
             }
             "size" => set(&["cols", "rows"]),
             "foreground" => t["foreground"] = data.clone(),
@@ -404,6 +407,47 @@ pub struct ExecStream {
 pub const GENERATION: u64 = 1;
 /// What the app calls on the core: a core without one of them can't run it.
 pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.get", "terminal.read", "terminal.send", "terminal.interrupt", "terminal.kill", "terminal.label", "terminal.attach", "terminal.keep", "machine.exec", "doc.get", "doc.set", "events.subscribe"];
+
+/// The core's hello feature for the durable recovery record (`terminal.run` and `terminal.keep`
+/// take `recover: {command, folder, env}`). Without it the old one-shot `recover` argv stays in use.
+pub const RECOVERY_RECORD: &str = "recovery_record";
+
+/// What an agent launch tells the core about bringing the agent back: the terminal's name and,
+/// for a Pi, the command that reopens it before the Pi itself has set a better one.
+#[derive(Clone, Debug, Default)]
+pub struct Relaunch {
+    pub name: Option<String>,
+    /// The Pi launch without its first task message and with `--herdr-workflow-recovery`.
+    pub command: Option<Vec<String>>,
+}
+
+impl Relaunch {
+    /// The `recover` parameter: only the allow-listed launch variables of this computer travel
+    /// with it (see `pi_install::recovery_env`); another machine's core has its own.
+    fn record(&self, folder: &Option<String>, on: Option<&str>) -> Option<Value> {
+        let command = self.command.as_ref().filter(|command| !command.is_empty())?;
+        let mut record = json!({"command": command, "env": crate::pi_install::recovery_env(on, std::env::vars())});
+        if let Some(folder) = folder.as_deref().filter(|folder| !folder.is_empty()) { record["folder"] = json!(folder); }
+        Some(record)
+    }
+}
+
+/// The core's spellings of an agent's name, best first: it takes 1-32 of a-z 0-9 - _ . starting
+/// with a letter or digit, and not shaped like an address (`t7`), and no two live terminals share one.
+fn terminal_names(raw: &str) -> Vec<String> {
+    let slug: String = raw.trim().to_ascii_lowercase().chars()
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.') { c } else { '-' })
+        .collect();
+    let slug = slug.trim_start_matches(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { return Vec::new(); }
+    let candidate = |suffix: &str| {
+        let base: String = slug.chars().take(32 - suffix.len()).collect();
+        format!("{}{suffix}", base.trim_end_matches('-'))
+    };
+    let id_shaped = |name: &str| name.strip_prefix('t').is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    ["", "-2", "-3", "-4"].into_iter().map(candidate).filter(|name| !id_shaped(name)).collect()
+}
 
 #[derive(Debug)]
 pub struct RpcError(pub Value);
@@ -741,17 +785,41 @@ impl Core {
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
+        self.run_agent(argv, cwd, labels, on, size, display, &Relaunch::default())
+    }
+
+    /// `run` for an agent: it also gives the terminal its `name` and, when the core keeps a
+    /// durable recovery record, the record that relaunches the agent if its program is lost
+    /// before the Pi inside has set its own.
+    pub fn run_agent(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, relaunch: &Relaunch) -> Result<String> {
         let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         // Released cores ignore unknown parameters, including when forwarding to another machine.
         if let Some((cols, rows)) = size {
             params["size"] = json!({"cols": cols, "rows": rows});
         }
-        let r = self.call("terminal.run", params)?;
-        r.get("address")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
+        if let Some(record) = relaunch.record(&cwd, on).filter(|_| self.supports(RECOVERY_RECORD)) {
+            params["recover"] = record;
+        }
+        // A terminal name is unique among live terminals and limited to a-z 0-9 - _ . : another agent
+        // may hold it. Then the next free spelling, and at last no name: the agent still starts.
+        let names = relaunch.name.as_deref().map(terminal_names).unwrap_or_default();
+        let mut tried = names.into_iter();
+        loop {
+            let name = tried.next();
+            match &name {
+                Some(name) => params["name"] = json!(name),
+                None => { params.as_object_mut().map(|fields| fields.remove("name")); }
+            }
+            let r = match self.call("terminal.run", params.clone()) {
+                Err(e) if name.is_some() && matches!(error_kind(&e), Some("name_taken" | "invalid_params")) && format!("{e:#}").contains("name") => continue,
+                r => r?,
+            };
+            return r.get("address")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"));
+        }
     }
 
     /// One subscription includes local and forwarded remote events.
@@ -1254,6 +1322,87 @@ mod tests {
         });
         assert_eq!(core.run(vec![], None, json!({}), None, Some((80, 24)), display).unwrap(), "t1");
         peer.join().unwrap();
+    }
+
+    fn fixture_core(hello: Value) -> (Core, mpsc::Receiver<Vec<u8>>) {
+        let (writer, frames) = mpsc::channel();
+        let (_lost_tx, lost) = async_channel::bounded(1);
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        (Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(child), lost }, frames)
+    }
+
+    /// Answers the next `count` requests with `reply(params)` and returns the params it saw.
+    fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
+        let routes = core.routes.clone();
+        std::thread::spawn(move || (0..count).map(|_| {
+            let frame = frames.recv().unwrap();
+            let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+            assert_eq!(request["method"], "terminal.run");
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(reply(&request["params"])).unwrap();
+            request["params"].clone()
+        }).collect())
+    }
+
+    #[test]
+    fn an_agent_start_carries_its_name_and_the_recovery_record_only_for_a_core_that_has_it() {
+        let relaunch = Relaunch { name: Some("Exec LPT-2249".into()), command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]) };
+        for (hello, durable) in [(json!({"features": ["recovery_record"]}), true), (json!({"features": []}), false)] {
+            let (core, frames) = fixture_core(hello);
+            let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+            assert_eq!(core.run_agent(vec!["pi".into(), "the task".into()], Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap(), "t1");
+            let params = &peer.join().unwrap()[0];
+            assert_eq!(params["name"], "exec-lpt-2249");
+            assert_eq!(params["argv"], json!(["pi", "the task"]));
+            assert_eq!(params.get("recover").is_some(), durable);
+            if durable {
+                assert_eq!(params["recover"]["command"], json!(["node", "pi.js", "--herdr-workflow-recovery"]));
+                assert_eq!(params["recover"]["folder"], "/work");
+                assert!(params["recover"]["command"].to_string().find("the task").is_none(), "the first task is never replayed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_taken_name_gets_the_next_spelling_and_at_last_no_name() {
+        let relaunch = Relaunch { name: Some("conductor".into()), command: None };
+        let (core, frames) = fixture_core(Value::Null);
+        let taken = |params: &Value| match params["name"].as_str() {
+            Some("conductor" | "conductor-2") => Err(json!({"message": "a live terminal is already named", "data": {"kind": "name_taken"}})),
+            _ => Ok(json!({"address": "t2"})),
+        };
+        let peer = answer(&core, frames, 3, taken);
+        assert_eq!(core.run_agent(vec!["pi".into()], None, json!({}), None, None, json!({}), &relaunch).unwrap(), "t2");
+        let names: Vec<_> = peer.join().unwrap().iter().map(|params| params["name"].clone()).collect();
+        assert_eq!(names, [json!("conductor"), json!("conductor-2"), json!("conductor-3")]);
+
+        let (core, frames) = fixture_core(Value::Null);
+        let peer = answer(&core, frames, 5, |params| if params.get("name").is_some() {
+            Err(json!({"message": "a live terminal is already named", "data": {"kind": "name_taken"}}))
+        } else { Ok(json!({"address": "t3"})) });
+        assert_eq!(core.run_agent(vec!["pi".into()], None, json!({}), None, None, json!({}), &relaunch).unwrap(), "t3");
+        assert!(peer.join().unwrap().last().unwrap().get("name").is_none(), "the agent starts unnamed rather than not at all");
+    }
+
+    #[test]
+    fn terminal_names_follow_the_core_rules() {
+        assert_eq!(terminal_names("Exec LPT-2249"), ["exec-lpt-2249", "exec-lpt-2249-2", "exec-lpt-2249-3", "exec-lpt-2249-4"]);
+        assert_eq!(terminal_names("  —Reviewer.1  ")[0], "reviewer.1");
+        assert!(terminal_names("T7").iter().all(|name| name != "t7"), "an address-shaped name is refused by the core");
+        assert!(terminal_names("---").is_empty());
+        assert!(terminal_names("").is_empty());
+        let long = terminal_names(&"abcdefghij".repeat(5));
+        assert!(long.iter().all(|name| name.len() <= 32), "{long:?}");
+        assert_ne!(long[0], long[1]);
+    }
+
+    #[test]
+    fn a_keep_event_with_the_durable_record_still_marks_the_terminal_restartable() {
+        let mut lines = EventLines::new(&json!({"terminals":[{"address":"t1","state":"live","keep":false,"restartable":false}]}));
+        assert!(lines.apply(&json!({"type":"keep","terminal":"t1","data":{"keep":true,"recover":{"command":["pi","--session","a"],"env":{}}}})));
+        assert_eq!(lines.terminals[0]["recover"], json!(["pi", "--session", "a"]));
+        assert_eq!(lines.terminals[0]["restartable"], true);
+        assert!(lines.apply(&json!({"type":"keep","terminal":"t1","data":{"keep":true,"recover":{"command":[]}}})));
+        assert_eq!(lines.terminals[0]["restartable"], false);
     }
 
     #[test]

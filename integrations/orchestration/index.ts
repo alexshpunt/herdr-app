@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
+import { interruptedTurn, RESUME_TURN_PROMPT } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
 import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
@@ -115,9 +116,18 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   const loadResume = async () => {
     const url = new URL('./resume.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
     const { createResume } = await importFresh(url.href) as typeof import('./resume.mjs');
-    return createResume({ shellHosted: pi.getFlag('herdr-shell-hosted') === true });
+    // A core that is not reachable is retried; say so only when it keeps failing.
+    return createResume({ shellHosted: pi.getFlag('herdr-shell-hosted') === true, report: (value: unknown, count: number) => {
+      if (count >= 3) warnResume(value);
+    } });
   };
   let resumeWarned = false;
+  let followContext: ExtensionContext | undefined;
+  const warnResume = (value: unknown) => {
+    if (resumeWarned) return;
+    resumeWarned = true;
+    followContext?.ui.notify(`Herdr agents: this session will not reopen by itself after a reboot: ${value instanceof Error ? value.message : String(value)}`, 'warning');
+  };
   let handoffReserved = false;
   let rpcReturn: { token: string; until: number } | undefined;
   const switchingPane = () => handoffReserved || (rpcReturn !== undefined && performance.now() < rpcReturn.until);
@@ -169,20 +179,45 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (session === protectedSession) return;
       delete process.env.PI_HERDR_PANE_RECOVERY;
     }
+    followContext = ctx;
     try {
       const tracker = await (resume ??= loadResume());
       const flags = Object.fromEntries(HERDR_SESSION_FLAGS.map(name => [name, name === PROMPT_FLAG ? promptReference : pi.getFlag(name)]));
-      await tracker.update({ sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx) });
+      await tracker.update({
+        sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx),
+        // What the recovered Pi must be: the same model, thinking level and folder it has now.
+        model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel(), folder: ctx.cwd,
+      });
     } catch (value) {
-      if (resumeWarned) return;
-      resumeWarned = true;
-      ctx.ui.notify(`Herdr agents: this session will not reopen by itself after a reboot: ${value instanceof Error ? value.message : String(value)}`, 'warning');
+      warnResume(value);
     }
   };
-  // Not awaited: a slow core must not hold up Pi's start or the end of a turn.
+  // Not awaited: a slow core must not hold up Pi's start or the end of a turn. The record is
+  // sent at once here, before any model call (see before_agent_start below), and again on every
+  // change. The core keeps it durably, so nothing needs re-sending on each turn: an unchanged
+  // state costs no call. A Pi started from a shell becomes the terminal's foreground a moment
+  // after it starts, so the end of a turn is a second chance to set it.
   pi.on('session_start', async (_event, ctx) => { void followSession(ctx); });
-  // A Pi started from a shell becomes the terminal's foreground a moment after it starts.
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
+  pi.on('model_select', async (_event, ctx) => { void followSession(ctx); });
+  pi.on('thinking_level_select', async (_event, ctx) => { void followSession(ctx); });
+  // The record exists before the first model call of a started Pi, so a loss during that call is covered.
+  pi.on('before_agent_start', async () => {
+    try { await (await resume)?.settled(2000); }
+    catch { /* The record is retried in the background. */ }
+  });
+  // A recovered Pi continues the turn the loss cut off and otherwise waits. Only the session file
+  // tells, so nothing is recorded per turn. A session that never got a first answer keeps its own
+  // handling below (startup 'interrupted'): its first task is not silently replayed.
+  pi.on('session_start', async (event, ctx) => {
+    if (event.reason !== 'startup' || !pi.getFlag('herdr-workflow-recovery') || !process.env.HC_TERMINAL_ID || !ctx.hasUI || ctx.mode === 'rpc' || !hasStarted(ctx)) return;
+    if (!interruptedTurn(ctx.sessionManager.getBranch())) return;
+    // Pi finishes its own start first; the core staggers recovered Pis, and Pi retries provider errors itself.
+    setTimeout(() => {
+      try { pi.sendUserMessage(RESUME_TURN_PROMPT); }
+      catch (value) { ctx.ui.notify(`Herdr agents: could not continue the interrupted turn: ${value instanceof Error ? value.message : String(value)}`, 'warning'); }
+    }, 500).unref();
+  });
   pi.on('session_shutdown', async event => {
     try { if (!switchingPane()) await (await resume)?.shutdown(event.reason); }
     catch { /* The next loss then reopens it once. */ }
