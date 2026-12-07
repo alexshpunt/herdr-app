@@ -130,6 +130,8 @@ pub enum Plan {
     /// `ui.click` and `ui.hover`: a pointer action at the center of the element found.
     Act { selector: Selector, pointer: Pointer },
     Wait { selector: Selector, until: Until, timeout_ms: u64 },
+    /// `ui.notify`: the notification a mod's `notify()` would send.
+    Notify { notification: Value },
 }
 
 /// What `ui.wait` waits for.
@@ -459,6 +461,24 @@ pub fn parse(name: &str, args: &Value) -> Result<Plan, String> {
             }
             Ok(Plan::Wait { selector, until, timeout_ms })
         }
+        "ui.notify" => {
+            let level = text(args, "level").map_err(fail)?.unwrap_or("info");
+            if !["info", "success", "warning", "error"].contains(&level) {
+                return Err(format!("{name}: unknown level {level:?}; use info, success, warning or error"));
+            }
+            let mut notification = json!({
+                "title": text(args, "title").map_err(fail)?.unwrap_or_default(),
+                "body": text(args, "body").map_err(fail)?.unwrap_or_default(),
+                "level": level,
+            });
+            if let Some(ms) = number(args, "timeout_ms").map_err(fail)? {
+                if ms.fract() != 0.0 || !(1.0..=600_000.0).contains(&ms) {
+                    return Err(format!("{name}: timeout_ms must be a whole number from 1 to 600000"));
+                }
+                notification["timeout"] = json!(ms as u64);
+            }
+            Ok(Plan::Notify { notification })
+        }
         other => Err(format!("unknown test command {other:?}")),
     }
 }
@@ -708,6 +728,15 @@ fn client_size(window: &Window) -> (u32, u32) {
 async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, String> {
     match plan {
         Plan::State => cx.update(|window, _| window_state(window)).map_err(|e| e.to_string()),
+        Plan::Notify { notification } => {
+            // The channel a mod's `notify()` uses: the window opens the toast on its next poll.
+            let id = crate::mods::new_overlay_id();
+            crate::mods::request(crate::mods::Request::OpenOverlay {
+                id: id.clone(),
+                spec: json!({ "kind": "toast", "notification": notification }),
+            });
+            Ok(json!({ "ok": true, "id": id }))
+        }
         Plan::Pointer(p) => {
             let (scale, (width, height)) =
                 cx.update(|window, _| (window.scale_factor(), client_size(window))).map_err(|e| e.to_string())?;
@@ -1246,5 +1275,21 @@ mod tests {
     fn a_tree_may_be_limited_to_a_role() {
         assert_eq!(parse("ui.tree", &json!({})).unwrap(), Plan::Tree { role: None });
         assert_eq!(parse("ui.tree", &json!({ "role": "tab" })).unwrap(), Plan::Tree { role: Some("tab".into()) });
+    }
+
+    #[test]
+    fn a_notice_needs_a_title_and_a_known_level() {
+        let Plan::Notify { notification } =
+            parse("ui.notify", &json!({ "title": "Saved", "level": "error", "timeout_ms": 9000 })).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(notification, json!({ "title": "Saved", "body": "", "level": "error", "timeout": 9000 }));
+        let Plan::Notify { notification } = parse("ui.notify", &json!({ "title": "t" })).unwrap() else { unreachable!() };
+        assert_eq!(notification["level"], "info");
+        assert!(notification.get("timeout").is_none());
+        assert!(parse("ui.notify", &json!({})).unwrap_err().contains("needs title"));
+        assert!(parse("ui.notify", &json!({ "title": "t", "level": "loud" })).unwrap_err().contains("unknown level"));
+        assert!(parse("ui.notify", &json!({ "title": "t", "timeout_ms": 0 })).unwrap_err().contains("timeout_ms"));
     }
 }

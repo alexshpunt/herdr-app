@@ -39,6 +39,7 @@ An element appears when its author gave it an `id` and a role. In a mod, `div().
 | `ui.click` | selector as `ui.find`, `button`, `modifiers`, `double`, `settle_ms` | Clicks the center of the one element found, as `ui.pointer` would. Fails when none or several (without `nth`) fit, and says how many. Returns `{ok, events, element, point}`. |
 | `ui.hover` | selector as `ui.find`, `settle_ms` | Moves the pointer to the center of the one element found, so hover state and tooltips show. |
 | `ui.wait` | selector as `ui.find`, `until`, `timeout_ms` | `until`: `present` (default), `absent`, or `stable` (present with the same bounds for 100 ms, so an animation has ended). `timeout_ms`: default 3000, at most 30000. Returns `{ok, waited_ms, element}`; a timeout is an error that says what was seen. |
+| `ui.notify` | `title`, `body`, `level`, `timeout_ms` | Shows a notice through the channel a mod's `notify()` uses, so its card (or toast) controls can be found and clicked, such as `Dismiss notice`. `level`: `info` (default), `success`, `warning`, `error`. Returns `{ok, id}`. |
 
 `status` adds, with the gate open: `test_input`, `render_scale`, `sidebar` (`width` in logical pixels from the measured bounds, `frame_px` as in a shot, the layout `size` and `hidden`; null when the shown layout has no `sidebar` node), `sidebar_view` (`collection` or `hierarchy`, from the shared `sidebar.view` key the project-spaces mod keeps; null when no mod sets it) and `theme` (`name`, `dark`).
 

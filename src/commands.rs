@@ -172,6 +172,8 @@ pub const TEST_COMMANDS: &[Command] = &[
         "Test input: move the pointer to the center of one element found as in ui.find, so hover state and tooltips show; no OS cursor. Returns {ok, events, element, point}."),
     cmd("ui.wait", &[opt("id"), opt("label"), opt("contains"), opt("role"), opt("nth"), opt("until"), opt("timeout_ms")],
         "Test input: wait for an element found as in ui.find. until: present (default), absent, or stable (present with the same bounds for 100 ms, so an animation has ended). timeout_ms: default 3000, at most 30000. Returns {ok, waited_ms, element} (element absent for absent), or an error naming what was last seen."),
+    cmd("ui.notify", &[req("title"), opt("body"), opt("level"), opt("timeout_ms")],
+        "Test input: show a notice as a mod's notify() or an alert would (a card in the sidebar, or a toast when the sidebar is narrow), so its controls can be found and clicked. level: info (default), success, warning or error. timeout_ms: how long it stays (default as for any notice). Returns {ok, id}."),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {
