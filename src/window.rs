@@ -1987,6 +1987,9 @@ impl AppWindow {
         // that starts it (on the first show of its pane there is no copy before).
         self.tend_view_gates(window, cx);
         self.publish_shown_copies();
+        if mods::publish_mod_settings(self.mod_settings_snapshot()) {
+            self.refresh_snapshot_mods(cx);
+        }
 
         self.fit_gui_panes(window, cx);
 
@@ -2485,6 +2488,13 @@ impl AppWindow {
         if self.kept_pi_exits.contains_key(addr) { return program_of(&Value::Null, None); }
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
+    }
+
+    /// The global settings the mods running in this window declare (`modSettings()`): a mod that is not
+    /// loaded has no page in Settings, so a setting never shows for something that cannot read it.
+    fn mod_settings_snapshot(&self) -> Value {
+        let loaded: BTreeSet<&str> = self.copies.values().filter(|copy| copy.root.is_some()).map(|copy| copy.inst.name.as_str()).collect();
+        mods::mod_settings_declarations(self.folders.iter().filter(|(id, _)| loaded.contains(id.as_str())).map(|(id, found)| (id.as_str(), &found.hint)))
     }
 
     fn publish_layout_options(&self) -> bool {
@@ -6310,6 +6320,10 @@ impl AppWindow {
         self.folders = found;
         if added || removed || view_changed {
             self.option_projection_dirty = true;
+        }
+        // A mod.json edit changes what Settings shows even when no copy reloads.
+        if mods::publish_mod_settings(self.mod_settings_snapshot()) {
+            self.refresh_snapshot_mods(cx);
         }
 
         // Copies that failed get another try when their folder changes; loaded ones hot-reload.

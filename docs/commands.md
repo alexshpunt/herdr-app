@@ -763,7 +763,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only). `pi` opens the Pi extensions page of the focused Pi; `pi:<extension id>` opens one extension.
+Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only). `pi` opens the Pi extensions page of the focused Pi; `pi:<extension id>` opens one extension. `mod:<mod name>` opens the page of a running mod that declares settings (for the sidebar, `mod:project-spaces`).
 
 | Argument | Required |
 |---|---|

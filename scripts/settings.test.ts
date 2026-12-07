@@ -192,7 +192,22 @@ function loadWithStubs(source: string, exportedClass: string, bindings: Record<s
 }
 
 const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelChoices, currentModelLabel });
-const Settings = loadWithStubs(source, "export default class", { WorkflowSettings });
+// The schema-drawn pages (Pi extensions, mod pages) have their own tests; here they are inert stand-ins.
+class InertPage {
+  start() {}
+  navGroups() { return []; }
+  owns() { return false; }
+  tick() {}
+  close() {}
+}
+const Settings = loadWithStubs(source, "export default class", {
+  WorkflowSettings,
+  SchemaControls: InertPage,
+  PiExtensionsSettings: InertPage,
+  ModSettings: InertPage,
+  isPiSection: () => false,
+  isModSection: () => false,
+});
 
 function settled(invoke: (cx: unknown) => void) {
   return new Promise<void>((done) => {
