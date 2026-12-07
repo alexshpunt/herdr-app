@@ -284,6 +284,7 @@ export class ProviderModel {
     const flow = this.flow;
     if (!flow) return;
     this.cancelOperation();
+    this.lastOpener = flow.opener ?? null; // the page gives the keyboard back to it when the sheet is gone
     this.flow = null;
   }
 

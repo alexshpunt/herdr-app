@@ -47,6 +47,7 @@ export class ModelProvidersPage {
     this.shownPrompt = null; // the prompt the fields were last reset for
     this.focusNext = null; // the field that takes the keyboard on the next tick
     this.shownPhase = null; // the sign-in phase the sheet's keyboard focus was last placed for
+    this.wasOpen = false; // a sheet was open at the last tick
     this.fieldFocused = false;
     this.shownNotice = null;
     this.lastSecond = null;
@@ -136,6 +137,10 @@ export class ModelProvidersPage {
       else if (this.sheetOpen) this.controls.restore("acct-sheet-first"); // the question went away: so did what had the keyboard
       this.account.repaint();
     }
+    // The sheet went away without a click on its own close (a sign-in connected, a key was removed): the keyboard goes
+    // back to the button that opened it.
+    if (this.wasOpen && !this.sheetOpen && model.lastOpener) this.controls.restore(model.lastOpener);
+    this.wasOpen = this.sheetOpen;
     const phase = model.phase();
     if (this.sheetOpen && phase !== this.shownPhase && !prompt) this.controls.restore("acct-sheet-first"); // failed, expired, cancelled, connected
     this.shownPhase = this.sheetOpen ? phase : null;
