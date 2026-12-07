@@ -30,7 +30,7 @@ All coordinates are pixels of the window's client area, as in `herdr-app shot` f
 
 `ui.tree`, `ui.find`, `ui.click`, `ui.hover` and `ui.wait` read the last drawn frame's accessibility tree: every element with an accessibility role, with its id, label, state and bounds. The gate makes every frame build that tree as if a screen reader were connected (`vendor/PATCHES.md`, G15), so no assistive technology has to run. Bounds are in client pixels, the grid of a shot and of `ui.pointer`, so `center` of a found element is a point to click.
 
-An element appears when its author gave it a role and an id (in a mod: `.role("button").accessibility_id("sidebar.view.hierarchy")` and `.accessibility_label("Hierarchy")`). One without a role is not in the tree; add the annotation in the mod rather than looking for it by position. Elements with no drawn area (hidden, collapsed) are never found.
+An element appears when its author gave it an `id` and a role. In a mod, `div().id("sidebar-view-hierarchy").role("radio_button").accessibility_label("Hierarchy")` is found by `id: "sidebar-view-hierarchy"`, by `label: "Hierarchy"` or by `role: "radio_button"`: the script `id` of an element with a role is its accessibility id, and `accessibility_label` is its label. An element without a role is not in the tree; add the annotation in the mod rather than looking for it by position. Elements with no drawn area (hidden, collapsed) are never found.
 
 | Command | Arguments | What it does |
 |---|---|---|
