@@ -240,6 +240,11 @@ test("arrow keys move within a group of choices and stop at its ends; other keys
   expect(neighbour(1, 3, "enter", true)).toBeNull();
 });
 
+test("an adapter message that names the item is not prefixed again", () => {
+  expect(errorText({ code: "INVALID_VALUE", message: "Not allowed.", details: { index: 1 } })).toBe("Item 2: Not allowed.");
+  expect(errorText({ code: "INVALID_VALUE", message: "Invalid value for x: item 2 is not bell.", details: { index: 1 } })).toBe("Invalid value for x: item 2 is not bell.");
+});
+
 test("a list row is a valid schema row with a separator, and nothing else is", () => {
   expect(validateSchema(schemaWith(listRow())).ok).toBe(true);
   expect(validateSchema(schemaWith(listRow({ separator: "line", default: [], minItems: 0, maxItems: 5, itemMaxLength: 40 }))).ok).toBe(true);
