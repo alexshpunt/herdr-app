@@ -30,6 +30,15 @@ export function fitsSegmented(choices) {
   return width <= SEGMENT_WIDTH;
 }
 
+/** Arrow keys inside a group of choices: Left/Right (and Up/Down in a column) give the neighbour to focus, stopping at
+ *  the ends; the first or last stays where it is. Any other key is null: the group does not take it. */
+export function neighbour(index, count, key, vertical = false) {
+  const forward = key === "right" || (vertical && key === "down");
+  const backward = key === "left" || (vertical && key === "up");
+  if (!forward && !backward) return null;
+  return Math.min(count - 1, Math.max(0, index + (forward ? 1 : -1)));
+}
+
 /** An enum whose choices all explain themselves is a radio list: the explanations need room a segment lacks. */
 export function isRadio(row) {
   return row.type === "enum" && Array.isArray(row.choices) && row.choices.length >= 2

@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
 import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
-import { describeValue, fieldText, fitsRow, formatList, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
+import { describeValue, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
 
 // A scripted settings service on the other end of a Herdr `Stream`: it answers the way the real host does
 // (docs/settings-service/contract-v1.md in the pierdr repository), and tests change what it does next.
@@ -226,6 +226,19 @@ test("the picker lists running Pis, then each machine's default Pi and its open 
 
 const listRow = (extra: object = {}) => ({ id: "keys", label: "Keys", type: "list", separator: "comma", default: ["tab", "right"], ...extra });
 const schemaWith = (...rows: object[]) => ({ version: 1, extension: { id: "x", title: "X" }, sections: [{ id: "s", title: "S", rows }] });
+
+test("arrow keys move within a group of choices and stop at its ends; other keys are not the group's", () => {
+  expect(neighbour(0, 3, "right")).toBe(1);
+  expect(neighbour(1, 3, "left")).toBe(0);
+  expect(neighbour(2, 3, "right")).toBe(2);
+  expect(neighbour(0, 3, "left")).toBe(0);
+  // A row of segments ignores Up/Down (the page scrolls); a column of radios takes them too.
+  expect(neighbour(0, 3, "down")).toBeNull();
+  expect(neighbour(0, 3, "down", true)).toBe(1);
+  expect(neighbour(1, 3, "up", true)).toBe(0);
+  expect(neighbour(1, 3, "tab")).toBeNull();
+  expect(neighbour(1, 3, "enter", true)).toBeNull();
+});
 
 test("a list row is a valid schema row with a separator, and nothing else is", () => {
   expect(validateSchema(schemaWith(listRow())).ok).toBe(true);
