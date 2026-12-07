@@ -487,6 +487,15 @@ export function terminals(): (Record<string, any> & TerminalSelectionState)[];
  *  was released. Check ownership with helperRelations(), in batches of at most 256. Live. */
 export function finishedHelpers(): { address: string; name: string | null; state: "finished"; labels: Record<string, string>; finished_ms: number | null }[];
 
+/** Global settings the loaded mods add to App Settings, one entry per mod that declares them in
+ *  mod.json (`"settings": { "storage": "<shared key>", "schema": {...} }`), sorted by mod name. `schema`
+ *  is a settings schema (version 1: `extension`, `sections` of `rows`; row types boolean, number,
+ *  string and enum). Settings shows one page per entry, titled `schema.extension.title`, and keeps each
+ *  value as a field of the object saved under `storage` with setShared(), so the mod reads it with
+ *  shared(storage) and sees every change at once. Absent on Apps without this feature: use the mod's own
+ *  default then. Live. */
+export function modSettings(): { mod: string; storage: string; schema: Record<string, unknown> }[];
+
 /** Reads up to 128 rows from an attached terminal view, or returns null without a view.
  *  from and count are nonnegative whole numbers. Row numbers match TerminalCell.
  *  total includes the active screen. wrapped means the row wraps onto the next.

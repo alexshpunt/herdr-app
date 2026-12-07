@@ -480,6 +480,9 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
+    /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
+    #[serde(default)]
+    pub settings: Value,
 }
 
 impl Hint {
@@ -544,6 +547,26 @@ fn only_workflow_and_usage_sections_follow_integration_switches() {
         assert_eq!(section.enabled(&person), expected);
     }
     assert!(Section::default().enabled(&person));
+}
+
+#[test]
+fn mod_settings_declarations_list_only_complete_declarations_by_name() {
+    let hint = |settings: Value| serde_json::from_value::<Hint>(json!({ "place": "none", "settings": settings })).unwrap();
+    let schema = json!({ "version": 1, "extension": { "id": "tree", "title": "Sidebar" }, "sections": [] });
+    let sidebar = hint(json!({ "storage": "sidebar.colors", "schema": schema }));
+    let alpha = hint(json!({ "storage": "alpha.settings", "schema": schema }));
+    let no_storage = hint(json!({ "schema": schema }));
+    let empty_storage = hint(json!({ "storage": "", "schema": schema }));
+    let bad_schema = hint(json!({ "storage": "x", "schema": "text" }));
+    let none = serde_json::from_value::<Hint>(json!({ "place": "none" })).unwrap();
+    let listed = mod_settings_declarations([
+        ("sidebar", &sidebar), ("none", &none), ("alpha", &alpha), ("a", &no_storage), ("b", &empty_storage), ("c", &bad_schema),
+    ]);
+    assert_eq!(listed, json!([
+        { "mod": "alpha", "storage": "alpha.settings", "schema": schema },
+        { "mod": "sidebar", "storage": "sidebar.colors", "schema": schema },
+    ]));
+    assert_eq!(mod_settings_declarations([]), json!([]));
 }
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
@@ -846,12 +869,14 @@ pub struct Snapshot {
     pub floats: Value,
     /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
     pub window: Value,
+    /// The settings the loaded mods declare in mod.json: [{ mod, storage, schema }] (`modSettings()`).
+    pub mod_settings: Value,
 }
 
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), apps: json!({ "apps": [], "available": {} }), program_backgrounds: HashMap::new(), terminals: json!([]), finished_helpers: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), apps: json!({ "apps": [], "available": {} }), program_backgrounds: HashMap::new(), terminals: json!([]), finished_helpers: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, mod_settings: json!([]) }
     }
 }
 
@@ -1003,6 +1028,25 @@ pub fn publish_panes(v: Value) -> bool {
 }
 pub fn publish_apps(v: Value) -> bool {
     publish("apps", |s| (std::mem::replace(&mut s.apps, v.clone()), v))
+}
+pub fn publish_mod_settings(v: Value) -> bool {
+    publish("modSettings", |s| (std::mem::replace(&mut s.mod_settings, v.clone()), v))
+}
+
+/// The settings declarations the loaded mods ship in mod.json, as `modSettings()` lists them: one
+/// `{ mod, storage, schema }` per mod, sorted by mod name. The App only checks the envelope (an object
+/// with a non-empty `storage` and an object `schema`); the Settings window validates the schema itself.
+pub fn mod_settings_declarations<'a>(loaded: impl IntoIterator<Item = (&'a str, &'a Hint)>) -> Value {
+    let mut found: Vec<(&str, Value)> = loaded
+        .into_iter()
+        .filter_map(|(name, hint)| {
+            let storage = hint.settings.get("storage")?.as_str().filter(|key| !key.is_empty())?;
+            let schema = hint.settings.get("schema").filter(|schema| schema.is_object())?;
+            Some((name, json!({ "mod": name, "storage": storage, "schema": schema })))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(b.0));
+    Value::Array(found.into_iter().map(|(_, declaration)| declaration).collect())
 }
 
 /// `apps(pane?)`: every registered app, each with whether it is available
@@ -2013,6 +2057,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("terminals", reader(reads.clone(), "terminals", |s| &s.terminals))
         .function("finishedHelpers", reader(reads.clone(), "finished_helpers", |s| &s.finished_helpers))
+        .function("modSettings", reader(reads.clone(), "modSettings", |s| &s.mod_settings))
         .function("terminalRows", terminal_rows)
         .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
         .function("layout", reader(reads.clone(), "layout", |s| &s.layout))

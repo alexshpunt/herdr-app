@@ -1936,6 +1936,16 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),
   `nextLink()` (links to show in tabs; see Links above). A tab's mod pane
   gets its own pane id as `props().pane`; `panes()` lists a mod pane's props.
+- Settings of your own: a mod adds global settings to App Settings with `"settings": { "storage":
+  "<shared key>", "schema": {...} }` in its `mod.json`. `schema` is a version 1 settings schema
+  (`extension: { id, title, description? }`, `sections: [{ id, title, description?, rows }]`; row types
+  `boolean`, `number`, `string` and `enum`, each with `label`, `description?` and a mandatory `default`;
+  an enum whose choices all have a `description` shows as a radio list). Settings shows a page titled
+  `extension.title` while the mod is loaded and keeps every value as a field of the object under
+  `storage` (`setShared`), so the mod reads `shared(storage)?.[rowId] ?? default` and re-renders at
+  once, and the values survive a restart. A missing, wrongly typed or out-of-range field means the row's
+  default. `modSettings()` lists the declarations; it is absent on older Apps, where the mod keeps its
+  own default (`typeof host.modSettings === 'function'`).
 - A pane's mod copy starts the first time its tab is shown, then lives while
   the pane does. After a restart, what a copy records in `init` (such as its
   `shared()` entry) appears only once its tab has been shown again.
