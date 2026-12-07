@@ -124,7 +124,7 @@ export default class Settings extends View {
     // After "Check now": follow the look (the answer comes from the app), then
     // "Up to date" for a moment.
     cx.timer.every(300, (cx) => {
-      this.pi.tick();
+      this.pi.tick(cx);
       if (!this.asked) return;
       if (updates().checking) this.asked = Date.now();
       else if (Date.now() - this.asked >= 3000) this.asked = null;
@@ -1455,6 +1455,7 @@ export default class Settings extends View {
           cx.stop_propagation();
           return;
         }
+        if (isPiSection(this.section) && this.pi.keyDown(e, cx)) return;
         if (k === "tab" && !this.picking && !this.machineEdit && (this.section === "look" || this.section === "machines" || isPiSection(this.section))) {
           if (e.modifiers.shift) globalThis.window.focus_prev();
           else globalThis.window.focus_next();

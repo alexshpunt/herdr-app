@@ -3,6 +3,16 @@
 // only keeps what the service last said and says plainly when a write did not happen. No Herdr imports: it runs
 // under `bun test` and in the Settings window.
 import { HostClient, HostError } from "./pi-host.js";
+const SEGMENT_MAX = 3; // most choices a segmented control carries
+const SEGMENT_WIDTH = 250; // widest a segmented control may be, in logical pixels, so it never wraps
+
+/** A segmented control for 2-3 short choices that fit on one line at every width; a dropdown otherwise. The width is
+ *  estimated from the labels (about 7.5 px a character, 24 px padding and a 2 px gap a segment). */
+export function fitsSegmented(choices) {
+  if (choices.length < 2 || choices.length > SEGMENT_MAX) return false;
+  const width = choices.reduce((sum, choice) => sum + String(choice.label).length * 7.5 + 24 + 2, 4);
+  return width <= SEGMENT_WIDTH;
+}
 
 /** A schema row's displayed value for a value the service reported. */
 export function describeValue(row, value) {

@@ -93,7 +93,10 @@ export class HostClient {
     const exit = this.exited;
     if (exit.killed) return new HostError("HOST_CLOSED", "The settings service was closed.");
     // `node` or the host file missing: the shell says so on stderr and exits 127 or 1 before any answer.
-    const missing = exit.code === 127 || /not found|No such file|Cannot find module/i.test(exit.stderr ?? "");
+    // A program that could not even start (`exit.error`, no exit code, nothing ever answered) is missing too: a machine
+    // without `sh` or `node` reports it that way.
+    const neverStarted = Boolean(exit.error) && (exit.code == null) && !this.hello;
+    const missing = exit.code === 127 || neverStarted || /not found|No such file|Cannot find module/i.test(exit.stderr ?? "");
     return new HostError(missing ? "HOST_NOT_INSTALLED" : "HOST_UNAVAILABLE",
       missing ? "The Pierdr settings service is not installed on this machine." : `The settings service stopped${exit.error ? `: ${exit.error}` : ""}.`,
       { details: { stderr: String(exit.stderr ?? "").slice(-400), code: exit.code, error: exit.error ?? null } });

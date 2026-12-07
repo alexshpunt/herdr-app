@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
-import { PiSettingsModel, errorText } from "../defaults/frame/settings/pi-model.js";
+import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
 
 // A scripted settings service on the other end of a Herdr `Stream`: it answers the way the real host does
@@ -169,6 +169,25 @@ test("a host that stops is reported as such, and a missing one as not installed"
   await missing.select(choice);
   expect(missing.phase).toBe("failed");
   expect(missing.error.code).toBe("HOST_NOT_INSTALLED");
+});
+
+test("a program that could not start is reported as not installed", async () => {
+  const model = new PiSettingsModel({ changed: () => {}, open: () => {
+    let onExit: any;
+    return { onLine: () => () => {}, onExit: (h: any) => { onExit = h; queueMicrotask(() => onExit({ code: null, signal: null, stderr: "", killed: false, error: "cannot start sh" })); return () => {}; }, write: () => {}, kill: () => {} };
+  } });
+  await model.select(choice);
+  expect(model.error?.code).toBe("HOST_NOT_INSTALLED");
+});
+
+test("a segmented control is for 2-3 short choices that fit on one line; anything else is a dropdown", () => {
+  const of = (...labels: string[]) => labels.map(label => ({ value: label, label }));
+  expect(fitsSegmented(of("Words", "Icons"))).toBe(true);
+  expect(fitsSegmented(of("On", "Off", "Auto"))).toBe(true);
+  expect(fitsSegmented(of("One line", "Full"))).toBe(true);
+  expect(fitsSegmented(of("Full screen", "Maximize Activity", "Inside Activity"))).toBe(false); // too wide
+  expect(fitsSegmented(of("2", "3", "4", "5"))).toBe(false); // too many
+  expect(fitsSegmented(of("Only"))).toBe(false);
 });
 
 test("an unsupported contract version is named plainly", () => {

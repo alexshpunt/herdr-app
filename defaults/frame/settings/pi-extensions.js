@@ -2,10 +2,10 @@
 // each extension publishes through the Pierdr settings service. Nothing here knows an extension: rows are boolean,
 // number, string or enum controls, and every value, default, rule and file belongs to the extension's adapter.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { spawnStream, terminals, spaces, machines, focused, uiText, uiSize } from "herdr";
 import { HOST_COMMAND } from "./pi-host.js";
-import { PiSettingsModel, describeValue } from "./pi-model.js";
+import { PiSettingsModel, describeValue, fitsSegmented } from "./pi-model.js";
 import { locateTarget, candidates } from "./pi-target.js";
 
 const I = name => `frame/settings/${name}.svg`;
@@ -16,8 +16,11 @@ const HIT = 28; // the reset button's hit area: at least 24 for WCAG 2.5.8
 const ICON = 14; // the reset icon
 const TEXT_FIELD_WIDTH = 112; // string rows
 const HEADER_GAP = 4; // between the title and its description
-const SECTION_GAP = 26; // between groups
-const COPY_GAP = 3; // between the lines of a row's text
+const SECTION_GAP = 22; // between groups (the mockup's 22)
+const INTRO_GAP = 16; // under the page title and the target header (the mockup's 16)
+const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
+const HANDLE_POOL = 96; // focus handles made at start: more than the controls of the longest page
+const DROPDOWN_WIDTH = 220;
 
 export const PI_SECTION = "pi";
 export const piSection = id => `pi:${id}`;
@@ -27,15 +30,22 @@ export class PiExtensionsSettings {
   constructor(view) {
     this.view = view;
     this.cx = null;
+    this.dirty = false;
     this.model = new PiSettingsModel({
       open: machine => spawnStream(HOST_COMMAND[0], HOST_COMMAND.slice(1), { on: machine ?? "" }),
-      changed: () => this.cx?.notify(),
+      // The window's timer repaints what changed (a stored context may not be able to notify after its turn).
+      changed: () => { this.dirty = true; },
     });
     this.origin = null; // the Pi that had the keyboard when Settings opened, or why none did
     this.choosing = false; // the picker is open although a Pi is chosen
     this.editors = new Map(); // row key -> number editor
     this.texts = new Map(); // row key -> text input state
-    this.handles = new Map(); // control id -> focus handle
+    // Focus handles cannot be made while rendering, and a page's controls are only known then. So a pool is made
+    // at start; each render hands them out in order, and the same control gets the same handle while the page's
+    // controls keep their order.
+    this.pool = [];
+    this.cursor = 0;
+    this.menu = null; // the open dropdown: { id, choices, choose, current, selected }
     this.collapsed = new Map(); // "extension:section" -> bool (advanced sections start collapsed)
     this.confirmReset = null;
   }
@@ -45,6 +55,7 @@ export class PiExtensionsSettings {
   /** Settings opened: pick up the Pi in the focused pane, if there is one. `address` comes from the opener, else focused(). */
   start(cx, address) {
     this.cx = cx;
+    while (this.pool.length < HANDLE_POOL) this.pool.push(cx.focus_handle());
     let found = { kind: "none", reason: "no-pane" };
     const wanted = address ?? focused()?.terminal ?? null;
     if (wanted) {
@@ -66,8 +77,15 @@ export class PiExtensionsSettings {
     cx.spawn(async cx => {
       this.cx = cx;
       await this.model.select(choice);
+      // Opened onto "the Pi extensions" with a Pi found: show its first extension rather than the picker.
+      if (this.view.section === PI_SECTION && !this.choosing && this.model.phase === "ready" && this.model.extensions.length) {
+        this.view.section = piSection(this.model.extensions[0].id);
+      }
       // Settings may have been opened straight onto one extension's page.
-      if (this.view.section.startsWith("pi:")) await this.model.load(this.view.section.slice(3));
+      if (this.view.section.startsWith("pi:")) {
+        await this.model.load(this.view.section.slice(3));
+        this.prepare(this.view.section.slice(3));
+      }
       cx.notify();
     });
   }
@@ -75,7 +93,14 @@ export class PiExtensionsSettings {
   /** The window closes or reloads: stop the host process. */
   close() { this.model.close(); }
 
-  tick() { this.model.sweep(); }
+  /** The window's timer: time out unanswered requests and repaint what the service changed. */
+  tick(cx) {
+    this.model.sweep();
+    if (this.dirty && cx) {
+      this.dirty = false;
+      cx.notify();
+    }
+  }
 
   // What the navigation needs ----------------------------------------------
 
@@ -95,33 +120,32 @@ export class PiExtensionsSettings {
     cx.spawn(async cx => {
       this.cx = cx;
       await this.model.load(id);
+      this.prepare(id);
       cx.notify();
     });
   }
 
   // Controls ------------------------------------------------------------
 
-  handle(id, cx) {
-    let handle = this.handles.get(id);
-    if (!handle) { handle = cx.focus_handle(); this.handles.set(id, handle); }
-    return handle;
+  /** The next handle of this render's pool; null when a page has more controls than the pool (they stay clickable). */
+  handle() {
+    return this.pool[this.cursor++] ?? null;
   }
 
   /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. */
-  focusable(t, el, id, cx, act) {
-    return el
-      .id(id)
-      .track_focus(this.handle(id, cx))
+  focusable(t, el, id, cx, act, ring = t.accent) {
+    const handle = this.handle();
+    const control = el.id(id).border_1().border_color("#00000000").on_click(act);
+    if (!handle) return control;
+    return control
+      .track_focus(handle)
       .tab_stop(true)
-      .border_1()
-      .border_color("#00000000")
-      .focus_visible(s => s.border_color(t.accent))
+      .focus_visible(s => s.border_color(ring))
       .on_key_down((e, kx) => {
         if (e.key !== "enter" && e.key !== "space" && e.key !== " ") return;
         act(e, kx);
         kx.stop_propagation();
-      })
-      .on_click(act);
+      });
   }
 
   button(t, id, label, cx, act, { primary = false, enabled = true } = {}) {
@@ -142,7 +166,8 @@ export class PiExtensionsSettings {
 
   toggle(t, id, on, cx, act, label) {
     const knob = div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted);
-    return this.focusable(t, div(), id, cx, act)
+    // The On track is the accent colour, so the ring uses the text colour to stay visible in both states.
+    return this.focusable(t, div(), id, cx, act, t.foreground)
       .w(uiSize(40))
       .h(uiSize(24))
       .rounded(uiSize(12))
@@ -154,6 +179,63 @@ export class PiExtensionsSettings {
       .when(on, el => el.justify_end())
       .tooltip(`${label}: ${on ? "On" : "Off"}`)
       .child(knob);
+  }
+
+  /** A trigger showing the choice and a menu of all choices. ↑ ↓ move, Enter chooses, Escape closes (see keyDown). */
+  dropdown(t, id, choices, selected, cx, choose) {
+    const open = this.menu?.id === id;
+    const current = choices.find(choice => choice.value === selected);
+    const toggle = (_e, kx) => {
+      this.cx = kx;
+      if (open) this.menu = null;
+      else {
+        this.menu = { id, choices, choose, current: selected, selected: Math.max(0, choices.findIndex(choice => choice.value === selected)) };
+        this.view.handle.focus(); // the window's key handler drives the open menu
+      }
+      kx.notify();
+    };
+    const trigger = this.focusable(t, h_flex(), id, cx, toggle)
+      .w(uiSize(DROPDOWN_WIDTH)).h(uiSize(CONTROL_HEIGHT)).px(uiSize(10)).gap(uiSize(8)).items_center()
+      .rounded(uiSize(7)).bg(t.raised).text_size(uiText.body).text_color(t.foreground).cursor_pointer()
+      .when(open, el => el.border_color(t.accent))
+      .hover(s => s.bg(t.hover))
+      .child(div().flex_1().min_w(0).truncate().child(current?.label ?? String(selected)))
+      .child(svg(I("chevron-down")).size(uiSize(11)).flex_none().text_color(t.muted));
+    return Popup.new(`${id}-popup`, trigger).when(open, el => el.content(this.menuList(t)));
+  }
+
+  menuList(t) {
+    const menu = this.menu;
+    return v_flex().w(uiSize(DROPDOWN_WIDTH)).p(uiSize(4)).rounded(uiSize(8)).border_1().border_color(t.border).bg(t.background)
+      .on_mouse_down_out((_e, kx) => { this.menu = null; kx.notify(); })
+      .children(menu.choices.map((choice, index) => div().id(`${menu.id}-opt-${index}`).h(uiSize(28)).px(uiSize(8)).flex().items_center()
+        .rounded(uiSize(5)).text_size(uiText.body).text_color(t.foreground).cursor_pointer()
+        .hover(s => s.bg(t.hover))
+        .when(index === menu.selected, el => el.bg(t.hover))
+        .on_click((_e, kx) => this.pick(menu, index, kx))
+        .child(choice.label)));
+  }
+
+  pick(menu, index, kx) {
+    this.menu = null;
+    this.cx = kx;
+    const value = menu.choices[index].value;
+    if (value !== menu.current) menu.choose(value); // choosing what is already shown writes nothing
+    kx.notify();
+  }
+
+  /** Keys while a dropdown is open; Settings' key handler calls this first. Returns true when it took the key. */
+  keyDown(event, kx) {
+    const menu = this.menu;
+    if (!menu) return false;
+    const count = menu.choices.length;
+    if (event.key === "down" || event.key === "up") menu.selected = (menu.selected + (event.key === "down" ? 1 : count - 1)) % count;
+    else if (event.key === "enter" || event.key === "space" || event.key === " ") this.pick(menu, menu.selected, kx);
+    else if (event.key === "escape") this.menu = null;
+    else return false;
+    kx.notify();
+    kx.stop_propagation();
+    return true;
   }
 
   /** Choices side by side; one is selected. Every choice is a tab stop. */
@@ -183,17 +265,42 @@ export class PiExtensionsSettings {
       }));
   }
 
+  /** Make the input states of a page's number and text rows. Inputs cannot be made while rendering, so this runs
+   *  when a page's schema arrives; render only looks them up. */
+  prepare(pageId) {
+    const page = this.model.page(pageId);
+    if (!page?.schema) return;
+    for (const section of page.schema.sections) {
+      for (const row of section.rows) {
+        const key = `${page.id}:${row.id}`;
+        if (row.type === "number" && !this.editors.has(key)) {
+          this.editors.set(key, this.view.numberEditor(
+            () => ({ value: this.rowState(page, row).value, min: row.min ?? -Number.MAX_SAFE_INTEGER, max: row.max ?? Number.MAX_SAFE_INTEGER,
+              unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true }),
+            (value, kx) => this.save(page, row, value, kx),
+          ));
+        }
+        if (row.type === "string" && !this.texts.has(key)) {
+          const input = InputState.new({ placeholder: String(row.default ?? "") });
+          const entry = { input, focused: false };
+          const commit = kx => {
+            const value = input.value().trim();
+            if (value !== String(this.rowState(page, row).value)) this.save(page, row, value, kx);
+          };
+          input.on("focus", (_e, kx) => { entry.focused = true; kx.notify(); });
+          input.on("blur", (_e, kx) => { entry.focused = false; commit(kx); kx.notify(); });
+          input.on("submit", (_e, kx) => { commit(kx); this.view.handle.focus(); });
+          this.texts.set(key, entry);
+        }
+      }
+    }
+  }
+
   numberControl(t, page, row) {
     const key = `${page.id}:${row.id}`;
-    let editor = this.editors.get(key);
-    if (!editor) {
-      editor = this.view.numberEditor(
-        () => ({ value: this.rowState(page, row).value, min: row.min ?? -Number.MAX_SAFE_INTEGER, max: row.max ?? Number.MAX_SAFE_INTEGER,
-          unit: row.unit ? ` ${row.unit}` : "", fractional: row.integer !== true }),
-        (value, kx) => this.save(page, row, value, kx),
-      );
-      this.editors.set(key, editor);
-    }
+    const editor = this.editors.get(key);
+    const value = this.rowState(page, row).value;
+    if (!editor) return div().text_size(uiText.body).text_color(t.muted).child(`${value}${row.unit ? ` ${row.unit}` : ""}`);
     const step = row.step ?? 1;
     const clamp = value => Math.max(row.min ?? -Infinity, Math.min(row.max ?? Infinity, Math.round(value * 1e6) / 1e6));
     const by = delta => (_e, kx) => this.save(page, row, clamp(this.rowState(page, row).value + delta), kx);
@@ -202,19 +309,8 @@ export class PiExtensionsSettings {
 
   textControl(t, page, row, state) {
     const key = `${page.id}:${row.id}`;
-    let entry = this.texts.get(key);
-    if (!entry) {
-      const input = InputState.new({ placeholder: String(row.default ?? "") });
-      entry = { input, focused: false };
-      const commit = kx => {
-        const value = input.value().trim();
-        if (value !== String(this.rowState(page, row).value)) this.save(page, row, value, kx);
-      };
-      input.on("focus", (_e, kx) => { entry.focused = true; kx.notify(); });
-      input.on("blur", (_e, kx) => { entry.focused = false; commit(kx); kx.notify(); });
-      input.on("submit", (_e, kx) => { commit(kx); this.view.handle.focus(); });
-      this.texts.set(key, entry);
-    }
+    const entry = this.texts.get(key);
+    if (!entry) return div().text_size(uiText.body).text_color(t.muted).child(String(state.value));
     // Follow the saved value until the person types.
     if (!entry.focused && entry.input.value() !== String(state.value)) entry.input.set_value(String(state.value));
     return Input.new(entry.input)
@@ -234,7 +330,9 @@ export class PiExtensionsSettings {
     const id = `pi-${page.id}-${row.id}`;
     switch (row.type) {
       case "boolean": return this.toggle(t, id, state.value === true, cx, () => save(!(state.value === true)), row.label);
-      case "enum": return this.segmented(t, id, row.choices, state.value, cx, save);
+      case "enum": return fitsSegmented(row.choices)
+        ? this.segmented(t, id, row.choices, state.value, cx, save)
+        : this.dropdown(t, id, row.choices, state.value, cx, save);
       case "number": return this.numberControl(t, page, row);
       default: return this.textControl(t, page, row, state);
     }
@@ -362,9 +460,10 @@ export class PiExtensionsSettings {
   /** The page items of the section; main.js wraps each in the body's padding. */
   render(t, section, cx) {
     this.cx = cx;
+    this.cursor = 0;
     const m = this.model;
     if (section === PI_SECTION || !m.choice || this.choosing) return [this.picker(t, cx)];
-    const header = this.targetHeader(t, cx).mb(uiSize(SECTION_GAP));
+    const header = this.targetHeader(t, cx).mb(uiSize(INTRO_GAP));
     if (m.phase === "connecting") return [header, this.message(t, "Connecting…", `Starting the settings service on ${m.choice.machine ?? "this computer"}.`)];
     if (m.phase === "failed") return [header, this.failed(t, cx)];
     const id = section.slice(3);
@@ -387,7 +486,7 @@ export class PiExtensionsSettings {
           .child(this.button(t, "pi-reset-confirm", resetLabel, cx, (_e, kx) => { this.cx = kx; this.confirmReset = null; this.resetAll(page, sectionIds); }, { primary: true }))
           .child(this.button(t, "pi-reset-cancel", "Cancel", cx, (_e, kx) => { this.confirmReset = null; kx.notify(); }))
         : this.button(t, "pi-reset-page", resetLabel, cx, (_e, kx) => { this.confirmReset = id; kx.notify(); }, { enabled: m.anyOverridden(page) }));
-    const intro = h_flex().w_full().gap(uiSize(12)).items_start().flex_wrap().mb(uiSize(SECTION_GAP))
+    const intro = h_flex().w_full().gap(uiSize(12)).items_start().flex_wrap().mb(uiSize(INTRO_GAP))
       .child(div().flex_grow(1).flex_basis(200).min_w(0).child(this.title(t, schema.extension.title, schema.extension.description)))
       .child(actions);
     const items = [header, intro];
