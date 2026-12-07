@@ -1023,6 +1023,11 @@ impl AppWindow {
     fn note_core(core: &Arc<Core>) {
         crate::app_mailbox::sweep_legacy_receipts(core.clone(), None);
         let core = core.clone();
+        {
+            // Settle parks a crash cut in half; restores settle when they are read or retried.
+            let core = core.clone();
+            std::thread::spawn(move || crate::parked::reconcile_all(&core, &std::collections::HashMap::new()));
+        }
         std::thread::spawn(move || {
             if let Ok(s) = core.call("server.status", json!({})) {
                 let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -3498,14 +3503,21 @@ impl AppWindow {
         let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
         let command = Self::agent_argv(Some(argv.clone()), None, on)
             .filter(|cmd| crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
-            .map(|mut cmd| { cmd.push("--herdr-workflow-recovery".into()); cmd });
+            .map(|mut cmd| {
+                // A restored agent's recorded command already carries the flag.
+                if !cmd.iter().any(|part| part == "--herdr-workflow-recovery") { cmd.push("--herdr-workflow-recovery".into()); }
+                cmd
+            });
         crate::hc::Relaunch { name, command }
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
         if let Some(owner) = owner {
-            labels["herdr.helper-owner"] = json!(owner.to_string());
+            // `assignment` only carries a restored agent's original task to the launch label.
+            let mut bound = owner.clone();
+            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); }
+            labels["herdr.helper-owner"] = json!(bound.to_string());
             if let Some(relation) = owner["relation"].as_str() { labels["herdr.relation"] = json!(relation); }
             if let Some(name) = helper_name.map(str::trim).filter(|name| !name.is_empty()) { labels["herdr.helper-name"] = json!(name); }
         }
@@ -3516,7 +3528,9 @@ impl AppWindow {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
-        if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
+        // A restored agent keeps the assignment it was first given, not the message it is restored with.
+        let assignment = owner.and_then(|owner| owner["assignment"].as_str()).filter(|task| !task.trim().is_empty()).or(task);
+        if let Some(task) = assignment.map(str::trim).filter(|task| !task.is_empty()) {
             labels["herdr.launch-assignment"] = json!(task.chars().take(1024).collect::<String>());
         }
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run_agent(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window), relaunch) {
@@ -5656,6 +5670,11 @@ impl AppWindow {
                                     }).detach();
                                     return;
                                 }
+                                if matches!(wire["do"].as_str(), Some("agent.park" | "agent.restore" | "agent.parked" | "agent.parked.forget")) && helper.as_ref().is_ok_and(Option::is_none) {
+                                    let who = (address.clone(), claim.session().to_owned(), claim.pid());
+                                    this.parked_request(wire["do"].as_str().unwrap_or_default().to_owned(), wire["args"].clone(), Some(who), reply, window, cx);
+                                    return;
+                                }
                                 match helper {
                                     Ok(Some((wire, owner))) => {
                                         let name = wire["do"].as_str().unwrap_or_default();
@@ -5788,6 +5807,104 @@ impl AppWindow {
                 if let Some(reply) = reply { let _ = reply.send(response); }
                 else if let Some(error) = response["error"].as_str() { this.command_error(&name, error, window, cx); }
             });
+        }).detach();
+    }
+
+    /// Park, restore, list and forget the owner's parked helpers (LPT-2332). `caller` is the verified
+    /// mailbox identity (terminal, session, pid); None is the user through `herdr-app do`.
+    fn parked_request(&mut self, name: String, args: Value, caller: Option<(String, String, u64)>, reply: std::sync::mpsc::Sender<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::parked;
+        let command = crate::commands::find(&name).expect("registered parked command");
+        let validation = crate::commands::validate_args(command, &args).and_then(|()| {
+            crate::commands::missing(command, &args).map_or(Ok(()), |arg| Err(format!("{name} needs {arg}")))
+        });
+        if let Err(error) = validation {
+            let _ = reply.send(json!({"error":error, "code":"HERDR_PARK_INVALID", "effect":"not-applied"}));
+            return;
+        }
+        if name == "agent.park" && caller.is_none() {
+            let _ = reply.send(json!({"error":"Only the owner agent can park its helper; the user closes an agent from the App.", "code":"HERDR_PARK_NOT_OWNER", "effect":"not-applied", "data":{"owner":null}}));
+            return;
+        }
+        let core = self.core.clone();
+        let live = self.live.clone();
+        let address = Self::arg(&args, "terminal").unwrap_or_default().to_owned();
+        let placement = self.agent_placement(&address);
+        cx.spawn_in(window, async move |this, cx| {
+            // The worker rebuilds the borrowed caller from these owned parts.
+            let who = caller.clone();
+            let caller_of = |who: &Option<(String, String, u64)>| who.as_ref().map(|(terminal, session, pid)| (terminal.clone(), session.clone(), *pid));
+            match name.as_str() {
+                "agent.park" => {
+                    let (worker_core, worker_live, worker_args, worker_placement) = (core.clone(), live.clone(), args.clone(), placement.clone());
+                    let result = cx.background_executor().spawn(async move {
+                        let (terminal, session, pid) = caller_of(&who).expect("park has a caller");
+                        let runtime = |on: Option<&str>| crate::pi_install::launch(&worker_core, on);
+                        let ctx = parked::Context { core: &worker_core, live: &worker_live, runtime: &runtime };
+                        parked::park(&ctx, &parked::Caller { terminal: &terminal, session: &session, pid }, &worker_args, worker_placement.as_ref())
+                    }).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if result.is_ok() {
+                            // The agent is closed; take its tab out exactly as agent.remove does.
+                            let current = this.agent_placement(&address);
+                            let expected_tab_exists = placement.as_ref().and_then(|p| p["tab"].as_str()).is_some_and(|id| this.model.tab(id).is_some());
+                            match crate::agents::removal_tab(current.as_ref(), placement.as_ref(), expected_tab_exists) {
+                                Ok(Some(tab)) => {
+                                    let (addrs, _) = this.model.remove_tab(&tab);
+                                    this.close_owned(&addrs);
+                                }
+                                Ok(None) => {}
+                                Err(error) => tracing::warn!("parked agent {address}: {error}"),
+                            }
+                            this.sync(window, cx);
+                            this.flush_documents(false, window, cx);
+                        }
+                        let _ = reply.send(parked::reply(result));
+                    });
+                }
+                "agent.restore" => {
+                    let (worker_core, worker_live, worker_args, worker_who) = (core.clone(), live.clone(), args.clone(), who.clone());
+                    let prepared = cx.background_executor().spawn(async move {
+                        let owned = caller_of(&worker_who);
+                        let runtime = |on: Option<&str>| crate::pi_install::launch(&worker_core, on);
+                        let ctx = parked::Context { core: &worker_core, live: &worker_live, runtime: &runtime };
+                        let caller = owned.as_ref().map(|(terminal, session, pid)| parked::Caller { terminal, session, pid: *pid });
+                        parked::prepare_restore(&ctx, caller.as_ref(), &worker_args)
+                    }).await;
+                    let prepared = match prepared {
+                        Ok(prepared) => prepared,
+                        Err(refusal) => {
+                            let _ = reply.send(refusal.to_value());
+                            return;
+                        }
+                    };
+                    let launched = if prepared.started.is_some() {
+                        // An earlier call of this request already started it.
+                        json!({})
+                    } else {
+                        let launch_args = parked::launch_args(&prepared);
+                        let owner = parked::launch_owner(&prepared);
+                        this.update_in(cx, |this, window, cx| this.run_as_owned("space.new", launch_args, false, owner.as_ref(), window, cx))
+                            .unwrap_or_else(|_| json!({"error":"The window closed before the agent started."}))
+                    };
+                    let worker_core = core.clone();
+                    let result = cx.background_executor().spawn(async move { parked::finish_restore(&worker_core, &prepared, &launched, parked::CONFIRM_WAIT) }).await;
+                    let _ = reply.send(parked::reply(result));
+                }
+                _ => {
+                    let (worker_core, worker_live, worker_args, worker_who, worker_name) = (core.clone(), live.clone(), args.clone(), who.clone(), name.clone());
+                    let result = cx.background_executor().spawn(async move {
+                        let owned = caller_of(&worker_who);
+                        let caller = owned.as_ref().map(|(terminal, session, pid)| parked::Caller { terminal, session, pid: *pid });
+                        if worker_name == "agent.parked" {
+                            parked::list(&worker_core, caller.as_ref(), &worker_args, &worker_live)
+                        } else {
+                            parked::forget(&worker_core, caller.as_ref(), &worker_args, &worker_live)
+                        }
+                    }).await;
+                    let _ = reply.send(parked::reply(result));
+                }
+            }
         }).detach();
     }
 
@@ -5964,6 +6081,10 @@ impl AppWindow {
                     }
                     if matches!(name, "agent.inspect" | "agent.history" | "agent.rename" | "agent.send" | "agent.stop" | "agent.remove") {
                         self.agent_request(name.into(), args, Some(reply), None, cmd["_agent_deadline"].as_u64(), window, cx);
+                        return;
+                    }
+                    if matches!(name, "agent.park" | "agent.restore" | "agent.parked" | "agent.parked.forget") {
+                        self.parked_request(name.into(), args, None, reply, window, cx);
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {

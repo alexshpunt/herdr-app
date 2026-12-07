@@ -21,7 +21,9 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("terminal.restart") => 20,
         // Test input waits a frame per event and up to its own settle time.
         Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
-        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove") => 30,
+        // Restoring starts a Pi and waits for it to publish its session, like a launch.
+        Some("agent.restore") => 90,
+        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
         _ if cmd.get("shot").is_some() => 30,
         _ => 5,
     };
@@ -45,6 +47,9 @@ mod request_timeout_tests {
             request_timeout(&json!({"do":"agent.stop"})),
             Duration::from_secs(30)
         );
+        assert_eq!(request_timeout(&json!({"do":"agent.park"})), Duration::from_secs(30));
+        assert_eq!(request_timeout(&json!({"do":"agent.restore"})), Duration::from_secs(90));
+        assert_eq!(request_timeout(&json!({"do":"agent.parked"})), Duration::from_secs(30));
         assert_eq!(
             request_timeout(&json!({"do":"workflow.get"})),
             Duration::from_secs(5)

@@ -209,6 +209,10 @@ fn valid_wire(wire: &Value) -> bool {
                     | "agent.send"
                     | "agent.stop"
                     | "agent.remove"
+                    | "agent.park"
+                    | "agent.restore"
+                    | "agent.parked"
+                    | "agent.parked.forget"
                     | "agent.ownership.rpc"
                     | "agent.ownership.report"
                     | "space.new"
@@ -342,7 +346,7 @@ fn valid_request(id: &str, request: &Value, record: &Value, now: u64) -> bool {
 pub fn targets_caller(wire: &Value, address: &str) -> bool {
     matches!(
         wire["do"].as_str(),
-        Some("agent.send" | "agent.stop" | "agent.remove")
+        Some("agent.send" | "agent.stop" | "agent.remove" | "agent.park")
     ) && wire["args"]["terminal"] == address
 }
 pub struct Claim {

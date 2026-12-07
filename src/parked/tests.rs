@@ -1,0 +1,899 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// A core that holds documents and terminals in memory and answers the calls the module makes.
+#[derive(Default)]
+struct Fake {
+    docs: BTreeMap<String, (Value, u64)>,
+    terminals: BTreeMap<String, Value>,
+    /// The next doc.set calls answer `conflict` without applying.
+    conflicts: usize,
+    /// What the child's Pi answers an inspect with; None: it does not answer.
+    snapshot: Option<Value>,
+    /// (session file exists, folder exists)
+    files: (bool, bool),
+    machines: Value,
+    killed: Vec<String>,
+}
+
+type Shared = Arc<Mutex<Fake>>;
+
+fn conflict() -> Value {
+    json!({"message": "conflict", "data": {"kind": "conflict"}})
+}
+
+fn b64(value: &Value) -> String {
+    base64::engine::general_purpose::STANDARD.encode(value.to_string())
+}
+
+fn core(state: &Shared) -> Arc<Core> {
+    let state = state.clone();
+    crate::hc::test_rpc(move |rpc| {
+        let mut fake = state.lock().unwrap();
+        let p = &rpc["params"];
+        let name = p["name"].as_str().unwrap_or_default().to_owned();
+        match rpc["method"].as_str().unwrap() {
+            "doc.get" => {
+                let (value, version) = fake.docs.get(&name).cloned().unwrap_or((Value::Null, 0));
+                Ok(json!({"value": value, "version": version}))
+            }
+            "doc.set" => {
+                if fake.conflicts > 0 {
+                    fake.conflicts -= 1;
+                    return Err(conflict());
+                }
+                let current = fake.docs.get(&name).map_or(0, |(_, version)| *version);
+                if p["version"].as_u64() != Some(current) {
+                    return Err(conflict());
+                }
+                fake.docs.insert(name, (p["value"].clone(), current + 1));
+                Ok(json!({"version": current + 1}))
+            }
+            "doc.list" => {
+                let prefix = p["prefix"].as_str().unwrap_or_default();
+                let docs: Vec<Value> = fake
+                    .docs
+                    .iter()
+                    .filter(|(n, _)| n.starts_with(prefix))
+                    .map(|(n, (_, v))| json!({"name": n, "version": v}))
+                    .collect();
+                Ok(json!({"docs": docs}))
+            }
+            "terminal.get" => {
+                let address = p["terminal"].as_str().unwrap();
+                fake.terminals.get(address).cloned().ok_or_else(
+                    || json!({"message": "no such terminal", "data": {"kind": "not_found"}}),
+                )
+            }
+            "terminal.label" => Ok(json!({})),
+            "terminal.kill" => {
+                let address = p["terminal"].as_str().unwrap().to_owned();
+                fake.killed.push(address.clone());
+                let record = fake.terminals.get_mut(&address).unwrap();
+                record["state"] = json!("finished");
+                record["reason"] = json!("killed");
+                Ok(record.clone())
+            }
+            "machine.list" => Ok(fake.machines.clone()),
+            "machine.exec" => {
+                let argv = p["argv"].as_array().unwrap();
+                let out = if argv[1] == "-e" {
+                    json!({"file": fake.files.0, "folder": fake.files.1})
+                } else {
+                    match fake.snapshot.clone() {
+                        Some(snapshot) => json!({"outcome": "inspected", "snapshot": snapshot}),
+                        None => return Ok(json!({"code": 1, "timed_out": false, "stderr": ""})),
+                    }
+                };
+                Ok(json!({"code": 0, "timed_out": false, "stdout": b64(&out)}))
+            }
+            other => Err(json!({"message": format!("unexpected {other}")})),
+        }
+    })
+}
+
+fn pi(pid: u64, session: &str) -> String {
+    json!({"version": 1, "pid": pid, "session": session, "startup": "started", "inspect": 1,
+        "socket": "s", "token": "t", "node": "node", "request": "r", "hc": "hc"})
+    .to_string()
+}
+
+/// t1 is the owner (session owner-s); t5 is its idle replica `worker`; the replica's tab is dedicated.
+fn child() -> Value {
+    json!({
+        "address": "t5", "state": "live", "pid": 7, "foreground": {"pid": 7}, "name": "worker", "hold": false,
+        "status": {"state": "idle"},
+        "labels": {
+            "herdr.pi": pi(7, "child-s"), "herdr.relation": "replica", "herdr.helper-name": "worker",
+            "herdr.launch-assignment": "do the work",
+            "herdr.helper-owner": json!({"terminal": "t1", "session": "owner-s"}).to_string(),
+        },
+        "recovery": {
+            "command": ["node", "/p/pi.js", "--session", "/s/a.jsonl", "--model", "m/x", "--thinking", "high", "--herdr-depth", "1", "--herdr-workflow-recovery"],
+            "folder": "/work", "revision": 3,
+            "env": {"PI_CODING_AGENT_DIR": "/agent", "OPENAI_API_KEY": "secret", "PI_TELEMETRY": "0"},
+        },
+    })
+}
+
+fn owner() -> Value {
+    json!({"address": "t1", "state": "live", "pid": 3, "foreground": {"pid": 3}, "name": "boss", "labels": {"herdr.pi": pi(3, "owner-s")}})
+}
+
+struct World {
+    state: Shared,
+    core: Arc<Core>,
+}
+
+fn world() -> World {
+    crate::pi_install::remember_runtime(&json!({"launch": ["node", "/p/pi.js"]}));
+    let state: Shared = Arc::new(Mutex::new(Fake {
+        files: (true, true),
+        snapshot: Some(json!({"busy": false, "pending": [], "pendingOmitted": 0, "events": []})),
+        machines: json!({"machines": []}),
+        ..Default::default()
+    }));
+    {
+        let mut fake = state.lock().unwrap();
+        fake.terminals.insert("t5".into(), child());
+        fake.terminals.insert("t1".into(), owner());
+    }
+    World {
+        core: core(&state),
+        state,
+    }
+}
+
+impl World {
+    fn live(&self) -> HashMap<String, Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .terminals
+            .iter()
+            .map(|(a, r)| (a.clone(), r.clone()))
+            .collect()
+    }
+    fn edit(&self, address: &str, change: impl FnOnce(&mut Value)) {
+        change(
+            self.state
+                .lock()
+                .unwrap()
+                .terminals
+                .get_mut(address)
+                .unwrap(),
+        );
+    }
+    fn park_with(
+        &self,
+        caller: &Caller,
+        args: Value,
+        hook: &mut dyn FnMut(Step) -> bool,
+    ) -> Res<Value> {
+        let live = self.live();
+        let runtime = |_: Option<&str>| Ok(vec!["node".to_owned(), "/p/pi.js".to_owned()]);
+        let ctx = Context {
+            core: &self.core,
+            live: &live,
+            runtime: &runtime,
+        };
+        park_with(
+            &ctx,
+            caller,
+            &args,
+            Some(&json!({"tab": "tb1", "dedicated": true, "space": "sp1", "name": "worker"})),
+            hook,
+        )
+    }
+    fn park(&self, args: Value) -> Res<Value> {
+        self.park_with(&OWNER, args, &mut |_| false)
+    }
+    fn doc(&self, session: &str) -> Value {
+        self.state
+            .lock()
+            .unwrap()
+            .docs
+            .get(&doc_name(session))
+            .map_or(Value::Null, |(value, _)| value.clone())
+    }
+    fn items(&self, session: &str) -> Vec<Value> {
+        let doc = self.doc(session);
+        if doc.is_null() {
+            return Vec::new();
+        }
+        items(&doc).map(|(_, item)| item.clone()).collect()
+    }
+}
+
+const OWNER: Caller = Caller {
+    terminal: "t1",
+    session: "owner-s",
+    pid: 3,
+};
+
+fn args() -> Value {
+    json!({"terminal": "t5", "pid": 7, "session": "child-s", "revision": 0})
+}
+
+fn code(result: Res<Value>) -> &'static str {
+    result.expect_err("a refusal").code
+}
+
+#[test]
+fn park_closes_the_child_and_keeps_a_complete_bookmark() {
+    let world = world();
+    let reply = world.park(args()).unwrap();
+    assert_eq!(reply["outcome"], "parked");
+    assert_eq!(reply["name"], "worker");
+    assert_eq!(reply["session"], "child-s");
+    assert_eq!(reply["sessionFile"], "/s/a.jsonl");
+    assert_eq!(world.state.lock().unwrap().killed, ["t5"]);
+    let items = world.items("owner-s");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item["state"], "parked");
+    assert_eq!(item["relation"], "replica");
+    assert_eq!(item["task"], "do the work");
+    assert_eq!(item["child"]["model"], "m/x");
+    assert_eq!(item["child"]["thinking"], "high");
+    assert_eq!(item["child"]["depth"], 1);
+    assert_eq!(item["child"]["folder"], "/work");
+    assert_eq!(item["recover"]["command"][3], "/s/a.jsonl");
+    assert_eq!(world.doc("owner-s")["owner"]["session"], "owner-s");
+}
+
+#[test]
+fn a_bookmark_never_keeps_a_credential_environment_variable() {
+    let world = world();
+    world.park(args()).unwrap();
+    let env = &world.items("owner-s")[0]["recover"]["env"];
+    assert_eq!(env["PI_CODING_AGENT_DIR"], "/agent");
+    assert!(env.get("OPENAI_API_KEY").is_none());
+}
+
+#[test]
+fn a_repeated_park_returns_the_same_bookmark() {
+    let world = world();
+    let first = world.park(args()).unwrap();
+    let again = world.park(args()).unwrap();
+    assert_eq!(again["bookmark"], first["bookmark"]);
+    assert_eq!(again["repeated"], true);
+    assert_eq!(world.items("owner-s").len(), 1);
+    assert_eq!(world.state.lock().unwrap().killed.len(), 1);
+}
+
+#[test]
+fn park_refuses_anyone_but_the_owner_at_the_current_revision() {
+    let world = world();
+    let stranger = Caller {
+        terminal: "t9",
+        session: "other-s",
+        pid: 4,
+    };
+    let refused = world.park_with(&stranger, args(), &mut |_| false);
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_NOT_OWNER");
+    assert_eq!(refused.data["owner"]["session"], "owner-s");
+    let mut stale = args();
+    stale["revision"] = json!(5);
+    assert_eq!(code(world.park(stale)), "HERDR_PARK_NOT_OWNER");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+    assert!(world.doc("owner-s").is_null());
+}
+
+#[test]
+fn park_refuses_a_tamed_or_user_started_agent() {
+    let world = world();
+    world.edit("t5", |record| {
+        record["labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove("herdr.helper-owner")
+            .map(|_| ())
+            .unwrap()
+    });
+    let refused = world.park(args()).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_NOT_HELPER");
+    // Claimed with tame: a version 1 ownership document names the claimant.
+    let world = world();
+    let key = crate::helper_relations::DocKey::from_root("t5").unwrap();
+    world.state.lock().unwrap().docs.insert(key.name, (json!({"version": 1, "targetSession": "child-s", "owner": {"terminal": "t1", "session": "owner-s"}}), 1));
+    let mut tamed = args();
+    tamed["revision"] = json!(1);
+    let refused = world.park(tamed).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_NOT_HELPER");
+    assert_eq!(refused.data["relation"], "tamed");
+}
+
+#[test]
+fn park_refuses_a_changed_identity_and_a_pi_that_is_gone() {
+    let world = world();
+    let mut moved = args();
+    moved["session"] = json!("other");
+    assert_eq!(code(world.park(moved)), "HERDR_PARK_STALE");
+    world.edit("t5", |record| {
+        record["pid"] = json!(99);
+        record["foreground"] = json!({"pid": 99});
+    });
+    let gone = world.park(args()).unwrap_err();
+    assert_eq!(gone.code, "HERDR_PARK_STALE");
+    assert_eq!(gone.data["reason"], "pi-gone");
+}
+
+#[test]
+fn park_refuses_a_split_tab() {
+    let world = world();
+    let live = world.live();
+    let runtime = |_: Option<&str>| Ok(vec!["node".to_owned(), "/p/pi.js".to_owned()]);
+    let ctx = Context {
+        core: &world.core,
+        live: &live,
+        runtime: &runtime,
+    };
+    let split = json!({"tab": "tb1", "dedicated": false});
+    let refused = park(&ctx, &OWNER, &args(), Some(&split)).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_SPLIT_TAB");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn park_refuses_while_a_descendant_runs_but_not_a_finished_one() {
+    let world = world();
+    let mut helper = child();
+    helper["address"] = json!("t6");
+    helper["labels"]["herdr.pi"] = json!(pi(8, "grand-s"));
+    helper["pid"] = json!(8);
+    helper["foreground"] = json!({"pid": 8});
+    helper["labels"]["herdr.helper-owner"] =
+        json!(json!({"terminal": "t5", "session": "child-s"}).to_string());
+    world
+        .state
+        .lock()
+        .unwrap()
+        .terminals
+        .insert("t6".into(), helper);
+    let refused = world.park(args()).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_DESCENDANTS");
+    assert_eq!(refused.data["nodes"][0]["terminal"], "t6");
+    assert_eq!(refused.data["nodes"][0]["state"], "live");
+    world.edit("t6", |record| record["state"] = json!("finished"));
+    world.park(args()).unwrap();
+}
+
+#[test]
+fn park_refuses_a_child_that_is_not_idle() {
+    let reasons = |world: &World| world.park(args()).unwrap_err();
+    let world = world();
+    world.edit("t5", |record| {
+        record["status"] = json!({"state": "working"})
+    });
+    assert_eq!(reasons(&world).data["reason"], "turn");
+    let world = self::world();
+    world.state.lock().unwrap().snapshot = Some(json!({"busy": true, "pending": [], "events": []}));
+    assert_eq!(reasons(&world).data["reason"], "busy");
+    let world = self::world();
+    world.state.lock().unwrap().snapshot =
+        Some(json!({"busy": false, "pending": [], "events": [], "pendingQuestion": "which?"}));
+    assert_eq!(reasons(&world).data["reason"], "question");
+    let world = self::world();
+    world.state.lock().unwrap().snapshot = Some(
+        json!({"busy": false, "events": [], "pendingOmitted": 0,
+        "pending": [{"kind": "shell", "summary": "npm test", "state": "running", "wakes": true, "startedAt": 1}]}),
+    );
+    let refused = reasons(&world);
+    assert_eq!(refused.data["reason"], "pending");
+    assert_eq!(refused.data["items"][0]["kind"], "shell");
+    let world = self::world();
+    world.state.lock().unwrap().snapshot = Some(
+        json!({"busy": false, "events": [], "pendingOmitted": 0,
+        "pending": [{"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1}]}),
+    );
+    assert_eq!(reasons(&world).data["items"][0]["kind"], "task");
+    let world = self::world();
+    world.edit("t5", |record| record["hold"] = json!(true));
+    assert_eq!(reasons(&world).data["reason"], "hold");
+    // A finished background item does not block.
+    let world = self::world();
+    world.state.lock().unwrap().snapshot = Some(
+        json!({"busy": false, "events": [], "pendingOmitted": 0,
+        "pending": [{"kind": "shell", "summary": "done", "state": "exited", "wakes": false, "startedAt": 1, "endedAt": 2}]}),
+    );
+    world.park(args()).unwrap();
+}
+
+#[test]
+fn park_refuses_a_hung_child_whose_pi_does_not_answer() {
+    let world = world();
+    world.state.lock().unwrap().snapshot = None;
+    let refused = world.park(args()).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_WORKING");
+    assert_eq!(refused.data["reason"], "unreadable");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn park_refuses_what_cannot_be_reopened() {
+    let broken = |change: fn(&mut Value)| {
+        let world = world();
+        world.edit("t5", change);
+        world.park(args()).unwrap_err()
+    };
+    let missing = broken(|record| {
+        record.as_object_mut().unwrap().remove("recovery");
+    });
+    assert_eq!(missing.code, "HERDR_PARK_NOT_REOPENABLE");
+    let shell = broken(|record| record["recovery"]["command"] = json!(["bash", "-lc", "pi"]));
+    assert_eq!(shell.code, "HERDR_PARK_NOT_REOPENABLE");
+    let relative = broken(|record| record["recovery"]["command"][3] = json!("a.jsonl"));
+    assert_eq!(relative.code, "HERDR_PARK_NOT_REOPENABLE");
+    let world = world();
+    world.state.lock().unwrap().files = (false, true);
+    let gone = world.park(args()).unwrap_err();
+    assert_eq!(gone.code, "HERDR_PARK_NOT_REOPENABLE");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn park_refuses_when_the_owners_document_is_full_and_closes_nothing() {
+    let world = world();
+    let mut doc = empty_document(None);
+    for n in 0..ITEM_LIMIT {
+        doc["items"][format!("pk-{n:08x}")] =
+            json!({"id": format!("pk-{n:08x}"), "name": format!("a{n}"), "state": "parked"});
+    }
+    world
+        .state
+        .lock()
+        .unwrap()
+        .docs
+        .insert(doc_name("owner-s"), (doc, 1));
+    let refused = world.park(args()).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_FULL");
+    assert_eq!(refused.data["items"].as_array().unwrap().len(), ITEM_LIMIT);
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn park_gives_up_after_repeated_document_conflicts_without_closing_anything() {
+    let world = world();
+    world.state.lock().unwrap().conflicts = 100;
+    assert_eq!(code(world.park(args())), "HERDR_PARK_CONFLICT");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn a_crash_after_the_write_ahead_leaves_a_live_child_and_reconcile_drops_the_item() {
+    let world = world();
+    assert!(
+        world
+            .park_with(&OWNER, args(), &mut |step| step == Step::WrittenAhead)
+            .is_err()
+    );
+    assert_eq!(world.items("owner-s")[0]["state"], "closing");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+    reconcile_document(&world.core, &doc_name("owner-s"), &world.live());
+    assert!(world.items("owner-s").is_empty());
+    // The repeated park then succeeds without a duplicate.
+    world.park(args()).unwrap();
+    assert_eq!(world.items("owner-s").len(), 1);
+}
+
+#[test]
+fn a_crash_after_the_kill_is_promoted_and_a_repeat_returns_it() {
+    let world = world();
+    assert!(
+        world
+            .park_with(&OWNER, args(), &mut |step| step == Step::Killed)
+            .is_err()
+    );
+    assert_eq!(world.items("owner-s")[0]["state"], "closing");
+    reconcile_document(&world.core, &doc_name("owner-s"), &world.live());
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+    let again = world.park(args()).unwrap();
+    assert_eq!(again["repeated"], true);
+    assert_eq!(world.items("owner-s").len(), 1);
+    assert_eq!(world.state.lock().unwrap().killed.len(), 1);
+}
+
+#[test]
+fn a_closing_item_whose_terminal_vanished_is_promoted_at_app_start() {
+    let world = world();
+    assert!(
+        world
+            .park_with(&OWNER, args(), &mut |step| step == Step::Killed)
+            .is_err()
+    );
+    world.state.lock().unwrap().terminals.remove("t5");
+    reconcile_all(&world.core, &HashMap::new());
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+fn parked_world() -> (World, String) {
+    let world = world();
+    let id = world.park(args()).unwrap()["bookmark"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The owner stays; the child terminal is gone from the live set.
+    world.state.lock().unwrap().terminals.remove("t5");
+    (world, id)
+}
+
+fn restore(world: &World, caller: Option<&Caller>, args: Value) -> Res<Prepared> {
+    let live = world.live();
+    let runtime = |_: Option<&str>| Ok(vec!["node".to_owned(), "/p/pi.js".to_owned()]);
+    let ctx = Context {
+        core: &world.core,
+        live: &live,
+        runtime: &runtime,
+    };
+    prepare_restore(&ctx, caller, &args)
+}
+
+fn restoring(id: &str, request: &str) -> Value {
+    json!({"id": id, "requestId": request})
+}
+
+#[test]
+fn restore_launches_the_recorded_command_for_the_owner_with_the_bookmarks_relation() {
+    let (world, id) = parked_world();
+    let prepared = restore(
+        &world,
+        Some(&OWNER),
+        json!({"id": id, "requestId": "r1", "message": "continue"}),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.command,
+        [
+            "node",
+            "/p/pi.js",
+            "--session",
+            "/s/a.jsonl",
+            "--model",
+            "m/x",
+            "--thinking",
+            "high",
+            "--herdr-depth",
+            "1",
+            "--herdr-workflow-recovery"
+        ]
+    );
+    assert_eq!(world.items("owner-s")[0]["state"], "restoring");
+    let launch = launch_args(&prepared);
+    assert_eq!(launch["argv"], json!(prepared.command));
+    assert_eq!(launch["focus"], false);
+    assert_eq!(launch["name"], "worker");
+    let task = launch["task"].as_str().unwrap();
+    assert!(task.starts_with("<hc from=\"t1 boss\">") && task.contains("continue"));
+    let owner = launch_owner(&prepared).unwrap();
+    assert_eq!(
+        (
+            owner["terminal"].as_str(),
+            owner["session"].as_str(),
+            owner["relation"].as_str()
+        ),
+        (Some("t1"), Some("owner-s"), Some("replica"))
+    );
+    assert_eq!(owner["assignment"], "do the work");
+    let _ = restoring("x", "y");
+}
+
+#[test]
+fn restore_confirms_when_the_new_pi_publishes_the_session_and_removes_the_item() {
+    let (world, id) = parked_world();
+    let prepared = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    let mut fresh = child();
+    fresh["address"] = json!("t9");
+    world
+        .state
+        .lock()
+        .unwrap()
+        .terminals
+        .insert("t9".into(), fresh);
+    let done = finish_restore(
+        &world.core,
+        &prepared,
+        &json!({"terminal": "t9", "space": "sp2", "tab": "tb2"}),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(done["confirmed"], true);
+    assert_eq!(done["terminal"], "t9");
+    assert_eq!(done["session"], "child-s");
+    assert!(world.items("owner-s").is_empty());
+}
+
+#[test]
+fn an_unconfirmed_restore_stays_restoring_until_reconciled() {
+    let (world, id) = parked_world();
+    let prepared = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    let done = finish_restore(
+        &world.core,
+        &prepared,
+        &json!({"terminal": "t9"}),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    assert_eq!(done["confirmed"], false);
+    let item = &world.items("owner-s")[0];
+    assert_eq!(
+        (item["state"].as_str(), item["restore"]["terminal"].as_str()),
+        (Some("restoring"), Some("t9"))
+    );
+    // Once a live terminal runs the session, the next read drops it.
+    let mut fresh = child();
+    fresh["address"] = json!("t9");
+    world
+        .state
+        .lock()
+        .unwrap()
+        .terminals
+        .insert("t9".into(), fresh);
+    reconcile_document(&world.core, &doc_name("owner-s"), &world.live());
+    assert!(world.items("owner-s").is_empty());
+}
+
+#[test]
+fn a_restore_that_never_started_is_put_back_after_the_stale_window() {
+    let (world, id) = parked_world();
+    restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    {
+        let mut fake = world.state.lock().unwrap();
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&id]["restore"]["startedAt"] = json!(1);
+    }
+    reconcile_document(&world.core, &doc_name("owner-s"), &world.live());
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[test]
+fn a_failed_launch_returns_the_item_to_parked() {
+    let (world, id) = parked_world();
+    let prepared = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    let refused = finish_restore(
+        &world.core,
+        &prepared,
+        &json!({"error": "no space"}),
+        Duration::from_millis(1),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_LAUNCH_FAILED");
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[test]
+fn a_repeated_request_continues_and_another_one_is_busy() {
+    let (world, id) = parked_world();
+    restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    let again = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    assert!(again.started.is_none());
+    let busy = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r2"})).unwrap_err();
+    assert_eq!(busy.code, "HERDR_PARK_BUSY");
+    assert_eq!(busy.data["requestId"], "r1");
+}
+
+#[test]
+fn only_the_owner_session_can_address_a_bookmark() {
+    let (world, id) = parked_world();
+    let stranger = Caller {
+        terminal: "t9",
+        session: "other-s",
+        pid: 4,
+    };
+    assert_eq!(
+        restore(&world, Some(&stranger), json!({"id": id, "requestId": "r"}))
+            .unwrap_err()
+            .code,
+        "HERDR_PARK_UNKNOWN"
+    );
+    let live = world.live();
+    assert_eq!(
+        code(forget(
+            &world.core,
+            Some(&stranger),
+            &json!({"id": id}),
+            &live
+        )),
+        "HERDR_PARK_UNKNOWN"
+    );
+    let listed = list(&world.core, Some(&stranger), &json!({}), &live).unwrap();
+    assert_eq!(listed["items"], json!([]));
+    assert_eq!(world.items("owner-s").len(), 1);
+}
+
+#[test]
+fn restore_refuses_while_the_session_runs_elsewhere_and_keeps_the_bookmark() {
+    let (world, id) = parked_world();
+    let mut elsewhere = child();
+    elsewhere["address"] = json!("t7");
+    world
+        .state
+        .lock()
+        .unwrap()
+        .terminals
+        .insert("t7".into(), elsewhere);
+    let refused = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_SESSION_OPEN");
+    assert_eq!(refused.data["terminal"], "t7");
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[test]
+fn restore_refuses_a_missing_file_folder_or_machine_and_keeps_the_bookmark() {
+    let (world, id) = parked_world();
+    world.state.lock().unwrap().files = (false, true);
+    let refused = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.data["reason"].as_str()),
+        ("HERDR_PARK_UNAVAILABLE", Some("file"))
+    );
+    world.state.lock().unwrap().files = (true, false);
+    let refused = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap_err();
+    assert_eq!(refused.data["reason"], "folder");
+    world.state.lock().unwrap().files = (true, true);
+    {
+        let mut fake = world.state.lock().unwrap();
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&id]["child"]["machine"] = json!("box");
+        fake.machines = json!({"machines": [{"name": "box", "id": "b", "state": "disconnected"}]});
+        fake.docs.get_mut(&doc_name("owner-s")).unwrap().1 += 0;
+    }
+    // The fake's core hello is empty, so the catalog itself refuses: the machine is unavailable either way.
+    let refused = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap_err();
+    assert_eq!(refused.data["reason"], "machine");
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[test]
+fn a_user_restore_is_user_owned_and_marks_the_item_for_its_owner() {
+    let (world, id) = parked_world();
+    let prepared = restore(&world, None, json!({"id": id})).unwrap();
+    assert!(launch_owner(&prepared).is_none());
+    assert!(prepared.request_id.starts_with("user-"));
+    let done = finish_restore(
+        &world.core,
+        &prepared,
+        &json!({"terminal": "t9", "space": "sp", "tab": "tb"}),
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    assert_eq!(done["confirmed"], true);
+    let item = &world.items("owner-s")[0];
+    assert_eq!(
+        (item["state"].as_str(), item["restore"]["terminal"].as_str()),
+        (Some("restored-by-user"), Some("t9"))
+    );
+    let refused = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_RESTORED_BY_USER");
+    assert_eq!(refused.data["terminal"], "t9");
+    let live = world.live();
+    let listed = list(&world.core, Some(&OWNER), &json!({}), &live).unwrap();
+    assert_eq!(listed["items"][0]["terminal"], "t9");
+}
+
+#[test]
+fn the_user_lists_every_owner_and_marks_bookmarks_whose_owner_has_no_live_pi() {
+    let (world, _) = parked_world();
+    let live = world.live();
+    let listed = list(&world.core, None, &json!({}), &live).unwrap();
+    assert_eq!(listed["items"][0]["ownerClosed"], false);
+    assert_eq!(listed["items"][0]["owner"]["session"], "owner-s");
+    assert!(listed["items"][0].get("recover").is_none());
+    world.state.lock().unwrap().terminals.remove("t1");
+    let listed = list(&world.core, None, &json!({}), &world.live()).unwrap();
+    assert_eq!(listed["items"][0]["ownerClosed"], true);
+    // The user restores an orphaned bookmark by id alone.
+    let prepared = restore(&world, None, json!({"id": listed["items"][0]["id"]})).unwrap();
+    assert!(launch_owner(&prepared).is_none());
+    // A Pi may not ask for another owner's list.
+    assert_eq!(
+        code(list(
+            &world.core,
+            Some(&OWNER),
+            &json!({"owner": "x"}),
+            &world.live()
+        )),
+        "HERDR_PARK_INVALID"
+    );
+}
+
+#[test]
+fn forget_deletes_a_bookmark_but_not_one_being_restored() {
+    let (world, id) = parked_world();
+    let live = world.live();
+    restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r"})).unwrap();
+    assert_eq!(
+        code(forget(&world.core, Some(&OWNER), &json!({"id": id}), &live)),
+        "HERDR_PARK_BUSY"
+    );
+    world
+        .state
+        .lock()
+        .unwrap()
+        .docs
+        .get_mut(&doc_name("owner-s"))
+        .unwrap()
+        .0["items"][&id]["state"] = json!("parked");
+    let forgotten = forget(&world.core, Some(&OWNER), &json!({"id": id}), &live).unwrap();
+    assert_eq!(forgotten["outcome"], "forgotten");
+    assert!(world.items("owner-s").is_empty());
+}
+
+#[test]
+fn names_stay_unique_among_an_owners_bookmarks() {
+    let world = world();
+    world.park(args()).unwrap();
+    world
+        .state
+        .lock()
+        .unwrap()
+        .terminals
+        .insert("t5".into(), child());
+    world.park(args()).unwrap_err();
+    // The same child, parked again after a restore, takes `-2` beside the first bookmark.
+    {
+        let mut fake = world.state.lock().unwrap();
+        let record = fake.terminals.get_mut("t5").unwrap();
+        record["recovery"]["command"][3] = json!("/s/b.jsonl");
+        record["labels"]["herdr.pi"] = json!(pi(7, "child-2"));
+    }
+    let mut second = args();
+    second["session"] = json!("child-2");
+    world.park(second).unwrap();
+    let mut names: Vec<String> = world
+        .items("owner-s")
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["worker", "worker-2"]);
+}
+
+#[test]
+fn removing_an_owner_never_touches_its_bookmarks() {
+    let (world, _) = parked_world();
+    let before = world.doc("owner-s");
+    world.state.lock().unwrap().terminals.remove("t1");
+    reconcile_all(&world.core, &world.live());
+    assert_eq!(world.doc("owner-s"), before);
+}
+
+#[test]
+fn only_a_helper_document_name_is_accepted() {
+    assert!(is_doc_name(&doc_name("any session")));
+    assert_eq!(doc_name("s").len(), 31);
+    assert!(!is_doc_name("ho.1234567890123456789012345678"));
+}
+
+#[test]
+fn the_recorded_command_is_read_for_its_session_model_and_depth() {
+    let command: Vec<String> = [
+        "node",
+        "/p/pi.js",
+        "--session",
+        "C:\\s\\a.jsonl",
+        "--model",
+        "m/x",
+        "--herdr-depth",
+        "2",
+    ]
+    .map(String::from)
+    .to_vec();
+    let parsed = parse_command(&command);
+    assert_eq!(
+        (
+            parsed.session_file.as_deref(),
+            parsed.model.as_deref(),
+            parsed.depth
+        ),
+        (Some("C:\\s\\a.jsonl"), Some("m/x"), 2)
+    );
+    assert!(
+        absolute_session_file("C:\\s\\a.jsonl")
+            && absolute_session_file("/s/a.jsonl")
+            && absolute_session_file("\\\\h\\s\\a.jsonl")
+    );
+    assert!(!absolute_session_file("s/a.jsonl") && !absolute_session_file("/s/a.txt"));
+}
