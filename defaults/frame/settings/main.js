@@ -5,6 +5,7 @@ import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } fro
 import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
 
 import { WorkflowSettings } from "./workflow.js";
+import { PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -66,7 +67,7 @@ function parseNumber(draft, { min, max, fractional, scale = 1 }) {
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = SECTIONS.some((s) => s.id === asked) ? asked : "look";
+    this.section = SECTIONS.some((s) => s.id === asked) || isPiSection(asked) ? asked : "look";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -112,6 +113,9 @@ export default class Settings extends View {
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
     if (this.section === "workflow") this.workflow.refresh(cx);
+    // The Pi that has the keyboard (the opener's `origin` terminal, else the focused pane) is the one Pi extensions edit.
+    this.pi = new PiExtensionsSettings(this);
+    this.pi.start(cx, props()?.origin);
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines(cx);
@@ -120,6 +124,7 @@ export default class Settings extends View {
     // After "Check now": follow the look (the answer comes from the app), then
     // "Up to date" for a moment.
     cx.timer.every(300, (cx) => {
+      this.pi.tick();
       if (!this.asked) return;
       if (updates().checking) this.asked = Date.now();
       else if (Date.now() - this.asked >= 3000) this.asked = null;
@@ -210,6 +215,7 @@ export default class Settings extends View {
   }
 
   close() {
+    this.pi?.close();
     closeOverlay(props().overlay);
   }
 
@@ -1371,6 +1377,7 @@ export default class Settings extends View {
       else this.workflow.refresh(cx);
     }
     if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    if (isPiSection(section)) this.pi.show(section, cx);
     cx.notify();
   }
 
@@ -1385,6 +1392,7 @@ export default class Settings extends View {
     const page = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
       : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight, cx)
+      : isPiSection(this.section) ? this.pi.render(t, this.section, cx)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
         : this.section === "alerts" ? this.alerts(t)
@@ -1396,7 +1404,8 @@ export default class Settings extends View {
       .gap(uiSize(2))
       .child(div().px(uiSize(10)).pt(uiSize(6)).pb(uiSize(12)).text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
-        SECTIONS.map((s) => {
+        [...SECTIONS, { heading: "Pi extensions" }, ...this.pi.navEntries()].map((s) => {
+          if (s.heading) return div().px(uiSize(10)).pt(uiSize(14)).pb(uiSize(4)).text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
@@ -1446,7 +1455,7 @@ export default class Settings extends View {
           cx.stop_propagation();
           return;
         }
-        if (k === "tab" && !this.picking && !this.machineEdit && (this.section === "look" || this.section === "machines")) {
+        if (k === "tab" && !this.picking && !this.machineEdit && (this.section === "look" || this.section === "machines" || isPiSection(this.section))) {
           if (e.modifiers.shift) globalThis.window.focus_prev();
           else globalThis.window.focus_next();
           cx.stop_propagation();
