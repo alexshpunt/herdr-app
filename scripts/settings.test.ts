@@ -205,8 +205,11 @@ const Settings = loadWithStubs(source, "export default class", {
   SchemaControls: InertPage,
   PiExtensionsSettings: InertPage,
   ModSettings: InertPage,
+  AccountSettings: InertPage,
   isPiSection: () => false,
   isModSection: () => false,
+  isAccountSection: () => false,
+  hasAccountPages: () => false,
 });
 
 function settled(invoke: (cx: unknown) => void) {
