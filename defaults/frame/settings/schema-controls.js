@@ -107,20 +107,16 @@ export class SchemaControls {
   }
 
   /** The arrow keys of a group of focusables: Left/Right (and Up/Down in a column) move the focus to the neighbour,
-   *  stopping at the ends; nothing is chosen until Enter or Space. `handles` fills while the group is drawn. */
-  stepper(handles, vertical = false) {
-    return index => (key, kx) => {
-      const target = neighbour(index, handles.length, key, vertical);
+   *  stopping at the ends; nothing is chosen until Enter or Space. The members are consecutive tab stops, so the
+   *  window moves the focus the way Tab does, which also draws the focus ring (a handle focused directly shows none). */
+  stepper(count, vertical = false) {
+    return index => key => {
+      const target = neighbour(index, count(), key, vertical);
       if (target === null) return false;
-      if (target !== index) handles[target]?.focus();
-      kx.notify();
+      if (target > index) globalThis.window.focus_next();
+      else if (target < index) globalThis.window.focus_prev();
       return true;
     };
-  }
-
-  /** The handle the next focusable() takes, to list it in a group (null when the pool ran out). */
-  nextHandle() {
-    return this.pool[this.cursor] ?? null;
   }
 
   button(t, id, label, cx, act, { primary = false, enabled = true } = {}) {
@@ -239,8 +235,7 @@ export class SchemaControls {
   segmented(t, id, choices, selected, cx, choose) {
     // Never wraps: fitsSegmented only allows labels that fit one line, and the row moves the whole control below the
     // text when the row is too narrow for both.
-    const handles = [];
-    const step = this.stepper(handles);
+    const step = this.stepper(() => choices.length);
     return h_flex()
       .flex_none()
       .p(uiSize(2))
@@ -251,7 +246,6 @@ export class SchemaControls {
       .bg(t.background)
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
-        handles.push(this.nextHandle());
         return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
           .whitespace_nowrap()
           .px(uiSize(12))
@@ -268,15 +262,13 @@ export class SchemaControls {
   /** Choices one under the other, each with its own explanation; one is selected. Every choice is a tab stop. The
    *  default says so in its explanation, so no "Default" line is needed under the row. */
   radio(t, id, row, selected, cx, choose) {
-    const handles = [];
-    const step = this.stepper(handles, true);
+    const step = this.stepper(() => row.choices.length, true);
     return v_flex().w_full().gap(uiSize(10)).children(row.choices.map(({ value, label, description }, index) => {
       const on = selected === value;
       const note = value === row.default ? `${description} (Default)` : description;
       const circle = div().flex_none().w(uiSize(RADIO)).h(uiSize(RADIO)).mt(uiSize(2)).rounded(uiSize(RADIO / 2)).border_1()
         .border_color(on ? t.accent : t.muted).flex().items_center().justify_center()
         .when(on, el => el.child(div().w(uiSize(RADIO_DOT)).h(uiSize(RADIO_DOT)).rounded(uiSize(RADIO_DOT / 2)).bg(t.accent)));
-      handles.push(this.nextHandle());
       return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
         .w_full()
         .items_start()
