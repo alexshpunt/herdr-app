@@ -101,6 +101,20 @@ fn locate_target(
     Ok(terminal.to_owned())
 }
 
+/// The recorded owner is provably gone: its terminal no longer exists or finished, or its Pi session exited.
+/// Anything that cannot be read, a sleeping owner and a replaced session count as alive.
+fn owner_gone(core: &Core, owner: &Identity) -> bool {
+    match get_record_raw(core, &owner.terminal) {
+        Err(error) => hc::error_kind(&error) == Some("not_found"),
+        Ok(record) => {
+            record["state"] == "finished"
+                || (agents::pi_label(&record)
+                    .is_some_and(|label| label["session"] == owner.session)
+                    && crate::descendants::record_gone(&record))
+        }
+    }
+}
+
 fn write_locked(
     core: &Core,
     caller: &Identity,
@@ -166,6 +180,12 @@ fn write_locked(
                 check_graph(core, &target, owner).map_err(Refusal::invalid)?
             }
             (Some(owner), None) if owner == caller => {}
+            // An owner that is gone cannot release its agents or answer for them: another agent may
+            // take them over, or free them, under the same revision check.
+            (Some(owner), Some(proposed)) if proposed == caller && owner_gone(core, owner) => {
+                check_graph(core, &target, proposed).map_err(Refusal::invalid)?
+            }
+            (Some(owner), None) if owner_gone(core, owner) => {}
             _ => {
                 return Err(Refusal::invalid(
                     "An owner must release its agent before another agent claims it",
@@ -268,5 +288,54 @@ pub(crate) fn ownership_write(
     match result {
         Ok(value) => json!({"value":value}),
         Err(error) => json!({"failure":{"kind":error.kind,"message":error.message}}),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner() -> Identity {
+        Identity {
+            terminal: "t1".into(),
+            session: "alice".into(),
+        }
+    }
+    /// The App's view of `t1` as the core answers `terminal.get`; `None` is a vanished terminal.
+    fn gone_with(record: Option<Value>) -> bool {
+        let core = crate::hc::test_rpc(move |_| match &record {
+            Some(record) => Ok(record.clone()),
+            None => Err(json!({"message":"no such terminal","data":{"kind":"not_found"}})),
+        });
+        owner_gone(&core, &owner())
+    }
+    fn record(state: &str, pid: u64, foreground: u64, session: &str) -> Value {
+        json!({
+            "address":"t1","state":state,"pid":pid,"foreground":{"pid":foreground},
+            "labels":{"herdr.pi":json!({"version":1,"pid":7,"session":session}).to_string()},
+        })
+    }
+
+    #[test]
+    fn an_owner_that_vanished_finished_or_lost_its_pi_is_gone() {
+        assert!(gone_with(None));
+        assert!(gone_with(Some(record("finished", 0, 0, "alice"))));
+        // The Pi exited and the terminal runs the shell it was started from.
+        assert!(gone_with(Some(record("live", 3, 3, "alice"))));
+    }
+
+    #[test]
+    fn a_running_sleeping_or_replaced_owner_is_alive() {
+        assert!(!gone_with(Some(record("live", 7, 7, "alice"))));
+        assert!(!gone_with(Some(record("asleep", 0, 0, "alice"))));
+        assert!(!gone_with(Some(record("waking", 0, 0, "alice"))));
+        assert!(!gone_with(Some(record("live", 3, 3, "replacement"))));
+    }
+
+    #[test]
+    fn an_owner_that_cannot_be_read_is_alive() {
+        let core = crate::hc::test_rpc(|_| {
+            Err(json!({"message":"the core pipe cannot be accessed","data":{"kind":"unavailable"}}))
+        });
+        assert!(!owner_gone(&core, &owner()));
     }
 }

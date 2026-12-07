@@ -73,16 +73,15 @@ fn edge(record: &Value, relation: Option<&Value>) -> Option<Edge> {
     })
 }
 
-/// The owner is gone: its terminal finished or vanished, or its Pi exited. An asleep owner is alive.
+/// A live terminal whose Pi exited; a finished one is gone as well. An asleep or waking one is alive.
+pub fn record_gone(record: &Value) -> bool {
+    record["state"] == "finished"
+        || (record["state"] == "live" && crate::agents::summary("", record, None)["exited"] == true)
+}
+
+/// The owner is gone: its terminal vanished, finished, or its Pi exited. An asleep owner is alive.
 fn gone(live: &HashMap<String, Value>, owner: &str) -> bool {
-    match live.get(owner) {
-        None => true,
-        Some(record) => {
-            record["state"] == "finished"
-                || (record["state"] == "live"
-                    && crate::agents::summary(owner, record, None)["exited"] == true)
-        }
-    }
+    live.get(owner).is_none_or(record_gone)
 }
 
 fn state(record: &Value) -> &'static str {
@@ -150,14 +149,31 @@ pub fn build(
         all.sort_by(|a, b| a["terminal"].as_str().cmp(&b["terminal"].as_str()));
         return Ok(json!({"descendants": all}));
     };
-    let root = key_of(live, terminal)
-        .ok_or_else(|| format!("Cannot inspect {terminal}: terminal not found"))?;
-    let mut target = node(&root, &live[&root]);
-    target["owner"] = match edges.get(&root) {
-        Some(edge) => json!({"terminal": edge.owner, "session": edge.session}),
-        None => Value::Null,
+    let (root, target) = match key_of(live, terminal) {
+        Some(root) => {
+            let mut target = node(&root, &live[&root]);
+            target["owner"] = match edges.get(&root) {
+                Some(edge) => json!({"terminal": edge.owner, "session": edge.session}),
+                None => Value::Null,
+            };
+            target["orphan"] = json!(edges.get(&root).is_some_and(|edge| gone(live, &edge.owner)));
+            (root, target)
+        }
+        None => {
+            // A terminal that vanished with its Pi still owns, on record, the agents it started.
+            let root = edges
+                .values()
+                .map(|edge| edge.owner.as_str())
+                .find(|owner| same(owner, terminal))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Cannot inspect {terminal}: terminal not found"))?;
+            let target = json!({
+                "terminal": root, "name": null, "state": "finished", "status": null,
+                "exited": true, "pid": null, "session": null, "owner": null, "orphan": false,
+            });
+            (root, target)
+        }
     };
-    target["orphan"] = json!(edges.get(&root).is_some_and(|edge| gone(live, &edge.owner)));
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     for (address, edge) in &edges {
         children
@@ -196,11 +212,6 @@ pub fn compute(
     live: &HashMap<String, Value>,
     terminal: Option<&str>,
 ) -> Result<Value, String> {
-    if let Some(terminal) = terminal
-        && key_of(live, terminal).is_none()
-    {
-        return Err(format!("Cannot inspect {terminal}: terminal not found"));
-    }
     let candidates: Vec<String> = live
         .iter()
         .filter(|(_, record)| candidate(record))
@@ -387,6 +398,22 @@ mod tests {
         let reply = build(&live, &resolved, Some("t1")).unwrap();
         assert_eq!(reply["target"]["terminal"], "m/t1");
         assert_eq!(reply["descendants"][0]["parent"], "m/t1");
+    }
+
+    #[test]
+    fn a_terminal_that_vanished_still_lists_the_agents_it_owned() {
+        let (mut live, resolved) = tree();
+        live.remove("t2");
+        let reply = build(&live, &resolved, Some("t2")).unwrap();
+        assert_eq!(terminal_list(&reply), ["t4"]);
+        assert_eq!(reply["descendants"][0]["orphan"], true);
+        assert_eq!(reply["descendants"][0]["depth"], 1);
+        let target = &reply["target"];
+        assert_eq!(target["terminal"], "t2");
+        assert_eq!(target["state"], "finished");
+        assert_eq!((target["pid"].clone(), target["session"].clone()), (Value::Null, Value::Null));
+        // Nobody recorded as owned by it: a mistyped address stays an error.
+        assert!(build(&live, &resolved, Some("t99")).is_err());
     }
 
     #[test]
