@@ -57,7 +57,7 @@ export class AccountControls {
    * A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring.
    * `behind`: the element belongs to the page, not to a sheet.
    */
-  focusable(t, el, id, act, { ring = t.accent, behind = true } = {}) {
+  focusable(t, el, id, act, { ring = t.accent, behind = true, keys = null } = {}) {
     const handle = this.handle(id, behind);
     const control = el.id(id).border_1().border_color(NO_BORDER).on_click(act);
     if (!handle) return control;
@@ -66,6 +66,7 @@ export class AccountControls {
       .tab_stop(true)
       .focus_visible(s => s.border_color(ring))
       .on_key_down((e, kx) => {
+        if (keys?.(e, kx) === true) { kx.stop_propagation(); return; }
         if (e.key !== "enter" && e.key !== "space" && e.key !== " ") return;
         act(e, kx);
         kx.stop_propagation();
@@ -137,12 +138,22 @@ export class AccountControls {
       }));
   }
 
-  /** The page tabs of the Account frame: an underline marks the shown one; focus is a ring around the tab. */
+  /** The page tabs of the Account frame: an underline marks the shown one; focus is a ring around the tab. Left and
+   *  Right on a focused tab show the previous or next page and keep the keyboard on its tab. */
   tabs(t, id, pages, selected, choose) {
+    const step = index => (e, kx) => {
+      const by = e.key === "left" ? -1 : e.key === "right" ? 1 : 0;
+      if (by === 0) return false;
+      const next = pages[(index + by + pages.length) % pages.length];
+      if (!next || next.id === pages[index].id) return false;
+      this.restore(`${id}-${next.id}`);
+      choose(next.id, kx);
+      return true;
+    };
     return h_flex().w_full().gap(uiSize(16)).border_b(1).border_color(t.border)
-      .children(pages.map(page => {
+      .children(pages.map((page, index) => {
         const on = page.id === selected;
-        return this.focusable(t, v_flex(), `${id}-${page.id}`, (_e, kx) => choose(page.id, kx))
+        return this.focusable(t, v_flex(), `${id}-${page.id}`, (_e, kx) => choose(page.id, kx), { keys: step(index) })
           .rounded(uiSize(6))
           .px(uiSize(2))
           .cursor_pointer()
