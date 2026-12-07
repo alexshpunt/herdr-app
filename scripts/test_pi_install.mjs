@@ -27,8 +27,9 @@ async function fixture(work) {
   try { await work(root); } finally { await rm(root, { recursive: true, force: true }); }
 }
 test('installs every embedded runtime file with its exact source', () => fixture(async root => {
-  const runtime = await Promise.all([...source.matchAll(/"([\w.-]+)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
-  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'index.ts', 'inspect.mjs', 'ipc.mjs', 'launch-shell.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'sleep-hold.mjs']);
+  // A file name starts with a letter; `"-e"` in front of another include_str! is a program argument.
+  const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
+  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
   const result = run(root, runtime);
   assert.equal(result.status, 0, result.stderr);
   for (const [name, content] of runtime) assert.equal(await readFile(path.join(root, 'extensions', 'herdr-orchestration', name), 'utf8'), content);

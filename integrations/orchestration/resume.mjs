@@ -86,7 +86,7 @@ const isConflict = error => error?.code === 'conflict' || /revision/i.test(error
  * `terminal.get` and `terminal.keep`.
  */
 export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false,
-  debounceMs = 300, retryBaseMs = 1500, retryCapMs = 60000, report } = {}) {
+  debounceMs = 300, retryBaseMs = 1500, retryCapMs = 60000, report = /** @type {((error: unknown, failures: number) => void) | undefined} */ (undefined) } = {}) {
   const terminal = env.HC_TERMINAL_ID;
   // One connection to the core serves hello and the record; it closes when idle.
   let rpc, rpcIdle;
