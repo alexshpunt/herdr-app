@@ -8,6 +8,7 @@ import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
 import { PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
 import { ModSettings, isModSection } from "./mod-settings.js";
+import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -79,7 +80,7 @@ function parseNumber(draft, { min, max, fractional, scale = 1 }) {
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = SECTIONS.some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) ? asked : "look";
+    this.section = SECTIONS.some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) || (isAccountSection(asked) && hasAccountPages()) ? asked : "look";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -130,10 +131,15 @@ export default class Settings extends View {
     this.controls = new SchemaControls(this);
     this.controls.start(cx);
     this.pi = new PiExtensionsSettings(this, this.controls);
-    this.providers = [new ModSettings(this, this.controls), this.pi];
+    // Account follows the Pi chosen above: its machine's credentials, through the same settings service. Its entry
+    // sits in the main navigation, so it comes before the groups with a heading.
+    this.account = new AccountSettings(this, this.pi);
+    this.mods = new ModSettings(this, this.controls);
+    this.providers = [this.account, this.mods, this.pi];
     // The Pi that has the keyboard (the opener's `origin` terminal, else the focused pane) is the one Pi extensions edit.
     this.pi.start(cx, props()?.origin);
-    this.providers[0].start(cx);
+    this.mods.start(cx);
+    this.account.start(cx);
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines(cx);
@@ -1457,8 +1463,10 @@ export default class Settings extends View {
             .when(s.id === "updates" && waiting, (el) => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
         }),
       );
+    const sheet = isAccountSection(this.section) ? this.account.overlay(t, cx) : null;
     return h_flex()
       .id("settings")
+      .relative()
       .track_focus(this.handle)
       .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || this.owner(this.section)?.escapable?.()), (el) => el.on_action("overlay.close", (_e, cx) => {
         if (this.numberEdit) this.cancelNumber(cx);
@@ -1551,6 +1559,8 @@ export default class Settings extends View {
 
           )
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
-      );
+      )
+      // A sheet of an Account page covers the whole window, navigation included.
+      .when(Boolean(sheet), (el) => el.child(sheet));
   }
 }
