@@ -20,6 +20,7 @@ const COPY_GAP = 2; // between the lines of a row's text
 const NAME_BASIS = 180; // the identity column wraps the status below it when narrower
 const STATE_PAD_X = 6; // the status chip's padding (the mockup's 6)
 const SECTION_GAP = 22; // between the list and the lists below it
+const MONO = "JetBrains Mono"; // the masked tail of a key, as the mockup's monospace
 
 /** `#rrggbb` with an alpha channel, for the tint behind a good status. */
 const tint = (color, alpha) => (/^#[0-9a-f]{6}$/iu.test(color) ? `${color}${alpha}` : color);
@@ -90,8 +91,12 @@ export class ExtensionKeysPage {
       const state = InputState.new({ placeholder: field.secret ? "Paste credential…" : `${field.label}…` });
       if (field.secret) state.set_masked(true);
       state.on("submit", (_e, sx) => this.save(sx));
-      state.on("change", () => this.account.repaint());
-      return { id: field.id, label: field.label, state, secret: field.secret, masked: field.secret, index };
+      // An edit answers the last complaint: the red border and the message go as soon as the key changes.
+      state.on("change", () => { if (this.model.flow?.error && state.value() !== "") this.model.flow.error = null; this.account.repaint(); });
+      const entry = { id: field.id, label: field.label, state, secret: field.secret, masked: field.secret, index, focused: index === 0 }; // the first field takes the keyboard when the form opens
+      state.on("focus", (_e, fx) => { entry.focused = true; fx.notify(); });
+      state.on("blur", (_e, fx) => { entry.focused = false; fx.notify(); });
+      return entry;
     });
     this.model.to("form");
     kx.spawn(async sx => { this.fields?.[0]?.state.focus(); sx.notify(); });
@@ -144,11 +149,11 @@ export class ExtensionKeysPage {
     const good = status.kind === "saved";
     return h_flex().gap(uiSize(6)).items_center().flex_wrap().justify_end()
       .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().text_size(uiText.secondary)
-        .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.done, "26")).text_color(t.done)
+        .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
           .child(svg(I("check")).size(uiSize(ICON - 3)).flex_none()))
         .when(!good, el => el.text_color(status.kind === "unavailable" ? t.blocked : t.muted))
         .child(status.label))
-      .when(Boolean(status.mask), el => el.child(div().whitespace_nowrap().text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
+      .when(Boolean(status.mask), el => el.child(div().whitespace_nowrap().font_family(MONO).text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
   }
 
   marker(t, label) {
@@ -275,7 +280,7 @@ export class ExtensionKeysPage {
       .children(lines.map(line => v_flex().gap(uiSize(COPY_GAP))
         .child(h_flex().gap(uiSize(8)).justify_between().text_size(uiText.secondary)
           .child(div().min_w(0).truncate().text_color(t.foreground).child(line.name))
-          .child(div().flex_none().whitespace_nowrap().text_color(line.active ? t.done : t.muted).child(line.state)))
+          .child(div().flex_none().whitespace_nowrap().text_color(line.active ? t.ansi2 : t.muted).child(line.state)))
         .when(Boolean(line.detail), el => el.child(this.paragraph(t, line.detail)))));
     const body = [preview, sources];
     if (credential.validation?.description) body.push(this.paragraph(t, credential.validation.description));
@@ -297,11 +302,11 @@ export class ExtensionKeysPage {
     const { credential } = row;
     const stored = storedSource(credential);
     const env = environmentName(credential);
-    const body = [this.paragraph(t, stored ? `Paste a new ${keyMethod(credential).fields[0]?.label.toLowerCase() ?? "key"}. The saved one stays until the new one is saved.`
-      : `Paste your ${keyMethod(credential).fields[0]?.label.toLowerCase() ?? "key"}.`)];
+    const what = keyMethod(credential).fields[0]?.label ?? "key"; // the extension's own words: "Serper API key", "Catbox user hash"
+    const body = [this.paragraph(t, stored ? `Paste a new ${what}. The saved one stays until the new one is saved.` : `Paste your ${what}.`)];
     for (const field of this.fields ?? []) {
       const invalid = Boolean(error) && field.index === 0;
-      const input = this.controls.field(t, field.state, { error: invalid });
+      const input = this.controls.field(t, field.state, { error: invalid, focused: field.focused || field.index === 0 });
       body.push(v_flex().w_full().gap(uiSize(6))
         .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(field.label))
         .child(h_flex().w_full().gap(uiSize(4)).items_center()

@@ -72,9 +72,10 @@ export function statusOf(credential) {
   return { kind: "none", label: "Not connected", mask: null, source: null };
 }
 
-/** Every credential of every extension as list rows. */
+/** Every key credential of every extension as list rows. A `connections` credential (Linear's named connections)
+ *  has its own page and is not listed here. */
 export function rowsOf(extensions) {
-  return extensions.flatMap(extension => extension.credentials.map(credential => ({
+  return extensions.flatMap(extension => extension.credentials.filter(credential => credential.kind !== "connections").map(credential => ({
     key: `${extension.id}:${credential.id}`,
     extensionId: extension.id,
     extensionTitle: extension.title,

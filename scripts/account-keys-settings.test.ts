@@ -52,6 +52,14 @@ test("rows, search and the status filter", () => {
   expect(monogram("Brave Search")).toBe("BS");
 });
 
+test("a connections credential (Linear) is not an extension key and is left to its own page", () => {
+  const rows = rowsOf([
+    extension([credential("serper", "Serper", [env(), file({ present: true, active: true })])]),
+    { id: "pi-linear", title: "Linear", package: { name: "pi-agent-linear" }, credentials: [credential("linear", "Linear", [], { kind: "connections" })] },
+  ]);
+  expect(rows.map(row => row.key)).toEqual(["pi-web-search:serper"]);
+});
+
 test("error texts name what happened and never repeat a key", () => {
   for (const reason of ["required", "format", "too-long", "control-characters"]) {
     const text = errorText({ code: "INVALID_VALUE", details: { reason, fieldId: "key" } });
