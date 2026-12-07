@@ -210,7 +210,7 @@ export class ModelProvidersPage {
   }
 
   tools(t) {
-    const find = h_flex().flex_grow(1).flex_basis(200).min_w(0).max_w(uiSize(SEARCH_WIDTH)).h(uiSize(30)).px(uiSize(8)).gap(uiSize(6)).items_center()
+    const find = h_flex().flex_grow(1).flex_basis(120).min_w(0).max_w(uiSize(SEARCH_WIDTH)).h(uiSize(30)).px(uiSize(8)).gap(uiSize(6)).items_center()
       .rounded(uiSize(6)).border_1().border_color(this.searchFocused ? t.accent : t.border).bg(t.background)
       .child(svg(I("search")).size(uiSize(ICON)).flex_none().text_color(t.muted))
       .child(Input.new(this.search).flex_1().min_w(0).text_size(uiText.body).text_color(t.foreground));
