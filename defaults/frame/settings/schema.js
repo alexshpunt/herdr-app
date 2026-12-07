@@ -116,6 +116,7 @@ export function validateSchema(schema) {
     if (!isText(schema.extension.title, MAX_TITLE)) problems.push(`the extension needs a title of at most ${MAX_TITLE} characters`);
     if (!isOptionalText(schema.extension.description, MAX_TEXT)) problems.push("the extension description is not text");
     if (!isOptionalText(schema.extension.storage, MAX_TEXT)) problems.push("the extension storage is not text");
+    if (!isOptionalText(schema.extension.icon, 64)) problems.push("the extension icon is not text");
   }
   if (!Array.isArray(schema.sections) || schema.sections.length < 1 || schema.sections.length > MAX_SECTIONS) problems.push(`the schema needs between 1 and ${MAX_SECTIONS} sections`);
   else {

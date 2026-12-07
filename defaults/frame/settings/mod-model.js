@@ -12,6 +12,10 @@ const isObject = value => value !== null && typeof value === "object" && !Array.
 
 /** The page id of a mod: what the section id and every element id are built from. */
 export const modPageKey = mod => `mod:${mod}`;
+// The icons a mod page may ask for with `extension.icon` (files in this folder); anything else gets the plain one, so
+// no page borrows another section's icon by accident.
+const MOD_ICONS = new Set(["panel-left", "sliders"]);
+export const modIcon = name => (MOD_ICONS.has(name) ? name : "sliders");
 
 /** @implements {import("./pi-model.js").SettingsSource} */
 export class ModSettingsModel {

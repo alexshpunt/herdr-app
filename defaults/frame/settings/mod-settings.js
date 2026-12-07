@@ -3,7 +3,7 @@
 // reads with `shared(storage)`, so a change reaches the running mod at once and persists like every shared value.
 import { div } from "gpui-kit";
 import { modSettings, shared, setShared, uiText, uiSize } from "herdr";
-import { ModSettingsModel, modPageKey } from "./mod-model.js";
+import { ModSettingsModel, modPageKey, modIcon } from "./mod-model.js";
 import { INTRO_GAP } from "./schema-controls.js";
 
 export const isModSection = section => String(section).startsWith("mod:");
@@ -41,7 +41,7 @@ export class ModSettings {
   /** One entry per mod page, plain among the other sections (no heading): "Sidebar" is a place of its own. */
   navGroups() {
     const { pages } = this.model.list();
-    return pages.length ? [{ heading: null, entries: pages.map(page => ({ id: page.key, title: page.schema.extension.title, icon: "layers" })) }] : [];
+    return pages.length ? [{ heading: null, entries: pages.map(page => ({ id: page.key, title: page.schema.extension.title, icon: modIcon(page.schema.extension.icon) })) }] : [];
   }
 
   show() { this.sync(); }

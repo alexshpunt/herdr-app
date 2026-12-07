@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { validateSchema, fitsRow, isRadio, fitsSegmented, describeValue } from "../defaults/frame/settings/schema.js";
-import { ModSettingsModel, modPageKey } from "../defaults/frame/settings/mod-model.js";
+import { ModSettingsModel, modPageKey, modIcon } from "../defaults/frame/settings/mod-model.js";
 
 // The schema the sidebar declares in its mod.json (LPT-2278): a described choice and a flag.
 const schema = () => ({
@@ -142,6 +142,14 @@ test("a page follows its declaration: edits make a new page, removal drops it", 
 test("a mod on an App without the feature lists nothing", () => {
   const model = new ModSettingsModel({ declarations: () => undefined as any, shared: () => null, setShared: () => null });
   expect(model.list()).toEqual({ pages: [], problems: [] });
+});
+
+test("a mod page picks its own icon from the bundled ones, and never borrows another section's", () => {
+  expect(modIcon("panel-left")).toBe("panel-left");
+  expect(modIcon("layers")).toBe("sliders"); // Workflow's icon
+  expect(modIcon(undefined)).toBe("sliders");
+  expect(validateSchema({ ...schema(), extension: { ...schema().extension, icon: 3 } }).ok).toBe(false);
+  expect(validateSchema({ ...schema(), extension: { ...schema().extension, icon: "panel-left" } }).ok).toBe(true);
 });
 
 test("rows show the saved value, or the default when nothing valid is saved", () => {
