@@ -75,10 +75,12 @@ export class ModSettingsModel {
   rowState(page, row) {
     const saved = this.saved(page);
     const own = Object.hasOwn(saved, row.id) && fitsRow(row, saved[row.id]);
+    // A saved value equal to the default is not an override: Reset has nothing to bring back, as for an unsaved row.
+    const changed = own && !Object.is(saved[row.id], row.default);
     return {
       value: own ? saved[row.id] : row.default,
-      overridden: own,
-      origin: own ? "global" : "default",
+      overridden: changed,
+      origin: changed ? "global" : "default",
       fallback: { label: "Default", value: row.default },
       error: null,
       pending: false,
