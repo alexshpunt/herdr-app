@@ -161,7 +161,7 @@ function readOnlyRequest(wire) {
   return wire.ls === true
     // A snapshot only writes an inert file. It cannot launch Pi and is not
     // evidence of an admitted agent launch in the recovery journal.
-    || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.history'].includes(wire.do)
+    || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.descendants', 'agent.history'].includes(wire.do)
     || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'doc.get'].includes(wire.args?.method));
 }
 

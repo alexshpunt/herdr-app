@@ -488,6 +488,14 @@ fn wake_pi(core: &Core, address: &str, old: &Value, capability: &str) -> Result<
     }
 }
 
+/// A live terminal whose Pi has exited and that now runs something else, such as the shell.
+fn left_to_shell(record: &Value) -> bool {
+    record["state"] == "live"
+        && !current_pi(record)
+        && pi_label(record).is_some()
+        && summary("", record, None)["exited"] == true
+}
+
 fn remove(
     core: &Core,
     address: &str,
@@ -509,6 +517,10 @@ fn remove(
     } else {
         if record["state"] == "asleep" {
             validate_sleeping_identity(record, args)?;
+        } else if left_to_shell(record) {
+            // The Pi exited and the terminal runs the shell it left; the caller proves it
+            // knows the ended identity. Without this its tab could only be closed by hand.
+            validate_pi_label(&pi_label(record).expect("checked ended Pi"), args)?;
         } else {
             validate_identity(record, args)?;
         }
@@ -820,6 +832,35 @@ mod tests {
             assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
             assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
         }
+    }
+
+    #[test]
+    fn remove_ends_a_live_terminal_whose_pi_exited_for_the_ended_identity_only() {
+        let mut shell = record();
+        shell["foreground"] = json!({"pid":1,"argv":["bash"]});
+        shell["status"] = Value::Null;
+        assert!(left_to_shell(&shell));
+        assert!(!left_to_shell(&record()), "a running Pi still needs its current identity");
+        let dedicated = json!({"tab":"tb1","dedicated":true});
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(shell.clone()),
+                "terminal.label" => Ok(Value::Null),
+                "terminal.kill" => Ok(json!({"state":"finished","reason":"killed"})),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        let remove = |args: Value| request(&core, "agent.remove", &args, Some(&dedicated), None, ClosedBy::User, &Value::Null);
+        for stale in [json!({"terminal":"remote/t1","pid":8,"session":"s1"}), json!({"terminal":"remote/t1","pid":7,"session":"s2"})] {
+            assert!(remove(stale).is_err());
+        }
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.get"], "a stale identity must not kill");
+        let result = remove(json!({"terminal":"remote/t1","pid":7,"session":"s1"})).unwrap();
+        assert_eq!(result["outcome"], "removed");
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.label", "terminal.kill"]);
     }
 
     #[test]

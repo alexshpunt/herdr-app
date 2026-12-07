@@ -204,6 +204,7 @@ fn valid_wire(wire: &Value) -> bool {
                     | "machine.list"
                     | "agent.list"
                     | "agent.inspect"
+                    | "agent.descendants"
                     | "agent.history"
                     | "agent.send"
                     | "agent.stop"

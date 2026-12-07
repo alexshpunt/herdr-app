@@ -15,7 +15,7 @@ import { hasPendingWork } from './sleep-hold.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
-const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'agent.helper-locate', 'machine.list', 'workflow.get'];
+const BRIDGE_COMMANDS = ['agent.list', 'agent.inspect', 'agent.descendants', 'agent.history', 'agent.send', 'agent.remove', 'agent.replicate', 'agent.subagent', 'agent.ownership', 'agent.helper-locate', 'machine.list', 'workflow.get'];
 type Service = InstanceType<typeof import('./orchestration.mjs').Orchestrator>;
 /** Placement needed by agents to address their terminal and open links in their space. */
 export function formatOrigin(origin: { terminal: string; space: string }): string {

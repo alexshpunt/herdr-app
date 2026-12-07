@@ -5964,6 +5964,19 @@ impl AppWindow {
                         }).detach();
                         return;
                     }
+                    if name == "agent.descendants" {
+                        let command = crate::commands::find(name).expect("registered agent command");
+                        let core = self.core.clone();
+                        let live = self.live.clone();
+                        cx.background_executor().spawn(async move {
+                            let result = crate::commands::validate_args(command, &args).and_then(|()| {
+                                if args.get("terminal").is_some_and(|terminal| !terminal.is_string()) { return Err("terminal must be a string".to_owned()); }
+                                crate::descendants::compute(&core, &live, args["terminal"].as_str())
+                            });
+                            let _ = reply.send(result.unwrap_or_else(|error| json!({"error":error})));
+                        }).detach();
+                        return;
+                    }
                     if matches!(name, "workflow.get" | "workflow.set" | "workflow.add" | "workflow.remove" | "workflow.snapshot") {
                         let command = crate::commands::find(name).expect("registered workflow command");
                         let core = self.core.clone();
