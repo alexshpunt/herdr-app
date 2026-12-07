@@ -29,11 +29,18 @@ async function fixture(work) {
 test('installs every embedded runtime file with its exact source', () => fixture(async root => {
   // A file name starts with a letter; `"-e"` in front of another include_str! is a program argument.
   const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
-  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
+  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'rpc-owner.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
   const result = run(root, runtime);
   assert.equal(result.status, 0, result.stderr);
   for (const [name, content] of runtime) assert.equal(await readFile(path.join(root, 'extensions', 'herdr-orchestration', name), 'utf8'), content);
 }));
+test('every file the embedded runtime imports is embedded too', async () => {
+  const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
+  const embedded = new Set(runtime.map(([name]) => name));
+  for (const [name, content] of runtime)
+    for (const [, specifier] of content.matchAll(/(?:from|import)\s*\(?\s*['"]\.\/([^'"]+)['"]/g))
+      assert.ok(embedded.has(specifier), `${name} imports ./${specifier}, which the App does not install`);
+});
 test('propagates both switches without reinstalling resources and excludes disabled usage history', () => fixture(async root => {
   const featurePath = path.join(root, 'herdr-features.json');
   const read = async () => JSON.parse(await readFile(featurePath, 'utf8'));
