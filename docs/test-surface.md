@@ -26,6 +26,20 @@ All coordinates are pixels of the window's client area, as in `herdr-app shot` f
 | `window.state` | none | Client and logical size, render `scale`, `dpi`, `scale_override_armed`, `maximized`, `fullscreen`, `minimized` (Windows), `active`. |
 | `app.test_scale` | `factor` (`1.0`, `1.25`, `1.5`, `1.75`) | Switches the render scale of the open window in place, like a move between monitors; the OS is not touched. Needs the App to have started with `HERDR_TEST_SCALE_FACTOR` set to one of the four (see `vendor/PATCHES.md`, Win8). Windows only. |
 
+### Finding elements
+
+`ui.tree`, `ui.find`, `ui.click`, `ui.hover` and `ui.wait` read the last drawn frame's accessibility tree: every element with an accessibility role, with its id, label, state and bounds. The gate makes every frame build that tree as if a screen reader were connected (`vendor/PATCHES.md`, G15), so no assistive technology has to run. Bounds are in client pixels, the grid of a shot and of `ui.pointer`, so `center` of a found element is a point to click.
+
+An element appears when its author gave it a role and an id (in a mod: `.role("button").accessibility_id("sidebar.view.hierarchy")` and `.accessibility_label("Hierarchy")`). One without a role is not in the tree; add the annotation in the mod rather than looking for it by position. Elements with no drawn area (hidden, collapsed) are never found.
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `ui.tree` | `role` | Lists the drawn elements with `node`, `parent`, `id`, `role` (snake_case), `label`, `value`, `description`, `tooltip`, `toggled`, `selected`, `expanded`, `disabled`, `focused`, `bounds` and `center`. Returns `{client, count, nodes}`. |
+| `ui.find` | `id`, `label`, `contains`, `role`, `nth` | `id` and `label` match exactly; `contains` matches text in the label, value, description or tooltip; `role` is snake_case (`button`, `radio_button`, `tab`, `switch`). Give at least one; all given must fit. Returns `{count, matches}`; no match is `count: 0`, not an error. `nth` returns only that match. |
+| `ui.click` | selector as `ui.find`, `button`, `modifiers`, `double`, `settle_ms` | Clicks the center of the one element found, as `ui.pointer` would. Fails when none or several (without `nth`) fit, and says how many. Returns `{ok, events, element, point}`. |
+| `ui.hover` | selector as `ui.find`, `settle_ms` | Moves the pointer to the center of the one element found, so hover state and tooltips show. |
+| `ui.wait` | selector as `ui.find`, `until`, `timeout_ms` | `until`: `present` (default), `absent`, or `stable` (present with the same bounds for 100 ms, so an animation has ended). `timeout_ms`: default 3000, at most 30000. Returns `{ok, waited_ms, element}`; a timeout is an error that says what was seen. |
+
 `status` adds, with the gate open: `test_input`, `render_scale`, `sidebar` (`width` in logical pixels from the measured bounds, `frame_px` as in a shot, the layout `size` and `hidden`; null when the shown layout has no `sidebar` node), `sidebar_view` (`collection` or `hierarchy`, from the shared `sidebar.view` key the project-spaces mod keeps; null when no mod sets it) and `theme` (`name`, `dark`).
 
 ## How it relates to posted window messages

@@ -763,10 +763,14 @@ async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, Strin
         Plan::Tree { role } => {
             let (nodes, (width, height)) = snapshot(cx).await?;
             let listed = test_tree::tree_json(&nodes, role.as_deref());
+            let (enabled, active) =
+                cx.update(|window, _| (window.is_a11y_enabled(), window.is_a11y_active())).map_err(|e| e.to_string())?;
             Ok(json!({
                 "ok": true,
                 "client": { "width": width, "height": height },
                 "count": listed.len(),
+                // Nodes the last frame built, drawn or not; 0 with `active` false means the gate did not reach the window.
+                "accessibility": { "enabled": enabled, "active": active, "nodes": nodes.len() },
                 "nodes": listed,
             }))
         }
