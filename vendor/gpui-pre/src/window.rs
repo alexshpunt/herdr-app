@@ -71,7 +71,7 @@ pub(crate) mod a11y;
 mod native_view;
 mod prompts;
 
-pub use a11y::A11ySubtreeBuilder;
+pub use a11y::{A11yNodeInfo, A11ySubtreeBuilder, force_a11y_active};
 use native_view::NativeViewState;
 pub use native_view::{NativeView, NativeViewId};
 
@@ -7818,6 +7818,13 @@ impl Window {
     /// See the [accessibility guide](crate::_accessibility) for an overview.
     pub fn is_a11y_active(&self) -> bool {
         self.a11y.is_active()
+    }
+
+    /// The nodes of the last drawn accessibility tree with their bounds, for a
+    /// test harness. Empty until [`force_a11y_active`] or assistive technology
+    /// has made the window build its tree.
+    pub fn a11y_snapshot(&self) -> Vec<A11yNodeInfo> {
+        self.a11y.snapshot()
     }
 
     /// Debug representation of the last frame's accessibility information.

@@ -96,6 +96,33 @@ impl A11yDebug {
         self.last_node_info = node_info.clone();
     }
 
+    /// The nodes of the last captured tree update, with their bounds and states.
+    pub(crate) fn snapshot(&self) -> Vec<super::A11yNodeInfo> {
+        let Some(update) = self.last_tree_update.as_ref() else {
+            return Vec::new();
+        };
+        update
+            .nodes
+            .iter()
+            .map(|(id, node)| super::A11yNodeInfo {
+                id: id.0,
+                author_id: node.author_id().map(str::to_owned),
+                role: format!("{:?}", node.role()),
+                label: node.label().map(str::to_owned),
+                value: node.value().map(str::to_owned),
+                description: node.description().map(str::to_owned),
+                tooltip: node.tooltip().map(str::to_owned),
+                bounds: node.bounds().map(|b| [b.x0, b.y0, b.x1, b.y1]),
+                toggled: node.toggled().map(|t| format!("{t:?}")),
+                selected: node.is_selected(),
+                expanded: node.is_expanded(),
+                disabled: node.is_disabled(),
+                focused: self.last_gpui_focus == Some(*id),
+                children: node.children().iter().map(|c| c.0).collect(),
+            })
+            .collect()
+    }
+
     /// Serialize the last tree update to a readable JSON string. Node ids are
     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
     pub(crate) fn to_json(&self) -> Option<String> {

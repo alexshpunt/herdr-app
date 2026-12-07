@@ -162,6 +162,16 @@ pub const TEST_COMMANDS: &[Command] = &[
         "Test input: read the window: client and logical size, render scale and DPI, whether the scale override is armed, maximized, fullscreen, minimized and active."),
     cmd("app.test_scale", &[req("factor")],
         "Test input: switch the render scale of this window in place (1.0, 1.25, 1.5 or 1.75), as a move between monitors would, without changing the OS. The App must have been started with HERDR_TEST_SCALE_FACTOR set to one of them. Windows only. Returns window.state."),
+    cmd("ui.tree", &[opt("role")],
+        "Test input: list the elements of the last drawn frame that have an accessibility role, with id, role, label, value, state and bounds in pixels of the client area (the grid of `herdr-app shot` and ui.pointer). role: only elements with this role in snake_case (button, radio_button, tab, switch). Returns {client, count, nodes}."),
+    cmd("ui.find", &[opt("id"), opt("label"), opt("contains"), opt("role"), opt("nth")],
+        "Test input: find drawn elements by accessibility id (exact), label (exact), contains (text in label, value, description or tooltip) and role (snake_case); give at least one. nth picks one match (0 is the first). Returns {count, matches} with bounds and center in client pixels; none found is count 0, not an error."),
+    cmd("ui.click", &[opt("id"), opt("label"), opt("contains"), opt("role"), opt("nth"), opt("button"), opt("modifiers"), opt("double"), opt("settle_ms")],
+        "Test input: click the center of one element found as in ui.find, as ui.pointer would (moves there first, no OS cursor). Fails when no element or several (without nth) fit. button: left (default), right or middle. double: true double-clicks. Returns {ok, events, element, point}."),
+    cmd("ui.hover", &[opt("id"), opt("label"), opt("contains"), opt("role"), opt("nth"), opt("settle_ms")],
+        "Test input: move the pointer to the center of one element found as in ui.find, so hover state and tooltips show; no OS cursor. Returns {ok, events, element, point}."),
+    cmd("ui.wait", &[opt("id"), opt("label"), opt("contains"), opt("role"), opt("nth"), opt("until"), opt("timeout_ms")],
+        "Test input: wait for an element found as in ui.find. until: present (default), absent, or stable (present with the same bounds for 100 ms, so an animation has ended). timeout_ms: default 3000, at most 30000. Returns {ok, waited_ms, element} (element absent for absent), or an error naming what was last seen."),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {

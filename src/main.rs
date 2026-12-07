@@ -47,6 +47,7 @@ mod spawn;
 mod sprites;
 mod telemetry;
 mod test_surface;
+mod test_tree;
 mod feedback;
 mod terminal;
 mod update;
@@ -217,6 +218,10 @@ fn main() {
         update::after_update(core.clone());
     }
     update::start();
+    // The test gate makes every frame build the accessibility tree ui.find reads.
+    if test_surface::enabled() {
+        gpui::force_a11y_active(true);
+    }
     telemetry::start(settings::telemetry_setting(&person));
     bench::start();
     if let Err(e) = mods::write_workspace() {

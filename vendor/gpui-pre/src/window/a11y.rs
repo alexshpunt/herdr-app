@@ -115,6 +115,41 @@ use std::sync::{
 /// The fixed AccessKit node ID used for the root of every window's a11y tree.
 pub(crate) const ROOT_NODE_ID: NodeId = NodeId(0);
 
+/// Set by a test harness so every window builds its a11y tree each frame, as if
+/// assistive technology were connected. Off unless [`force_a11y_active`] is called.
+static FORCED_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Makes every window build and retain its accessibility tree whether or not
+/// assistive technology is connected, so a test harness can read it with
+/// [`Window::a11y_snapshot`]. Call it once at start, before the first frame.
+/// Nothing changes while it is not called.
+pub fn force_a11y_active(on: bool) {
+    FORCED_ACTIVE.store(on, Ordering::SeqCst);
+}
+
+/// One node of the last drawn accessibility tree, in window pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct A11yNodeInfo {
+    /// The node's AccessKit id (stable only within a frame).
+    pub id: u64,
+    /// The id the author gave the element with `accessibility_id`, if any.
+    pub author_id: Option<String>,
+    /// The role, as AccessKit names the variant (`Button`, `RadioButton`, ...).
+    pub role: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub description: Option<String>,
+    pub tooltip: Option<String>,
+    /// Left, top, right, bottom in physical window pixels, the same grid as a shot.
+    pub bounds: Option<[f64; 4]>,
+    pub toggled: Option<String>,
+    pub selected: Option<bool>,
+    pub expanded: Option<bool>,
+    pub disabled: bool,
+    pub focused: bool,
+    pub children: Vec<u64>,
+}
+
 /// A listener for an accessibility action on a specific node.
 pub(crate) type A11yActionListener =
     Box<dyn FnMut(Option<&accesskit::ActionData>, &mut Window, &mut App) + 'static>;
@@ -210,7 +245,14 @@ impl A11y {
     /// See the docs for [`Self::active_flag`] and [`Self::active_this_frame`]
     /// for more commentary.
     pub(crate) fn sync_active_flag(&mut self) {
-        self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
+        self.active_this_frame = self.is_enabled()
+            && (self.active_flag.load(Ordering::SeqCst) || FORCED_ACTIVE.load(Ordering::SeqCst));
+    }
+
+    /// The last finished frame's nodes, for a test harness (see
+    /// [`force_a11y_active`]).
+    pub(crate) fn snapshot(&self) -> Vec<A11yNodeInfo> {
+        self.debug.snapshot()
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
