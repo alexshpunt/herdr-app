@@ -4,11 +4,12 @@
 // service in one request and is never kept: the field is masked and emptied as soon as the key is sent.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { uiText, uiSize, uiPixels, settings } from "herdr";
 import { I, ICON, CONTROL_HEIGHT } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
+import { CONNECTION_SHEETS, ConnectionsList } from "./account-connections.js";
 import {
-  KEYS_PAGE, KEYS_OPERATIONS, KeysModel, FILTERS, filterRows, monogram, keyMethod, environmentName, sourceLines, storedSource,
+  KEYS_PAGE, KEYS_OPERATIONS, KeysModel, FILTERS, filterRows, isConnected, monogram, keyMethod, environmentName, sourceLines, storedSource,
 } from "./account-keys-model.js";
 
 // Sizes, in design pixels (uiSize scales them with the interface font).
@@ -17,7 +18,8 @@ const FILTER_WIDTH = 150; // the status filter (the mockup's 134, plus room for 
 const TOOLS_GAP = 8; // between the search field and the filter
 const TOOLS_BOTTOM = 16; // under the search row
 const COPY_GAP = 2; // between the lines of a row's text
-const NAME_BASIS = 180; // the identity column wraps the status below it when narrower
+const FULL_WIDTH = 470; // the list is at least this wide: a row shows the status words and the key tail
+const TEXT_WIDTH = 390; // …at least this wide: the words only; narrower: the mark only (a row never wraps)
 const STATE_PAD_X = 6; // the status chip's padding (the mockup's 6)
 const SECTION_GAP = 22; // between the list and the lists below it
 const MONO = "JetBrains Mono"; // the masked tail of a key, as the mockup's monospace
@@ -39,6 +41,9 @@ export class ExtensionKeysPage {
     this.filter = "all";
     this.fields = null; // the open form's text states: [{ id, state, secret, masked }]
     this.opener = null; // the control that opened the sheet; the keyboard returns to it
+    this.listWidth = 0; // the list's width in pixels, 0 until it was laid out
+    this.sheets = new Map(); // row key → the connections sheet of that credential
+    this.sheetWasOpen = false;
   }
 
   // Frame hooks ---------------------------------------------------------
@@ -60,21 +65,60 @@ export class ExtensionKeysPage {
     this.closeFields();
     this.model.reset();
     this.opener = null;
+    for (const sheet of this.sheets.values()) sheet.hostChanged?.();
+    this.sheets.clear();
   }
 
-  close() { this.closeFields(); }
+  close() {
+    this.closeFields();
+    for (const sheet of this.sheets.values()) sheet.close?.();
+  }
 
-  get sheetOpen() { return this.model.flow !== null; }
+  // The sheets of connections credentials (see account-connections.js) are the extensions' own; at most one is open.
+  openSheet() { return [...this.sheets.values()].find(sheet => sheet.sheetOpen) ?? null; }
+
+  /** The extension's connections sheet for a row, made on first use. */
+  connectionsSheet(row, cx) {
+    let sheet = this.sheets.get(row.key);
+    if (!sheet) {
+      const make = CONNECTION_SHEETS[row.extensionId];
+      sheet = make ? make(this.account, this) : new ConnectionsList(this.account, this, row.key);
+      this.sheets.set(row.key, sheet);
+      sheet.show?.(cx);
+    }
+    return sheet;
+  }
+
+  get sheetOpen() { return this.model.flow !== null || this.openSheet() !== null; }
 
   /** Escape: close the sheet (a change in flight finishes first). */
   closeSheet(kx) {
+    const own = this.openSheet();
+    if (own) { own.closeSheet(kx); this.reloadAfter(); return; }
     if (!this.model.close()) return;
     this.closeFields();
     if (this.opener) this.controls.restore(this.opener, kx);
     this.opener = null;
   }
 
-  keyDown(event, kx) { return this.controls.menuKey(event, kx); }
+  /** The connections may have changed while their sheet was open: read the list again once it is closed. */
+  reloadAfter() {
+    const host = this.account.host();
+    if (host && !this.openSheet()) this.model.load(host);
+  }
+
+  tick(cx) {
+    const open = this.openSheet();
+    for (const sheet of this.sheets.values()) sheet.tick?.(cx);
+    if (this.sheetWasOpen && !open) this.reloadAfter();
+    this.sheetWasOpen = open !== null;
+  }
+
+  keyDown(event, kx) {
+    const own = this.openSheet();
+    if (own?.keyDown?.(event, kx) === true) return true;
+    return this.controls.menuKey(event, kx);
+  }
 
   // Sheet state -----------------------------------------------------------
 
@@ -103,6 +147,12 @@ export class ExtensionKeysPage {
   }
 
   open(row, kx, openerId) {
+    if (row.credential.kind === "connections") {
+      this.model.notice = null;
+      this.connectionsSheet(row, kx).open(kx, openerId);
+      kx.notify();
+      return;
+    }
     this.opener = openerId;
     this.closeFields();
     this.model.open(row.key);
@@ -144,16 +194,41 @@ export class ExtensionKeysPage {
 
   place() { return this.account.host()?.machine ?? "this computer"; }
 
-  /** The status of one credential, as the mockup's chip: green for a saved key, plain text for the rest. */
-  statusChip(t, status) {
-    const good = status.kind === "saved";
-    return h_flex().gap(uiSize(6)).items_center().flex_wrap().justify_end()
+  /** How much of a row's status fits: "full" (text and key tail), "text" (no tail) or "icon" (the mark only). */
+  fit() {
+    if (!this.listWidth) return "full";
+    const width = this.listWidth / settings().zoom;
+    return width >= uiPixels(FULL_WIDTH) ? "full" : width >= uiPixels(TEXT_WIDTH) ? "text" : "icon";
+  }
+
+  /** The list's width changed: repaint when it crosses a threshold. */
+  listSized(size, kx) {
+    const before = this.fit();
+    this.listWidth = size.width;
+    if (this.fit() !== before) kx.notify();
+  }
+
+  /** The status of one credential, as the mockup's chip: green for a saved key, plain text for the rest. `fit` drops the
+   *  key tail first and then the words, so a row stays on one line; the words stay as the mark's tooltip. */
+  statusChip(t, status, fit = "full") {
+    const good = status.kind === "saved" || status.kind === "connected";
+    const bad = status.kind === "unavailable" || status.kind === "attention";
+    const full = [status.label, status.mask].filter(Boolean).join(" ");
+    if (fit === "icon") {
+      const mark = good
+        ? div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center().rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
+          .child(svg(I("check")).size(uiSize(ICON - 3)))
+        : div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center()
+          .child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).border_1().border_color(bad ? t.blocked : t.muted));
+      return mark.id(`keys-status-${status.kind}`).flex_none().tooltip(full);
+    }
+    return h_flex().gap(uiSize(6)).items_center().justify_end().flex_none()
       .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().text_size(uiText.secondary)
         .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
           .child(svg(I("check")).size(uiSize(ICON - 3)).flex_none()))
-        .when(!good, el => el.text_color(status.kind === "unavailable" ? t.blocked : t.muted))
+        .when(!good, el => el.text_color(bad ? t.blocked : t.muted))
         .child(status.label))
-      .when(Boolean(status.mask), el => el.child(div().whitespace_nowrap().font_family(MONO).text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
+      .when(Boolean(status.mask) && fit === "full", el => el.child(div().whitespace_nowrap().font_family(MONO).text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
   }
 
   marker(t, label) {
@@ -162,16 +237,16 @@ export class ExtensionKeysPage {
   }
 
   listRow(t, row) {
-    const connected = row.status.kind === "saved" || row.status.kind === "external" || row.status.kind === "idle";
+    const connected = isConnected(row.status);
     const id = `keys-manage-${row.key}`;
     const name = `${connected ? "Manage" : "Connect"}`;
-    return h_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(10)).gap(uiSize(12)).items_center().flex_wrap()
-      .child(h_flex().flex_grow(1).flex_basis(NAME_BASIS).min_w(0).gap(uiSize(12)).items_center()
+    return h_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(10)).gap(uiSize(12)).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(uiSize(12)).items_center()
         .child(this.marker(t, row.credential.label))
         .child(v_flex().min_w(0).gap(uiSize(COPY_GAP))
           .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).truncate().child(row.credential.label))
           .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().child(row.note))))
-      .child(this.statusChip(t, row.status))
+      .child(this.statusChip(t, row.status, this.fit()))
       .child(this.controls.button(t, id, name, (_e, kx) => this.open(row, kx, id), { wide: true }));
   }
 
@@ -222,7 +297,7 @@ export class ExtensionKeysPage {
       items.push(this.tools(t));
       items.push(rows.length === 0
         ? this.account.message(t, "No matching connections", "Try a different search or show all connections.")
-        : v_flex().w_full()
+        : v_flex().w_full().on_size_change((size, kx) => this.listSized(size, kx))
           .child(this.account.view.heading(t, "Extension credentials", rows.length))
           .child(this.account.view.card(t, rows.map(row => this.listRow(t, row)))));
     }
@@ -237,6 +312,8 @@ export class ExtensionKeysPage {
   // Sheets ----------------------------------------------------------------
 
   overlay(t, cx) {
+    const own = this.openSheet();
+    if (own) return own.overlay(t, cx);
     const flow = this.model.flow;
     const row = flow && this.model.row(flow.key);
     if (!row) return null;

@@ -60,6 +60,7 @@ export const storedSource = credential => (credential.state?.sources ?? []).find
  */
 export function statusOf(credential) {
   if (credential.unavailable) return { kind: "unavailable", label: "Unavailable", mask: null, source: null };
+  if (credential.kind === "connections") return connectionsStatus(credential);
   const state = credential.state ?? {};
   const effective = (state.sources ?? []).find(source => source.active);
   if (state.configured && effective) {
@@ -72,10 +73,29 @@ export function statusOf(credential) {
   return { kind: "none", label: "Not connected", mask: null, source: null };
 }
 
-/** Every key credential of every extension as list rows. A `connections` credential (Linear's named connections)
- *  has its own page and is not listed here. */
+/** How a connection that is not "connected" is called in a summary. */
+const CONNECTION_STATES = { expired: "Sign-in expired", error: "Needs attention", "signed-out": "Signed out" };
+
+/**
+ * The summary of a `connections` credential (Linear's named connections): "Connected" for one working connection, "2
+ * connections" for several, "Not connected" for none. kind "connected" when any connection works, else "attention".
+ */
+export function connectionsStatus(credential) {
+  const list = credential.connections ?? [];
+  if (list.length === 0) return { kind: "none", label: "Not connected", mask: null, source: null };
+  const working = list.filter(connection => connection.state === "connected");
+  const kind = working.length > 0 ? "connected" : "attention";
+  if (list.length === 1) return { kind, label: working.length ? "Connected" : CONNECTION_STATES[list[0].state] ?? "Needs attention", mask: null, source: null };
+  const label = `${list.length} connections`;
+  return { kind, label: working.length === list.length ? label : `${label}, ${list.length - working.length} need attention`, mask: null, source: null };
+}
+
+/** Whether a status counts as connected for the filter and for "Manage" instead of "Connect". */
+export const isConnected = status => ["saved", "external", "idle", "connected", "attention"].includes(status.kind);
+
+/** Every credential of every extension as list rows: a key, or Linear's named connections as one row. */
 export function rowsOf(extensions) {
-  return extensions.flatMap(extension => extension.credentials.filter(credential => credential.kind !== "connections").map(credential => ({
+  return extensions.flatMap(extension => extension.credentials.map(credential => ({
     key: `${extension.id}:${credential.id}`,
     extensionId: extension.id,
     extensionTitle: extension.title,
@@ -91,7 +111,7 @@ export const FILTERS = [{ value: "all", label: "All connections" }, { value: "co
 export function filterRows(rows, query, filter) {
   const words = String(query ?? "").toLowerCase().trim();
   return rows.filter(row => {
-    const connected = row.status.kind === "saved" || row.status.kind === "external";
+    const connected = row.status.kind === "saved" || row.status.kind === "external" || row.status.kind === "connected";
     if (filter === "connected" && !connected) return false;
     if (filter === "available" && connected) return false;
     return `${row.credential.label} ${row.extensionTitle} ${row.credential.id} ${row.credential.description ?? ""}`.toLowerCase().includes(words);

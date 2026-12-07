@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { HostError } from "../defaults/frame/settings/pi-host.js";
 import {
-  KeysModel, statusOf, rowsOf, filterRows, errorText, monogram, storedSource, sourceLines, removedText, savedText, KEYS_OPERATIONS,
+  KeysModel, statusOf, rowsOf, filterRows, isConnected, errorText, monogram, storedSource, sourceLines, removedText, savedText, KEYS_OPERATIONS,
 } from "../defaults/frame/settings/account-keys-model.js";
 
 const SECRET = "FAKE-secret-key-0123456789abcdef";
@@ -52,12 +52,22 @@ test("rows, search and the status filter", () => {
   expect(monogram("Brave Search")).toBe("BS");
 });
 
-test("a connections credential (Linear) is not an extension key and is left to its own page", () => {
-  const rows = rowsOf([
-    extension([credential("serper", "Serper", [env(), file({ present: true, active: true })])]),
-    { id: "pi-linear", title: "Linear", package: { name: "pi-agent-linear" }, credentials: [credential("linear", "Linear", [], { kind: "connections" })] },
-  ]);
-  expect(rows.map(row => row.key)).toEqual(["pi-web-search:serper"]);
+test("a connections credential (Linear) is one row that summarizes its connections", () => {
+  const connection = (name: string, state = "connected") => ({ connectionId: `acct-${name}`, name, state, method: "key" });
+  const linear = (connections: object[]) => ({ id: "pi-linear", title: "Linear", package: { name: "pi-agent-linear" },
+    credentials: [credential("connections", "Linear", [], { kind: "connections", connections })] });
+  const rows = rowsOf([extension([credential("serper", "Serper", [env(), file({ present: true, active: true })])]), linear([connection("Work")])]);
+  expect(rows.map(row => row.key)).toEqual(["pi-web-search:serper", "pi-linear:connections"]);
+  const status = (connections: object[]) => rowsOf([linear(connections)])[0].status;
+  expect(status([])).toMatchObject({ kind: "none", label: "Not connected" });
+  expect(status([connection("Work")])).toMatchObject({ kind: "connected", label: "Connected", mask: null });
+  expect(status([connection("Work"), connection("Home")])).toMatchObject({ kind: "connected", label: "2 connections" });
+  expect(status([connection("Work"), connection("Home", "expired")])).toMatchObject({ kind: "connected", label: "2 connections, 1 need attention" });
+  expect(status([connection("Work", "expired")])).toMatchObject({ kind: "attention", label: "Sign-in expired" });
+  expect(isConnected(status([connection("Work")]))).toBe(true);
+  expect(isConnected(status([]))).toBe(false);
+  expect(filterRows(rows, "", "connected").map(row => row.credential.id)).toEqual(["serper", "connections"]);
+  expect(filterRows(rows, "linear", "all").map(row => row.credential.id)).toEqual(["connections"]);
 });
 
 test("error texts name what happened and never repeat a key", () => {
