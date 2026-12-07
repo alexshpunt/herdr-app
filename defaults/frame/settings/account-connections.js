@@ -47,6 +47,7 @@ export class ConnectionsList {
   open(kx, openerId) {
     this.opener = openerId;
     this.sheetOpen = true;
+    this.account.controls.restore("connections-sheet-done", kx); // the keyboard goes into the sheet
     kx.notify();
   }
 

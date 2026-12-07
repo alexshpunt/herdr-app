@@ -51,8 +51,8 @@ export class ExtensionKeysPage {
   start(cx) {
     this.search = InputState.new({ placeholder: "Find an extension credential…" });
     this.search.on("change", () => this.account.repaint());
-    this.search.on("focus", () => { this.searching = true; this.account.repaint(); });
-    this.search.on("blur", () => { this.searching = false; this.account.repaint(); });
+    this.search.on("focus", (_e, fx) => { this.searching = true; fx.notify(); });
+    this.search.on("blur", (_e, fx) => { this.searching = false; fx.notify(); });
   }
 
   show(cx) {
@@ -157,6 +157,7 @@ export class ExtensionKeysPage {
     this.closeFields();
     this.model.open(row.key);
     if (this.model.flow?.step === "form") this.openForm(row, kx);
+    else this.controls.restore("keys-sheet-done", kx); // the keyboard goes into the sheet
     kx.notify();
   }
 
@@ -327,7 +328,7 @@ export class ExtensionKeysPage {
         actions: [button("cancel", "Cancel", (_e, kx) => close(kx)), button("save", `Save ${keyMethod(row.credential).label}`, (_e, kx) => this.save(kx), { primary: true })] });
       case "saving": return this.sheet.render(t, { id, title: row.credential.label, icon: "key", onClose: close, body: [this.waiting(t, "Saving the key…")] });
       case "remove": return this.sheet.render(t, { id, title: "Remove saved key", icon: "shield", onClose: close, body: this.removeBody(t, row, error),
-        actions: [button("cancel", "Cancel", (_e, kx) => { this.model.to("manage"); kx.notify(); }), button("confirm", "Remove key", (_e, kx) => this.remove(kx), { primary: true })] });
+        actions: [button("cancel", "Cancel", (_e, kx) => { this.model.to("manage"); this.controls.restore("keys-sheet-done", kx); kx.notify(); }), button("confirm", "Remove key", (_e, kx) => this.remove(kx), { primary: true })] });
       case "removing": return this.sheet.render(t, { id, title: "Remove saved key", icon: "shield", onClose: close, body: [this.waiting(t, "Removing the key…")] });
       default: return null;
     }
@@ -370,7 +371,7 @@ export class ExtensionKeysPage {
   manageActions(row, button, close) {
     const stored = storedSource(row.credential);
     const actions = [button("done", "Done", (_e, kx) => close(kx))];
-    if (stored) actions.push(button("remove", "Remove key", (_e, kx) => { this.model.to("remove"); kx.notify(); }, { danger: true }));
+    if (stored) actions.push(button("remove", "Remove key", (_e, kx) => { this.model.to("remove"); this.controls.restore("keys-sheet-cancel", kx); kx.notify(); }, { danger: true }));
     actions.push(button("replace", stored ? "Replace key" : "Add a stored key", (_e, kx) => { this.openForm(row, kx); kx.notify(); }, { primary: true }));
     return actions;
   }

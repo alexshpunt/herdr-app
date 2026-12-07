@@ -22,6 +22,7 @@ export class AccountControls {
     this.handles = new Map(); // control id -> focus handle, as of the last render
     this.modal = false; // a sheet is open: what is behind it is not a tab stop
     this.menu = null; // the open dropdown: { id, choices, choose, current, selected, width }
+    this.wanted = null; // the control `restore` will give the keyboard to once it is drawn
   }
 
   /** Focus handles cannot be made while rendering, and a page's controls are only known then. So a pool is made at
@@ -45,13 +46,23 @@ export class AccountControls {
     return handle;
   }
 
-  /** Move the keyboard to a control of the page once it has been drawn again (a sheet closed: back to its opener). */
+  /**
+   * Move the keyboard to a control once it has been drawn (a sheet opened: into it; a sheet closed: back to its opener).
+   * The control may not exist yet, so the request waits for the render that draws it; `flush` (the window's timer) does it.
+   */
   restore(id, cx) {
-    cx.spawn(async kx => {
-      const handle = this.handles.get(id);
-      if (handle) handle.focus();
-      kx.notify();
-    });
+    this.wanted = id;
+    cx?.spawn(async kx => { this.flush(kx); kx.notify(); });
+  }
+
+  /** Give the keyboard to the control `restore` is waiting for, if it has been drawn. */
+  flush(cx) {
+    if (!this.wanted) return;
+    const handle = this.handles.get(this.wanted);
+    if (!handle) return;
+    this.wanted = null;
+    handle.focus();
+    cx.notify();
   }
 
   /**
@@ -96,7 +107,7 @@ export class AccountControls {
     if (!enabled) {
       return el.id(id).border_1().border_color(t.border).bg(t.raised).text_color(t.dim).when(Boolean(why), e => e.tooltip(why));
     }
-    return this.focusable(t, el, id, act, { behind, ring: primary ? t.foreground : t.accent })
+    return this.focusable(t, el, id, act, { behind, ring: t.accent })
       .cursor_pointer()
       .bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground)
