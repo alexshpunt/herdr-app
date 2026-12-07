@@ -19,6 +19,7 @@ const LIST_MIN_ROWS = 2; // a list field shows two lines when empty or short ...
 const LIST_MAX_ROWS = 6; // ... grows with its content up to six, then scrolls
 const LIST_LINE_HEIGHT = 18;
 const HEADER_GAP = 4; // between the title and its description
+const LABEL_LINE = 20; // a row label's line (the body text's line height)
 const HEADER_ICON = 20; // the extension's icon before the page title
 const HEADER_ICON_GAP = 10;
 export const SECTION_GAP = 22; // between groups (the mockup's 22)
@@ -529,13 +530,16 @@ export class SchemaControls {
         .w_full()
         .min_h(uiSize(52))
         .px(uiSize(16))
-        .py(uiSize(8))
+        .py(uiSize(12))
         .gap(uiSize(10))
         .opacity(state.pending ? 0.6 : 1)
-        .child(h_flex().w_full().gap(uiSize(12)).items_center()
-          .child(div().flex_grow(1).min_w(0).text_size(uiText.body).text_color(t.foreground).child(row.label))
-          .when(!state.locked, el => el.child(reset())))
-        .children(lines)
+        // The label line is no taller than the text: the reset button's taller box is laid over it (centred, reaching
+        // into the row's padding), so this row spaces its label and description like every other row.
+        .child(v_flex().w_full().gap(uiSize(COPY_GAP))
+          .child(div().relative().w_full().h(uiSize(LABEL_LINE))
+            .child(div().w_full().min_w(0).text_size(uiText.body).text_color(t.foreground).child(row.label))
+            .when(!state.locked, el => el.child(h_flex().absolute().inset_0().items_center().justify_end().child(reset()))))
+          .children(lines))
         .child(state.locked ? this.lockedValue(t, row, state) : this.control(t, page, row, state, cx));
     }
     return h_flex()
