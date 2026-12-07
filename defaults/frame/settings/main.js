@@ -1439,9 +1439,10 @@ export default class Settings extends View {
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
             .on_click((_e, cx) => this.showSection(s.id, cx))
-            .child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
+            // The icon never shrinks away; a long title is cut with an ellipsis instead.
+            .child(div().flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim)))
+            .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
+            .when(s.id === "updates" && waiting, (el) => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
         }),
       );
     return h_flex()

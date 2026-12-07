@@ -345,6 +345,39 @@ test("a refused value of a number or text row is kept the same way, and a refuse
   expect(model.rowState(page, size)).toMatchObject({ draft: undefined, error: null });
 });
 
+test("an error about the store goes with the next read that works; the error of a refused value stays until it is edited", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const size = schema.sections[0].rows[1];
+  const keys = schema.sections[0].rows[2];
+  fake.state.fail = { code: "WRITE_FAILED", retryable: true };
+  await model.set(page, "size", 8);
+  fake.state.fail = { code: "INVALID_VALUE", message: "Not allowed.", details: { index: 0 } };
+  await model.set(page, "keys", ["x"]);
+  expect(model.rowState(page, size)).toMatchObject({ error: errorText({ code: "WRITE_FAILED" }), draft: { value: 8 } });
+  await model.load("demo"); // Reload: the stores read fine
+  expect(model.rowState(page, size)).toMatchObject({ error: null, draft: undefined });
+  expect(model.rowState(page, keys)).toMatchObject({ error: "Item 1: Not allowed.", draft: { value: ["x"] } });
+});
+
+test("a write in one scope reads the other scopes again, so their effective values follow it", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const flag = schema.sections[0].rows[0];
+  model.setScope(page, "project");
+  expect(model.rowState(page, flag).value).toBe(false);
+  model.setScope(page, "global");
+  fake.state.stores.project.values.flag = { value: true, origin: "global", overridden: false } as any; // what the project now inherits
+  await model.set(page, "size", 5);
+  model.setScope(page, "project");
+  expect(model.rowState(page, flag)).toMatchObject({ value: true, overridden: false });
+  expect(fake.state.seen.filter(request => request.op === "settings.read" && request.params.scope === "project").length).toBeGreaterThan(1);
+});
+
 test("what a write still needs is told by row, and a write that needs nothing ends the wait", async () => {
   const { fake, model } = rig();
   await model.select(choice);

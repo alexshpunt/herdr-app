@@ -128,7 +128,7 @@ export class PiSettingsModel {
       // `source` and `key` are what the shared renderer reads: who answers for the page, and its name among all sources.
       // `drafts`: what was typed into a row the service refused, kept until the person edits it or presses Escape.
       // `reloads`: rows (or sections) a write changed that only take effect after a reload or restart of Pi.
-      page = { id: extensionId, key: `pi:${extensionId}`, source: this, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, drafts: {}, pending: new Set(), reloads: new Map() };
+      page = { id: extensionId, key: `pi:${extensionId}`, source: this, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, drafts: {}, refused: new Set(), pending: new Set(), reloads: new Map() };
       this.pages.set(extensionId, page);
     }
     this.changed();
@@ -167,6 +167,27 @@ export class PiSettingsModel {
       const read = await this.client.call("settings.read", { target: this.target, extensionId: page.id, scope });
       page.stores[scope] = { revision: read.revision, values: read.values };
     }
+    // The stores read fine, so what earlier failures said about them is out of date. A value the extension refused is
+    // still refused: its error and the typed text stay until the person edits it.
+    for (const rowId of Object.keys(page.rowErrors)) {
+      if (page.refused.has(rowId)) continue;
+      delete page.rowErrors[rowId];
+      delete page.drafts[rowId];
+    }
+  }
+
+  /** After a write in one scope, read the others: their effective values may follow it (a global change shows through
+   *  a project that has no value of its own). A scope that cannot be read keeps what it showed. */
+  async readOthers(page, written) {
+    for (const scope of this.scopes(page)) {
+      if (scope === written) continue;
+      try {
+        const read = await this.client.call("settings.read", { target: this.target, extensionId: page.id, scope });
+        page.stores[scope] = { revision: read.revision, values: read.values };
+      } catch {
+        // The next page load reads it again.
+      }
+    }
   }
 
   store(page, scope = page.scope) { return page.stores[scope]; }
@@ -184,6 +205,7 @@ export class PiSettingsModel {
     // A refused value belongs to the scope it was typed in.
     page.drafts = {};
     page.rowErrors = {};
+    page.refused.clear();
     this.changed();
   }
 
@@ -215,18 +237,25 @@ export class PiSettingsModel {
         if (generation !== this.generation) return;
         page.stores[scope] = { revision: result.revision, values: { ...store.values, ...result.values } };
         delete page.drafts[rowId];
+        page.refused.delete(rowId);
+        await this.readOthers(page, scope);
         // The service reports the level this write needs; an adapter may report "live" for a change that put the row
         // back to what the running Pi has, which ends that row's wait.
         if (result.reload && result.reload !== "live") page.reloads.set(rowId, { level: result.reload, label: this.writeLabel(page, rowId) });
         else page.reloads.delete(rowId);
       } catch (error) {
         if (generation !== this.generation) return;
+        // Read again first: a read that works clears the errors of earlier failures, and this one is set after it.
+        if (UNKNOWN_OUTCOME.has(error?.code) || REREAD.has(error?.code)) await this.refresh(page, error);
+        if (generation !== this.generation) return;
         if (page.scope === scope) {
           page.rowErrors[rowId] = errorText(error);
+          // A value the extension refused stays until it is edited; any other failure is about the state of the store
+          // and ends with the next read that works.
+          if (error?.code === "INVALID_VALUE") page.refused.add(rowId); else page.refused.delete(rowId);
           // What was typed stays in the field beside the reason, so it can be fixed instead of typed again.
           if (op === "settings.set") page.drafts[rowId] = { value: params.value };
         }
-        if (UNKNOWN_OUTCOME.has(error?.code) || REREAD.has(error?.code)) await this.refresh(page, error);
       } finally {
         page.pending.delete(rowId);
         this.changed();
@@ -249,6 +278,7 @@ export class PiSettingsModel {
     if (!(rowId in page.drafts) && !(rowId in page.rowErrors)) return;
     delete page.drafts[rowId];
     delete page.rowErrors[rowId];
+    page.refused.delete(rowId);
     this.changed();
   }
 
