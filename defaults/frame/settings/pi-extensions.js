@@ -451,7 +451,7 @@ export class PiExtensionsSettings {
     const m = this.model;
     const missing = m.error?.code === "HOST_NOT_INSTALLED";
     return this.message(t, missing ? "The settings service is not installed here" : "Could not reach the settings service",
-      missing ? `${m.error.message} Run the Pierdr installer on ${m.choice?.machine ?? "this computer"} (python3 scripts/install.py), then try again.` : m.error?.message,
+      missing ? `${m.error.message} Run the Pierdr installer on ${m.choice?.machine ?? "this computer"} (node settings-host/scripts/install.mjs in the Pierdr repository), then try again.` : m.error?.message,
       [this.button(t, "pi-retry", "Try again", cx, (_e, kx) => this.choose(m.choice, kx), { primary: true })]);
   }
 
