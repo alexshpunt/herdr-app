@@ -899,6 +899,16 @@ impl AppWindow {
                             crate::control::shot(cx.window_handle(), cx, path.into(), reply);
                             continue;
                         }
+                        // The test surface (LPT-2304) drives the window from here, outside the
+                        // view's update, so the handlers its input reaches may update the view.
+                        if let Some(command) = crate::test_surface::claimed(&cmd) {
+                            if this.upgrade().is_none() {
+                                break;
+                            }
+                            let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+                            crate::test_surface::run(command, args, cx, reply).await;
+                            continue;
+                        }
                         Request::Control { cmd, reply }
                     }
                     other => other,
@@ -4181,6 +4191,11 @@ impl AppWindow {
             return self.run_as_owned(n, args, person, owner, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
+            // Test commands run only from the control socket, and only with the gate open.
+            if crate::commands::find_test(name).is_some() {
+                let error = crate::test_surface::refusal(name, crate::test_surface::enabled(), false).unwrap_or_default();
+                return json!({ "error": error });
+            }
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
                 && mods::send_command(m, c)
@@ -6023,7 +6038,7 @@ impl AppWindow {
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
-            return json!({
+            let mut status = json!({
                 "pid": std::process::id(),
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
@@ -6040,6 +6055,16 @@ impl AppWindow {
                 }).collect::<Vec<_>>(),
                 "errors": errors,
             });
+            // What a test reads back instead of measuring a frame (LPT-2304); nothing without the gate.
+            if crate::test_surface::enabled() {
+                let sidebar = self.shown_chrome().find("sidebar").map(|n| {
+                    let width = self.bounds.borrow().get("sidebar").map_or(0.0, |b| b.size.width.as_f32());
+                    (width, serde_json::to_value(n.size).unwrap_or(Value::Null), n.hidden)
+                });
+                let settings = settings::get();
+                crate::test_surface::extend_status(&mut status, window, sidebar, mods::shared("sidebar.view"), (settings.theme.clone(), settings.dark));
+            }
+            return status;
         }
         json!({ "error": "expected { do }, { ls }, { commands } or { status }" })
     }
