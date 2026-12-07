@@ -1145,6 +1145,9 @@ The main ones:
   `agent.inspect {terminal, lines?, screen?}` reads the Pi timeline and current identity without Usage.
   Set `screen: true` for the full terminal screen (0–400 history lines, default 80), or `screen: false` for metadata only.
   An unavailable Pi returns an error; update the App and reload that Pi.
+  `agent.descendants {terminal?}` lists the agents below a terminal by their recorded owner (sub-agents, replicas and
+  tamed helpers, at any depth) with depth, relation, state and whether their owner is gone (`orphan`). Without a terminal
+  it lists every owned agent. It is read-only.
   `agent.history {terminal, query?, caseSensitive?, before?, limit?}` reads or searches the active Pi session branch.
   Items have stable indexes; `before` is exclusive, `limit` is 1–50 (default 20). Queries are literal, at most 200 characters.
   `agent.rename {terminal, pid, session, name}` renames an exact live, saved Pi session and returns Pi's confirmed name.

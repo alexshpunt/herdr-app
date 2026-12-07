@@ -611,6 +611,14 @@ Inspect an exact terminal address: Pi timeline, current identity, question and e
 | `lines` | no |
 | `screen` | no |
 
+## `agent.descendants`
+
+List the agents below an exact terminal, at any depth, by their recorded owner: the terminal, name, parent, depth, relation (subagent, replica, tamed, unclassified), state (live, asleep, waking, finished), status, exited, orphan (the owner is gone), PID and Pi session. Returns the target and its descendants; without a terminal, every owned agent flat. Read-only; changes no ownership.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
 ## `agent.history`
 
 Read the current Pi session branch. Page before an exclusive item index (default end), limit 1–50 (default 20). Query searches literal text, at most 200 characters, newest matches first; caseSensitive defaults to false.
