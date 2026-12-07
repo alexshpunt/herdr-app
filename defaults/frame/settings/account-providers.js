@@ -45,6 +45,8 @@ export class ModelProvidersPage {
     this.revealed = false;
     this.copied = 0; // when the device code was copied (milliseconds), for the "Copied" label
     this.shownPrompt = null; // the prompt the fields were last reset for
+    this.focusNext = null; // the field that takes the keyboard on the next tick
+    this.fieldFocused = false;
     this.shownNotice = null;
     this.lastSecond = null;
   }
@@ -62,6 +64,10 @@ export class ModelProvidersPage {
     this.secret.on("submit", (_e, kx) => this.submit(kx));
     this.plain = InputState.new({ placeholder: "" });
     this.plain.on("submit", (_e, kx) => this.submit(kx));
+    for (const field of [this.secret, this.plain]) {
+      field.on("focus", (_e, kx) => { this.fieldFocused = true; kx.notify(); });
+      field.on("blur", (_e, kx) => { this.fieldFocused = false; kx.notify(); });
+    }
   }
 
   show() {
@@ -106,6 +112,11 @@ export class ModelProvidersPage {
     model.tick();
     // Only the page that is on screen moves the keyboard or asks for repaints.
     if (!isAccountSection(this.account.view.section) || this.account.current(this.account.view.section) !== this) return;
+    if (this.focusNext) {
+      const field = this.focusNext;
+      this.focusNext = null;
+      if (this.sheetOpen) field.focus();
+    }
     const prompt = model.view()?.prompts[0] ?? null;
     const key = prompt ? `${model.flow.operation.id}:${prompt.requestId}` : null;
     if (key !== this.shownPrompt) {
@@ -115,8 +126,10 @@ export class ModelProvidersPage {
       this.secret.set_masked(true);
       this.revealed = false;
       this.shownPrompt = key;
-      if (prompt?.promptType === "secret" || prompt?.promptType === "manual_code") this.secret.focus();
-      else if (prompt?.promptType === "text") this.plain.focus();
+      if (prompt) this.controls.pendingFocus = null; // the sheet's first button no longer wants the keyboard
+      // A field can take the keyboard only once it has been drawn: do it on the next tick, after the repaint below.
+      if (prompt?.promptType === "secret" || prompt?.promptType === "manual_code") this.focusNext = this.secret;
+      else if (prompt?.promptType === "text") this.focusNext = this.plain;
       else if (prompt) this.controls.restore(`acct-opt-${prompt.options?.[0]?.id}`);
       this.account.repaint();
     }
@@ -423,7 +436,7 @@ export class ModelProvidersPage {
     const label = prompt.promptType === "manual_code" ? "Redirect URL or authorization code" : message;
     const help = prompt.promptType === "manual_code" ? "Use this if the browser can't reach Pi: paste the address or code the provider shows." : prompt.placeholder ? null : null;
     const field = Input.new(state).flex_1().min_w(0).text_size(uiText.body).text_color(t.foreground);
-    const box = h_flex().w_full().h(uiSize(30)).px(uiSize(8)).gap(uiSize(6)).items_center().rounded(uiSize(6)).border_1().border_color(flow.error ? t.blocked : t.border).bg(t.background)
+    const box = h_flex().w_full().h(uiSize(30)).px(uiSize(8)).gap(uiSize(6)).items_center().rounded(uiSize(6)).border_1().border_color(flow.error ? t.blocked : this.fieldFocused ? t.accent : t.border).bg(t.background)
       .child(field)
       .when(secret, el => el.child(this.controls.iconButton(t, "acct-reveal", this.revealed ? "eye-off" : "eye", this.revealed ? "Hide what you typed" : "Show what you typed",
         (_e, kx) => { this.revealed = !this.revealed; this.secret.set_masked(!this.revealed); kx.notify(); }, { behind: false })));
