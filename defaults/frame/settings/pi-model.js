@@ -43,7 +43,9 @@ export function errorText(error) {
     // The adapter's own reason, which never contains the value; a list names the item it refused.
     case "INVALID_VALUE": {
       const index = error.details?.index;
-      return `${Number.isInteger(index) ? `Item ${index + 1}: ` : ""}${error.message}`;
+      // Adapters that already name the item ("item 1 is not …") are shown as they are.
+      const named = /\bitem \d+\b/i.test(String(error.message));
+      return `${Number.isInteger(index) && !named ? `Item ${index + 1}: ` : ""}${error.message}`;
     }
     default: return String(error?.message ?? error);
   }
