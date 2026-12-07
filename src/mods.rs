@@ -867,7 +867,7 @@ pub struct Snapshot {
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
-    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
+    /// { platform, titlebar, buttons, editor_groups, maximized, fullscreen, active, visible, scale_factor }.
     pub window: Value,
     /// The settings the loaded mods declare in mod.json: [{ mod, storage, schema }] (`modSettings()`).
     pub mod_settings: Value,
