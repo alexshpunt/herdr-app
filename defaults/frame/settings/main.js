@@ -1419,6 +1419,14 @@ export default class Settings extends View {
       .children(
         [...SECTIONS, ...this.providers.flatMap((source) => source.navGroups().flatMap((group) => [...(group.heading ? [{ heading: group.heading }] : []), ...group.entries]))].map((s) => {
           if (s.heading) return div().px(uiSize(10)).pt(uiSize(14)).pb(uiSize(4)).text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
+          // An entry that cannot be opened (an extension the service could not read): muted, with why under its name.
+          if (s.disabled) {
+            return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_start().rounded(uiSize(7)).tooltip(s.hint ?? s.title)
+              .child(div().mt(uiSize(2)).flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(t.dim)))
+              .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
+                .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
+                .when(Boolean(s.hint), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
+          }
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)

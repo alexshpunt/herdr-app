@@ -40,6 +40,11 @@ export function errorText(error) {
     case "TARGET_NOT_FOUND": return "That folder is not on this machine any more. Choose another one.";
     case "TARGET_AMBIGUOUS": return "That Pi did not say which settings folder it uses. Choose its machine and project instead.";
     case "UNSUPPORTED_VERSION": return "The settings service and this Herdr App speak different versions. Update Pierdr on that machine.";
+    // The adapter's own reason, which never contains the value; a list names the item it refused.
+    case "INVALID_VALUE": {
+      const index = error.details?.index;
+      return `${Number.isInteger(index) ? `Item ${index + 1}: ` : ""}${error.message}`;
+    }
     default: return String(error?.message ?? error);
   }
 }
@@ -121,7 +126,9 @@ export class PiSettingsModel {
     const fresh = !page;
     if (fresh) {
       // `source` and `key` are what the shared renderer reads: who answers for the page, and its name among all sources.
-      page = { id: extensionId, key: `pi:${extensionId}`, source: this, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, pending: new Set(), notice: null };
+      // `drafts`: what was typed into a row the service refused, kept until the person edits it or presses Escape.
+      // `reloads`: rows (or sections) a write changed that only take effect after a reload or restart of Pi.
+      page = { id: extensionId, key: `pi:${extensionId}`, source: this, status: "loading", error: null, schema: null, scope: "global", stores: {}, rowErrors: {}, drafts: {}, pending: new Set(), reloads: new Map() };
       this.pages.set(extensionId, page);
     }
     this.changed();
@@ -174,6 +181,9 @@ export class PiSettingsModel {
   setScope(page, scope) {
     if (!this.scopes(page).includes(scope)) return;
     page.scope = scope;
+    // A refused value belongs to the scope it was typed in.
+    page.drafts = {};
+    page.rowErrors = {};
     this.changed();
   }
 
@@ -204,16 +214,54 @@ export class PiSettingsModel {
         const result = await this.client.call(op, { target: this.target, extensionId: page.id, scope, expectedRevision: store.revision, ...params });
         if (generation !== this.generation) return;
         page.stores[scope] = { revision: result.revision, values: { ...store.values, ...result.values } };
-        if (result.reload && result.reload !== "live") page.notice = result.reload === "restart" ? "Restart Pi to apply this." : "Reload Pi (/reload) to apply this.";
+        delete page.drafts[rowId];
+        // The service reports the level this write needs; an adapter may report "live" for a change that put the row
+        // back to what the running Pi has, which ends that row's wait.
+        if (result.reload && result.reload !== "live") page.reloads.set(rowId, { level: result.reload, label: this.writeLabel(page, rowId) });
+        else page.reloads.delete(rowId);
       } catch (error) {
         if (generation !== this.generation) return;
-        page.rowErrors[rowId] = errorText(error);
+        if (page.scope === scope) {
+          page.rowErrors[rowId] = errorText(error);
+          // What was typed stays in the field beside the reason, so it can be fixed instead of typed again.
+          if (op === "settings.set") page.drafts[rowId] = { value: params.value };
+        }
         if (UNKNOWN_OUTCOME.has(error?.code) || REREAD.has(error?.code)) await this.refresh(page, error);
       } finally {
         page.pending.delete(rowId);
         this.changed();
       }
     });
+  }
+
+  /** What a write is called in the "apply after reload" line: the row's label, or the section's title. */
+  writeLabel(page, rowId) {
+    if (rowId.startsWith("section:")) return page.schema.sections.find(section => section.id === rowId.slice(8))?.title ?? rowId;
+    for (const section of page.schema.sections) {
+      const row = section.rows.find(candidate => candidate.id === rowId);
+      if (row) return row.label;
+    }
+    return rowId;
+  }
+
+  /** The person edited a refused value or pressed Escape: the field shows what is saved again and the error goes. */
+  discardDraft(page, rowId) {
+    if (!(rowId in page.drafts) && !(rowId in page.rowErrors)) return;
+    delete page.drafts[rowId];
+    delete page.rowErrors[rowId];
+    this.changed();
+  }
+
+  /** The rows of a page that still wait for a reload or restart of Pi, as one sentence (null when none). */
+  reloadNotice(page) {
+    const waiting = [...page.reloads.values()];
+    const say = (items, text) => {
+      const labels = [...new Set(items.map(item => item.label))];
+      const shown = labels.length > 3 ? [...labels.slice(0, 3), `${labels.length - 3} more`] : labels;
+      return labels.length ? `${text}: ${shown.join(", ")}.` : null;
+    };
+    return [say(waiting.filter(item => item.level === "restart"), "Restart Pi to apply"),
+      say(waiting.filter(item => item.level !== "restart"), "Reload Pi (/reload) to apply")].filter(Boolean).join(" ") || null;
   }
 
   /** Read the stores again after a failure so the page shows what is really saved. */
@@ -236,6 +284,10 @@ export class PiSettingsModel {
       fallback: page.scope === "project" ? { label: "Global", value: global ? global.value : row.default } : { label: "Default", value: row.default },
       error: page.rowErrors[row.id] ?? null,
       pending: page.pending.has(row.id),
+      // What the adapter says about the row beyond its value ("Effective: off. Disabled in Global."), plain text.
+      note: typeof entry?.note === "string" && entry.note.trim() !== "" ? entry.note : null,
+      // What was typed into the row and refused: shown in the field until it is edited or Escape is pressed.
+      draft: page.drafts[row.id],
     };
   }
 
