@@ -91,7 +91,7 @@ export class SchemaControls {
 
   /** A clickable element the keyboard reaches: Tab stops here, Enter and Space act, focus shows a ring. `step` (a
    *  member of a group) takes the arrow keys too: it gets the key's name and returns true when it moved the focus. */
-  focusable(t, el, id, cx, act, ring = t.accent, step = null) {
+  focusable(t, el, id, cx, act, ring = t.accent, step = null, stay = false) {
     const handle = this.handle();
     const control = el.id(id).border_1().border_color("#00000000").on_click(act);
     if (!handle) return control;
@@ -100,8 +100,10 @@ export class SchemaControls {
       .tab_stop(true)
       .focus_visible(s => s.border_color(ring))
       .on_key_down((e, kx) => {
-        if (e.key === "enter" || e.key === "space" || e.key === " ") act(e, kx);
-        else if (!step || !step(e.key, kx)) return;
+        if (e.key === "enter" || e.key === "space" || e.key === " ") {
+          act(e, kx);
+          if (stay) handle.focus(); // choosing redraws the page; the keyboard stays on the control
+        } else if (!step || !step(e.key, kx)) return;
         kx.stop_propagation();
       });
   }
@@ -138,7 +140,7 @@ export class SchemaControls {
   toggle(t, id, on, cx, act, label) {
     const knob = div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted);
     // The On track is the accent colour, so the ring uses the text colour to stay visible in both states.
-    return this.focusable(t, div(), id, cx, act, t.foreground)
+    return this.focusable(t, div(), id, cx, act, t.foreground, null, true)
       .w(uiSize(40))
       .h(uiSize(24))
       .rounded(uiSize(12))
@@ -246,7 +248,7 @@ export class SchemaControls {
       .bg(t.background)
       .children(choices.map(({ value, label }, index) => {
         const on = selected === value;
-        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
+        return this.focusable(t, div(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
           .whitespace_nowrap()
           .px(uiSize(12))
           .py(uiSize(4))
@@ -269,7 +271,7 @@ export class SchemaControls {
       const circle = div().flex_none().w(uiSize(RADIO)).h(uiSize(RADIO)).mt(uiSize(2)).rounded(uiSize(RADIO / 2)).border_1()
         .border_color(on ? t.accent : t.muted).flex().items_center().justify_center()
         .when(on, el => el.child(div().w(uiSize(RADIO_DOT)).h(uiSize(RADIO_DOT)).rounded(uiSize(RADIO_DOT / 2)).bg(t.accent)));
-      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index))
+      return this.focusable(t, h_flex(), `${id}-${index}`, cx, () => choose(value), t.accent, step(index), true)
         .w_full()
         .items_start()
         .gap(uiSize(10))
