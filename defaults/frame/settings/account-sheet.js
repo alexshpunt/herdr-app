@@ -16,7 +16,15 @@ export const SHEET_WIDTH = 440; // the panel's widest (the mockup's 440)
 const EDGE = 16; // room between the panel and the window's edge when the window is narrow
 const PAD = 16; // the panel's padding (the mockup's 16)
 const GAP = 12; // between the body's items
-const SCRIM = "#00000066";
+// The veil behind a sheet: a bluish tint on a light theme, black on a dark one (the mockup's --sheet-veil).
+const VEIL_LIGHT = "#313e5424";
+const VEIL_DARK = "#03070b70";
+const luminance = color => {
+  const hex = /^#([0-9a-f]{6})/iu.exec(String(color))?.[1];
+  if (!hex) return 1;
+  const [r, g, b] = [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
 
 const absorb = (_event, cx) => cx.stop_propagation();
 
@@ -39,14 +47,14 @@ export class AccountSheet {
       .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).font_semibold().text_color(t.foreground).child(title))
       .child(close);
     const panel = v_flex().id(`${id}-panel`).w_full().max_w(uiSize(SHEET_WIDTH)).mx(uiSize(EDGE))
-      .rounded(uiSize(11)).border_1().border_color(t.border).bg(t.popover).shadow_md()
+      .rounded(uiSize(11)).border_1().border_color(t.border).bg(t.background).shadow_md()
       .on_mouse_down("left", absorb)
       .child(header)
       .child(v_flex().w_full().p(uiSize(PAD)).gap(uiSize(GAP)).children(body))
       .when(actions.length > 0, el => el.child(h_flex().w_full().px(uiSize(PAD)).pb(uiSize(PAD)).gap(uiSize(8)).items_center().justify_end().flex_wrap().children(actions)));
     // The scrim takes every press, so nothing behind the sheet reacts; it does not close the sheet (a key half typed in
     // is not lost by a stray click).
-    return div().id(`${id}-scrim`).absolute().inset_0().flex().items_center().justify_center().bg(SCRIM)
+    return div().id(`${id}-scrim`).absolute().inset_0().flex().items_center().justify_center().bg(luminance(t.background) > 0.5 ? VEIL_LIGHT : VEIL_DARK)
       .on_mouse_down("left", absorb)
       .child(panel);
   }

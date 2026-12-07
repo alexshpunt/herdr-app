@@ -21,10 +21,12 @@ import { v_flex, h_flex } from "gpui-base";
 import { terminals, spaces, machines, uiText, uiSize } from "herdr";
 import { candidates } from "./pi-target.js";
 import { AccountControls } from "./account-controls.js";
+import { ExtensionKeysPage } from "./account-keys.js";
 import { ACCOUNT_SECTION, accountSection, isAccountSection, resolvePage, offeredPages, missingOperations, frameState } from "./account-model.js";
 
 // One page per line, so a page that lands next to this one only adds a line.
 const PAGES = [
+  ExtensionKeysPage,
 ];
 
 // Sizes, in design pixels (uiSize scales them with the interface font).

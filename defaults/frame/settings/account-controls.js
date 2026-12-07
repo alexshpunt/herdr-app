@@ -2,7 +2,7 @@
 // focus handling that makes every one of them reachable with the keyboard. Nothing here knows a credential or a
 // provider; pages decide what the controls mean.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input } from "gpui-base";
+import { v_flex, h_flex, Input, Popup } from "gpui-base";
 import { uiText, uiSize } from "herdr";
 
 export const I = name => `frame/settings/${name}.svg`;
@@ -21,6 +21,7 @@ export class AccountControls {
     this.cursor = 0;
     this.handles = new Map(); // control id -> focus handle, as of the last render
     this.modal = false; // a sheet is open: what is behind it is not a tab stop
+    this.menu = null; // the open dropdown: { id, choices, choose, current, selected, width }
   }
 
   /** Focus handles cannot be made while rendering, and a page's controls are only known then. So a pool is made at
@@ -163,6 +164,64 @@ export class AccountControls {
             .child(page.title))
           .child(div().h(uiSize(TAB_RULE)).w_full().bg(on ? t.accent : NO_BORDER));
       }));
+  }
+
+  /**
+   * A trigger that shows the chosen option and opens a list of all of them. Arrow keys move, Enter or Space chooses,
+   * Escape closes: the page forwards the window's keys to `menuKey`. `focusWindow` gives the keyboard to the window's own
+   * key handler while the list is open.
+   */
+  dropdown(t, id, choices, selected, choose, { width = 150, focusWindow = null, behind = true } = {}) {
+    const open = this.menu?.id === id;
+    const current = choices.find(choice => choice.value === selected);
+    const toggle = (_e, kx) => {
+      if (open) this.menu = null;
+      else {
+        this.menu = { id, choices, choose, current: selected, selected: Math.max(0, choices.findIndex(choice => choice.value === selected)), width };
+        focusWindow?.();
+      }
+      kx.notify();
+    };
+    const trigger = this.focusable(t, h_flex(), id, toggle, { behind })
+      .w(uiSize(width)).h(uiSize(CONTROL_HEIGHT)).px(uiSize(10)).gap(uiSize(8)).items_center().rounded(uiSize(7)).bg(t.raised)
+      .border_color(open ? t.accent : t.border).text_size(uiText.body).text_color(t.foreground).cursor_pointer()
+      .hover(s => s.bg(t.hover))
+      .child(div().flex_1().min_w(0).truncate().child(current?.label ?? String(selected)))
+      .child(svg(I("chevron-down")).size(uiSize(11)).flex_none().text_color(t.muted));
+    return Popup.new(`${id}-popup`, trigger).when(open, el => el.content(this.menuList(t)));
+  }
+
+  menuList(t) {
+    const menu = this.menu;
+    return v_flex().w(uiSize(menu.width)).p(uiSize(4)).rounded(uiSize(8)).border_1().border_color(t.border).bg(t.background)
+      .on_mouse_down_out((_e, kx) => { this.menu = null; kx.notify(); })
+      .children(menu.choices.map((choice, index) => div().id(`${menu.id}-opt-${index}`).h(uiSize(28)).px(uiSize(8)).flex().items_center()
+        .rounded(uiSize(5)).text_size(uiText.body).text_color(t.foreground).cursor_pointer()
+        .hover(s => s.bg(t.hover))
+        .when(index === menu.selected, el => el.bg(t.hover))
+        .on_click((_e, kx) => this.pick(menu, index, kx))
+        .child(choice.label)));
+  }
+
+  pick(menu, index, kx) {
+    this.menu = null;
+    const value = menu.choices[index].value;
+    if (value !== menu.current) menu.choose(value, kx); // choosing what is already shown changes nothing
+    kx.notify();
+  }
+
+  /** Keys while a dropdown is open; returns true when it took the key. */
+  menuKey(event, kx) {
+    const menu = this.menu;
+    if (!menu) return false;
+    const count = menu.choices.length;
+    if (event.key === "down" || event.key === "up") menu.selected = (menu.selected + (event.key === "down" ? 1 : count - 1)) % count;
+    else if (event.key === "enter" || event.key === "space" || event.key === " ") this.pick(menu, menu.selected, kx);
+    else if (event.key === "escape") this.menu = null;
+    else return false;
+    kx.notify();
+    kx.stop_propagation();
+    return true;
   }
 
   /** A text field in the look of the page's other controls. `error` turns the border to the error colour. */
