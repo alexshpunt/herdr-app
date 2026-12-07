@@ -427,7 +427,7 @@ export class LinearConnections {
       v_flex().w_full().gap(uiSize(6))
         .child(this.line(t, "Account", connection.person ?? "Not known"))
         .child(this.line(t, "Workspace", connection.workspace ?? "Not known"))
-        .child(this.line(t, "Signed in with", connection.method))
+        .child(this.line(t, "Method", connection.method))
         .child(this.line(t, "Status", connection.stateLabel))
         .when(connection.isDefault, el => el.child(this.line(t, "Default", "Used by new sessions that do not choose a connection"))),
       v_flex().w_full().gap(uiSize(4)).p(uiSize(12)).rounded(uiSize(7)).border_1().border_color(t.border).bg(t.surface)
