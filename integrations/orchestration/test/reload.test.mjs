@@ -46,6 +46,10 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   assert.equal((await bridge().origin()).terminal, 'm/t1');
   assert.equal((await bridge().command('agent.history', { terminal: 'm/t2' })).version, 'first');
   assert.equal((await bridge().command('agent.remove', { terminal: 'm/t2' })).name, 'agent.remove');
+  // The parked-helper commands are part of the bridge.
+  for (const name of ['agent.park', 'agent.restore', 'agent.parked', 'agent.parked.forget']) {
+    assert.equal((await bridge().command(name, { id: 'pk-1' })).name, name);
+  }
   const tracked = await bridge().commandTracked('agent.inspect', { terminal: 'm/t2' }, { toolCallId: 'tool-1' });
   assert.deepEqual(tracked, { id: 'tracked-1', revision: 'revision-1', toolCallId: 'tool-1', result: { version: 'first', name: 'agent.inspect', args: { terminal: 'm/t2' } } });
   assert.deepEqual(await bridge().recovery.list(), [{ id: 'tracked-1', revision: 'revision-1', state: 'result' }]);
