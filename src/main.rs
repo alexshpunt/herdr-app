@@ -45,6 +45,7 @@ mod sound;
 mod spawn;
 mod sprites;
 mod telemetry;
+mod test_surface;
 mod feedback;
 mod terminal;
 mod update;

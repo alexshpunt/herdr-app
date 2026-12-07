@@ -19,6 +19,8 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
+        // Test input waits a frame per event and up to its own settle time.
+        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
         Some("agent.inspect" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove") => 30,
         _ if cmd.get("shot").is_some() => 30,
         _ => 5,
@@ -46,6 +48,10 @@ mod request_timeout_tests {
         assert_eq!(
             request_timeout(&json!({"do":"workflow.get"})),
             Duration::from_secs(5)
+        );
+        assert_eq!(
+            request_timeout(&json!({"do":"ui.pointer"})),
+            Duration::from_secs(30)
         );
         assert_eq!(
             request_timeout(&json!({"shot":"proof.png"})),

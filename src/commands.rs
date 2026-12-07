@@ -146,8 +146,30 @@ pub const COMMANDS: &[Command] = &[
     cmd("window.maximize", &[], "Maximize the window, or back."),
 ];
 
+/// The test surface (LPT-2304, docs/test-surface.md): structured input and read-back
+/// for isolated test Apps. Not part of `COMMANDS`: they exist only when the App was
+/// started with `HERDR_TEST_INPUT=1`; otherwise `do` refuses them and `commands`
+/// does not list them.
+pub const TEST_COMMANDS: &[Command] = &[
+    cmd("ui.pointer", &[req("action"), req("x"), req("y"), opt("button"), opt("modifiers"), opt("dx"), opt("dy"), opt("unit"), opt("to"), opt("steps"), opt("settle_ms")],
+        "Test input: move the pointer, press or release a button, click, double-click, wheel or drag inside the window, with no OS cursor. action: move, down, up, click, dblclick, wheel or drag. x, y: pixels of the window's client area, as in `herdr-app shot` frames (physical pixels). button: left (default), right or middle. modifiers: a list of ctrl, shift, alt, win held for the action. wheel: dx, dy (positive dy: wheel away from you) in unit lines (default) or pixels. drag: to {x, y}, steps (default 8) intermediate moves. click, dblclick, wheel and drag move to x, y first. Waits one frame after each event, then settle_ms (default 0, at most 5000). Returns {ok, events}."),
+    cmd("ui.key", &[opt("keys"), opt("text"), opt("settle_ms")],
+        "Test input: press keys in the focused element, with no foreground window. keys: one or more keystrokes separated by spaces, in keys.json syntax (enter, escape, right, ctrl-shift-p); each is a key down and a key up. text: type this text instead. Give exactly one of keys or text. Waits one frame after each key, then settle_ms (default 0, at most 5000). Returns {ok, events}."),
+    cmd("window.resize", &[req("width"), req("height")],
+        "Test input: set the window's client size in physical pixels, as in `herdr-app shot` frames, and wait until it is reached. Returns window.state, or an error with it when the size was not reached."),
+    cmd("window.state", &[],
+        "Test input: read the window: client and logical size, render scale and DPI, whether the scale override is armed, maximized, fullscreen, minimized and active."),
+    cmd("app.test_scale", &[req("factor")],
+        "Test input: switch the render scale of this window in place (1.0, 1.25, 1.5 or 1.75), as a move between monitors would, without changing the OS. The App must have been started with HERDR_TEST_SCALE_FACTOR set to one of them. Windows only. Returns window.state."),
+];
+
 pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.name == name)
+}
+
+/// A test-surface command by name, whether or not the gate is open.
+pub fn find_test(name: &str) -> Option<&'static Command> {
+    TEST_COMMANDS.iter().find(|c| c.name == name)
 }
 
 /// A key's `name:value` shorthand: the value fills the first argument (a
@@ -224,9 +246,16 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
 
 /// The list as data, for `herdr-app commands` and mods.
 pub fn listing() -> Value {
+    listing_for(crate::test_surface::enabled())
+}
+
+/// `listing` with the test gate given: the test commands are listed only when it is open.
+fn listing_for(test_gate: bool) -> Value {
+    let tests: &[Command] = if test_gate { TEST_COMMANDS } else { &[] };
     Value::Array(
         COMMANDS
             .iter()
+            .chain(tests)
             .map(|c| {
                 let args: Vec<Value> = c
                     .args
@@ -308,6 +337,31 @@ mod tests {
             for value in [Value::Null, json!("target")] {
                 assert!(validate_args(c, &json!({arg: value})).is_ok());
             }
+        }
+    }
+
+    #[test]
+    fn test_commands_are_listed_only_when_the_gate_is_open() {
+        let names = |list: Value| -> Vec<String> {
+            list.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_owned()).collect()
+        };
+        let closed = names(listing_for(false));
+        assert_eq!(closed.len(), COMMANDS.len());
+        assert!(TEST_COMMANDS.iter().all(|c| !closed.contains(&c.name.to_owned())));
+        let open = names(listing_for(true));
+        assert_eq!(open.len(), COMMANDS.len() + TEST_COMMANDS.len());
+        assert!(TEST_COMMANDS.iter().all(|c| open.contains(&c.name.to_owned())));
+        // The ordinary list is untouched, in order.
+        assert_eq!(&open[..closed.len()], &closed[..]);
+    }
+
+    #[test]
+    fn test_commands_reject_misspelled_arguments_too() {
+        for c in TEST_COMMANDS {
+            let error = validate_args(c, &json!({ "typo": 1 })).unwrap_err();
+            assert!(error.contains(c.name) && error.contains("unknown argument(s): typo"), "{error}");
+            assert!(validate_args(c, &Value::Null).is_ok());
+            assert!(validate_args(c, &json!([1])).is_err());
         }
     }
 
