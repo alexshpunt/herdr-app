@@ -63,7 +63,8 @@ export class PiExtensionsSettings {
   get resetRows() {
     const model = this.activeModel;
     const page = this.currentPage;
-    return model.phase === "ready" && page?.status === "ready" ? model.resettableRows(page) : [];
+    const scope = this.editingProject ? "project" : "global";
+    return model.phase === "ready" && page?.status === "ready" && page.scope === scope ? model.resettableRows(page) : [];
   }
   get feedback() {
     if (this.activeModel.phase !== "ready") return null;
@@ -240,10 +241,9 @@ export class PiExtensionsSettings {
     }
     if (id !== this.id || generation !== target.generation || target !== this.activeModel) return;
     const page = target.page(id);
-    if (page) {
-      if (target === this.projectModel) target.setScope(page, "project");
-      this.controls.prepare(page, cx);
-    }
+    const scope = target === this.projectModel ? "project" : "global";
+    if (page && scope === "project") target.setScope(page, scope);
+    if (page?.scope === scope) this.controls.prepare(page, cx);
     cx.notify();
   }
 
@@ -274,12 +274,15 @@ export class PiExtensionsSettings {
       return [controls.message(t, `${extension.title} is not available in this project`, "It is not installed or enabled for this project.")];
     }
     const page = this.currentPage;
-    // The project model reads both stores asynchronously. Never draw the Global controls under a project breadcrumb.
-    if (!page || page.status === "loading" || (this.editingProject && page.scope !== "project" && page.status === "ready")) {
-      return [controls.message(t, `Loading ${extension.title}…`, null)];
-    }
-    if (page.status === "failed") {
+    if (page?.status === "failed") {
       return [controls.message(t, `Could not load ${extension.title}`, page.error, [controls.button(t, "pi-reload", "Try again", cx, (_e, kx) => this.show(section, kx), { primary: true })])];
+    }
+    if (this.editingProject && page?.schema && !m.scopes(page).includes("project")) {
+      return [controls.message(t, `${extension.title} is not available in this project`, "It only offers Global settings here.")];
+    }
+    // While the model loads the selected scope, nothing from Global should appear under the Project breadcrumb.
+    if (!page || page.status === "loading" || (this.editingProject && page.scope !== "project")) {
+      return [controls.message(t, `Loading ${extension.title}…`, null)];
     }
     const schema = page.schema;
     const project = this.editingProject ? this.project : null;
@@ -297,9 +300,8 @@ export class PiExtensionsSettings {
       .when(Boolean(project), el => el.child(h_flex().id("pi-project-summary").mt(uiSize(4)).gap(uiSize(8)).items_center().flex_wrap()
         .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(project.name))
         .child(div().id("pi-project-count").role("label").accessibility_label(overrideSummary).child(controls.about(t, overrideSummary)))))
-      .when(Boolean(project) && count === 0 && !lock, el => el.child(controls.about(t, project.cleanupPartial === false
-        ? "This project inherits all settings from Global. Change a value to override it."
-        : "No overrides were found for managed settings. Change a value to override Global.")));
+      .when(Boolean(project) && count === 0 && !lock, el => el.child(controls.about(t,
+        "The settings host found no managed overrides. Change a value to override Global.")));
     const items = [intro];
     if (page.status === "stale") {
       const title = lock?.kind === "unreadable" ? lock.title : "Showing the last values read";

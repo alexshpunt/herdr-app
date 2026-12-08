@@ -1694,6 +1694,20 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
             assert!(tree.contains("Fixture extension is not available in this project"), "{tree}");
             assert!(!tree.contains("Loading Fixture extension"), "{tree}");
             assert!(!tree.contains("schema-pi-fixture-enabled"), "{tree}");
+
+            let global_only_setup = format!(r#"{setup}
+                pm.resolved = {{scopes: ["global", "project"], projectWritable: true}};
+                pm.extensions = [page.schema.extension];
+                pm.client = m.client;
+                pm.pages.set(page.id, {{...page, source: pm, feedback: null,
+                    schema: {{...page.schema, scopes: ["global"]}},
+                }});
+            "#);
+            let unavailable = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&global_only_setup)).unwrap();
+            assert!(unavailable.contains("Fixture extension is not available in this project"), "{unavailable}");
+            assert!(unavailable.contains("Project: Project"), "{unavailable}");
+            assert!(!unavailable.contains("Loading Fixture extension"), "{unavailable}");
+            assert!(!unavailable.contains("schema-pi-fixture-enabled") && !unavailable.contains("pi-reset-page"), "{unavailable}");
         }
         if project_read_only {
             assert!(header.contains("Project: Project"), "{header}");
@@ -1701,11 +1715,11 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
             let removal_setup = format!(
                 r#"{setup} this.pi.chrome.flow = {{type: "remove", entry: {{
                     name: "Project", path: "/fixture/project", revision: "project",
-                    overrideCount: 0, cleanupPartial: true,
+                    overrideCount: 0, cleanupPartial: false,
                 }}}};"#
             );
             let removal = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&removal_setup)).unwrap();
-            assert!(removal.contains("Remove Project from") && removal.contains("Settings from disabled or unavailable extensions may stay on disk."), "{removal}");
+            assert!(removal.contains("Remove Project from") && removal.contains("Overrides the host did not find may stay on disk."), "{removal}");
             assert!(!removal.contains("This project has no overridden settings."), "{removal}");
         }
         if section == "pi:fixture" && !changed {

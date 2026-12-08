@@ -52,15 +52,15 @@ export function errorText(error) {
   }
 }
 
-/** Only a host that verified complete cleanup may describe this count as the project's total.
- * @param {{ overrideCount: number | null, error?: string, cleanupPartial?: boolean }} entry
+/** Discovery only counts overrides the host can clean up. Other settings can remain on disk.
+ * @param {{ overrideCount: number | null, error?: string }} entry
  */
-export function projectRemovalSummary({ overrideCount: count, error, cleanupPartial }) {
+export function projectRemovalSummary({ overrideCount: count, error }) {
   if (count == null) return error ?? "Could not count this project's overrides.";
-  const zero = cleanupPartial === false ? "This project has no overridden settings."
-    : "No overrides were found for extensions the settings service can clean up.";
-  const known = count === 0 ? zero : count === 1 ? "Its 1 overridden setting will be deleted." : `${count} overridden settings will be deleted.`;
-  return cleanupPartial === false ? known : `${known} Settings from disabled or unavailable extensions may stay on disk.`;
+  const known = count === 0 ? "The settings host found no overrides it can remove."
+    : count === 1 ? "The settings host will remove 1 override it found."
+    : `The settings host will remove ${count} overrides it found.`;
+  return `${known} Overrides the host did not find may stay on disk.`;
 }
 
 // Failures after which a write may or may not have happened: read the store again before showing anything.

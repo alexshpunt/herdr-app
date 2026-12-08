@@ -514,7 +514,7 @@ export class SchemaControls {
       : atDefault(row, state.value) ? null : "Changed from default";
     return label ? [h_flex().id(`${id}-scope-status`).gap(uiSize(6)).mt(uiSize(2)).items_center()
       .when(override, el => el.child(div().flex_none().w(uiSize(5)).h(uiSize(5)).rounded(uiSize(3)).bg(t.muted)))
-      .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(label))] : [];
+      .child(div().text_size(uiText.secondary).text_color(t.muted).child(label))] : [];
   }
 
   row(t, page, row, cx, section) {

@@ -892,18 +892,18 @@ test("an adapter without declared project stores is readable but has no project 
   }));
 });
 
-test("project removal describes only the overrides the host can clean up", () => {
-  expect(projectRemovalSummary({ overrideCount: 0, cleanupPartial: false })).toBe("This project has no overridden settings.");
-  expect(projectRemovalSummary({ overrideCount: 1, cleanupPartial: false })).toBe("Its 1 overridden setting will be deleted.");
-  for (const cleanupPartial of [true, undefined]) {
-    expect(projectRemovalSummary({ overrideCount: 0, cleanupPartial })).toBe(
-      "No overrides were found for extensions the settings service can clean up. Settings from disabled or unavailable extensions may stay on disk.",
-    );
-    expect(projectRemovalSummary({ overrideCount: 2, cleanupPartial })).toBe(
-      "2 overridden settings will be deleted. Settings from disabled or unavailable extensions may stay on disk.",
-    );
+test("project removal does not claim discovery found every override", () => {
+  for (const [overrideCount, found] of [[0, "found no overrides it can remove"], [1, "1 override it found"], [2, "2 overrides it found"]] as const) {
+    const notice = projectRemovalSummary({ overrideCount });
+    expect(notice).toContain(found);
+    expect(notice).toContain("may stay on disk");
+    for (const cleanupPartial of [false, true]) {
+      const entry = { overrideCount, cleanupPartial };
+      expect(projectRemovalSummary(entry)).toBe(notice);
+    }
   }
-  expect(projectRemovalSummary({ overrideCount: null, error: "The store links outside the project." })).toBe("The store links outside the project.");
+  const error = "The store overlap check failed.";
+  expect(projectRemovalSummary({ overrideCount: null, error })).toBe(error);
 });
 
 test("the unavailable Pi extensions group has no placeholder extension page", async () => {

@@ -309,7 +309,7 @@ export class PiProjectControls {
         : `${entries.length} ${entries.length === 1 ? "project" : "projects"}`).px(uiSize(8))));
   }
 
-  copy(t, text, color = t.muted) { return div().text_size(uiText.body).line_height(uiSize(17)).text_color(color).child(text); }
+  copy(t, text, color = t.muted) { return div().text_size(uiText.body).text_color(color).child(text); }
 
   async useShortcut(entry, cx) {
     if (this.pi.projects.includes(entry)) { this.pi.selectProject(entry, cx, { fromFocusedPi: true }); return; }
