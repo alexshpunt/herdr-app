@@ -87,17 +87,18 @@ impl AppWindow {
         }
     }
 
-    fn rpc_return_results_v2(&self, pane: &str, copy: u64) -> bool {
+    fn rpc_return_version(&self, pane: &str, copy: u64) -> Option<u32> {
         self.copies
             .get(&format!("{pane}#view"))
             .filter(|mounted| mounted.id == copy)
             .and_then(|mounted| self.view_mod(&mounted.inst.name))
-            .is_some_and(|found| found.hint.supports_rpc_return_results())
+            .and_then(|found| found.hint.rpc_return_results())
     }
 
-    pub(super) fn request_rpc_tui(
+    pub(super) fn request_rpc_return(
         &mut self,
         pane: String,
+        mode: &'static str,
         recover: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -112,7 +113,7 @@ impl AppWindow {
             return;
         }
         if let Some(Stage::Graceful { copy, .. }) = self.rpc_recovery_stage(&pane, &target)
-            && !self.rpc_return_results_v2(&pane, *copy)
+            && self.rpc_return_version(&pane, *copy).is_none()
         {
             self.rpc_recovery.remove(&pane);
         }
@@ -120,42 +121,43 @@ impl AppWindow {
             self.rpc_recovery_stage(&pane, &target),
             Some(Stage::Graceful { .. } | Stage::Forcing | Stage::Confirm { .. })
         ) {
-            return;
+            return self.refuse_view_attempt(&pane, &target.address, mode, "switching", window, cx);
         }
-        if self.rpc_recovery_reason(&pane, &target, cx).is_some() {
+        if mode == "tui" && self.rpc_recovery_reason(&pane, &target, cx).is_some() {
             // The same pane-header TUI choice remains useful without its renderer.
             // It can open the warning, but cannot authorize the force request.
             self.offer_rpc_tui(&pane, &target, window, cx);
+            if let Some(id) = self.begin_view_attempt(&pane, &target.address, mode, false, window, cx) {
+                self.finish_view_attempt(&pane, &id, "refused", Some("recovery-confirmation"), cx);
+            }
             return;
         }
         if self.rpc_renderer_failed(&pane, cx) {
-            return;
+            return self.refuse_view_attempt(&pane, &target.address, mode, "unavailable", window, cx);
         }
         let Some(copy) = self.copies.get(&format!("{pane}#view")) else {
             return;
         };
         let copy_id = copy.id;
-        let request = self
-            .rpc_return_results_v2(&pane, copy_id)
-            .then(mods::new_overlay_id);
-        let command = match &request {
-            Some(request) => format!("rpc-return:tui:{request}"),
-            None => "rpc-return:tui".into(),
+        let version = self.rpc_return_version(&pane, copy_id);
+        let Some(id) = self.begin_view_attempt(&pane, &target.address, mode, version == Some(3), window, cx) else { return };
+        let command = match (mode, version) {
+            (_, Some(3)) => format!("rpc-return:{mode}:{id}:3"),
+            ("tui", Some(2)) => format!("rpc-return:{mode}:{id}"),
+            _ => format!("rpc-return:{mode}"),
         };
         if !mods::queue_command_to(copy_id, &command) {
-            self.rpc_recovery.insert(
-                pane,
-                Recovery {
-                    target,
-                    stage: Stage::Available(NO_RENDERER),
-                },
-            );
+            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), cx);
+            if mode == "tui" {
+                self.rpc_recovery.insert(pane, Recovery { target, stage: Stage::Available(NO_RENDERER) });
+            }
             cx.notify();
             return;
         }
         // A legacy renderer has no reply contract. Silence cannot distinguish
         // a real outage from an ordinary refusal, so don't arm recovery on it.
-        let Some(request) = request else { return };
+        if version.is_none() || (version == Some(2) && mode != "tui") { return; }
+        let request = id;
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
@@ -166,7 +168,8 @@ impl AppWindow {
                 },
             },
         );
-        self.watch_rpc_handoff(pane, target, request, HANDOFF_WAIT, window, cx);
+        let timeout = if version == Some(3) { pane_view_attempt::TIMEOUT } else { HANDOFF_WAIT };
+        self.watch_rpc_handoff(pane, target, request, timeout, window, cx);
     }
 
     fn watch_rpc_handoff(
@@ -191,7 +194,7 @@ impl AppWindow {
                 if *pending != request || !this.rpc_recovery_current(&pane, &target) {
                     return;
                 }
-                if this.rpc_return_results_v2(&pane, *copy) {
+                if this.rpc_return_version(&pane, *copy) == Some(2) {
                     this.rpc_recovery.insert(
                         pane,
                         Recovery {
@@ -235,8 +238,14 @@ impl AppWindow {
         else {
             return;
         };
-        if !self.rpc_recovery_current(&pane, &target) || !self.rpc_return_results_v2(&pane, copy) {
-            return;
+        let Some(version) = self.rpc_return_version(&pane, copy) else { return };
+        if !self.rpc_recovery_current(&pane, &target) { return; }
+        let reason = Self::arg(args, "reason");
+        match outcome {
+            "refused" => self.finish_view_attempt(&pane, request, "refused", if version == 2 && reason != Some("warming") { None } else { reason }, cx),
+            "unavailable" => self.finish_view_attempt(&pane, request, "refused", Some("unavailable"), cx),
+            "failed" if version == 3 => self.finish_view_attempt(&pane, request, "failed", None, cx),
+            _ => {}
         }
         match outcome {
             "refused" if Self::arg(args, "reason") == Some("warming") => {
@@ -251,6 +260,9 @@ impl AppWindow {
                 );
             }
             "refused" => {
+                self.rpc_recovery.remove(&pane);
+            }
+            "failed" | "unknown" if version == 3 => {
                 self.rpc_recovery.remove(&pane);
             }
             "unavailable" => {

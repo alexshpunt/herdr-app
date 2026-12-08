@@ -490,8 +490,8 @@ pub struct Hint {
 }
 
 impl Hint {
-    pub fn supports_rpc_return_results(&self) -> bool {
-        self.rpc_return_result_version == Some(2)
+    pub fn rpc_return_results(&self) -> Option<u32> {
+        self.rpc_return_result_version.filter(|version| matches!(*version, 2 | 3))
     }
 
     /// Where its first copy goes: a side panel section shows in the panel
@@ -2435,10 +2435,11 @@ mod tests {
             (r#"{"rpc_return_result":true}"#, false),
             (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
             (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, true),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":4}"#, false),
         ] {
             let hint: Hint = serde_json::from_str(manifest).unwrap();
-            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+            assert_eq!(hint.rpc_return_results().is_some(), expected, "{manifest}");
         }
     }
 

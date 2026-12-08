@@ -19,6 +19,7 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
+        Some("pane.view") => 50,
         // Test input waits a frame per event and up to its own settle time.
         Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
@@ -219,7 +220,10 @@ pub fn client(args: &[String]) -> i32 {
             serde_json::to_string_pretty(&reply).unwrap_or_default()
         );
     }
-    if reply.get("error").is_some() {
+    if reply.get("error").is_some()
+        || (cmd["do"] == "pane.view"
+            && matches!(reply["outcome"].as_str(), Some("refused" | "failed" | "unknown")))
+    {
         1
     } else {
         0

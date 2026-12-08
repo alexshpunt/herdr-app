@@ -2,6 +2,7 @@
 // Pi's API, never terminal input which could otherwise race into a shell.
 import net from 'node:net';
 import { validateHistoryParams } from './inspect.mjs';
+import { PaneHandoffRefusal } from './pane-handoff.mjs';
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -100,10 +101,17 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
         // bytes are ignored by the processing guard above.
         client.resume();
         try {
-          if (!handoff || stopped) throw new Error('GUI v2 needs a compatible managed Pi. Reload this Pi and try again.');
-          await handoff(() => stopped || client.destroyed || client.readableEnded);
+          if (!handoff || stopped) throw new PaneHandoffRefusal('unavailable');
+          const attempt = typeof request.attemptId === 'string' && /^[a-z0-9-]{1,64}$/.test(request.attemptId) ? request.attemptId : undefined;
+          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt);
           send({ outcome: 'switching' });
-        } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }
+        } catch (error) {
+          if (request.resultVersion === 3) {
+            send(error instanceof PaneHandoffRefusal ? { outcome: 'refused', code: error.code } : { outcome: 'failed' });
+          } else {
+            send({ error: error instanceof Error ? error.message : String(error) });
+          }
+        }
         return;
       }
       if (request.action === 'rename') {
