@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const launcher = fileURLToPath(new URL('../login-exec.sh', import.meta.url));
 const legacyLauncher = new URL('../launch-shell.sh', import.meta.url);
-const fallbackScripts = ['fallback-shell.sh', 'fallback-bash-env.sh', 'fallback-posix-env.sh'];
+const fallbackScripts = ['fallback-shell.sh', 'fallback-bash-env.sh'];
 const zshStartup = ['.zshenv', '.zprofile', '.zshrc', '.zlogin'];
 const probe = `const fs = require('node:fs');
 const observed = {
@@ -51,6 +51,7 @@ if pid == 0:
 
 output = bytearray()
 quit_after_probe = os.environ.get('TEST_LEGACY_EXIT') == '1'
+prompt_command = os.environ.get('TEST_PTY_COMMAND')
 deadline = time.monotonic() + 5
 try:
     while True:
@@ -66,6 +67,9 @@ try:
         if not chunk:
             break
         output.extend(chunk)
+        if prompt_command and b'__HERDR_FIXTURE_PROMPT__ ' in output:
+            os.write(terminal, prompt_command.encode() + b'\n')
+            prompt_command = None
         if quit_after_probe and b'LAUNCH_PROBE ' in output:
             os.write(terminal, b'exit\n')
             quit_after_probe = False
@@ -130,9 +134,21 @@ async function fixture(t, name, shell) {
   const env = {
     HOME: home, SHELL: shell, TERM: 'xterm', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8',
     XDG_CONFIG_HOME: config, XDG_DATA_HOME: path.join(home, 'data'), XDG_CACHE_HOME: path.join(home, 'cache'),
-    ...(name === 'dash' ? { ENV: path.join(home, '.shrc') } : {}),
+    ...(name === 'dash' ? { ENV: '$HOME/.shrc' } : {}),
   };
   return { home, cwd, moved, finalCwd, cli, bin, env, shell };
+}
+
+async function stageFallbackRevision(home) {
+  const revision = path.join(home, 'app $(printf revision)');
+  await mkdir(revision);
+  for (const script of fallbackScripts) {
+    await copyFile(new URL('../' + script, import.meta.url), path.join(revision, script));
+  }
+  for (const rc of zshStartup) {
+    await copyFile(new URL('../fallback-zsh-rc.sh', import.meta.url), path.join(revision, rc));
+  }
+  return path.join(revision, 'fallback-shell.sh');
 }
 
 function launchArgv(fixture, args, node = process.execPath, cli = fixture.cli) {
@@ -270,14 +286,7 @@ for (const name of Object.keys(shellProfiles)) {
       const runtime = path.join(f.home, 'run');
       const session = path.basename(f.home);
       await mkdir(runtime);
-      const revision = path.join(f.home, 'app $(printf revision)');
-      await mkdir(revision);
-      for (const script of fallbackScripts) {
-        await copyFile(new URL('../' + script, import.meta.url), path.join(revision, script));
-      }
-      for (const rc of zshStartup) {
-        await copyFile(new URL('../fallback-zsh-rc.sh', import.meta.url), path.join(revision, rc));
-      }
+      const fallback = await stageFallbackRevision(f.home);
       const env = {
         ...f.env, XDG_RUNTIME_DIR: runtime, XDG_STATE_HOME: path.join(f.home, 'state'),
         HC_SESSION: session, HC_SETTLE_MS: '0',
@@ -289,7 +298,7 @@ for (const name of Object.keys(shellProfiles)) {
         const root = await rpc(socket, 'terminal.run', {
           argv: launchArgv(f, [...args, 'wait-for-exit']), cwd: f.cwd, keep: true, bg: true,
           ...(saved ? { env: { TEST_PI_FINAL_DIR: f.finalCwd } } : {}),
-          exit_fallback: { argv: ['/bin/sh', path.join(revision, 'fallback-shell.sh'), shell], env_policy: 'login' },
+          exit_fallback: { argv: ['/bin/sh', fallback, shell], env_policy: 'login' },
         });
         const first = await eventually('Pi startup', () => receipt(f.home, 'wait-for-exit'));
         assert.equal(first.pid, root.pid);
@@ -325,3 +334,60 @@ for (const name of Object.keys(shellProfiles)) {
     });
   }
 }
+async function observeFallbackPrompt(f, fallback, wrap = argv => argv) {
+  const argv = wrap([executable('python3'), '-c', ptyDriver, '/bin/sh', fallback, f.shell]);
+  const { stdout } = await run(argv[0], argv.slice(1), {
+    cwd: f.finalCwd,
+    env: { ...f.env, TEST_PTY_COMMAND: 'fallback-probe after-exit', TEST_LEGACY_EXIT: '1' },
+    timeout: 10_000,
+  });
+  const result = JSON.parse(stdout);
+  assert.equal(result.code, 0, result.output);
+  const observed = readProbe(result.output);
+  assert.equal(observed.tty, true);
+  assert.deepEqual(observed.fallbackEnv, [], 'startup-only environment must not survive at the prompt');
+  return observed;
+}
+
+const dash = executable('dash');
+test('Dash honors the ENV chosen by the login profile', {
+  skip: process.platform !== 'linux' || !dash || !executable('python3'),
+}, async t => {
+  const f = await fixture(t, 'dash', dash);
+  await writeFile(path.join(f.home, '.profile'), shellProfiles.dash['.profile'] + "export ENV='\$HOME/second shrc'\n");
+  await writeFile(path.join(f.home, 'second shrc'), shellProfiles.dash['.shrc'] +
+    "export TEST_INTERACTIVE=from-profile-env\nPS1='__HERDR_FIXTURE_PROMPT__ '\n");
+  const observed = await observeFallbackPrompt(f, await stageFallbackRevision(f.home));
+  assert.equal(observed.interactive, 'from-profile-env');
+  assert.equal(observed.cwd, f.finalCwd);
+});
+
+const zsh = executable('zsh');
+const unshare = executable('unshare');
+const mount = executable('mount');
+// To exercise a system zshenv without changing the machine, mount a private
+// /etc over the real one in a user/mount namespace. Opt-in where permitted.
+const runSystemZshenv = process.env.HERDR_LOGIN_TEST_ZSHENV === '1';
+test('Zsh honors a system zshenv that redirects ZDOTDIR without leaking bootstrap state', {
+  skip: process.platform !== 'linux' || !zsh || !unshare || !mount || !executable('python3') ||
+    (!runSystemZshenv && 'set HERDR_LOGIN_TEST_ZSHENV=1 on Linux allowing private user/mount namespaces'),
+}, async t => {
+  const f = await fixture(t, 'zsh', zsh);
+  const etc = path.join(f.home, 'fixture-etc');
+  await mkdir(path.join(etc, 'zsh'), { recursive: true });
+  const global = 'export ZDOTDIR="$HOME/redirected zsh"\n';
+  for (const relativePath of ['zshenv', 'zsh/zshenv']) await writeFile(path.join(etc, relativePath), global);
+  const redirected = path.join(f.home, 'redirected zsh');
+  await mkdir(redirected);
+  for (const rc of ['.zprofile', '.zshrc', '.zlogin']) {
+    await writeFile(path.join(redirected, rc), shellProfiles.zsh['zsh config/' + rc] +
+      (rc === '.zshrc' ? "export TEST_INTERACTIVE=from-system-zdotdir\nPROMPT='__HERDR_FIXTURE_PROMPT__ '\n" : ''));
+  }
+  const observed = await observeFallbackPrompt(f, await stageFallbackRevision(f.home), argv => [
+    unshare, '--user', '--map-root-user', '--mount', '--propagation', 'private',
+    '/bin/sh', '-c', '"$1" --bind "$2" /etc || exit; shift 2; exec "$@"', 'test-zshenv',
+    mount, etc, ...argv,
+  ]);
+  assert.equal(observed.interactive, 'from-system-zdotdir');
+  assert.equal(observed.cwd, f.moved, 'the selected native profile may choose its own folder');
+});

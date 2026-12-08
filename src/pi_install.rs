@@ -99,10 +99,6 @@ const FILES: &[(&str, &str)] = &[
         "fallback-bash-env.sh",
         include_str!("../integrations/orchestration/fallback-bash-env.sh"),
     ),
-    (
-        "fallback-posix-env.sh",
-        include_str!("../integrations/orchestration/fallback-posix-env.sh"),
-    ),
     (".zshenv", FALLBACK_ZSH_RC),
     (".zprofile", FALLBACK_ZSH_RC),
     (".zshrc", FALLBACK_ZSH_RC),
