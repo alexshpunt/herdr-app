@@ -1414,9 +1414,13 @@ export default class Settings extends View {
     return this.providers.find((source) => source.owns(section));
   }
 
-  focusSection() {
-    if (this.section === "pi") this.handle.focus();
-    else this.sectionHandle.focus();
+  focusSection(cx) {
+    // The nav button has no focus handle in the frame that still contains the modal.
+    cx.spawn(async kx => {
+      if (this.section === "pi" || !this.sectionHandle) this.handle.focus();
+      else this.sectionHandle.focus();
+      kx.notify();
+    });
   }
 
   navigation(t, waiting, compact, narrow, modal) {
@@ -1459,7 +1463,8 @@ export default class Settings extends View {
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const available = viewport.width / zoom / uiPixels(1);
-    const width = Math.min(SETTINGS_WIDTH, available - (available <= HORIZONTAL_NAV_BELOW + 16 ? 16 : 32));
+    const expectedWidth = Math.min(SETTINGS_WIDTH, available - (available <= HORIZONTAL_NAV_BELOW + 16 ? 16 : 32));
+    const width = Math.max(1, this.panelWidth ? this.panelWidth / zoom / uiPixels(1) : expectedWidth);
     const compact = width <= COMPACT_BELOW;
     const narrow = width <= HORIZONTAL_NAV_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
@@ -1490,6 +1495,11 @@ export default class Settings extends View {
         .when(Boolean(chrome.actionError), el => el.child(div().id("pi-project-action-error").role("alert").px(uiSize(14)).py(uiSize(8))
           .border_t(1).border_color(t.border).text_size(uiText.body).text_color(t.blocked).child(chrome.actionError))));
     return v_flex().id("settings").relative().track_focus(this.handle).w_full().h(dialogHeight).min_h(0).bg(t.background)
+      .on_size_change(({ width }, kx) => {
+        if (this.panelWidth === width) return;
+        this.panelWidth = width;
+        kx.notify();
+      })
       .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
         if (chrome.keyDown({ key: "escape" }, cx)) return;
         if (this.numberEdit) this.cancelNumber(cx);

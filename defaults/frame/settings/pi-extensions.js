@@ -156,6 +156,7 @@ export class PiExtensionsSettings {
     if (this.owns(this.view.section) && Date.now() - this.listedAt >= RELIST_MS) {
       this.listedAt = Date.now();
       this.model.relist();
+      if (this.view.section === PI_SECTION && this.model.extensions.length) this.view.showSection(piSection(this.model.extensions[0].id), cx);
     }
     if (this.dirty && cx) {
       this.dirty = false;

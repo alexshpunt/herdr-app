@@ -1624,6 +1624,49 @@ fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (section, project_scope, changed) in [
+        ("look", false, false),
+        ("pi:fixture", false, true),
+        ("pi:fixture", true, false),
+        ("pi:fixture", true, true),
+    ] {
+        let mut p = props();
+        p["section"] = json!(section);
+        let scopes = if project_scope { json!(["global", "project"]) } else { json!(["global"]) };
+        let extension = json!({"id":"fixture", "title":"Fixture extension", "description":"Fixture settings."});
+        let row = json!({"id":"enabled", "type":"boolean", "label":"Enabled", "default":false, "scopes":scopes, "reload":"live"});
+        let page = json!({
+            "id":"fixture", "key":"pi:fixture", "status":"ready", "scope":"global", "rowErrors":{}, "drafts":{},
+            "schema":{"extension":extension, "scopes":scopes, "sections":[{"id":"options", "title":"Options", "rows":[row]}]},
+            "stores":{"global":{"revision":"fixture", "values":{"enabled":{"value":changed, "overridden":changed, "origin":if changed { "global" } else { "default" }}}}},
+        });
+        let setup = format!(r#"
+            const m = this.pi.model;
+            m.phase = "ready";
+            m.client = {{close() {{}}, sweep() {{}}, hello: {{ops: ["projects.list", "projects.browse", "projects.add", "projects.remove", "settings.resetPage"]}}}};
+            m.choice = {{machine: null, request: {{}}}};
+            const page = {page};
+            Object.assign(page, {{source: m, pending: new Set(), reloads: new Map()}});
+            m.extensions = [page.schema.extension];
+            m.pages.set(page.id, page);
+            if (this.section === "look") this.pi.selection = {{path: "/fixture/project", name: "Project"}};
+        "#);
+        let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&setup)).unwrap();
+        let title = tree.find("st-titlebar").expect("every page uses the same title bar");
+        let body = tree.find("st-body").expect("settings page");
+        let header = &tree[title..body];
+        assert!(header.contains("st-target-breadcrumb") && header.contains("st-machine"), "{header}");
+        assert_eq!(header.contains("pi-project-popup"), project_scope, "{header}");
+        assert_eq!(header.contains("pi-project-global"), !project_scope, "{header}");
+        assert_eq!(header.contains("pi-reset-page"), changed, "{header}");
+        assert_eq!(tree.contains("schema-pi-fixture-enabled-reset"), changed, "{tree}");
+    }
+}
+
+#[gpui::test]
 fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();

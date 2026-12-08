@@ -625,6 +625,16 @@ test("the Pi's session reaches the target from its label, only as absolute paths
   expect(entry.request).toMatchObject({ sessionFile: "/s.jsonl", sessionLeaf: "l", pi: { pid: 4242 } });
 });
 
+test("the focused Pi can report a native Windows project folder", () => {
+  const agentDir = String.raw`C:\Users\fixture\.pi\agent`;
+  const cwd = String.raw`D:\Work Trees\example`;
+  const terminal = { address: "windows/t4", state: "live", pid: 4242, labels: { "pierdr.target": label({ agentDir, cwd }) } };
+  const result = locateTarget(terminal);
+  expect(result).toMatchObject({ kind: "pi", machine: "windows", target: { agentDir, projectRoot: cwd } });
+  expect(candidates({ terminals: [terminal] })[0].folder).toBe(cwd);
+  expect(locateTarget({ ...terminal, labels: { "pierdr.target": label({ agentDir: "C:relative" }) } }).kind).toBe("none");
+});
+
 test("the service's problems stay on the model for the page list, beside the extensions that work", async () => {
   const { fake, model } = rig();
   fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service. Update Pierdr on this machine." }];

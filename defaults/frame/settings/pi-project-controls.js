@@ -14,6 +14,8 @@ const SHORTCUT = "pi-focused-project";
 const CLOSE = "st-close";
 const TITLE_HANDLES = [MACHINE, PROJECT, RESET, SHORTCUT, CLOSE];
 const NO_FILL = "#00000000";
+const projectId = path => `pi-project-select-${path}`;
+const removeId = path => `pi-project-remove-${path}`;
 const icon = (name, color, size = ICON) => svg(I(name)).flex_none().size(uiSize(size)).text_color(color);
 const filterText = input => input.value().trim().toLowerCase();
 const matches = (entry, query) => `${entry.name} ${entry.path}`.toLowerCase().includes(query);
@@ -113,7 +115,7 @@ export class PiProjectControls {
     if (!confirm && flow.type !== "reset") {
       this.openMenu(PROJECT, cx, { filter: flow.filter, returnTo: flow.opener });
     } else if (flow.type === "reset" && (confirm || !this.pi.resetRows.length)) {
-      this.pi.view.focusSection();
+      this.pi.view.focusSection(cx);
     } else {
       this.focus.restore(flow.type === "reset" ? RESET : PROJECT, cx);
     }
@@ -145,7 +147,7 @@ export class PiProjectControls {
   button(t, id, label, content, act, { behind = true, enabled = true, color = t.foreground, keys = null, title } = {}) {
     const box = h_flex().min_w(0).min_h(uiSize(CONTROL_HEIGHT)).px(uiSize(6)).gap(uiSize(6)).items_center().rounded(uiSize(7))
       .text_size(uiText.body).text_color(enabled ? color : t.dim).children(content);
-    const control = enabled ? this.focus.focusable(t, box, id, act, { behind, keys }).hover(s => s.bg(t.hover)).cursor_pointer() : box.id(id).disabled(true);
+    const control = enabled ? this.focus.focusable(t, box, id, act, { behind, keys }).hover(s => s.bg(t.hover)).cursor_pointer() : box.id(id).border_1().border_color(NO_FILL).disabled(true);
     return control.role("button").accessibility_label(label).when(Boolean(title), el => el.tooltip(title));
   }
 
@@ -236,8 +238,8 @@ export class PiProjectControls {
       pi.selectProject(entry, cx);
     };
     const entries = found.map(entry => {
-      const id = `pi-project-select-${entry.path}`;
-      const remove = `pi-project-remove-${entry.path}`;
+      const id = projectId(entry.path);
+      const remove = removeId(entry.path);
       const on = selected?.path === entry.path;
       this.tabs.push(id, remove);
       const showTrash = this.hovered === entry.path || [id, remove].some(key => this.focus.handles.get(key)?.is_focused());
@@ -396,7 +398,9 @@ export class PiProjectControls {
         flow.busy = false;
         this.closeFlow(kx, { confirm: true });
       } catch (error) {
-        flow.error = errorText(error);
+        const completed = error.details?.partial ? error.details.reset?.length : 0;
+        flow.error = completed ? `${completed} ${completed === 1 ? "override was" : "overrides were"} removed. The project is still listed. ${errorText(error)}`
+          : flow.type === "remove" && error.code === "TARGET_UNTRUSTED" ? "Trust this folder in Pi before removing its project overrides." : errorText(error);
         flow.busy = false;
         if (flow.type === "remove") {
           await this.pi.refreshProjects();
