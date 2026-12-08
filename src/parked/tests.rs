@@ -664,14 +664,86 @@ fn a_failed_launch_returns_the_item_to_parked() {
 }
 
 #[test]
-fn a_repeated_request_continues_and_another_one_is_busy() {
+fn a_repeated_request_cannot_launch_twice() {
     let (world, id) = parked_world();
-    restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
-    let again = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
-    assert!(again.started.is_none());
-    let busy = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r2"})).unwrap_err();
-    assert_eq!(busy.code, "HERDR_PARK_BUSY");
-    assert_eq!(busy.data["requestId"], "r1");
+    let input = json!({"id": id, "requestId": "r1"});
+    let prepared = restore(&world, Some(&OWNER), input.clone()).unwrap();
+    // Until the launch is recorded, neither a retry nor another request may start Pi.
+    for request in ["r1", "r2"] {
+        let busy = restore(
+            &world,
+            Some(&OWNER),
+            json!({"id": id, "requestId": request}),
+        )
+        .unwrap_err();
+        assert_eq!(busy.code, "HERDR_PARK_BUSY");
+        assert_eq!(busy.data["requestId"], "r1");
+    }
+    finish_restore(
+        &world.core,
+        &prepared,
+        &json!({"terminal":"t9"}),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let again = restore(&world, Some(&OWNER), input).unwrap();
+    assert_eq!(again.started.as_deref(), Some("t9"));
+}
+
+#[test]
+fn restore_checks_its_claim_again_after_preflight() {
+    let (world, id) = parked_world();
+    let input = json!({"id": id, "requestId": "r1"});
+    let live = world.live();
+    let runtime = |_: Option<&str>| {
+        // The second caller read the same parked entry but got to claim it first.
+        restore(&world, Some(&OWNER), input.clone()).unwrap();
+        Ok(vec!["node".into(), "/p/pi.js".into()])
+    };
+    let ctx = Context {
+        core: &world.core,
+        live: &live,
+        runtime: &runtime,
+    };
+    let refused = prepare_restore(&ctx, Some(&OWNER), &input).unwrap_err();
+    assert_eq!(refused.code, "HERDR_PARK_BUSY");
+    assert_eq!(refused.data["requestId"], "r1");
+}
+
+#[test]
+fn listing_and_forgetting_cannot_remove_a_park_in_progress() {
+    let world = world();
+    let reply = world
+        .park_with(&OWNER, args(), &mut |step| {
+            if step == Step::WrittenAhead {
+                let live = world.live();
+                let listed = list(&world.core, Some(&OWNER), &json!({}), &live).unwrap();
+                let item = &listed["items"][0];
+                assert_eq!(item["state"], "closing");
+                let refused = forget(&world.core, Some(&OWNER), &json!({"id":item["id"]}), &live)
+                    .unwrap_err();
+                assert_eq!(refused.code, "HERDR_PARK_CONFLICT");
+            }
+            false
+        })
+        .unwrap();
+    assert_eq!(world.items("owner-s")[0]["id"], reply["bookmark"]);
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[test]
+fn user_restore_retry_returns_the_recorded_launch_without_starting_again() {
+    let (world, id) = parked_world();
+    let input = json!({"id": id, "requestId": "user-restore"});
+    let prepared = restore(&world, None, input.clone()).unwrap();
+    let receipt = json!({"terminal":"t9", "space":"s2", "tab":"tb2"});
+    let first = finish_restore(&world.core, &prepared, &receipt, Duration::ZERO).unwrap();
+    let same = restore(&world, None, input).unwrap();
+    assert_eq!(same.started.as_deref(), Some("t9"));
+    assert_eq!(
+        finish_restore(&world.core, &same, &json!({}), Duration::ZERO).unwrap(),
+        first
+    );
 }
 
 #[test]

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Bookmarks one owner session may hold.
@@ -28,6 +29,30 @@ const RESTORE_STALE_MS: u64 = 120_000;
 const USER_RESTORE_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 const TASK_CHARS: usize = 1024;
 pub const CONFIRM_WAIT: Duration = Duration::from_secs(45);
+
+// A read must not reconcile a write-ahead entry while this App is still closing its terminal.
+static PARK_CLAIMS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+struct ParkClaim((usize, String));
+
+impl Drop for ParkClaim {
+    fn drop(&mut self) {
+        PARK_CLAIMS
+            .lock()
+            .expect("park claims")
+            .retain(|key| key != &self.0);
+    }
+}
+
+fn park_claim(core: &Core, name: &str) -> Option<ParkClaim> {
+    let key = (std::ptr::from_ref(core) as usize, name.to_owned());
+    let mut claims = PARK_CLAIMS.lock().expect("park claims");
+    if claims.contains(&key) {
+        return None;
+    }
+    claims.push(key.clone());
+    Some(ParkClaim(key))
+}
 
 pub fn doc_name(owner_session: &str) -> String {
     format!(
@@ -518,14 +543,27 @@ pub fn park_with(
     let (address, pid, session, revision) = valid_park_args(args)?;
     let name = doc_name(caller.session);
     let owner = owner_value(caller);
+    let _park = park_claim(ctx.core, &name).ok_or_else(|| {
+        refuse(
+            "HERDR_PARK_CONFLICT",
+            "A park or reconciliation is in progress; retry.",
+            Value::Null,
+        )
+    })?;
     // A repeated park of the same terminal and session returns its item: safe after an unknown outcome.
-    reconcile_document(ctx.core, &name, ctx.live);
+    reconcile_locked(ctx.core, &name, ctx.live, true);
     let (doc, _) = read_document(ctx.core, &name)?;
     if let Some((_, item)) = items(&doc).find(|(_, item)| {
         matches!(text(item, "state"), "closing" | "parked")
             && item["terminal"] == address
             && item["child"]["session"] == session
     }) {
+        if item["state"] == "closing" {
+            return Err(unknown(
+                "HERDR_PARK_FAILED",
+                "The earlier park has not settled; read the parked list before retrying.",
+            ));
+        }
         return Ok(park_reply(item, None, true));
     }
 
@@ -851,6 +889,13 @@ pub fn reconcile_document(core: &Core, name: &str, live: &HashMap<String, Value>
 /// `settle_restores` is false when the caller has no view of the running terminals (App start): a restore
 /// can only be confirmed or put back by someone who can see them.
 fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle_restores: bool) {
+    let Some(_park) = park_claim(core, name) else {
+        return;
+    };
+    reconcile_locked(core, name, live, settle_restores);
+}
+
+fn reconcile_locked(core: &Core, name: &str, live: &HashMap<String, Value>, settle_restores: bool) {
     let Ok((doc, _)) = read_document(core, name) else {
         return;
     };
@@ -858,6 +903,7 @@ fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle
     let mut promote: Vec<String> = Vec::new();
     let mut drop: Vec<String> = Vec::new();
     let mut put_back: Vec<String> = Vec::new();
+    let mut user_restored = Vec::new();
     for (id, item) in items(&doc) {
         match text(item, "state") {
             "closing" => {
@@ -875,8 +921,12 @@ fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle
             }
             "restoring" if settle_restores => {
                 let session = text(&item["child"], "session");
-                if running_session(live, session).is_some() {
-                    drop.push(id.clone());
+                if let Some(terminal) = running_session(live, session) {
+                    if item["restore"]["byUser"] == true {
+                        user_restored.push((id.clone(), terminal.to_owned()));
+                    } else {
+                        drop.push(id.clone());
+                    }
                 } else if now.saturating_sub(item["restore"]["startedAt"].as_u64().unwrap_or(0))
                     > RESTORE_STALE_MS
                 {
@@ -893,9 +943,10 @@ fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle
             _ => {}
         }
     }
-    if promote.is_empty() && drop.is_empty() && put_back.is_empty() {
+    if promote.is_empty() && drop.is_empty() && put_back.is_empty() && user_restored.is_empty() {
         return;
     }
+    let original = doc;
     let result = update(core, name, None, |doc| {
         for id in &promote {
             if let Some(item) = doc["items"]
@@ -905,10 +956,20 @@ fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle
                 item["state"] = json!("parked");
             }
         }
+        for (id, terminal) in &user_restored {
+            if let Some(item) = doc["items"]
+                .get_mut(id)
+                .filter(|item| **item == original["items"][id])
+            {
+                item["state"] = json!("restored-by-user");
+                item["restore"]["terminal"] = json!(terminal);
+                item["restoredAt"] = json!(now);
+            }
+        }
         for id in &put_back {
             if let Some(item) = doc["items"]
                 .get_mut(id)
-                .filter(|item| item["state"] == "restoring")
+                .filter(|item| **item == original["items"][id])
             {
                 item["state"] = json!("parked");
                 item.as_object_mut().map(|fields| fields.remove("restore"));
@@ -916,7 +977,9 @@ fn reconcile_with(core: &Core, name: &str, live: &HashMap<String, Value>, settle
         }
         if let Some(map) = doc["items"].as_object_mut() {
             for id in &drop {
-                map.remove(id);
+                if map.get(id) == original["items"].get(id) {
+                    map.remove(id);
+                }
             }
         }
         Ok(())
@@ -1051,12 +1114,15 @@ pub fn forget(
                 json!({"id": id}),
             )
         })?;
-        if item["state"] == "restoring" {
+        if item["state"] == "closing" {
             return Err(refuse(
-                "HERDR_PARK_BUSY",
-                "This agent is being restored.",
-                json!({"requestId": item["restore"]["requestId"]}),
+                "HERDR_PARK_CONFLICT",
+                "The park is still in progress.",
+                Value::Null,
             ));
+        }
+        if item["state"] == "restoring" {
+            return Err(restore_busy(&item["restore"]["requestId"]));
         }
         let removed = json!({"outcome": "forgotten", "id": id, "name": item["name"]});
         doc["items"].as_object_mut().map(|map| map.remove(id));
@@ -1086,6 +1152,15 @@ pub struct Prepared {
     pub owner: Option<(String, String)>,
     /// The terminal an earlier call of the same request already started.
     pub started: Option<String>,
+    previous_launch: Value,
+}
+
+fn restore_busy(request_id: &Value) -> Refusal {
+    refuse(
+        "HERDR_PARK_BUSY",
+        "A restore of this agent is in progress.",
+        json!({"requestId": request_id}),
+    )
 }
 
 /// One line for a message sender, as `hc send` writes it.
@@ -1120,7 +1195,9 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
         .filter(|r| !r.is_empty() && r.len() <= 200)
     {
         Some(request) => request.to_owned(),
-        None if caller.is_none() => format!("user-{:016x}", random_u64()),
+        None if caller.is_none() && args["requestId"].is_null() => {
+            format!("user-{:016x}", random_u64())
+        }
         None => return Err(invalid("requestId")),
     };
     let message = match &args["message"] {
@@ -1145,6 +1222,14 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
     let running = running_session(ctx.live, &session).map(str::to_owned);
     let mut started = None;
     match text(&item, "state") {
+        "restored-by-user"
+            if caller.is_none() && item["restore"]["requestId"] == request_id.as_str() =>
+        {
+            started = item["restore"]["terminal"].as_str().map(str::to_owned);
+            if started.is_none() {
+                return Err(restore_busy(&item["restore"]["requestId"]));
+            }
+        }
         "restored-by-user" => {
             return Err(refuse(
                 "HERDR_PARK_RESTORED_BY_USER",
@@ -1153,19 +1238,16 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
             ));
         }
         "restoring" => {
-            if item["restore"]["requestId"] != request_id.as_str() {
-                return Err(refuse(
-                    "HERDR_PARK_BUSY",
-                    "Another restore of this agent is in flight.",
-                    json!({"requestId": item["restore"]["requestId"]}),
-                ));
+            if item["restore"]["requestId"] != request_id.as_str()
+                || (item["restore"]["byUser"] == true) != caller.is_none()
+            {
+                return Err(restore_busy(&item["restore"]["requestId"]));
             }
-            started = running.clone().or_else(|| {
-                item["restore"]["terminal"]
-                    .as_str()
-                    .filter(|t| ctx.live.get(*t).is_some_and(alive))
-                    .map(str::to_owned)
-            });
+            started = item["restore"]["terminal"].as_str().map(str::to_owned);
+            if started.is_none() {
+                // The first caller owns the launch even before it can record the new terminal.
+                return Err(restore_busy(&item["restore"]["requestId"]));
+            }
         }
         "parked" => {}
         _ => {
@@ -1222,8 +1304,14 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
             Value::Null,
         )
     })?;
+    if command.len() < 2 {
+        return Err(unavailable(
+            "file",
+            "the bookmark has no recorded Pi command".into(),
+        ));
+    }
     // A Pi update can move its entry point; the rest of the recorded command stays as it was.
-    if command.len() >= 2 && command[..2] != runtime[..] && runtime.len() == 2 {
+    if runtime.len() == 2 && command[..2] != runtime[..] {
         command.splice(0..2, runtime.iter().cloned());
     }
     if started.is_none() {
@@ -1256,14 +1344,14 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
                     json!({"id": id}),
                 )
             })?;
-            match (text(item, "state"), item["restore"]["requestId"].as_str()) {
-                ("parked", _) => {}
-                ("restoring", Some(request)) if request == request_id => {}
-                ("restoring", _) => {
+            match text(item, "state") {
+                "parked" => {}
+                "restoring" => return Err(restore_busy(&item["restore"]["requestId"])),
+                "restored-by-user" => {
                     return Err(refuse(
-                        "HERDR_PARK_BUSY",
-                        "Another restore of this agent is in flight.",
-                        json!({"requestId": item["restore"]["requestId"]}),
+                        "HERDR_PARK_RESTORED_BY_USER",
+                        "The user already restored this agent; claim it with tame.",
+                        json!({"terminal": item["restore"]["terminal"]}),
                     ));
                 }
                 _ => {
@@ -1275,7 +1363,8 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
                 }
             }
             item["state"] = json!("restoring");
-            item["restore"] = json!({"requestId": request_id, "startedAt": now});
+            item["restore"] =
+                json!({"requestId": request_id, "startedAt": now, "byUser": caller.is_none()});
             Ok(())
         })?;
     }
@@ -1301,6 +1390,7 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
         message: tagged,
         owner: caller.map(|caller| (caller.terminal.to_owned(), caller.session.to_owned())),
         started,
+        previous_launch: item["restore"].clone(),
     })
 }
 
@@ -1367,8 +1457,15 @@ pub fn finish_restore(
     let by_user = prepared.owner.is_none();
     let now = now_ms();
     let marked = update(core, &prepared.doc, None, |doc| {
-        if let Some(item) = doc["items"].get_mut(&prepared.id) {
+        if let Some(item) = doc["items"].get_mut(&prepared.id).filter(|item| {
+            item["state"] == "restoring"
+                && item["restore"]["requestId"] == prepared.request_id.as_str()
+        }) {
             item["restore"]["terminal"] = json!(terminal);
+            if prepared.started.is_none() {
+                item["restore"]["space"] = launched["space"].clone();
+                item["restore"]["tab"] = launched["tab"].clone();
+            }
             if by_user {
                 item["state"] = json!("restored-by-user");
                 item["restoredAt"] = json!(now);
@@ -1405,8 +1502,13 @@ pub fn finish_restore(
             let _ = drop_item(core, &prepared.doc, &prepared.id);
         }
     }
+    let placement = if prepared.started.is_some() {
+        &prepared.previous_launch
+    } else {
+        launched
+    };
     Ok(json!({
-        "outcome": "restored", "terminal": terminal, "space": launched["space"], "tab": launched["tab"],
+        "outcome": "restored", "terminal": terminal, "space": placement["space"], "tab": placement["tab"],
         "name": prepared.name, "bookmark": prepared.id, "session": prepared.session,
         "sessionFile": prepared.session_file, "relation": prepared.relation, "confirmed": confirmed,
     }))
