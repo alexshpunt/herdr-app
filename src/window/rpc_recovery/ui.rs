@@ -57,6 +57,29 @@ impl AppWindow {
     pub(super) fn rpc_dialog_for(&self, pane: &str) -> bool {
         matches!(&self.rpc_overlay, Some(Overlay::Dialog(d)) if d.pane == pane)
     }
+    pub(in crate::window) fn rpc_modal_tab(
+        &self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(Overlay::Dialog(dialog)) = &self.rpc_overlay else {
+            return false;
+        };
+        // AppWindow is its own root, not gpui_base::Root. Cycle only the
+        // controls in the current dialog so Tab never reaches the pane.
+        let controls: &[&FocusHandle] =
+            match self.rpc_recovery_stage(&dialog.pane, &dialog.target, cx) {
+                Some(Stage::Confirm(_)) => &[&dialog.primary, &dialog.secondary],
+                Some(Stage::Failed { .. }) if self.retry_rpc_reason(dialog, cx).is_some() => {
+                    &[&dialog.secondary, &dialog.retry, &dialog.primary]
+                }
+                Some(Stage::Failed { .. }) => &[&dialog.secondary, &dialog.primary],
+                _ => &[&dialog.frame],
+            };
+        cycle_focus(controls.iter().copied(), reverse, window, cx);
+        true
+    }
 
     pub(super) fn rpc_dialog_is(&self, frame: &FocusHandle) -> bool {
         self.rpc_modal_focus() == Some(frame)
@@ -361,15 +384,10 @@ impl AppWindow {
                 }
                 match event.keystroke.key.as_str() {
                     "escape" => this.close_rpc_overlay(true, window, cx),
-                    "up" | "down" => {
-                        let index = row_focus.iter().position(|f| f.is_focused(window));
-                        let len = row_focus.len();
-                        let next = if event.keystroke.key == "up" {
-                            index.map_or(len - 1, |i| (i + len - 1) % len)
-                        } else {
-                            index.map_or(0, |i| (i + 1) % len)
-                        };
-                        row_focus[next].focus(window, cx);
+                    "up" | "down" | "tab" => {
+                        let reverse = event.keystroke.key == "up"
+                            || (event.keystroke.key == "tab" && event.keystroke.modifiers.shift);
+                        cycle_focus(row_focus.iter(), reverse, window, cx);
                     }
                     _ => return,
                 }
@@ -680,6 +698,25 @@ enum DialogAction {
     Dismiss,
     Secondary,
     Retry,
+}
+
+fn cycle_focus<'a>(
+    mut handles: impl ExactSizeIterator<Item = &'a FocusHandle> + Clone,
+    reverse: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let count = handles.len();
+    let focused = handles.clone().position(|handle| handle.is_focused(window));
+    let next = if reverse {
+        focused.map_or(count - 1, |i| (i + count - 1) % count)
+    } else {
+        focused.map_or(0, |i| (i + 1) % count)
+    };
+    handles
+        .nth(next)
+        .expect("nonempty focus cycle")
+        .focus(window, cx);
 }
 
 fn menu_row(

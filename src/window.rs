@@ -8574,7 +8574,9 @@ impl Render for AppWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.rpc_modal_focus().is_none() && ev.keystroke.key == "escape" {
+                if ev.keystroke.key == "tab" && this.rpc_modal_tab(ev.keystroke.modifiers.shift, window, cx) {
+                    cx.stop_propagation();
+                } else if this.rpc_modal_focus().is_none() && ev.keystroke.key == "escape" {
                     if this.cancel_pane_drag(cx) {
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
@@ -10526,6 +10528,24 @@ export default class Stereo extends View {
             assert!(reply.get("error").is_none(), "the current renderer can enable confirmation: {reply}");
             source
         });
+        // The App's real window owns tab traversal; opening a native Dialog
+        // alone must not leave the focus fixed on Cancel or send Tab to Pi.
+        let modal_focus = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let root = view.read(cx).rpc_modal_focus().expect("native dialog is open");
+                assert!(root.contains_focused(window, cx));
+                window.focused(cx).expect("a dialog control owns focus")
+            })
+        };
+        let initially = modal_focus(cx);
+        cx.simulate_keystrokes("tab");
+        let other = modal_focus(cx);
+        assert_ne!(other, initially);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(modal_focus(cx), initially);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(modal_focus(cx), other);
         reload(false, cx);
         let current_request = request(cx);
         assert_ne!(previous_request, current_request);
