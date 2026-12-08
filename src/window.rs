@@ -6968,7 +6968,7 @@ impl AppWindow {
                     self.rpc_view_recovery(&id, cx)
                 } else if let Some(recovery) = self.render_rpc_recovery(&id, cx) {
                     div().size_full().flex().flex_col()
-                        .child(div().flex_none().w_full().bg(c("raised")).border_b_1().border_color(c("border")).child(recovery))
+                        .child(div().flex_none().w_full().child(recovery))
                         .child(div().flex_1().min_h_0().w_full().child(self.render_slot(&slot, cx)))
                         .into_any_element()
                 } else {

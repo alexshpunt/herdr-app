@@ -108,16 +108,16 @@ impl AppWindow {
         ) {
             return;
         }
-        if self.rpc_recovery_reason(&pane, &target, cx).is_some()
-            && self.rpc_renderer_failed(&pane, cx)
-        {
+        if self.rpc_recovery_reason(&pane, &target, cx).is_some() {
+            // The same pane-header TUI choice remains useful without its renderer.
+            // It can open the warning, but cannot authorize the force request.
+            self.offer_rpc_tui(&pane, &target, window, cx);
             return;
         }
-        let Some(copy) = self
-            .copies
-            .get(&format!("{pane}#view"))
-            .filter(|copy| copy.root.is_some() && !self.rpc_renderer_failed(&pane, cx))
-        else {
+        if self.rpc_renderer_failed(&pane, cx) {
+            return;
+        }
+        let Some(copy) = self.copies.get(&format!("{pane}#view")) else {
             return;
         };
         let copy_id = copy.id;
@@ -395,12 +395,14 @@ impl AppWindow {
                             .on_click(cx.listener(move |this, _, window, cx| this.confirm_rpc_tui(pane.clone(), target.clone(), window, cx)))))
             }
             Some(Stage::Forcing) => section.child("Returning to TUI…"),
-            Some(Stage::Failed(error)) => section.child(div().font_weight(FontWeight::SEMIBOLD).child("Force TUI failed")).child(notice(error.clone().into())),
+            Some(Stage::Failed(error)) => section
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Force TUI failed"))
+                .child(notice(error.clone().into())),
             _ => {
                 let reason = self.rpc_recovery_reason(&pane, &target, cx)?;
-                section.child(div().font_weight(FontWeight::SEMIBOLD).child(reason))
-                    .child(recovery_button("rpc-force-offer", "Force TUI")
-                        .on_click(cx.listener(move |this, _, window, cx| { this.offer_rpc_tui(&pane, &target, window, cx); })))
+                section
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    .child(notice("Choose TUI to recover this pane.".into()))
             }
         }.into_any_element())
     }
@@ -410,6 +412,7 @@ fn recovery_button(id: &'static str, label: &'static str) -> gpui_base::Button {
     gpui_base::Button::new(id)
         .self_start()
         .cursor_pointer()
+        .min_h(ui_scale::length(24.))
         .px(ui_scale::length(10.))
         .py(ui_scale::length(4.))
         .rounded(ui_scale::length(4.))
