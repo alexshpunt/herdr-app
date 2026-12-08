@@ -158,7 +158,7 @@ export class PiProjectControls {
         if (this.menu !== id) this.openMenu(id, kx);
         return true;
       } }).max_w(uiSize(width)).when(this.menu === id, el => el.bg(t.raised).border_color(t.accent)))
-      .anchor("bottom_left").when(Boolean(menu), el => el.content(menu));
+      .anchor("top_left").when(Boolean(menu), el => el.content(menu));
   }
 
   title(t, { compact, narrow, width, accountModal }) {
@@ -334,17 +334,17 @@ export class PiProjectControls {
     }, { primary: true, enabled: Boolean(listing?.parent && !flow.loading && !flow.busy) });
     const body = [];
     if (listing) {
-      const path = h_flex().id(`${id}-path`).flex_1().min_w(0).overflow_x_scroll().items_center()
+      const path = h_flex().id(`${id}-path`).flex_1().min_w(0).flex_wrap().items_center()
         .children(listing.breadcrumbs.map((crumb, i) => {
-          if (i === listing.breadcrumbs.length - 1) return div().id(`${id}-current`).flex_none().px(uiSize(6)).text_size(uiText.body).font_semibold().text_color(t.foreground).child(crumb.name);
+          if (i === listing.breadcrumbs.length - 1) return div().id(`${id}-current`).min_w(0).max_w_full().px(uiSize(6)).truncate().text_size(uiText.body).font_semibold().text_color(t.foreground).tooltip(crumb.name).child(crumb.name);
           const part = `${id}-path-${i}`;
           tab.push(part);
-          return h_flex().flex_none().items_center().child(this.button(t, part, crumb.name, [div().child(crumb.name)], (_e, kx) => this.browse(crumb.path, kx),
+          return h_flex().flex_none().max_w_full().items_center().child(this.button(t, part, crumb.name, [div().min_w(0).truncate().child(crumb.name)], (_e, kx) => this.browse(crumb.path, kx),
             { behind: false, enabled: !flow.loading && !flow.busy })).child(icon("chevron-right", t.dim, 12));
         }));
       tab.push(`${id}-up`, this.folderSearch);
       body.push(h_flex().w_full().gap(uiSize(4)).items_center().child(path).child(this.button(t, `${id}-up`, "Up", [icon("up", t.muted), div().child("Up")],
-        (_e, kx) => this.browse(listing.parent, kx), { behind: false, enabled: Boolean(listing.parent && !flow.loading && !flow.busy) })));
+        (_e, kx) => this.browse(listing.parent, kx), { behind: false, enabled: Boolean(listing.parent && !flow.loading && !flow.busy) }).flex_none()));
       body.push(this.search(t, `${id}-filter`, this.folderSearch, "Filter folders"));
       const folders = listing.folders.filter(entry => matches(entry, filterText(this.folderSearch)));
       body.push(v_flex().id(`${id}-list`).h(Math.max(uiPixels(50), Math.min(uiPixels(200), height - uiPixels(228)))).overflow_y_scrollbar()
