@@ -648,7 +648,7 @@ impl AppWindow {
                         .inset_0()
                         .occlude()
                         .bg(black().opacity(0.42))
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(crate::browser::cover()),
                 )
                 .on_ok(move |_, window, cx| {

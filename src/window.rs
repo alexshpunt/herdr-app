@@ -6494,7 +6494,6 @@ impl AppWindow {
         }
         let mut exhausted = BTreeSet::new();
         for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
-            let Some(root) = &copy.root else { continue };
             let revision = self.folders.get(&copy.inst.name).and_then(|folder| self.file_events.as_ref()?.revision(&folder.dir));
             // An explicit open can load the saved files before their queued
             // notifications reach us. Only newer edits should restart it.
@@ -6517,7 +6516,7 @@ impl AppWindow {
 
     /// Reload only this copy; an unsuccessful reload leaves the last working
     /// tree and return contract in place.
-    fn reload_copy_source(copy: &mut Copy, runtime: &ShellRuntime, folder: Option<&Found>, window: &mut Window, cx: &mut Context<Self>) -> Option<anyhow::Error> {
+    fn reload_copy_source(copy: &mut Copy, runtime: &Rc<ShellRuntime>, folder: Option<&Found>, window: &mut Window, cx: &mut Context<Self>) -> Option<anyhow::Error> {
         let root = copy.root.as_ref()?;
         crate::mod_stream::close_copy(copy.id);
         let results_v2 = folder.is_some_and(|folder| copy.read_rpc_return_contract(&folder.dir));
