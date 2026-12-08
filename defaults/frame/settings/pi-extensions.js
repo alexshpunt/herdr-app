@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spawnStream, terminals, focused, uiText, uiSize } from "herdr";
 import { HOST_COMMAND } from "./pi-host.js";
-import { PiSettingsModel, errorText, PAGE_RESET } from "./pi-model.js";
+import { PiSettingsModel, errorText, PAGE_RESET, projectOverrideCountText } from "./pi-model.js";
 import { locateTarget, candidates, machineOf, machineLabel, lastSegment } from "./pi-target.js";
 import { PiProjectControls } from "./pi-project-controls.js";
 import { SECTION_GAP, INTRO_GAP } from "./schema-controls.js";
@@ -292,7 +292,7 @@ export class PiExtensionsSettings {
     // The row changes as soon as its write is confirmed; the cross-extension total is a separate read.
     const counting = project && this.projectCountPending;
     const count = counting || this.registryError ? null : project?.overrideCount;
-    const overrideSummary = counting ? "Updating override count…" : count == null ? "Override count unavailable" : `${count} overridden`;
+    const overrideSummary = counting ? "Updating override count…" : projectOverrideCountText(count);
     const intro = v_flex().id("pi-page-intro").gap(uiSize(4)).mb(uiSize(INTRO_GAP))
       .child(controls.titleLine(t, schema.extension.title, extensionIcon(extension.icon ?? schema.extension.icon)))
       .child(controls.about(t, schema.extension.description))

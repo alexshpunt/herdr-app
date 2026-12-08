@@ -52,6 +52,11 @@ export function errorText(error) {
   }
 }
 
+/** @param {number | null | undefined} count */
+export function projectOverrideCountText(count) {
+  return count == null ? "Override count unavailable" : `${count} ${count === 1 ? "override" : "overrides"} found`;
+}
+
 /** Discovery only counts overrides the host can clean up. Other settings can remain on disk.
  * @param {{ overrideCount: number | null, error?: string }} entry
  */

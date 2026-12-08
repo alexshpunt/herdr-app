@@ -4,7 +4,7 @@ import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { machines, settings, uiText, uiSize, uiPixels } from "herdr";
 import { AccountControls, I, CONTROL_HEIGHT, ICON } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
-import { errorText, projectRemovalSummary } from "./pi-model.js";
+import { errorText, projectOverrideCountText, projectRemovalSummary } from "./pi-model.js";
 import { machineLabel } from "./pi-target.js";
 
 const MACHINE = "st-machine";
@@ -30,7 +30,6 @@ const removeId = path => `pi-project-remove-${path}`;
 const icon = (name, color, size = ICON) => svg(I(name)).flex_none().size(uiSize(size)).text_color(color);
 const filterText = input => input.value().trim().toLowerCase();
 const matches = (entry, query) => `${entry.name} ${entry.path}`.toLowerCase().includes(query);
-const countText = count => count == null ? "Count unavailable" : `${count} overridden`;
 
 function pathLabelBudget(name) {
   return [...name].length * PATH_GLYPH_BUDGET + BUTTON_PAD_X * 2 + 2; // include the focus border
@@ -280,7 +279,8 @@ export class PiProjectControls {
       const on = selected?.path === entry.path;
       this.tabs.push(id, remove);
       const showTrash = this.hovered === entry.path || [id, remove].some(key => this.focus.handles.get(key)?.is_focused());
-      const chooseRow = this.button(t, id, `${entry.name}, ${countText(entry.overrideCount)}`, [
+      const count = projectOverrideCountText(entry.overrideCount);
+      const chooseRow = this.button(t, id, `${entry.name}, ${count}`, [
         v_flex().flex_1().min_w(0).child(div().font_semibold().truncate().child(entry.name))
           .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().tooltip(entry.path).child(entry.path)),
         ...(on ? [icon("check", t.accent)] : []),
@@ -291,7 +291,7 @@ export class PiProjectControls {
         if (over) this.hovered = entry.path;
         else if (this.hovered === entry.path) this.hovered = null;
         cx.notify();
-      }).child(chooseRow).child(div().flex_none().text_size(uiText.secondary).text_color(t.muted).child(countText(entry.overrideCount))).child(trash);
+      }).child(chooseRow).child(div().flex_none().text_size(uiText.secondary).text_color(t.muted).child(count)).child(trash);
     });
     const empty = pi.registryRequest ? "Loading projects…" : pi.projects.length ? "No matching projects."
       : "No added projects. Choose Add project to set overrides for a folder.";
