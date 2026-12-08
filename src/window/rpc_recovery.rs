@@ -515,9 +515,11 @@ impl AppWindow {
         )
     }
 }
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Target;
+    use serde_json::{Value, json};
 
     #[test]
     fn rpc_tui_success_requires_the_same_live_session_after_the_handoff() {
