@@ -16,6 +16,13 @@
 //!
 //! FORK: the fork's Windows release builds read the fork's GitHub releases
 //! instead (see `fork_feed`) and also install a newer core by themselves.
+//! Once that Core is current, the fork also updates older connected fork Cores.
+
+mod connected;
+
+pub fn take_connected_core_notice() -> Option<(String, String)> {
+    connected::take_notice()
+}
 
 #[cfg(windows)]
 mod windows_relaunch;
@@ -126,6 +133,8 @@ static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 /// The checker runs (a release, or pointed at a test server), and is looking right now.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CHECKING: AtomicBool = AtomicBool::new(false);
+/// Serializes installations without holding the UI's status lock during I/O.
+static CORE_INSTALL: Mutex<()> = Mutex::new(());
 
 pub fn core() -> CoreInfo {
     CORE.lock().unwrap().clone()
@@ -143,6 +152,15 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     c.managed = managed;
     if c.managed.is_some() {
         c.error = None;
+    }
+}
+
+pub fn set_connected_core(core: &std::sync::Arc<crate::hc::Core>, reconnected: bool) {
+    if FORK_RELEASE {
+        connected::set_active(core);
+        if reconnected {
+            check_now();
+        }
     }
 }
 
@@ -192,6 +210,7 @@ pub fn start() {
     RUNNING.store(true, Ordering::Relaxed);
     CHECKING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
+        let mut connected = connected::Attempts::default();
         sleep(Duration::from_secs(10));
         loop {
             CHECKING.store(true, Ordering::Relaxed);
@@ -212,15 +231,22 @@ pub fn start() {
                     }
                 }
             }
-            if core && let Err(e) = check_core() {
-                tracing::warn!("core update check: {e}");
-                wait = RETRY;
-                succeeded = false;
-            }
-            // FORK: a fork release installs a newer core of its generation by
-            // itself (terminals keep running); upstream only offers a button.
-            if core && FORK_RELEASE && auto_core_update(&self::core()) {
-                update_core();
+            if core {
+                match check_core() {
+                    Ok(latest) if FORK_RELEASE => {
+                        if auto_core_update(&self::core()) {
+                            update_core();
+                        } else if let Some(latest) = latest {
+                            connected.check(&latest);
+                        }
+                    }
+                    Ok(_) => (),
+                    Err(e) => {
+                        tracing::warn!("core update check: {e}");
+                        wait = RETRY;
+                        succeeded = false;
+                    }
+                }
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
@@ -235,13 +261,16 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
 }
 
 /// Looks for a newer core of this app's generation.
-fn check_core() -> Result<(), String> {
-    let have = CORE.lock().unwrap().version.clone();
-    let Some(have) = have else { return Ok(()) };
+fn check_core() -> Result<Option<CoreRelease>, String> {
+    if CORE.lock().unwrap().version.is_none() {
+        return Ok(None);
+    }
     let latest = latest_core()?;
     let same = latest.generation == Some(crate::hc::GENERATION);
-    CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
-    Ok(())
+    let mut core = CORE.lock().unwrap();
+    core.ready = (same && core.version.as_ref().is_some_and(|have| newer(&latest.version, have)))
+        .then(|| latest.version.clone());
+    Ok(Some(latest))
 }
 
 #[derive(serde::Deserialize)]
@@ -282,6 +311,7 @@ pub fn update_core() {
         c.error = None;
     }
     std::thread::spawn(|| {
+        let _install = CORE_INSTALL.lock().unwrap();
         let result = crate::core_bin::update();
         let mut c = CORE.lock().unwrap();
         c.updating = false;
@@ -290,6 +320,9 @@ pub fn update_core() {
                 c.version = Some(now.trim_start_matches("hc ").to_owned());
                 c.ready = None;
                 crate::telemetry::count("core_update_ok");
+                if FORK_RELEASE {
+                    check_now();
+                }
             }
             Err(e) => {
                 c.error = Some(e);
@@ -680,12 +713,14 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
     if std::fs::remove_file(marker()).is_err() {
         return;
     }
+    CORE.lock().unwrap().updating = true;
     std::thread::spawn(move || {
+        let _install = CORE_INSTALL.lock().unwrap();
         if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
+            CORE.lock().unwrap().updating = false;
             return;
         }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
-        CORE.lock().unwrap().updating = true;
         let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
         let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
         let result = crate::core_bin::update_to(target);
@@ -701,6 +736,9 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
                 tracing::info!("herdr-core is {now}");
                 core.version = Some(now.trim_start_matches("hc ").to_owned());
                 core.error = None;
+                if FORK_RELEASE {
+                    check_now();
+                }
             }
             Err(e) => {
                 tracing::warn!("herdr-core update: {e}");
