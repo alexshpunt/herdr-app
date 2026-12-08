@@ -1632,22 +1632,26 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
     let staged = Staged::new();
     for (section, project_scope, changed) in [
         ("look", false, false),
-        ("pi:fixture", false, true),
+        ("pi:pi-stereo-view", false, true),
         ("pi:fixture", true, false),
         ("pi:fixture", true, true),
     ] {
         let mut p = props();
         p["section"] = json!(section);
+        let id = section.strip_prefix("pi:").unwrap_or("fixture");
         let scopes = if project_scope { json!(["global", "project"]) } else { json!(["global"]) };
-        let extension = json!({"id":"fixture", "title":"Fixture extension", "description":"Fixture settings."});
+        let extension = json!({"id":id, "title":"Fixture extension", "description":"Fixture settings."});
         let row = json!({"id":"enabled", "type":"boolean", "label":"Enabled", "default":false, "scopes":scopes, "reload":"live"});
         let page = json!({
-            "id":"fixture", "key":"pi:fixture", "status":"ready", "scope":"global", "rowErrors":{}, "drafts":{},
+            "id":id, "key":format!("pi:{id}"), "status":"ready", "scope":"global", "rowErrors":{}, "drafts":{},
             "schema":{"extension":extension, "scopes":scopes, "sections":[{"id":"options", "title":"Options", "rows":[row]}]},
             "stores":{"global":{"revision":"fixture", "values":{"enabled":{"value":changed, "overridden":changed, "origin":if changed { "global" } else { "default" }}}}},
         });
         let setup = format!(r#"
             const m = this.pi.model;
+            // Cancel any in-flight host start and stop the queued start from replacing this renderer fixture.
+            m.close();
+            m.select = async () => {{}};
             m.phase = "ready";
             m.client = {{close() {{}}, sweep() {{}}, hello: {{ops: ["projects.list", "projects.browse", "projects.add", "projects.remove", "settings.resetPage"]}}}};
             m.choice = {{machine: null, request: {{}}}};
@@ -1665,7 +1669,7 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
         assert_eq!(header.contains("pi-project-popup"), project_scope, "{header}");
         assert_eq!(header.contains("pi-project-global"), !project_scope, "{header}");
         assert_eq!(header.contains("pi-reset-page"), changed, "{header}");
-        assert_eq!(tree.contains("schema-pi-fixture-enabled-reset"), changed, "{tree}");
+        assert_eq!(tree.contains(&format!("schema-pi-{id}-enabled-reset")), changed, "{tree}");
     }
 }
 
