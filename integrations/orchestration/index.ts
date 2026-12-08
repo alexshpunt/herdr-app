@@ -391,7 +391,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
       const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
       const label = { version: 1, pid: process.pid, session, models, startup, ...route, ...naming, ...ownership, ...launchAssignment,
-        ...(handoffSupport ? { rpcCapable: 1 } : {}), ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}), ...(rpcOwner ? { rpcOwner } : {}), ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
+        ...(handoffSupport ? { rpcCapable: 1 } : {}), ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}), ...(rpcOwner ? { rpcOwner, ...(ipc ? { rpcSend: 1 } : {}) } : {}), ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -541,6 +541,11 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         pi.sendUserMessage(message, { deliverAs: 'steer' });
       },
+      submitFollowUp: managedRpc(ctx) ? (message: string) => {
+        if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
+        if (openPrompt) throw new Error('Pi is waiting for an answer. Cancel or answer its dialog before sending.');
+        pi.sendUserMessage(message, { deliverAs: 'followUp' });
+      } : undefined,
       handoff: async (disconnected: () => boolean) => {
         const owner = await currentClient.owner();
         currentSession();

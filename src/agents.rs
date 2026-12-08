@@ -320,7 +320,7 @@ fn validate_pi_label(label: &Value, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64>) -> Result<Value, String> {
+fn send_message<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> {
     let state = record["status"]
         .as_str()
         .or_else(|| report(record)["state"].as_str());
@@ -335,11 +335,14 @@ fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64
             "The agent is still starting. Give its first message through create, not send.".into(),
         );
     }
-    let text = args["message"]
+    args["message"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .ok_or("agent.send needs a non-empty message")?;
-    let mut envelope = json!({"message":text});
+        .ok_or_else(|| "agent.send needs a non-empty message".into())
+}
+
+fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64>) -> Result<Value, String> {
+    let mut envelope = json!({"message":send_message(record, args)?});
     if let Some(deadline) = deadline { envelope["deadline"] = json!(deadline); }
     exec_params(address, record, envelope)
 }
@@ -387,13 +390,15 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
 pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
     let ownership_event = envelope["action"] == "ownership-event";
-    let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else { "inspect" };
+    let rpc_send = envelope["action"] == "rpc-send";
+    let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else if rpc_send { "rpcSend" } else { "inspect" };
     if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
         let reason = if renaming { "Pi rename is unavailable; reload this Pi with Herdr Workflow enabled" }
+            else if rpc_send { "This Pi does not support GUI v2 message delivery. Reload it with the updated Herdr integration, or switch it to TUI." }
             else { "The Pi integration is unavailable; reload this Pi" };
         return Err(reason.into());
     }
-    let seconds = if ownership_event { 12 } else if renaming || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
+    let seconds = if ownership_event { 12 } else if renaming || rpc_send || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
     let mut params = exec_params(address, record, envelope)?;
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
@@ -403,10 +408,17 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: V
     if renaming && observed["timed_out"] == true {
         return Err(unconfirmed.into());
     }
+    if rpc_send && observed["timed_out"] == true {
+        return Err("The GUI v2 message request timed out".into());
+    }
     if observed["code"] != 0 || observed["timed_out"] == true {
         let reason = base64::engine::general_purpose::STANDARD
             .decode(observed["stderr"].as_str().unwrap_or_default()).unwrap_or_default();
-        return Err(format!("Pi session unavailable: {}", String::from_utf8_lossy(&reason).chars().take(1000).collect::<String>()));
+        let reason = String::from_utf8_lossy(&reason);
+        if rpc_send && reason.trim().is_empty() {
+            return Err(format!("The GUI v2 message helper did not return a confirmation (exit {})", observed["code"]));
+        }
+        return Err(format!("Pi session unavailable: {}", reason.trim().chars().take(1000).collect::<String>()));
     }
     let output = base64::engine::general_purpose::STANDARD
         .decode(observed["stdout"].as_str().unwrap_or_default())
@@ -416,6 +428,32 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: V
     if let Some(error) = confirmation["error"].as_str() { return Err(error.into()); }
     Ok(confirmation)
 }
+fn send_rpc_message(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    args: &Value,
+    label: &Value,
+    deadline: u64,
+) -> Result<Value, String> {
+    if rpc_pane(record).is_none() {
+        return Err("The GUI v2 connection changed. Inspect the agent before sending again.".into());
+    }
+    let message = send_message(record, args)?;
+    let inspect = "Inspect the agent before resending.";
+    let reply = pi_request(core, address, record, json!({
+        "action": "rpc-send", "message": message, "deadline": deadline,
+    }))
+        .map_err(|error| format!("{error} {inspect}"))?;
+    if reply["outcome"] != "submitted" {
+        return Err(format!("Pi did not confirm GUI v2 message submission. {inspect}"));
+    }
+    Ok(json!({
+        "terminal": address, "pid": label["pid"], "session": label["session"],
+        "action": "agent.send", "outcome": "submitted",
+    }))
+}
+
 fn pi_snapshot(core: &Core, address: &str, record: &Value) -> Result<Value, String> {
     let confirmation = pi_request(core, address, record, json!({"action":"inspect"}))?;
     let snapshot = &confirmation["snapshot"];
@@ -718,6 +756,9 @@ pub fn request(
         "agent.send" => {
             let deadline = deadline.unwrap_or_else(|| now_ms().saturating_add(55_000));
             ensure_send_time(deadline)?;
+            if let Some(label) = pi_label(&record).filter(|label| label["rpcOwner"].is_u64()) {
+                return send_rpc_message(core, address, &record, args, &label, deadline);
+            }
             ("machine.exec", send_params(address, &record, args, Some(deadline))?)
         }
         "agent.stop" => (
@@ -1250,6 +1291,114 @@ mod tests {
             .into();
         assert!(send_params("remote/t1", &r, &args, None).is_err());
     }
+    fn send_record(rpc: bool, supported: bool) -> Value {
+        let mut target = record();
+        let mut label = json!({
+            "version":1,"pid":7,"session":"s1","startup":"started",
+            "socket":"private-pipe","token":"private-token","node":"/node","request":"/request.mjs","hc":"/hc",
+        });
+        if rpc {
+            target["foreground"] = json!({"pid":1});
+            target["labels"]["herdr.rpc"] = json!({
+                "version":1,"owner":1,"pid":7,"session":"s1","socket":"/tmp/pi-rpc-preview-aBc012/s",
+            }).to_string().into();
+            label["rpcOwner"] = json!(1);
+            if supported { label["rpcSend"] = json!(1); }
+        }
+        target["labels"]["herdr.pi"] = label.to_string().into();
+        target
+    }
+
+    fn send_fixture(core: &Core, deadline: u64, pid: u64) -> Result<Value, String> {
+        request(core, "agent.send", &json!({
+            "terminal":"remote/t1","pid":pid,"session":"s1","message":"  /literal\ntext 🎉",
+        }), None, Some(deadline), ClosedBy::User, &Value::Null)
+    }
+
+    #[test]
+    fn send_routes_working_pi_and_confirms_only_after_submission() {
+        let deadline = now_ms() + 55_000;
+        for pane_is_rpc in [true, false] {
+            for outcome in ["submitted", "queued"] {
+                let target = send_record(pane_is_rpc, true);
+                let (calls, seen) = std::sync::mpsc::channel();
+                let core = crate::hc::test_rpc(move |rpc| {
+                    let method = rpc["method"].as_str().unwrap();
+                    calls.send(method.to_owned()).unwrap();
+                    match method {
+                        "terminal.get" => Ok(target.clone()),
+                        "machine.exec" => {
+                            let params = &rpc["params"];
+                            assert_eq!(params["on"], "remote");
+                            assert_eq!(params["argv"], json!(["/node", "/request.mjs", "t1", "7", "s1", "/hc"]));
+                            let codec = base64::engine::general_purpose::STANDARD;
+                            let input = codec.decode(params["input"].as_str().unwrap()).unwrap();
+                            let wire: Value = serde_json::from_slice(&input).unwrap();
+                            let mut expected = json!({"message":"  /literal\ntext 🎉","deadline":deadline});
+                            if pane_is_rpc { expected["action"] = json!("rpc-send"); }
+                            assert_eq!(wire, expected);
+                            Ok(json!({"code":0,"stdout":codec.encode(json!({"outcome":outcome}).to_string())}))
+                        }
+                        _ => panic!("unexpected {method}"),
+                    }
+                });
+                let result = send_fixture(&core, deadline, 7);
+                assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "machine.exec"]);
+                if outcome == "submitted" {
+                    assert_eq!(result.unwrap(), json!({
+                        "terminal":"remote/t1","pid":7,"session":"s1","action":"agent.send","outcome":"submitted",
+                    }));
+                } else {
+                    assert!(result.unwrap_err().to_lowercase().contains("inspect"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn send_refuses_old_or_stale_gui_v2_without_falling_back_to_tui() {
+        let deadline = now_ms() + 55_000;
+        let mut changed = send_record(true, true);
+        changed["foreground"] = json!({"pid":7});
+        changed["labels"]["herdr.rpc"] = json!("");
+        for (target, pid, next_step) in [
+            (send_record(true, false), 7, "reload"),
+            (send_record(true, true), 8, "inspect"),
+            (changed, 7, "inspect"),
+        ] {
+            let (calls, seen) = std::sync::mpsc::channel();
+            let core = crate::hc::test_rpc(move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                if method == "terminal.get" { Ok(target.clone()) }
+                else { panic!("a refused send must not call {method}") }
+            });
+            assert!(send_fixture(&core, deadline, pid).unwrap_err().to_lowercase().contains(next_step));
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get"]);
+        }
+    }
+
+    #[test]
+    fn send_reports_rpc_helper_failure_and_does_not_retry() {
+        let deadline = now_ms() + 55_000;
+        let reason = "The fixture Pi socket closed";
+        let target = send_record(true, true);
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(target.clone()),
+                "machine.exec" => Ok(json!({"code":1,"stderr":base64::engine::general_purpose::STANDARD.encode(reason)})),
+                _ => panic!("unexpected {method}"),
+            }
+        });
+        let error = send_fixture(&core, deadline, 7).unwrap_err();
+        assert!(error.contains(reason));
+        assert!(error.to_lowercase().contains("inspect"));
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "machine.exec"]);
+    }
+
     #[test]
     fn sleeping_identity_can_resume_only_the_same_session_with_a_new_route() {
         let mut old = record();

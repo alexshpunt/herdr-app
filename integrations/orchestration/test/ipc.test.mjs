@@ -96,6 +96,31 @@ test('native Pi IPC refuses stale identity and submits one exact followup', asyn
   } finally { await ipc.stop(); }
 });
 
+test('RPC messages use only the authenticated follow-up queue and never fall back to steering', async t => {
+  const submitted = [];
+  let blocked = true;
+  const handlers = { pid: 7, session: 'session',
+    validate: async () => { if (blocked) throw new Error('answer the open question'); },
+    submit: () => assert.fail('an RPC message must not steer'),
+  };
+  const ipc = await startAgentIpc({ ...handlers, submitFollowUp: message => submitted.push(message) });
+  const legacy = await startAgentIpc(handlers);
+  t.after(() => Promise.all([ipc.stop(), legacy.stop()]));
+  const request = { action: 'rpc-send', id: 'one', pid: 7, session: 'session', message: '/literal\nsecond line', deadline: Date.now() + 10_000 };
+
+  assert.match((await requestAgentMessage(legacy, request)).error, /reload/i);
+  assert.match((await requestAgentMessage(ipc, { ...request, session: 'stale' })).error, /identity/i);
+  assert.match((await requestAgentMessage(ipc, request)).error, /question/i);
+  assert.deepEqual(submitted, []);
+
+  blocked = false;
+  assert.match((await requestAgentMessage(ipc, { ...request, id: 'late', deadline: 0 })).error, /deadline/i);
+  const valid = { ...request, id: 'two' };
+  const results = await Promise.all([requestAgentMessage(ipc, valid), requestAgentMessage(ipc, valid)]);
+  assert.deepEqual(results, [{ outcome: 'submitted' }, { outcome: 'submitted' }]);
+  assert.deepEqual(submitted, [request.message]);
+});
+
 test('an expired delivery deadline cannot submit, even when validation is delayed', async () => {
   let release, entered, submitted = 0;
   const gate = new Promise(resolve => { release = resolve; });

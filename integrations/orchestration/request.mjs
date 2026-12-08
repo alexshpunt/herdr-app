@@ -59,9 +59,10 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   const renaming = envelope.action === 'rename';
   const handingOff = envelope.action === 'pane-rpc';
   const stopping = envelope.action === 'rpc-stop';
+  const followUp = envelope.action === 'rpc-send';
   const ownership = envelope.action === 'ownership-event';
-  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping && !ownership) throw new Error('Unsupported Pi request action');
-  if (envelope.action === undefined && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
+  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping && !followUp && !ownership) throw new Error('Unsupported Pi request action');
+  if ((envelope.action === undefined || followUp) && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
   // The target machine's clock governs the IPC deadline, including its identity checks.
   const localDeadline = Date.now() + 8_000;
   let record;
@@ -93,6 +94,9 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   if (!route || (renaming && (record.address !== terminal || route.rename !== 1))) {
     throw new Error(renaming ? 'The Pi identity or rename route changed; reopen Rename or reload Pi' : 'The Pi identity or message route changed; inspect the agent and reload Pi');
   }
+  if (followUp && (!rpcChildOf(record, route, pid, session) || route.rpcSend !== 1)) {
+    throw new Error('The active GUI v2 message route changed or does not support follow-ups. Inspect the pane and reload Pi.');
+  }
   const identity = { pid, session };
   if (stopping) {
     const result = await stopViaBroker(record, identity);
@@ -101,7 +105,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   }
   const request = handingOff ? { ...identity, action: 'pane-rpc' } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: localDeadline }
     : reading ? { ...envelope, ...identity }
-    : { ...identity, id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
+    : { ...identity, ...(followUp ? { action: 'rpc-send' } : {}), id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
   let result;
   try { result = await requestAgentMessage(route, request); }
   catch { throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending'); }
