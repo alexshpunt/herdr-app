@@ -7,9 +7,10 @@ const output = "fixture.typography";
 
 function sample(id, snapshot, caption) {
   const role = snapshot.roles["chrome.tab"];
-  return div().id(id).p(8).font_family(role.family).font_weight(role.weight)
-    .text_size(role.sizeDip).line_height(role.lineHeight)
-    .child(`${caption} ${role.sizeDip.toFixed(2)} DIP`);
+  const label = `${caption} ${role.sizeDip.toFixed(2)} DIP`;
+  return div().id(id).role("group").accessibility_label(label)
+    .p(8).font_family(role.family).font_weight(role.weight)
+    .text_size(role.sizeDip).line_height(role.lineHeight).child(label);
 }
 
 export default class TypographyProbe extends View {
