@@ -1304,6 +1304,7 @@ mod tests {
 
     #[test]
     fn interface_size_persists_and_resets_independently_of_the_terminal_and_zoom() {
+        let path = crate::test_tmp().join(format!("herdr-settings-reset-interface-{}.json", std::process::id()));
         let saved = r#"{"ui_font":"Segoe UI","ui_font_size":10.5,"ui_font_size_unit":"pt","font":"JetBrains Mono","font_size":12,"terminal_line_height":1.2,"terminal_cell_width":0.95,"zoom":1.25,"mod_preference":42}"#;
         let look = crate::layout::Look::default();
         let mut person = parse_person(saved).unwrap();
@@ -1312,12 +1313,17 @@ mod tests {
         assert_eq!(effective.ui_font_size, 10.5);
         assert_eq!(effective.ui_font_pixels() * effective.zoom, 17.5);
 
+        std::fs::write(&path, roundtrip).unwrap();
+        let before = person.fonts.clone();
         person.fonts.ui_font_size = None;
-        let reset = person_text(&person, &roundtrip).unwrap();
+        let edited = fonts::FontEditor::default().apply(&path, &before, &person.fonts).unwrap().unwrap();
+        let reset = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
         let raw: serde_json::Value = serde_json::from_str(&reset).unwrap();
         assert!(raw.get("ui_font_size").is_none());
         assert_eq!(raw["mod_preference"], 42);
         let reset = Settings::compose(&parse_person(&reset).unwrap(), &look, true);
+        assert_eq!(reset, Settings::compose(&edited, &look, true));
         assert_eq!(raw["ui_font_size_unit"], "pt");
         assert_eq!(reset.ui_font_size, 9.75);
         let metrics = |s: &Settings| (s.font_size, s.terminal_line_height, s.terminal_cell_width, s.zoom);
