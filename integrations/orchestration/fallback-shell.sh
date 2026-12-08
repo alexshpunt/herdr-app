@@ -17,18 +17,28 @@ quote_word() {
 }
 
 zsh_login() {
-  # Only directory names travel in this private, unlinked file. If system
-  # zshenv replaces ZDOTDIR the shell never reads the descriptor; it doesn't
-  # inherit any bootstrap variables or arguments.
-  state=$(mktemp "${TMPDIR:-/tmp}/herdr-zsh.XXXXXXXX") || return
-  if printf '%s\0' herdr-zsh-v1 "$cwd" "${ZDOTDIR+x}" "${ZDOTDIR-}" > "$state"; then
-    {
-      if rm -f -- "$state"; then
-        ZDOTDIR="$revision" exec "$shell" -li
-      fi
-    } 9< "$state"
-  fi
-  rm -f -- "$state"
+  # The installed revision's parent is trusted, unlike an arbitrary TMPDIR.
+  # Create per-process state before exec; even the first system zshenv
+  # must run without a bootstrap descriptor.
+  parent=${revision%/*}
+  ownership=$(stat -Lc '%u:%a' -- "$parent") || return
+  [ "${ownership%:*}" = "$(id -u)" ] || return
+  mode=${ownership#*:}
+  [ "$((0$mode & 022))" -eq 0 ] || return
+  state="$parent/.zsh-startup.$$"
+  # A system zshenv can skip our rc altogether. Discard its leftover only
+  # after that process has exited. Never remove anything besides our data.
+  for previous in "$parent"/.zsh-startup.*; do
+    pid=${previous##*.}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    [ -d "$previous" ] && [ ! -L "$previous" ] || continue
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f -- "$previous/state"
+      rmdir -- "$previous" 2>/dev/null
+    fi
+  done
+  (umask 077; mkdir -- "$state" && printf '%s\0' herdr-zsh-v1 "$cwd" "${ZDOTDIR+x}" "${ZDOTDIR-}" > "$state/state") || return
+  ZDOTDIR="$revision" exec "$shell" -li
 }
 
 flavor=${shell##*/}

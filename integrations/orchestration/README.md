@@ -12,11 +12,11 @@ Three tools start agents. Use `agent`, from this extension, only when the user e
 
 ## Interactive chats
 
-On a Linux host with a Core that advertises both `exit_fallback` and `exit_fallback_ready`, a new App chat loads the target's interactive login profile, then replaces its launcher with Pi. The profile supplies PATH and toolchain managers. A first launch and a recovery before a session is saved both honor a profile's working-directory change. A chat reopened from **Previous sessions**, or recovered with a saved session, restores its configured working folder after loading the profile.
+On a Linux host with a Core that advertises `exit_fallback`, `exit_fallback_ready`, and `exit_fallback_fenced_recovery`, a new App chat loads the target's interactive login profile, then replaces its launcher with Pi. The profile supplies PATH and toolchain managers. A first launch and a recovery before a session is saved both honor a profile's working-directory change. A chat reopened from **Previous sessions**, or recovered with a saved session, restores its configured working folder after loading the profile.
 
 Core arms the shell when it creates the kept terminal. If a ready Pi quits or crashes, Core starts an interactive shell in the same terminal and consumes the recovery record. Loss of Core or the PTY holder instead uses Pi recovery. A recovered Pi confirms readiness after session startup. A deliberate quit also confirms readiness if it comes before that update; Pi does not clear a Core-owned fallback itself. The saved chat remains available in **Previous sessions** without treating the replacement shell as a live Pi.
 
-The replacement Bash, Dash, Fish or Zsh shell keeps Pi’s last working directory after its login startup files load. That includes `sh` when it runs Dash. If a system Zsh startup file redirects `ZDOTDIR` before user files load, or the host uses another shell, the shell loads its own startup files and may change directory as usual.
+The replacement Bash, Dash, Fish or Zsh shell keeps Pi’s last working directory after its login startup files load. That includes `sh` when it runs Dash. If system Zsh startup redirects `ZDOTDIR` or disables `RCS` before user startup, or the host uses another shell, Herdr does not override the shell’s native startup or working directory.
 
 On older Linux cores, both fresh and reopened chats still use the shell-hosted launcher. Updating the App or reloading a running Pi does not change its launch shape. Update Core on the target machine first, then quit Pi and reopen the saved chat.
 

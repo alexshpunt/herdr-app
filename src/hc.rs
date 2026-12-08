@@ -435,9 +435,13 @@ pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.get", "te
 /// take `recover: {command, folder, env}`). Without it the old one-shot `recover` argv stays in use.
 pub const RECOVERY_RECORD: &str = "recovery_record";
 /// Core can hand the same kept PTY to a login shell after the root process exits.
-pub const EXIT_FALLBACK: &str = "exit_fallback";
-/// The recovered writer can end the stabilization window when it is ready.
-pub const EXIT_FALLBACK_READY: &str = "exit_fallback_ready";
+const EXIT_FALLBACK: &str = "exit_fallback";
+/// Require readiness and correct handoff of the inherited fence as well as a shell fallback.
+const LOGIN_EXIT_FALLBACK_FEATURES: &[&str] = &[
+    EXIT_FALLBACK,
+    "exit_fallback_ready",
+    "exit_fallback_fenced_recovery",
+];
 
 /// What an agent launch tells the core about bringing the agent back: the terminal's name and,
 /// for a Pi, the command that reopens it before the Pi itself has set a better one.
@@ -770,7 +774,9 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
     }
 
-    pub fn target_supports(&self, on: Option<&str>, required: &[&str]) -> Result<bool> {
+    /// The launch target must be able to recover and hand a fenced Pi's PTY to an interactive shell.
+    pub fn target_supports_login_exit_fallback(&self, on: Option<&str>) -> Result<bool> {
+        let required = LOGIN_EXIT_FALLBACK_FEATURES;
         let Some(on) = on else { return Ok(required.iter().all(|feature| self.supports(feature))) };
         let listing = self.call("machine.list", json!({}))?;
         let machines = listing["machines"].as_array().ok_or_else(|| anyhow!("machine.list returned no machines"))?;
@@ -1482,17 +1488,27 @@ mod tests {
     }
 
     #[test]
+    fn local_recovery_readiness_alone_does_not_enable_login_exit_fallback() {
+        let (core, _frames) = fixture_core(json!({"features":["exit_fallback","exit_fallback_ready"]}));
+        assert!(!core.target_supports_login_exit_fallback(None).unwrap());
+    }
+
+    #[test]
     fn machine_capabilities_follow_the_target_and_run_arms_its_shell_atomically() {
-        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback","exit_fallback_ready"]}));
-        let peer = answer_calls(&core, frames, vec!["machine.list", "machine.list", "terminal.run"], |method, _| if method == "machine.list" {
-            Ok(json!({"machines":[{"name":"old","features":["exit_fallback"]}, {"name":"remote","features":["exit_fallback","exit_fallback_ready"]}]}))
+        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}));
+        let peer = answer_calls(&core, frames, vec!["machine.list", "machine.list", "machine.list", "terminal.run"], |method, _| if method == "machine.list" {
+            Ok(json!({"machines":[
+                {"name":"old","features":["exit_fallback"]},
+                {"name":"readiness-only","features":["exit_fallback","exit_fallback_ready"]},
+                {"name":"remote","features":["exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}
+            ]}))
         } else {
             Ok(json!({"address":"remote/t3"}))
         });
-        let required = [EXIT_FALLBACK, EXIT_FALLBACK_READY];
-        assert!(core.target_supports(None, &required).unwrap());
-        assert!(!core.target_supports(Some("old"), &required).unwrap());
-        assert!(core.target_supports(Some("remote"), &required).unwrap());
+        assert!(core.target_supports_login_exit_fallback(None).unwrap());
+        assert!(!core.target_supports_login_exit_fallback(Some("old")).unwrap());
+        assert!(!core.target_supports_login_exit_fallback(Some("readiness-only")).unwrap());
+        assert!(core.target_supports_login_exit_fallback(Some("remote")).unwrap());
         let argv = ["/bin/sh", "/private/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"].map(str::to_owned);
         let relaunch = Relaunch {
             name: None,
@@ -1502,7 +1518,7 @@ mod tests {
         let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), Some("remote"), None, json!({}), &relaunch).unwrap();
         assert_eq!(address, "remote/t3");
         let calls = peer.join().unwrap();
-        let launch = &calls[2];
+        let launch = &calls[3];
         assert_eq!(launch["on"], "remote");
         assert_eq!(launch["keep"], true);
         assert_eq!(launch["exit_fallback"], json!({"argv":["/bin/zsh","-li"],"env_policy":"login"}));

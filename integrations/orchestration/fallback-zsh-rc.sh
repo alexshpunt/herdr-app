@@ -5,14 +5,22 @@
   __herdr_stage=${${(%):-%N}:t}
   if [[ ! -v __herdr_revision ]]; then
     __herdr_revision=$ZDOTDIR
-    if ! { builtin read -r -d '' -u 9 __herdr_marker && [[ $__herdr_marker == herdr-zsh-v1 ]] &&
-           builtin read -r -d '' -u 9 __herdr_cwd &&
-           builtin read -r -d '' -u 9 __herdr_zdotdir_set &&
-           builtin read -r -d '' -u 9 __herdr_zdotdir; }; then
-      unset __herdr_cwd __herdr_zdotdir_set __herdr_zdotdir
+    # The launcher created a 0700 directory under a parent writable only
+    # by this user. Do not follow links or give any startup script an fd.
+    __herdr_startup="${__herdr_revision:h}/.zsh-startup.$$"
+    if [[ -d $__herdr_startup && ! -L $__herdr_startup && -f $__herdr_startup/state && ! -L $__herdr_startup/state ]]; then
+      if ! {
+        builtin read -r -d '' __herdr_marker && [[ $__herdr_marker == herdr-zsh-v1 ]] &&
+          builtin read -r -d '' __herdr_cwd &&
+          builtin read -r -d '' __herdr_zdotdir_set &&
+          builtin read -r -d '' __herdr_zdotdir
+      } < "$__herdr_startup/state"; then
+        unset __herdr_cwd __herdr_zdotdir_set __herdr_zdotdir
+      fi
+      command rm -f -- "$__herdr_startup/state"
+      command rmdir -- "$__herdr_startup"
     fi
-    exec 9<&-
-    unset __herdr_marker
+    unset __herdr_marker __herdr_startup
   fi
   if [[ ${__herdr_zdotdir_set-} == x ]]; then
     ZDOTDIR=$__herdr_zdotdir

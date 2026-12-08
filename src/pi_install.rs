@@ -377,7 +377,7 @@ impl LoginExec {
 pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> Result<Vec<String>, String> {
     let receipt = ensure(core, on)?;
     interactive_argv(&receipt, on, args, || {
-        core.target_supports(on, &[crate::hc::EXIT_FALLBACK, crate::hc::EXIT_FALLBACK_READY])
+        core.target_supports_login_exit_fallback(on)
             .map_err(|error| format!("{error:#}"))
     })
 }

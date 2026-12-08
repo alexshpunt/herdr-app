@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -334,11 +334,11 @@ for (const name of Object.keys(shellProfiles)) {
     });
   }
 }
-async function observeFallbackPrompt(f, fallback, wrap = argv => argv) {
+async function observeFallbackPrompt(f, fallback, wrap = argv => argv, command = 'fallback-probe after-exit') {
   const argv = wrap([executable('python3'), '-c', ptyDriver, '/bin/sh', fallback, f.shell]);
   const { stdout } = await run(argv[0], argv.slice(1), {
     cwd: f.finalCwd,
-    env: { ...f.env, TEST_PTY_COMMAND: 'fallback-probe after-exit', TEST_LEGACY_EXIT: '1' },
+    env: { ...f.env, TEST_PTY_COMMAND: command, TEST_LEGACY_EXIT: '1' },
     timeout: 10_000,
   });
   const result = JSON.parse(stdout);
@@ -368,26 +368,63 @@ const mount = executable('mount');
 // To exercise a system zshenv without changing the machine, mount a private
 // /etc over the real one in a user/mount namespace. Opt-in where permitted.
 const runSystemZshenv = process.env.HERDR_LOGIN_TEST_ZSHENV === '1';
-test('Zsh honors a system zshenv that redirects ZDOTDIR without leaking bootstrap state', {
-  skip: process.platform !== 'linux' || !zsh || !unshare || !mount || !executable('python3') ||
-    (!runSystemZshenv && 'set HERDR_LOGIN_TEST_ZSHENV=1 on Linux allowing private user/mount namespaces'),
-}, async t => {
-  const f = await fixture(t, 'zsh', zsh);
-  const etc = path.join(f.home, 'fixture-etc');
-  await mkdir(path.join(etc, 'zsh'), { recursive: true });
-  const global = 'export ZDOTDIR="$HOME/redirected zsh"\n';
-  for (const relativePath of ['zshenv', 'zsh/zshenv']) await writeFile(path.join(etc, relativePath), global);
-  const redirected = path.join(f.home, 'redirected zsh');
-  await mkdir(redirected);
-  for (const rc of ['.zprofile', '.zshrc', '.zlogin']) {
-    await writeFile(path.join(redirected, rc), shellProfiles.zsh['zsh config/' + rc] +
-      (rc === '.zshrc' ? "export TEST_INTERACTIVE=from-system-zdotdir\nPROMPT='__HERDR_FIXTURE_PROMPT__ '\n" : ''));
-  }
-  const observed = await observeFallbackPrompt(f, await stageFallbackRevision(f.home), argv => [
-    unshare, '--user', '--map-root-user', '--mount', '--propagation', 'private',
-    '/bin/sh', '-c', '"$1" --bind "$2" /etc || exit; shift 2; exec "$@"', 'test-zshenv',
-    mount, etc, ...argv,
-  ]);
-  assert.equal(observed.interactive, 'from-system-zdotdir');
-  assert.equal(observed.cwd, f.moved, 'the selected native profile may choose its own folder');
-});
+const recordZshFds = `
+if [[ -e /proc/$$/fd/9 ]]; then shell_fd=present; else shell_fd=absent; fi
+/bin/sh -c 'if [ -e /proc/$$/fd/9 ]; then printf present; else printf absent; fi'
+printf ' %s\\n' "$shell_fd"
+`;
+for (const startup of ['ordinary', 'redirected ZDOTDIR', 'RCS disabled']) {
+  test(`Zsh system startup (${startup}) and prompt never inherit a bootstrap fd`, {
+    skip: process.platform !== 'linux' || !zsh || !unshare || !mount || !executable('python3') ||
+      (!runSystemZshenv && 'set HERDR_LOGIN_TEST_ZSHENV=1 on Linux allowing private user/mount namespaces'),
+  }, async t => {
+    const f = await fixture(t, 'zsh', zsh);
+    const sharedTmp = path.join(f.home, 'shared tmp');
+    await mkdir(sharedTmp);
+    await chmod(sharedTmp, 0o777);
+    f.env.TMPDIR = sharedTmp;
+    const etc = path.join(f.home, 'fixture-etc');
+    await mkdir(path.join(etc, 'zsh'), { recursive: true });
+    const nativeStartup = startup === 'redirected ZDOTDIR'
+      ? 'export ZDOTDIR="$HOME/redirected zsh"\n'
+      : startup === 'RCS disabled' ? 'unsetopt RCS\n' : '';
+    const global = `{ ${recordZshFds} } > "$HOME/global-fds"\n${nativeStartup}PROMPT='__HERDR_FIXTURE_PROMPT__ '\n`;
+    for (const relativePath of ['zshenv', 'zsh/zshenv']) await writeFile(path.join(etc, relativePath), global);
+    const redirected = path.join(f.home, 'redirected zsh');
+    await mkdir(redirected);
+    for (const rc of ['.zprofile', '.zshrc', '.zlogin']) {
+      await writeFile(path.join(redirected, rc), shellProfiles.zsh['zsh config/' + rc] +
+        (rc === '.zshrc' ? 'export TEST_INTERACTIVE=from-system-zdotdir\n' : ''));
+    }
+    const command = `{ ${recordZshFds.trim().replaceAll('\n', '; ')}; } > "$HOME/prompt-fds"; "$HOME/bin/test-node" "$HOME/Pi entrypoint.cjs"`;
+    const runInFixture = argv => [
+      unshare, '--user', '--map-root-user', '--mount', '--propagation', 'private',
+      '/bin/sh', '-c', '"$1" --bind "$2" /etc || exit; shift 2; exec "$@"', 'test-zshenv',
+      mount, etc, ...argv,
+    ];
+    const fallback = await stageFallbackRevision(f.home);
+    const observed = await observeFallbackPrompt(f, fallback, runInFixture, command);
+    for (const phase of ['global', 'prompt']) {
+      assert.equal((await readFile(path.join(f.home, phase + '-fds'), 'utf8')).trim(), 'absent absent',
+        `${phase} startup shell and its child must not inherit fd 9`);
+    }
+    assert.equal(observed.interactive, startup === 'ordinary' ? 'loaded'
+      : startup === 'redirected ZDOTDIR' ? 'from-system-zdotdir' : undefined);
+    assert.equal(observed.cwd, startup === 'redirected ZDOTDIR' ? f.moved : f.finalCwd);
+    assert.deepEqual(await readdir(sharedTmp), []);
+    const metadata = async () => (await readdir(f.home)).filter(name => name.startsWith('.zsh-startup.'));
+    if (startup !== 'ordinary') {
+      const leftovers = await metadata();
+      assert.equal(leftovers.length, 1, 'a skipped user rc leaves one private receipt');
+      const leftover = path.join(f.home, leftovers[0]);
+      assert.equal((await stat(leftover)).mode & 0o777, 0o700);
+      assert.equal((await stat(path.join(leftover, 'state'))).mode & 0o777, 0o600);
+      // The old shell has exited. The next normal startup reaps its receipt.
+      for (const relativePath of ['zshenv', 'zsh/zshenv']) {
+        await writeFile(path.join(etc, relativePath), "PROMPT='__HERDR_FIXTURE_PROMPT__ '\n");
+      }
+      await observeFallbackPrompt(f, fallback, runInFixture, command);
+    }
+    assert.deepEqual(await metadata(), [], 'the normal startup consumes its receipt');
+  });
+}
