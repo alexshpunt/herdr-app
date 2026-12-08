@@ -171,6 +171,8 @@
       "legacy.pasteRpcShell": { "category": "code", "family": "Cascadia Mono", "sizeDip": 14, "weight": 400, "lineHeight": null, "lineHeightDip": null },
       "legacy.pasteShell": { "category": "code", "family": "Cascadia Mono", "sizeDip": 12, "weight": 400, "lineHeight": null, "lineHeightDip": null },
       "legacy.stereoChrome": { "category": "interface", "family": "Segoe UI", "sizeDip": 12, "weight": 400, "lineHeight": null, "lineHeightDip": null },
+      "legacy.stereoDiagramLabel": { "category": "interface", "family": "Arial", "sizeDip": 13, "weight": 400, "lineHeight": null, "lineHeightDip": null },
+      "legacy.stereoDiagramTitle": { "category": "interface", "family": "Arial", "sizeDip": 13, "weight": 700, "lineHeight": null, "lineHeightDip": null },
       "legacy.stereoHistory": { "category": "terminal", "family": "JetBrains Mono", "sizeDip": 9, "weight": 400, "lineHeight": null, "lineHeightDip": 14.3 },
       "legacy.stereoPreview": { "category": "interface", "family": "Segoe UI", "sizeDip": 13.3333333, "weight": 400, "lineHeight": null, "lineHeightDip": 20 },
       "legacy.stereoPreviewCode": { "category": "code", "family": "Cascadia Mono", "sizeDip": 9, "weight": 400, "lineHeight": null, "lineHeightDip": null },

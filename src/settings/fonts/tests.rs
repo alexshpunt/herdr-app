@@ -93,7 +93,7 @@ fn draft_and_failed_or_noop_writes_do_not_advance_the_live_revision() {
     let original = r#"{"ui_font_size":10,"ui_font_size_unit":"pt"}"#;
     std::fs::write(&path, original).unwrap();
     let mut person = load_person_file(&path).unwrap();
-    let compose = |p| Settings::compose(p, &crate::layout::Look::default(), true);
+    let compose = |p: &Person| Settings::compose(p, &crate::layout::Look::default(), true);
     let saved = crate::settings::get();
     set(compose(&person));
     let initial = crate::ui_scale::typography();

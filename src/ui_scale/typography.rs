@@ -425,7 +425,7 @@ fn semantic_roles(categories: &Categories) -> BTreeMap<&'static str, Role> {
 }
 
 // Compatibility values copied from the old consumers, not used by the semantic roles above.
-fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'static str, Role); 13] {
+fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'static str, Role); 15] {
     const STEREO_CHROME: f32 = 12.0;
     const STEREO_HISTORY_RANGE: std::ops::RangeInclusive<f32> = 9.0..=14.0;
     const STEREO_HISTORY_LINE_RATIO: f64 = 1.32;
@@ -437,6 +437,8 @@ fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'stati
     const LEGACY_PREVIEW_LEADING: f64 = 1.45;
     const PASTE_RPC: f32 = 14.0;
     const WINDOWS_PASTE_FAMILY: &str = "Segoe UI";
+    const STEREO_DIAGRAM_FAMILY: &str = "Arial";
+    const STEREO_DIAGRAM_SIZE: f32 = 13.0;
 
     use Category::{Code, Interface, Terminal};
     let role = |category, family: &str, size_dip, weight, line_height_dip| Role {
@@ -507,6 +509,26 @@ fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'stati
                 &s.ui_font_family,
                 preview_size - STEREO_PREVIEW_META_DELTA,
                 WEIGHTS.body,
+                None,
+            ),
+        ),
+        (
+            "legacy.stereoDiagramLabel",
+            role(
+                Interface,
+                STEREO_DIAGRAM_FAMILY,
+                STEREO_DIAGRAM_SIZE,
+                WEIGHTS.body,
+                None,
+            ),
+        ),
+        (
+            "legacy.stereoDiagramTitle",
+            role(
+                Interface,
+                STEREO_DIAGRAM_FAMILY,
+                STEREO_DIAGRAM_SIZE,
+                WEIGHTS.strong,
                 None,
             ),
         ),
