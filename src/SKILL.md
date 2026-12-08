@@ -20,8 +20,9 @@ prints the built-in command list even without an open window. Do not launch bare
 the app when needed; herdr-core keeps its terminals and agents running. Do not
 stop or restart the person's core.
 
-`app.check_updates` checks for newer releases. Settings reports "Up to date"
-only after a successful check; on failure, check the connection and retry.
+`app.check_updates` checks for newer releases on demand, even when automatic
+checks are off. When Settings → Updates finds a version available, use
+`app.download_update` to stage it and `app.update` to restart into it.
 Package-managed cores are checked but updated through their package manager.
 Dismiss a core update error with its × or `overlay.close {id:"core-update-error"}`;
 it stays dismissed until the error changes or the update recovers.

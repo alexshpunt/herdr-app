@@ -54,11 +54,12 @@ export default class WorkspaceChrome extends View {
         .text_color(dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .on_click(action).child(svg(`mods/workspace-chrome/${icon}.svg`).size(uiSize(14)))
         .when(!collapsed, el => el.child(label));
-      const ready = div().size(uiSize(6)).rounded_full().bg(t.accent);
+      const { app, mode } = updates();
+      const dot = div().size(uiSize(6)).rounded_full().bg(t.accent);
       return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(uiSize(8)).pt(uiSize(4)).pb(uiSize(8)).text_size(uiText.body)
         .when(collapsed, el => el.px(0).items_center())
         .child(row("settings", "settings", "Settings", false, () => run("app.settings"))
-          .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(uiSize(5)).right(uiSize(6)) : ready)))
+          .when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(collapsed ? dot.absolute().top(uiSize(5)).right(uiSize(6)) : dot)))
         .child(row("machine", "plus", "Add machine", true, () => run("mod.open", { name: "machine-add" })));
     }
     return h_flex().size_full().bg(t.chrome).pl(uiSize(collapsed ? 6 : 14)).pr(uiSize(10)).gap(uiSize(4)).items_center().text_size(uiText.body)
