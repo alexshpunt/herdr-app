@@ -1671,7 +1671,7 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
                 this.pi.selection = {{path: "/fixture/project", name: "Project"}};
             }}
             if ({project_read_only}) {{
-                pm.resolved = {{projectWritable: true}};
+                pm.resolved = {{scopes: ["global", "project"], projectWritable: true}};
                 pm.extensions = [{{...page.schema.extension, projectWritable: false}}];
                 pm.pages.set(page.id, {{...page, scope: "project", source: pm, stores: {{...page.stores,
                     project: {{revision: "project", values: {{enabled: {{value: true, overridden: true, origin: "project"}}}}}},
