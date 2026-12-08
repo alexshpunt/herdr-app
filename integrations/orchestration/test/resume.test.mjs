@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createResume, resumeArgv } from '../resume.mjs';
 
@@ -187,8 +190,77 @@ const interactiveEnv = {
 };
 const interactiveOwner = { pid: 42, keep: true, exit_fallback: { argv: ['/bin/bash', '-li'], env_policy: 'login' } };
 
+const readinessFeatures = ['recovery_record', 'exit_fallback', 'exit_fallback_ready', 'exit_fallback_fenced_recovery'];
+const scopedLogin = { ...interactiveEnv, HC_SCOPE: 'this-launch' };
+
+test('a readiness-only Core gets the original recovery command even when Pi already has a shell fallback', async () => {
+  const core = recordCore({ owner: interactiveOwner, features: readinessFeatures.slice(0, -1) });
+  await recorded(core, { env: scopedLogin }).update(state());
+  assert.deepEqual(core.recovery.command, command());
+  assert.ok(core.calls.every(([method]) => method !== 'terminal.exit_fallback'));
+});
+
+test('a recovery revision retry cannot carry a direct command to a replacement Core connection', {
+  skip: process.platform === 'win32' && 'the isolated hc fixture uses a Unix executable',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'herdr-resume-peer-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hc = join(dir, 'fixture-hc.mjs');
+  const log = join(dir, 'keeps.jsonl');
+  await writeFile(hc, `#!/usr/bin/env node
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const owner = ${JSON.stringify(interactiveOwner)};
+const features = ${JSON.stringify(readinessFeatures)};
+const log = ${JSON.stringify(log)};
+if (process.argv[2] === 'get') {
+  console.log(JSON.stringify(owner));
+  process.exit();
+}
+if (process.argv[2] !== 'connect') process.exit(1);
+const started = ${JSON.stringify(join(dir, 'started'))};
+const complete = !existsSync(started);
+if (complete) writeFileSync(started, '');
+let retiring = false;
+createInterface({ input: process.stdin }).on('line', line => {
+  if (retiring) return;
+  const { id, method, params } = JSON.parse(line);
+  const reply = (result, done) => process.stdout.write(JSON.stringify({ id, result }) + '\\n', done);
+  if (method === 'hello') return reply({ features: complete ? features : features.slice(0, -1) });
+  if (method === 'terminal.get') return reply(owner);
+  if (method === 'terminal.exit_fallback') return reply({ exit_fallback: owner.exit_fallback });
+  if (method !== 'terminal.keep') process.exit(1);
+  appendFileSync(log, JSON.stringify({ complete, command: params.recover.command }) + '\\n');
+  if (complete) {
+    retiring = true;
+    const error = { message: 'revision changed', data: { kind: 'conflict' } };
+    process.stdout.write(JSON.stringify({ id, error }) + '\\n', () => process.exit());
+  } else {
+    reply({ keep: true }, () => process.exit());
+  }
+});
+`, { mode: 0o700 });
+  const previous = process.env.HC_BIN;
+  process.env.HC_BIN = hc;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HC_BIN;
+    else process.env.HC_BIN = previous;
+  });
+  const resume = createResume({
+    pid: 42, env: { ...env, ...scopedLogin, HC_BIN: hc }, argv: ['/node', '/pi/cli.js'], execPath: '/node',
+    processObject: new EventEmitter(), debounceMs: 0, retryBaseMs: 1, retryCapMs: 4,
+  });
+  const writes = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  await resume.update(state());
+  for (let waited = 0; (await writes()).length < 2 && waited < 2000; waited += 10) await delay(10);
+  assert.deepEqual(await writes(), [
+    { complete: true, command: ['/bin/sh', interactiveEnv.HERDR_PI_LOGIN_EXEC, '/bin/bash', ...command()] },
+    { complete: false, command: command() },
+  ]);
+});
+
 test('after moving a login-exec Pi, cold recovery sources its profile and quit only refreshes the shell cwd', async () => {
-  const core = recordCore({ owner: interactiveOwner, features: ['recovery_record', 'exit_fallback'] });
+  const core = recordCore({ owner: interactiveOwner, features: readinessFeatures });
   const resume = recorded(core, { env: interactiveEnv });
   const first = state();
   const moved = state({ sessionFile: '/new/session.jsonl', folder: '/new' });
@@ -209,9 +281,6 @@ test('after moving a login-exec Pi, cold recovery sources its profile and quit o
   assert.deepEqual(core.calls.at(-1), ['terminal.exit_fallback', { terminal: 't7' }]);
   assert.equal(core.keeps.length, 2, 'Core will consume its armed record on exit');
 });
-
-const readinessFeatures = ['recovery_record', 'exit_fallback', 'exit_fallback_ready'];
-const scopedLogin = { ...interactiveEnv, HC_SCOPE: 'this-launch' };
 
 test('a recovered direct Pi confirms readiness after its durable record and never clears the fallback by hand', async () => {
   const core = recordCore({ owner: interactiveOwner, features: readinessFeatures });

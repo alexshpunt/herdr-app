@@ -3533,6 +3533,7 @@ impl AppWindow {
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        labels["herdr.launch-target"] = json!(if on.is_some() { "ssh" } else { "local" });
         if let Some(owner) = owner {
             // `assignment` only carries a restored agent's original task to the launch label.
             let mut bound = owner.clone();
@@ -8293,6 +8294,11 @@ fn gui_v2_unavailable<'a>(record: &'a Value, pi: Option<&'a Value>, renderer: bo
     }
     if crate::agents::rpc_pane(record).is_some() { return None; }
     let Some(pi) = pi else { return Some("Wait for Pi to start, or reload Pi to load the Herdr integration."); };
+    // The App knows the peer address even for panes opened before the launch
+    // target label was added. Do not surface an older extension's local advice.
+    if pi["pid"] != record["pid"] && record["address"].as_str().is_some_and(|address| address.contains('/')) {
+        return Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI.");
+    }
     if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
         return Some(reason);
     }
@@ -8674,6 +8680,13 @@ mod tests {
             assert_eq!(labels["herdr.relation"], relation);
         }
     }
+    #[test]
+    fn chat_launch_labels_tell_pi_whether_it_was_opened_over_ssh() {
+        for (target, expected) in [(None, "local"), (Some("peer"), "ssh")] {
+            let labels = super::AppWindow::launch_labels("sp1", "tb1", target, None, None);
+            assert_eq!(labels["herdr.launch-target"], expected);
+        }
+    }
     include!("window/pane_view_tests.rs");
     include!("window/mod_reload_tests.rs");
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
@@ -9020,6 +9033,10 @@ mod tests {
         assert_eq!(super::gui_v2_unavailable(&record, Some(&pi), true), None);
         pi["pid"] = json!(18);
         assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("Previous sessions"));
+        record["address"] = json!("peer/t1");
+        pi["rpcRefusal"] = json!("Update Herdr Core and reopen from Previous sessions.");
+        assert_eq!(super::gui_v2_unavailable(&record, Some(&pi), true),
+            Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
     }
 
     #[test]

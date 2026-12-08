@@ -471,9 +471,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     handoffSupport = undefined;
     handoffRefusal = undefined;
     if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
-      handoffRefusal = process.platform === 'linux'
-        ? 'This Pi is running inside a shell. Update Herdr Core on this machine before quitting and reopening it from Previous sessions.'
-        : 'GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.';
+      if (owner.labels?.['herdr.launch-target'] === 'ssh') {
+        handoffRefusal = 'SSH chats still run inside a shell and cannot use GUI v2. Use TUI.';
+      } else if (process.platform === 'linux' && owner.labels?.['herdr.launch-target'] === 'local') {
+        handoffRefusal = 'This Pi is running inside a shell. Update the local Herdr Core before quitting and reopening it from Previous sessions.';
+      } else {
+        // Older panes may not have a target label. The App can give more
+        // specific migration advice using the terminal's qualified address.
+        handoffRefusal = process.platform === 'linux'
+          ? 'This Pi is running inside a shell and cannot use GUI v2. Use TUI.'
+          : 'GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.';
+      }
     } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
       try { handoffSupport = await paneHandoffSupport(pi, ctx, owner, promptReference); }
       catch (value) {
