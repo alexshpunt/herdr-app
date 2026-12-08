@@ -58,9 +58,21 @@ test('real Pi behind a wrapper shell stays quiet in a terminal it does not own',
   const root = await mkdtemp(path.join(tmpdir(),'herdr-nested-pi-'));
   try {
     // The terminal's root and foreground process is the wrapper shell, PID 1 here, as for a replicate copy.
-    // HC_BIN is Node itself, so `hc get t1 --json` runs the script `get` in Pi's working directory on every platform.
-    const calls = path.join(root,'hc-calls.log'), hc = process.execPath;
-    await writeFile(path.join(root,'get'), `require('node:fs').appendFileSync(${JSON.stringify(calls)}, ['get', ...process.argv.slice(2)].join(' ') + '\\n');\nprocess.stdout.write(JSON.stringify({ address: 't1', pid: 1, foreground: { pid: 1, name: 'bash' }, labels: {} }));\n`);
+    // HC_BIN is Node itself, so the real CoreRpc launches this local `connect` fixture.
+    const calls = path.join(root, 'hc-calls.log'), hc = process.execPath;
+    await writeFile(path.join(root, 'connect'), `
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const replies = {
+  hello: { features: [] },
+  'terminal.get': { address: 't1', keep: true, pid: 1, foreground: { pid: 1, name: 'bash' }, labels: {} },
+};
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  appendFileSync(${JSON.stringify(calls)}, method + '\\n');
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: replies[method] ?? null }) + '\\n');
+});
+`);
     const run = await new PiIntegrationTest({ testName:'herdr-nested-pi',cwd:root, artifactsDir:path.resolve(here,'../.tmp/test-runs'), isolateUserResources:true, transport:'tui', rawMode:false,
       extensions:[path.resolve(here,'../index.ts')],tools:['agent'],
       environment:{HC_TERMINAL_ID:'t1',HC_TERMINAL_SOCKET:path.join(root,'core.sock'),HC_BIN:hc},
@@ -70,6 +82,7 @@ test('real Pi behind a wrapper shell stays quiet in a terminal it does not own',
     const rendered = await readFile(path.resolve(here,'../.tmp/test-runs/herdr-nested-pi/tui-rendered.log'),'utf8');
     assert.ok(rendered.length > 0);
     const invoked = (await readFile(calls,'utf8')).trim().split('\n');
-    assert.ok(invoked.length > 0 && invoked.every(line => line === 'get t1 --json'), invoked.join('\n'));
+    assert.ok(invoked.includes('terminal.get'), 'the running Pi must check terminal ownership');
+    assert.ok(invoked.every(method => method === 'hello' || method === 'terminal.get'), invoked.join('\n'));
   } finally { await rm(root,{recursive:true,force:true}); }
 });
