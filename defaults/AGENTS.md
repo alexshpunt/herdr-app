@@ -1939,6 +1939,14 @@ All of it is in `herdr.d.ts`. In short:
   For helper ownership, include `helperRelations` in that loop. A change to
   `helperRelationsRevision()` invalidates previous relation answers; re-read them with
   `helperRelations(addresses)`. Track agent/session changes separately.
+- Parked agents: watch `parkedAgents` and use `parkedAgentsRevision()` to invalidate
+  cached `parkedAgents("list")` results. Check `parkedAgentsCapability(address)` for the
+  affected terminals before offering Park. For `parkedAgents("park", { owner, target,
+  revision })`, use exact terminal and session identities and the target's per-edge
+  `revision` from `helperRelations()`. Only a confirmed `outcome: "parked"` means the
+  child closed and its bookmark is durable. An `effect: "unknown"` needs verification
+  before closing anything else. Use `parkedAgents("restore", { id })` for a user-owned,
+  unfocused restore, or `parkedAgents("forget", { id })` to remove only the bookmark.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all; values survive a restart), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),

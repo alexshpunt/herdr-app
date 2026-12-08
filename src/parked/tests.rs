@@ -13,6 +13,9 @@ struct Fake {
     snapshot: Option<Value>,
     /// (session file exists, folder exists)
     files: (bool, bool),
+    fail_park_commit: bool,
+    new_descendant_after_write: Option<Value>,
+    close_labels: Vec<Value>,
     machines: Value,
     killed: Vec<String>,
 }
@@ -29,68 +32,93 @@ fn b64(value: &Value) -> String {
 
 fn core(state: &Shared) -> Arc<Core> {
     let state = state.clone();
-    crate::hc::test_rpc(move |rpc| {
-        let mut fake = state.lock().unwrap();
-        let p = &rpc["params"];
-        let name = p["name"].as_str().unwrap_or_default().to_owned();
-        match rpc["method"].as_str().unwrap() {
-            "doc.get" => {
-                let (value, version) = fake.docs.get(&name).cloned().unwrap_or((Value::Null, 0));
-                Ok(json!({"value": value, "version": version}))
-            }
-            "doc.set" => {
-                if fake.conflicts > 0 {
-                    fake.conflicts -= 1;
-                    return Err(conflict());
+    crate::hc::test_rpc_with_hello(
+        json!({"features":["recovery_record"],"methods":["doc.get","doc.set","doc.list"]}),
+        move |rpc| {
+            let mut fake = state.lock().unwrap();
+            let p = &rpc["params"];
+            let name = p["name"].as_str().unwrap_or_default().to_owned();
+            match rpc["method"].as_str().unwrap() {
+                "doc.get" => {
+                    let (value, version) =
+                        fake.docs.get(&name).cloned().unwrap_or((Value::Null, 0));
+                    Ok(json!({"value": value, "version": version}))
                 }
-                let current = fake.docs.get(&name).map_or(0, |(_, version)| *version);
-                if p["version"].as_u64() != Some(current) {
-                    return Err(conflict());
-                }
-                fake.docs.insert(name, (p["value"].clone(), current + 1));
-                Ok(json!({"version": current + 1}))
-            }
-            "doc.list" => {
-                let prefix = p["prefix"].as_str().unwrap_or_default();
-                let docs: Vec<Value> = fake
-                    .docs
-                    .iter()
-                    .filter(|(n, _)| n.starts_with(prefix))
-                    .map(|(n, (_, v))| json!({"name": n, "version": v}))
-                    .collect();
-                Ok(json!({"docs": docs}))
-            }
-            "terminal.get" => {
-                let address = p["terminal"].as_str().unwrap();
-                fake.terminals.get(address).cloned().ok_or_else(
-                    || json!({"message": "no such terminal", "data": {"kind": "not_found"}}),
-                )
-            }
-            "terminal.label" => Ok(json!({})),
-            "terminal.kill" => {
-                let address = p["terminal"].as_str().unwrap().to_owned();
-                fake.killed.push(address.clone());
-                let record = fake.terminals.get_mut(&address).unwrap();
-                record["state"] = json!("finished");
-                record["reason"] = json!("killed");
-                Ok(record.clone())
-            }
-            "machine.list" => Ok(fake.machines.clone()),
-            "machine.exec" => {
-                let argv = p["argv"].as_array().unwrap();
-                let out = if argv[1] == "-e" {
-                    json!({"file": fake.files.0, "folder": fake.files.1})
-                } else {
-                    match fake.snapshot.clone() {
-                        Some(snapshot) => json!({"outcome": "inspected", "snapshot": snapshot}),
-                        None => return Ok(json!({"code": 1, "timed_out": false, "stderr": ""})),
+                "doc.set" => {
+                    if fake.conflicts > 0 {
+                        fake.conflicts -= 1;
+                        return Err(conflict());
                     }
-                };
-                Ok(json!({"code": 0, "timed_out": false, "stdout": b64(&out)}))
+                    let current = fake.docs.get(&name).map_or(0, |(_, version)| *version);
+                    if p["version"].as_u64() != Some(current) {
+                        return Err(conflict());
+                    }
+                    if is_doc_name(&name) {
+                        if fake.fail_park_commit
+                            && items(&p["value"]).any(|(_, item)| item["state"] == "parked")
+                        {
+                            return Err(json!({"message":"bookmark commit unavailable"}));
+                        }
+                        if items(&p["value"]).any(|(_, item)| item["state"] == "closing")
+                            && let Some(descendant) = fake.new_descendant_after_write.take()
+                        {
+                            fake.terminals
+                                .insert(descendant["address"].as_str().unwrap().into(), descendant);
+                        }
+                    }
+                    fake.docs.insert(name, (p["value"].clone(), current + 1));
+                    Ok(json!({"version": current + 1}))
+                }
+                "doc.list" => {
+                    let prefix = p["prefix"].as_str().unwrap_or_default();
+                    let docs: Vec<Value> = fake
+                        .docs
+                        .iter()
+                        .filter(|(n, _)| n.starts_with(prefix))
+                        .map(|(n, (_, v))| json!({"name": n, "version": v}))
+                        .collect();
+                    Ok(json!({"docs": docs}))
+                }
+                "terminal.list" => Ok(
+                    json!({"terminals":fake.terminals.values().collect::<Vec<_>>(), "machines":fake.machines["machines"]}),
+                ),
+                "terminal.get" => {
+                    let address = p["terminal"].as_str().unwrap();
+                    fake.terminals.get(address).cloned().ok_or_else(
+                        || json!({"message": "no such terminal", "data": {"kind": "not_found"}}),
+                    )
+                }
+                "terminal.label" => {
+                    fake.close_labels.push(p["labels"].clone());
+                    Ok(json!({}))
+                }
+                "terminal.kill" => {
+                    let address = p["terminal"].as_str().unwrap().to_owned();
+                    fake.killed.push(address.clone());
+                    let record = fake.terminals.get_mut(&address).unwrap();
+                    record["state"] = json!("finished");
+                    record["reason"] = json!("killed");
+                    Ok(record.clone())
+                }
+                "machine.list" => Ok(fake.machines.clone()),
+                "machine.exec" => {
+                    let argv = p["argv"].as_array().unwrap();
+                    let out = if argv[1] == "-e" {
+                        json!({"file": fake.files.0, "folder": fake.files.1})
+                    } else {
+                        match fake.snapshot.clone() {
+                            Some(snapshot) => json!({"outcome": "inspected", "snapshot": snapshot}),
+                            None => {
+                                return Ok(json!({"code": 1, "timed_out": false, "stderr": ""}));
+                            }
+                        }
+                    };
+                    Ok(json!({"code": 0, "timed_out": false, "stdout": b64(&out)}))
+                }
+                other => Err(json!({"message": format!("unexpected {other}")})),
             }
-            other => Err(json!({"message": format!("unexpected {other}")})),
-        }
-    })
+        },
+    )
 }
 
 fn pi(pid: u64, session: &str) -> String {
@@ -189,6 +217,23 @@ impl World {
     fn park(&self, args: Value) -> Res<Value> {
         self.park_with(&OWNER, args, &mut |_| false)
     }
+    fn park_in_app(&self, args: Value, current: bool) -> Res<Value> {
+        let selection = Selection::parse(args)?;
+        let live = self.live();
+        let runtime = |_: Option<&str>| Ok(vec!["node".to_owned(), "/p/pi.js".to_owned()]);
+        let ctx = Context {
+            core: &self.core,
+            live: &live,
+            runtime: &runtime,
+        };
+        park_selection(
+            &ctx,
+            &selection,
+            Some(&json!({"tab":"tb1","dedicated":true,"space":"sp1"})),
+            &|| current,
+        )
+    }
+
     fn doc(&self, session: &str) -> Value {
         self.state
             .lock()
@@ -216,6 +261,73 @@ fn args() -> Value {
     json!({"terminal": "t5", "pid": 7, "session": "child-s", "revision": 0})
 }
 
+fn selection() -> Value {
+    json!({"owner":{"terminal":"t1","session":"owner-s"},"target":{"terminal":"t5","session":"child-s"},"revision":0})
+}
+
+#[test]
+fn app_park_validates_the_selection_and_confirms_only_a_durable_bookmark() {
+    let app = world();
+    {
+        let mut selected = selection();
+        selected["owner"]["session"] = json!("stale");
+        assert_eq!(code(app.park_in_app(selected, true)), "HERDR_PARK_STALE");
+        let mut selected = selection();
+        selected["revision"] = json!(1);
+        assert_eq!(
+            code(app.park_in_app(selected, true)),
+            "HERDR_PARK_NOT_OWNER"
+        );
+        let mut selected = selection();
+        selected["caller"] = json!({"terminal":"t1"});
+        assert_eq!(code(app.park_in_app(selected, true)), "HERDR_PARK_INVALID");
+        assert_eq!(
+            code(app.park_in_app(selection(), false)),
+            "HERDR_PARK_SPLIT_TAB"
+        );
+        assert!(app.state.lock().unwrap().killed.is_empty());
+        assert!(app.items("owner-s").is_empty());
+    }
+    let reply = app.park_in_app(selection(), true).unwrap();
+    assert_eq!(reply["outcome"], "parked");
+    assert_eq!(app.state.lock().unwrap().killed, ["t5"]);
+    assert_eq!(
+        app.state.lock().unwrap().close_labels[0]["herdr.closed_by"],
+        "user"
+    );
+    let book = list(&app.core, None, &Value::Null, &app.live()).unwrap();
+    let item = &book["items"][0];
+    assert_eq!(item["id"], reply["bookmark"]);
+    assert_eq!(item["owner"]["session"], "owner-s");
+    assert_eq!(item["ownerClosed"], false);
+    assert!(item.get("recover").is_none());
+    assert_eq!(item["owner"]["name"], "boss");
+    app.state.lock().unwrap().terminals.remove("t1");
+    let book = list(&app.core, None, &Value::Null, &app.live()).unwrap();
+    assert_eq!(book["items"][0]["ownerClosed"], true);
+    assert_eq!(book["items"][0]["owner"]["name"], "boss");
+
+    let changed = world();
+    let mut grandchild = child();
+    grandchild["address"] = json!("t6");
+    grandchild["labels"]["herdr.pi"] = json!(pi(7, "new-child-s"));
+    grandchild["labels"]["herdr.helper-owner"] =
+        json!(json!({"terminal":"t5","session":"child-s"}).to_string());
+    changed.state.lock().unwrap().new_descendant_after_write = Some(grandchild);
+    assert_eq!(
+        code(changed.park_in_app(selection(), true)),
+        "HERDR_PARK_DESCENDANTS"
+    );
+    assert!(changed.state.lock().unwrap().killed.is_empty());
+    assert!(changed.items("owner-s").is_empty());
+
+    let unconfirmed = world();
+    unconfirmed.state.lock().unwrap().fail_park_commit = true;
+    let refused = unconfirmed.park_in_app(selection(), true).unwrap_err();
+    assert_eq!(refused.effect, "unknown");
+    assert_eq!(unconfirmed.state.lock().unwrap().killed, ["t5"]);
+    assert_eq!(unconfirmed.items("owner-s")[0]["state"], "closing");
+}
 fn code(result: Res<Value>) -> &'static str {
     result.expect_err("a refusal").code
 }
@@ -855,15 +967,21 @@ fn a_user_restore_is_user_owned_and_marks_the_item_for_its_owner() {
 
 #[test]
 fn the_user_lists_every_owner_and_marks_bookmarks_whose_owner_has_no_live_pi() {
-    let (world, _) = parked_world();
-    let live = world.live();
-    let listed = list(&world.core, None, &json!({}), &live).unwrap();
+    let world = world();
+    world.edit("t1", |record| {
+        let mut label = agents::pi_label(record).unwrap();
+        label["sessionName"] = json!(" Sprint coordinator ");
+        record["labels"]["herdr.pi"] = json!(label.to_string());
+    });
+    world.park(args()).unwrap();
+    let listed = list(&world.core, None, &json!({}), &world.live()).unwrap();
     assert_eq!(listed["items"][0]["ownerClosed"], false);
     assert_eq!(listed["items"][0]["owner"]["session"], "owner-s");
     assert!(listed["items"][0].get("recover").is_none());
     world.state.lock().unwrap().terminals.remove("t1");
     let listed = list(&world.core, None, &json!({}), &world.live()).unwrap();
     assert_eq!(listed["items"][0]["ownerClosed"], true);
+    assert_eq!(listed["items"][0]["owner"]["name"], "Sprint coordinator");
     // The user restores an orphaned bookmark by id alone.
     let prepared = restore(&world, None, json!({"id": listed["items"][0]["id"]})).unwrap();
     assert!(launch_owner(&prepared).is_none());
@@ -877,6 +995,54 @@ fn the_user_lists_every_owner_and_marks_bookmarks_whose_owner_has_no_live_pi() {
         )),
         "HERDR_PARK_INVALID"
     );
+}
+
+#[test]
+fn a_new_park_does_not_store_an_unverified_owner_name_or_a_terminal_id() {
+    for different_session in [false, true] {
+        let world = world();
+        world.edit("t1", |record| {
+            record["name"] = json!("t1");
+            if different_session {
+                let mut label: Value = serde_json::from_str(&pi(3, "new-session")).unwrap();
+                label["sessionName"] = json!("Unrelated agent");
+                record["labels"]["herdr.pi"] = json!(label.to_string());
+            }
+        });
+        world.park(args()).unwrap();
+        assert!(world.doc("owner-s")["owner"].get("name").is_none());
+    }
+}
+
+#[test]
+fn a_new_park_keeps_the_last_known_owner_name_if_no_current_name_is_available() {
+    let world = world();
+    world.park(args()).unwrap();
+    world.edit("t1", |record| record["name"] = Value::Null);
+    world.edit("t5", |record| {
+        *record = child();
+        record["labels"]["herdr.pi"] = json!(pi(7, "second-child"));
+    });
+    let mut args = args();
+    args["session"] = json!("second-child");
+    world.park(args).unwrap();
+    assert_eq!(world.doc("owner-s")["owner"]["name"], "boss");
+}
+
+#[test]
+fn list_accepts_an_older_bookmark_without_an_owner_name() {
+    let (world, _) = parked_world();
+    let value = {
+        let mut state = world.state.lock().unwrap();
+        state.terminals.remove("t1");
+        let (doc, _) = state.docs.get_mut(&doc_name("owner-s")).unwrap();
+        doc["owner"].as_object_mut().unwrap().remove("name");
+        doc["owner"].clone()
+    };
+    let listed = list(&world.core, None, &json!({}), &world.live()).unwrap();
+    assert_eq!(listed["items"][0]["ownerClosed"], true);
+    assert_eq!(listed["items"][0]["owner"], value);
+    assert!(listed["items"][0]["owner"].get("name").is_none());
 }
 
 #[test]
