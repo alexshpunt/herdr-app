@@ -260,17 +260,17 @@ struct Snapshot {
 }
 
 fn snapshot(core: &Core, machine: &Machine) -> Option<Snapshot> {
-    let mut argv = vec!["hc", "--json"];
-    if let Some(session) = &machine.session {
-        argv.extend(["--session", session]);
-    }
-    argv.extend(["server", "status"]);
+    // Only `hc connect` takes --session. A CLI launched by machine.exec uses HC_SESSION.
+    let env = machine
+        .session
+        .as_ref()
+        .map_or_else(|| json!({}), |session| json!({"HC_SESSION": session}));
     let status = ["hc", "herdr-core"].into_iter().find_map(|program| {
-        argv[0] = program;
+        let argv = [program, "--json", "server", "status"];
         let r = core
             .call(
                 "machine.exec",
-                json!({"on": machine.id,"argv": argv,"timeout": 4}),
+                json!({"on": machine.id, "argv": argv, "env": env, "timeout": 4}),
             )
             .ok()?;
         if r["code"] != 0 || r["truncated"] == true || r["timed_out"] == true {
