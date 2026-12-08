@@ -1,7 +1,5 @@
-// Which Pi do Settings edit? Copied from `settings-host/src/locate.mjs` in the pierdr repository, where it is tested
-// together with the host; keep the two in step. A Pi publishes its own facts (agent dir, folder, trust) as the terminal
-// label `pierdr.target` (the pierdr-target Pi extension). A running Pi rewrites its process title and applies
-// `--agent-dir` in-process, so the process cannot be read for them.
+// Read the Pi's own `pierdr.target` terminal label, based on the host's locate.mjs. The App also uses native Windows
+// paths for the focused-folder shortcut, which does not need the host to inspect the live Pi process.
 
 const labelObject = (labels, name) => {
   const raw = labels?.[name];
@@ -16,10 +14,15 @@ export const machineOf = address => {
   return at < 0 ? null : address.slice(0, at);
 };
 
-const absolutePath = value => typeof value === "string" && value.length > 1 && value.startsWith("/") && !value.includes("\0");
+export const machineLabel = machine => machine ?? "This computer";
+
+const absolutePath = value => typeof value === "string" && value.length > 1 && !value.includes("\0")
+  && (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value));
 
 /**
- * @param {{address?: string, state?: string, pid?: number, foreground?: {pid?: number}, labels?: Record<string, string>}} terminal
+ * @typedef {{address?: string, state?: string, pid?: number, foreground?: {pid?: number}, labels?: Record<string, string>}} Terminal
+ *
+ * @param {Terminal | null | undefined} terminal
  * @returns {{kind: "pi", machine: string | null, terminal?: string, view: "tui"|"gui-v2", pi: {pid: number, mode?: string, version?: string},
  *            target: {agentDir: string, projectRoot?: string, trusted: boolean, piPackage?: string, sessionFile?: string, sessionLeaf?: string, pi: {pid: number}}}
  *          | {kind: "none", reason: string}}
@@ -49,12 +52,12 @@ export function locateTarget(terminal) {
   };
 }
 
-const lastSegment = path => String(path ?? "").replace(/\/+$/, "").split("/").pop() || String(path ?? "");
+export const lastSegment = path => String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path ?? "");
 
 /**
  * What Settings can edit, for the picker: every Pi that reports a target, then each machine's default Pi (the host
  * names its agent dir and the page shows it), alone and with each project folder open on that machine.
- * `terminals`: `terminals()`; `spaces`: `spaces()`; `machines`: `machines()`.
+ * @param {{terminals?: Terminal[], spaces?: {machine?: string | null, folder?: string}[], machines?: {name?: string | null}[]}} options
  * Each entry: `{ id, kind: "pi" | "default", machine, title, detail, request }`, where `request` is the `target` of the
  * host's requests and `machine` is what `spawnStream({ on })` takes (null for this computer).
  */

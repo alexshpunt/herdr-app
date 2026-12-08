@@ -2,9 +2,9 @@
 // Linear connections) that share one frame: the title, the machine the credentials belong to, the tabs and the
 // states of the settings service. A page draws only its own content; this file knows no credential.
 //
-// The service is the one Settings → Pi extensions uses: Account follows the Pi chosen there (the Pi of the pane
-// Settings opened from, else the one picked in the list below), and its host process. One host per machine stays open
-// while Settings is open; pages call it through `account.host()`.
+// Account keeps its own target: the Pi of the pane Settings opened from, else one picked in the list below.
+// Its credential session does not follow the Pi extension settings breadcrumb. Pages call the host through
+// `account.host()`.
 //
 // A page is a class listed in PAGES. It is built with the account (`new Page(account)`) and has:
 //   static info        { id, title, requires } (see account-model.js); `requires` lists the host operations it calls
@@ -43,7 +43,7 @@ export { ACCOUNT_SECTION, isAccountSection };
 export const hasAccountPages = () => PAGES.length > 0;
 
 export class AccountSettings {
-  /** @param view the Settings view @param pi the Pi extensions source: its model says which Pi is chosen */
+  /** @param view the Settings view @param pi the Account target selector: its model says which Pi is chosen */
   constructor(view, pi, pageClasses = PAGES) {
     this.view = view;
     this.pi = pi;
