@@ -480,15 +480,20 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
-    /// This GUI v2 renderer reports the outcome of correlated return commands.
+    /// Correlated return protocol version. Version 2 distinguishes a warming
+    /// timeout from an unavailable renderer; older manifests may omit it.
     #[serde(default)]
-    pub rpc_return_result: bool,
+    pub rpc_return_result_version: Option<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,
 }
 
 impl Hint {
+    pub fn supports_rpc_return_results(&self) -> bool {
+        self.rpc_return_result_version == Some(2)
+    }
+
     /// Where its first copy goes: a side panel section shows in the panel
     /// unless it also names a place.
     pub fn first_place(&self) -> &str {
@@ -2422,6 +2427,20 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_tui_results_require_the_warming_aware_contract() {
+        for (manifest, expected) in [
+            ("{}", false),
+            (r#"{"rpc_return_result":true}"#, false),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+        ] {
+            let hint: Hint = serde_json::from_str(manifest).unwrap();
+            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+        }
+    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {

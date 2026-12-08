@@ -87,6 +87,14 @@ impl AppWindow {
         }
     }
 
+    fn rpc_return_results_v2(&self, pane: &str, copy: u64) -> bool {
+        self.copies
+            .get(&format!("{pane}#view"))
+            .filter(|mounted| mounted.id == copy)
+            .and_then(|mounted| self.view_mod(&mounted.inst.name))
+            .is_some_and(|found| found.hint.supports_rpc_return_results())
+    }
+
     pub(super) fn request_rpc_tui(
         &mut self,
         pane: String,
@@ -102,6 +110,11 @@ impl AppWindow {
                 self.fail("Force TUI is only available when GUI v2 cannot switch normally.");
             }
             return;
+        }
+        if let Some(Stage::Graceful { copy, .. }) = self.rpc_recovery_stage(&pane, &target)
+            && !self.rpc_return_results_v2(&pane, *copy)
+        {
+            self.rpc_recovery.remove(&pane);
         }
         if matches!(
             self.rpc_recovery_stage(&pane, &target),
@@ -122,14 +135,12 @@ impl AppWindow {
             return;
         };
         let copy_id = copy.id;
-        let correlated = self
-            .view_mod(&copy.inst.name)
-            .is_some_and(|found| found.hint.rpc_return_result);
-        let request = mods::new_overlay_id();
-        let command = if correlated {
-            format!("rpc-return:tui:{request}")
-        } else {
-            "rpc-return:tui".into()
+        let request = self
+            .rpc_return_results_v2(&pane, copy_id)
+            .then(mods::new_overlay_id);
+        let command = match &request {
+            Some(request) => format!("rpc-return:tui:{request}"),
+            None => "rpc-return:tui".into(),
         };
         if !mods::queue_command_to(copy_id, &command) {
             self.rpc_recovery.insert(
@@ -142,6 +153,9 @@ impl AppWindow {
             cx.notify();
             return;
         }
+        // A legacy renderer has no reply contract. Silence cannot distinguish
+        // a real outage from an ordinary refusal, so don't arm recovery on it.
+        let Some(request) = request else { return };
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
@@ -167,14 +181,31 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if this.rpc_recovery_current(&pane, &target)
-                    && matches!(this.rpc_recovery_stage(&pane, &target), Some(Stage::Graceful { request: pending, .. }) if *pending == request)
-                {
-                    this.rpc_recovery.insert(pane, Recovery { target, stage: Stage::Available(NO_REPLY) });
-                    cx.notify();
+                let Some(Stage::Graceful {
+                    request: pending,
+                    copy,
+                }) = this.rpc_recovery_stage(&pane, &target)
+                else {
+                    return;
+                };
+                if *pending != request || !this.rpc_recovery_current(&pane, &target) {
+                    return;
                 }
+                if this.rpc_return_results_v2(&pane, *copy) {
+                    this.rpc_recovery.insert(
+                        pane,
+                        Recovery {
+                            target,
+                            stage: Stage::Available(NO_REPLY),
+                        },
+                    );
+                } else {
+                    this.rpc_recovery.remove(&pane);
+                }
+                cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn rpc_view_result(
@@ -204,12 +235,7 @@ impl AppWindow {
         else {
             return;
         };
-        if !self.rpc_recovery_current(&pane, &target)
-            || self
-                .copies
-                .get(&format!("{pane}#view"))
-                .is_none_or(|mounted| mounted.id != copy)
-        {
+        if !self.rpc_recovery_current(&pane, &target) || !self.rpc_return_results_v2(&pane, copy) {
             return;
         }
         match outcome {
