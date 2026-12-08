@@ -4,7 +4,7 @@ import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { machines, settings, uiText, uiSize, uiPixels } from "herdr";
 import { AccountControls, I, CONTROL_HEIGHT, ICON } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
-import { errorText } from "./pi-model.js";
+import { errorText, projectRemovalSummary } from "./pi-model.js";
 import { machineLabel } from "./pi-target.js";
 
 const MACHINE = "st-machine";
@@ -494,7 +494,7 @@ export class PiProjectControls {
     const consequence = isReset ? (flow.project
       ? `${count === 1 ? "One override is" : `${count} overrides are`} removed. ${count === 1 ? "This setting follows" : "These settings follow"} Global again. The project stays in the list; other extensions keep their overrides.`
       : `${count === 1 ? "One changed setting goes back to its default" : `${count} changed settings go back to their defaults`}. Other extensions and projects stay as they are.`)
-      : `${count == null ? (flow.entry.error ?? "Could not count this project's overrides.") : count === 0 ? "This project has no overridden settings." : count === 1 ? "Its 1 overridden setting will be deleted." : `Its ${count} overridden settings will be deleted.`} Global and other projects stay as they are. The folder and its files are not deleted.`;
+      : `${projectRemovalSummary(flow.entry)} Global and other projects stay as they are. The folder and its files are not deleted.`;
     const cancel = this.confirmButton(t, `${id}-cancel`, "Cancel", (_e, kx) => this.closeFlow(kx), { enabled: !flow.busy });
     const confirm = this.confirmButton(t, `${id}-confirm`, isReset ? "Reset" : "Remove project", (_e, kx) => this.submit(flow, kx, async sx => {
       if (isReset) {

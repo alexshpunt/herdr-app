@@ -6,7 +6,7 @@ import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry,
 
 import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
-import { PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
+import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 
@@ -1439,15 +1439,20 @@ export default class Settings extends View {
         .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
           .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
           .when(Boolean(s.hint) && !narrow, el => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
-      const on = s.id === this.section;
+      const on = s.id === this.section || Boolean(s.status && s.id === PI_SECTION && isPiSection(this.section));
+      const label = s.status ? `${s.title}, ${s.status}` : s.title;
+      const title = div().min_w(0).text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title);
+      const caption = s.status ? v_flex().min_w(0).gap(uiSize(2)).when(!narrow, el => el.flex_1())
+        .child(title.when(!narrow, el => el.truncate())).child(div().text_size(uiText.secondary).text_color(t.muted).child(s.status))
+        : title.when(!narrow, el => el.flex_1().truncate());
       return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_center().rounded(uiSize(7))
         .when(narrow, el => el.flex_none().whitespace_nowrap())
         .cursor_pointer().bg(on ? t.raised : "#00000000").hover(st => st.bg(t.hover))
-        .role("button").selected(on).accessibility_label(s.title)
+        .role("button").selected(on).accessibility_label(label)
         .when(on && !modal, el => el.track_focus(this.sectionHandle).tab_stop(true).focus_visible(st => st.bg(t.hover)))
-        .on_click((_e, cx) => this.showSection(s.id, cx)).tooltip(s.title)
+        .on_click((_e, cx) => { if (!on) this.showSection(s.id, cx); }).tooltip(label)
         .child(div().flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim)))
-        .child(div().min_w(0).when(!narrow, el => el.flex_1().truncate()).text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
+        .child(caption)
         .when(s.id === "updates" && waiting, el => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
     }));
     return div().id("st-nav").flex_none().min_h(0).border_color(t.border).bg(t.surface)

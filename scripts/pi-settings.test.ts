@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { win32 } from "node:path";
 import { runInNewContext } from "node:vm";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
-import { PAGE_RESET, PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
+import { PAGE_RESET, PiSettingsModel, errorText, fitsSegmented, projectRemovalSummary } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
 import { piNavGroups } from "../defaults/frame/settings/pi-nav.js";
 import { describeValue, extensionIcon, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
@@ -863,6 +863,60 @@ test("listing again shows a package that was installed or broke since Settings o
   expect(model.extensions[0]).toMatchObject({ id: "demo", icon: "bell" });
   expect(notified()).toBeGreaterThan(before);
 });
+
+test("an adapter without declared project stores is readable but has no project writes", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  fake.state.extensions = [{ id: "demo", title: "Demo", enabled: true, projectWritable: false }];
+  fake.state.stores.project.values.flag = { value: true, overridden: true, origin: "project" };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo")!;
+  model.setScope(page, "project");
+
+  expect(model.locked(page)).toMatchObject({ kind: "project-read-only", body: expect.stringContaining("does not declare") });
+  expect(model.rowState(page, schema.sections[0].rows[0])).toMatchObject({ value: true, overridden: true, origin: "project" });
+  expect(model.resettableRows(page)).toEqual([]);
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", false);
+  await model.resetRow(page, "flag");
+  await model.resetSection(page, "main");
+  await model.resetPage(page);
+  expect(fake.state.seen).toHaveLength(before);
+
+  model.setScope(page, "global");
+  expect(model.locked(page)).toBeNull();
+  await model.set(page, "flag", true);
+  expect(fake.state.seen.slice(before)).toContainEqual(expect.objectContaining({
+    op: "settings.set", params: expect.objectContaining({ scope: "global", rowId: "flag", value: true }),
+  }));
+});
+
+test("project removal describes only the overrides the host can clean up", () => {
+  expect(projectRemovalSummary({ overrideCount: 0, cleanupPartial: false })).toBe("This project has no overridden settings.");
+  expect(projectRemovalSummary({ overrideCount: 1, cleanupPartial: false })).toBe("Its 1 overridden setting will be deleted.");
+  for (const cleanupPartial of [true, undefined]) {
+    expect(projectRemovalSummary({ overrideCount: 0, cleanupPartial })).toBe(
+      "No overrides were found for extensions the settings service can clean up. Settings from disabled or unavailable extensions may stay on disk.",
+    );
+    expect(projectRemovalSummary({ overrideCount: 2, cleanupPartial })).toBe(
+      "2 overridden settings will be deleted. Settings from disabled or unavailable extensions may stay on disk.",
+    );
+  }
+  expect(projectRemovalSummary({ overrideCount: null, error: "The store links outside the project." })).toBe("The store links outside the project.");
+});
+
+test("the unavailable Pi extensions group has no placeholder extension page", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  expect(piNavGroups(model)[0].entries.map(entry => entry.id)).toEqual(["pi:demo"]);
+  fake.exit({ code: null, error: "connection lost" });
+  expect(model.phase).toBe("failed");
+  expect(piNavGroups(model)).toEqual([
+    { entries: [{ id: "pi", title: "Pi extensions", icon: "package", status: "Unavailable" }] },
+  ]);
+});
+
 test("the navigation has a Pi extensions heading only when something is under it", async () => {
   const { fake, model } = rig();
   expect(piNavGroups(model)).toEqual([{ entries: [{ id: "pi", title: "Pi extensions", icon: "package" }] }]);
@@ -875,7 +929,7 @@ test("the navigation has a Pi extensions heading only when something is under it
   fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service." }];
   await model.relist();
   const [group] = piNavGroups(model);
-  expect(group.heading).toBe("Pi extensions");
+  expect(group).toHaveProperty("heading", "Pi extensions");
   expect(group.entries).toEqual([{ id: "pi-problem:broken-notes", title: "broken-notes", icon: "package", disabled: true, hint: "broken-notes needs a newer settings service." }]);
   fake.state.extensions = [{ id: "demo", title: "Demo", icon: "shield", scopes: ["global"], enabled: true }];
   await model.relist();

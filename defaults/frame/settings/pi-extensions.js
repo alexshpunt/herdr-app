@@ -283,7 +283,8 @@ export class PiExtensionsSettings {
     }
     const schema = page.schema;
     const project = this.editingProject ? this.project : null;
-    const explanation = project ? "Project settings override Global. Only what you change here is saved for this project."
+    const lock = m.locked(page);
+    const explanation = project ? "Project settings override Global." + (lock ? "" : " Only what you change here is saved for this project.")
       : `Global settings apply to every project on ${machineLabel(this.machine)}${this.projectSlot ? " unless a project overrides them" : ""}.`;
     // The row changes as soon as its write is confirmed; the cross-extension total is a separate read.
     const counting = project && this.projectCountPending;
@@ -296,14 +297,15 @@ export class PiExtensionsSettings {
       .when(Boolean(project), el => el.child(h_flex().id("pi-project-summary").mt(uiSize(4)).gap(uiSize(8)).items_center().flex_wrap()
         .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(project.name))
         .child(div().id("pi-project-count").role("label").accessibility_label(overrideSummary).child(controls.about(t, overrideSummary)))))
-      .when(Boolean(project) && count === 0, el => el.child(controls.about(t, "This project inherits all settings from Global. Change a value to override it.")));
+      .when(Boolean(project) && count === 0 && !lock, el => el.child(controls.about(t, project.cleanupPartial === false
+        ? "This project inherits all settings from Global. Change a value to override it."
+        : "No overrides were found for managed settings. Change a value to override Global.")));
     const items = [intro];
-    const lock = m.locked(page);
     if (page.status === "stale") {
       const title = lock?.kind === "unreadable" ? lock.title : "Showing the last values read";
       items.push(controls.message(t, title, page.error, [controls.button(t, "pi-refresh", "Reload", cx, (_e, kx) => this.show(section, kx))]).mb(uiSize(SECTION_GAP)));
     }
-    if (lock?.kind === "untrusted") items.push(controls.message(t, lock.title, lock.body).mb(uiSize(SECTION_GAP)));
+    if (lock?.kind === "untrusted" || lock?.kind === "project-read-only") items.push(controls.message(t, lock.title, lock.body).mb(uiSize(SECTION_GAP)));
     if (page.rowErrors[PAGE_RESET]) items.push(controls.message(t, "Could not reset settings", page.rowErrors[PAGE_RESET]).mb(uiSize(SECTION_GAP)));
     items.push(...controls.groups(t, page, cx));
     const footer = [schema.extension.storage ? `Saved in ${schema.extension.storage}.` : null, reloadSummary(schema, page.scope), m.reloadNotice(page)].filter(Boolean).join(" ");

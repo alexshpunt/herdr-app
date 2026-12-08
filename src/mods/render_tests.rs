@@ -1630,12 +1630,13 @@ fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppCon
 fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for (section, project_scope, changed, project_missing) in [
-        ("look", false, false, false),
-        ("pi:pi-stereo-view", false, true, false),
-        ("pi:fixture", true, false, false),
-        ("pi:fixture", true, true, false),
-        ("pi:fixture", true, true, true),
+    for (section, project_scope, changed, project_missing, project_read_only) in [
+        ("look", false, false, false, false),
+        ("pi:pi-stereo-view", false, true, false, false),
+        ("pi:fixture", true, false, false, false),
+        ("pi:fixture", true, true, false, false),
+        ("pi:fixture", true, true, true, false),
+        ("pi:fixture", true, true, false, true),
     ] {
         let mut p = props();
         p["section"] = json!(section);
@@ -1664,8 +1665,18 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
             if ({changed}) page.feedback = {{kind: "set", scope: "global", label: page.schema.sections[0].rows[0].label}};
             m.extensions = [page.schema.extension];
             m.pages.set(page.id, page);
-            if ({project_missing}) this.pi.projectModel.phase = "ready";
-            if (this.section === "look" || {project_missing}) this.pi.selection = {{path: "/fixture/project", name: "Project"}};
+            const pm = this.pi.projectModel;
+            if ({project_missing} || {project_read_only}) pm.phase = "ready";
+            if (this.section === "look" || {project_missing} || {project_read_only}) {{
+                this.pi.selection = {{path: "/fixture/project", name: "Project"}};
+            }}
+            if ({project_read_only}) {{
+                pm.resolved = {{projectWritable: true}};
+                pm.extensions = [{{...page.schema.extension, projectWritable: false}}];
+                pm.pages.set(page.id, {{...page, scope: "project", source: pm, stores: {{...page.stores,
+                    project: {{revision: "project", values: {{enabled: {{value: true, overridden: true, origin: "project"}}}}}},
+                }}}});
+            }}
         "#);
         let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
         let title = tree.find("st-titlebar").expect("every page uses the same title bar");
@@ -1674,7 +1685,7 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
         assert!(header.contains("st-target-breadcrumb") && header.contains("st-machine"), "{header}");
         assert_eq!(header.contains("pi-project-popup"), project_scope, "{header}");
         assert_eq!(header.contains("pi-project-global"), !project_scope, "{header}");
-        let reset_visible = changed && !project_missing;
+        let reset_visible = changed && !project_missing && !project_read_only;
         assert_eq!(header.contains("pi-reset-page"), reset_visible, "{header}");
         assert_eq!(tree.contains(&format!("schema-pi-{id}-enabled-reset")), reset_visible, "{tree}");
         assert_eq!(tree.contains("pi-page-feedback"), reset_visible, "{tree}");
@@ -1683,6 +1694,19 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
             assert!(tree.contains("Fixture extension is not available in this project"), "{tree}");
             assert!(!tree.contains("Loading Fixture extension"), "{tree}");
             assert!(!tree.contains("schema-pi-fixture-enabled"), "{tree}");
+        }
+        if project_read_only {
+            assert!(header.contains("Project: Project"), "{header}");
+            assert!(tree.contains("Project settings are read-only") && tree.contains("schema-locked-enabled"), "{tree}");
+            let removal_setup = format!(
+                r#"{setup} this.pi.chrome.flow = {{type: "remove", entry: {{
+                    name: "Project", path: "/fixture/project", revision: "project",
+                    overrideCount: 0, cleanupPartial: true,
+                }}}};"#
+            );
+            let removal = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&removal_setup)).unwrap();
+            assert!(removal.contains("Remove Project from") && removal.contains("Settings from disabled or unavailable extensions may stay on disk."), "{removal}");
+            assert!(!removal.contains("This project has no overridden settings."), "{removal}");
         }
         if section == "pi:fixture" && !changed {
             let populate = r#"

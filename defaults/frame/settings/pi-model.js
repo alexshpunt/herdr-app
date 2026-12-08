@@ -52,6 +52,17 @@ export function errorText(error) {
   }
 }
 
+/** Only a host that verified complete cleanup may describe this count as the project's total.
+ * @param {{ overrideCount: number | null, error?: string, cleanupPartial?: boolean }} entry
+ */
+export function projectRemovalSummary({ overrideCount: count, error, cleanupPartial }) {
+  if (count == null) return error ?? "Could not count this project's overrides.";
+  const zero = cleanupPartial === false ? "This project has no overridden settings."
+    : "No overrides were found for extensions the settings service can clean up.";
+  const known = count === 0 ? zero : count === 1 ? "Its 1 overridden setting will be deleted." : `${count} overridden settings will be deleted.`;
+  return cleanupPartial === false ? known : `${known} Settings from disabled or unavailable extensions may stay on disk.`;
+}
+
 // Failures after which a write may or may not have happened: read the store again before showing anything.
 const UNKNOWN_OUTCOME = new Set(["TIMEOUT", "HOST_UNAVAILABLE", "HOST_CLOSED"]);
 // Failures that mean the page is out of date.
@@ -259,15 +270,17 @@ export class PiSettingsModel {
 
   projectWritable() { return this.resolved?.projectWritable === true; }
 
-  /** Why the rows of a page cannot be changed now, or null. `unreadable`: no read of this scope ever worked, so
-   *  there is nothing to change against. `untrusted`: the project is not trusted in Pi, so its settings may be read
-   *  but never written. The window shows the rows as plain values and says why once, instead of failing after a click. */
+  /** Why the rows of a page cannot be changed now, or null. A project may be untrusted or use an adapter without
+   *  declared project stores. The window shows readable rows as plain values and explains the restriction once. */
   locked(page) {
     if (!this.store(page)) {
       return { kind: "unreadable", title: "Could not read these settings", body: "Nothing can be changed here until Reload reads them." };
     }
     if (page.scope === "project" && this.resolved?.projectWritable === false) {
       return { kind: "untrusted", title: "This project is not trusted in Pi", body: "Its settings are shown but cannot be changed here. Trust the project in Pi first." };
+    }
+    if (page.scope === "project" && this.extensions.find(extension => extension.id === page.id)?.projectWritable === false) {
+      return { kind: "project-read-only", title: "Project settings are read-only", body: "This extension does not declare its project settings files, so Herdr cannot change them here." };
     }
     return null;
   }
