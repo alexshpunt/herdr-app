@@ -551,11 +551,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           if (openPrompt || inspection?.timeline().pendingQuestion) throw new Error('Answer Pi’s open dialog before switching.');
           return preparePaneHandoff(pi, ctx, handoffSupport);
         };
-        check();
         const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
         handoffReserved = true;
-        const fence = paneInputFence(ctx.ui);
+        let fence: ReturnType<typeof paneInputFence> | undefined;
         try {
+          // A broker failure belongs to the previous switch. Do not leave it
+          // visible alongside this attempt's own refusal, even before a commit.
+          if (ctx.mode === 'tui' && owner.labels?.['herdr.rpc.error']) {
+            await currentClient.labels({ 'herdr.rpc.error': '' }).catch(() => { /* Keep this attempt's own result. */ });
+          }
+          check();
+          fence = paneInputFence(ctx.ui);
           await fence.prepare();
           const { stereo, ...plan } = check();
           const staged = stereo(plan, getAgentDir(), currentClient.hc, before, fence.nonce);
@@ -564,7 +570,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           process.once('exit', code => { if (code === 0) staged.start(); });
           ctx.shutdown();
         } catch (error) {
-          try { await fence.cancel(); }
+          try { await fence?.cancel(); }
           catch { throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error }); }
           finally { handoffReserved = false; }
           throw error;

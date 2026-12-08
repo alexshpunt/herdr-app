@@ -10,11 +10,14 @@ const here=path.dirname(fileURLToPath(import.meta.url));
 const clientModule=version=>`import {readFile,writeFile} from 'node:fs/promises';
 export { workflowSelectionError } from ${JSON.stringify(new URL('../client.mjs', import.meta.url).href)};
 const label=new URL('./label.json',import.meta.url);
+const viewLabels=new URL('./view-labels.json',import.meta.url);
+const readViewLabels=async()=>JSON.parse(await readFile(viewLabels,'utf8').catch(()=>'{}'));
 export function importFresh(url){return import(url)}
 export function ownsTerminal(terminal,pid){return terminal.pid===pid}
 export class AppClient {
  close(){}
- async terminal(){return {pid:process.pid,labels:{'herdr.pi':await readFile(label,'utf8').catch(()=>'{}')}}}
+ async terminal(){return {pid:process.pid,labels:{...await readViewLabels(),'herdr.pi':await readFile(label,'utf8').catch(()=>'{}')}}}
+ async labels(value){await writeFile(viewLabels,JSON.stringify({...await readViewLabels(),...value}))}
  async owner(){return this.terminal()}
  async context(){return {pid:process.pid,session:'s',terminal:'m/t1',machine:'m',space:'m/sp1'}}
  async publish(value){await writeFile(label,JSON.stringify(value))}
@@ -40,7 +43,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   const loader=new DefaultResourceLoader({cwd:root,agentDir:root,settingsManager:settings,eventBus:bus,additionalExtensionPaths:[path.join(root,'index.ts')],noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true});
   await loader.reload();
   ({session}=await createAgentSession({cwd:root,agentDir:root,resourceLoader:loader,settingsManager:settings,sessionManager:SessionManager.inMemory()}));
-  await session.bindExtensions({onError:error=>{throw error}});
+  await session.bindExtensions({mode:'tui',onError:error=>{throw error}});
   const bridge = () => { let api; bus.emit('herdr:bridge', { provide: value => { api = value; } }); assert.ok(api); return api; };
   assert.equal(bridge().version, 1);
   assert.equal((await bridge().origin()).terminal, 'm/t1');
@@ -101,6 +104,17 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   const history = await requestAgentMessage(route, { action: 'history', pid: route.pid, session: route.session });
   assert.equal(history.outcome, 'history');
   assert.equal(history.items.at(-1).text, 'Started before publication');
+  const viewLabelPath = path.join(root, 'view-labels.json');
+  const previousFailure = 'Pi could not reopen: its launch environment changed';
+  await writeFile(viewLabelPath, JSON.stringify({ 'herdr.view': 'tui', 'herdr.rpc.error': previousFailure }));
+  const switchPane = session => requestAgentMessage(route, { action: 'pane-rpc', pid: route.pid, session });
+  const viewLabels = async () => JSON.parse(await readFile(viewLabelPath, 'utf8'));
+  assert.match((await switchPane('old-session')).error, /message identity changed/);
+  assert.equal((await viewLabels())['herdr.rpc.error'], previousFailure);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await switchPane(route.session), { error: 'This launch does not support GUI v2.' });
+    assert.deepEqual(await viewLabels(), { 'herdr.view': 'tui', 'herdr.rpc.error': '' });
+  }
   assert.equal((await label()).startup,'started');
   await session.extensionRunner.emit({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'later quota'}});
   await session.extensionRunner.emit({type:'agent_settled',aborted:false});
