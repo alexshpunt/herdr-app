@@ -480,12 +480,20 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
+    /// Correlated return protocol version. Version 2 distinguishes a warming
+    /// timeout from an unavailable renderer; older manifests may omit it.
+    #[serde(default)]
+    pub rpc_return_result_version: Option<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,
 }
 
 impl Hint {
+    pub fn supports_rpc_return_results(&self) -> bool {
+        self.rpc_return_result_version == Some(2)
+    }
+
     /// Where its first copy goes: a side panel section shows in the panel
     /// unless it also names a place.
     pub fn first_place(&self) -> &str {
@@ -656,8 +664,8 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 /// What mods ask of the window.
 pub enum Request {
     Run { name: String, args: Value },
-    /// A mod's `run()` identifies the originating live copy, not merely its name.
-    RunFromCopy { copy: u64, name: String, args: Value },
+    /// A mod's `run()` identifies the copy and the generation that called it.
+    RunFromCopy { copy: u64, generation: Option<u64>, name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
     /// The OS window's title; `None` restores the default.
@@ -2074,7 +2082,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     tracing::warn!("final terminal.kill: {error:#}");
                 }
             } else {
-                request(Request::RunFromCopy { copy, name, args });
+                let generation = herdr_shell::current_application_generation_id();
+                request(Request::RunFromCopy { copy, generation, name, args });
             }
             Ok(HostValue::Null)
         })
@@ -2419,6 +2428,20 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_tui_results_require_the_warming_aware_contract() {
+        for (manifest, expected) in [
+            ("{}", false),
+            (r#"{"rpc_return_result":true}"#, false),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+        ] {
+            let hint: Hint = serde_json::from_str(manifest).unwrap();
+            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+        }
+    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {

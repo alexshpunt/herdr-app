@@ -300,6 +300,11 @@ impl ShellRoot {
         &self.content
     }
 
+    /// The script view, if this root is script-backed rather than native.
+    pub fn script_view(&self) -> Option<&Entity<ScriptView>> {
+        self.application.as_ref().map(|application| &application.view)
+    }
+
     pub(crate) fn application(&self) -> Option<&MountedApplication> {
         self.application.as_ref()
     }

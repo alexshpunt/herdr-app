@@ -382,6 +382,11 @@ pub(crate) fn current_application_generation() -> Option<Rc<ApplicationGeneratio
     })
 }
 
+/// Identifies the loaded application that is calling a native host function.
+pub fn current_application_generation_id() -> Option<u64> {
+    current_application_generation().map(|generation| generation.id())
+}
+
 /// Runs `f` with the innermost scope's context, if `generation` still names a
 /// live call — the innermost frame's own, or one that frame [`adopt`]ed.
 ///
