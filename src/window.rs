@@ -1043,6 +1043,9 @@ impl AppWindow {
         self.core_generation += 1;
         self.app_mailbox.reconnected();
         mods::set_relation_core(None);
+        mods::publish_parked_capabilities(None, &Value::Null);
+        mods::parked_agents_changed();
+        self.refresh_snapshot_mods(cx);
         for report in self.reported.values_mut().filter(|r| r.report.pid.is_some()) {
             report.invalidate_observation();
         }
@@ -2957,13 +2960,22 @@ impl AppWindow {
             }
             obj.remove(crate::hc::AGENT_SINCE);
         }
+        let owner_session = |record: Option<&Value>| record.and_then(crate::parked::running_owner_session);
+        let parked_changed = self.live.iter().any(|(address, record)| {
+            owner_session(Some(record)) != owner_session(live.get(address))
+        }) || live.iter().any(|(address, record)| {
+            !self.live.contains_key(address) && owner_session(Some(record)).is_some()
+        });
+        if parked_changed {
+            mods::parked_agents_changed();
+        }
         self.live = live;
         self.written_views.retain(|addr, view| self.live.get(addr).is_some_and(|r| self.view_writes_in_flight.contains(addr) || r.pointer("/labels/herdr.view").and_then(Value::as_str) != Some(view.as_str())));
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
         self.tend_terminals(true, window, cx);
-        if terminals_changed {
+        if terminals_changed || parked_changed {
             self.refresh_snapshot_mods(cx);
         }
     }
@@ -5673,7 +5685,7 @@ impl AppWindow {
                                 }
                                 if matches!(wire["do"].as_str(), Some("agent.park" | "agent.restore" | "agent.parked" | "agent.parked.forget")) && helper.as_ref().is_ok_and(Option::is_none) {
                                     let who = (address.clone(), claim.session().to_owned(), claim.pid());
-                                    this.parked_request(wire["do"].as_str().unwrap_or_default().to_owned(), wire["args"].clone(), Some(who), reply, window, cx);
+                                    this.parked_request(wire["do"].as_str().unwrap_or_default().to_owned(), wire["args"].clone(), Some(who), move |value| { let _ = reply.send(value); }, window, cx);
                                     return;
                                 }
                                 match helper {
@@ -5811,20 +5823,94 @@ impl AppWindow {
         }).detach();
     }
 
+    fn finish_park_tab(&mut self, address: &str, placement: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.agent_placement(address);
+        let expected_tab_exists = placement.and_then(|p| p["tab"].as_str()).is_some_and(|id| self.model.tab(id).is_some());
+        match crate::agents::removal_tab(current.as_ref(), placement, expected_tab_exists) {
+            Ok(Some(tab)) => {
+                let (addrs, _) = self.model.remove_tab(&tab);
+                self.close_owned(&addrs);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!("parked agent {address}: {error}"),
+        }
+        self.sync(window, cx);
+        self.flush_documents(false, window, cx);
+    }
+
+    fn parked_mod_request(&mut self, action: &str, args: Value, reply: async_channel::Sender<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::parked;
+        let send = move |value| { let _ = reply.try_send(value); };
+        let rejected = |error: &str, code: &str| json!({"error":error,"code":code,"effect":"not-applied","data":null});
+        if self.draining || !self.documents_watching || !parked::storage_supported(&self.core) {
+            send(rejected("Parked agents are unavailable on this Core connection.", "HERDR_PARK_UNAVAILABLE"));
+            return;
+        }
+        let name = match action {
+            "list" => Some("agent.parked"),
+            "restore" => Some("agent.restore"),
+            "forget" => Some("agent.parked.forget"),
+            "park" => None,
+            _ => {
+                send(rejected("Unknown parked-agent action.", "HERDR_PARK_INVALID"));
+                return;
+            }
+        };
+        if let Some(name) = name {
+            self.parked_request(name.into(), args, None, send, window, cx);
+            return;
+        }
+
+        let selection = match parked::Selection::parse(args) {
+            Ok(selection) => selection,
+            Err(error) => { send(error.to_value()); return; }
+        };
+        let address = selection.target.terminal.clone();
+        let placement = self.agent_placement(&address);
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        let live = self.live.clone();
+        let (done, result) = async_channel::bounded(1);
+        let pinned = placement.clone();
+        std::thread::spawn(move || {
+            let runtime = |on: Option<&str>| crate::pi_install::launch(&core, on);
+            let ctx = parked::Context { core: &core, live: &live, runtime: &runtime };
+            let current = || {
+                let Some(placement) = pinned.clone() else { return false };
+                let (reply, result) = std::sync::mpsc::channel();
+                mods::request(Request::ValidateParkPlacement {
+                    address: selection.target.terminal.clone(), generation, placement, reply,
+                });
+                result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+            };
+            let result = parked::park_selection(&ctx, &selection, pinned.as_ref(), &current);
+            let _ = done.send_blocking(result);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = result.recv().await else { return; };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation == this.core_generation && result.as_ref().is_ok_and(|r| r["repeated"] != true) {
+                    this.finish_park_tab(&address, placement.as_ref(), window, cx);
+                }
+            });
+            send(parked::reply(result));
+        }).detach();
+    }
+
     /// Park, restore, list and forget the owner's parked helpers (LPT-2332). `caller` is the verified
     /// mailbox identity (terminal, session, pid); None is the user through `herdr-app do`.
-    fn parked_request(&mut self, name: String, args: Value, caller: Option<(String, String, u64)>, reply: std::sync::mpsc::Sender<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    fn parked_request(&mut self, name: String, args: Value, caller: Option<(String, String, u64)>, reply: impl FnOnce(Value) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         use crate::parked;
         let command = crate::commands::find(&name).expect("registered parked command");
         let validation = crate::commands::validate_args(command, &args).and_then(|()| {
             crate::commands::missing(command, &args).map_or(Ok(()), |arg| Err(format!("{name} needs {arg}")))
         });
         if let Err(error) = validation {
-            let _ = reply.send(json!({"error":error, "code":"HERDR_PARK_INVALID", "effect":"not-applied"}));
+            reply(json!({"error":error, "code":"HERDR_PARK_INVALID", "effect":"not-applied"}));
             return;
         }
         if name == "agent.park" && caller.is_none() {
-            let _ = reply.send(json!({"error":"Only the owner agent can park its helper; the user closes an agent from the App.", "code":"HERDR_PARK_NOT_OWNER", "effect":"not-applied", "data":{"owner":null}}));
+            reply(json!({"error":"Only the owner agent can park its helper; the user closes an agent from the App.", "code":"HERDR_PARK_NOT_OWNER", "effect":"not-applied", "data":{"owner":null}}));
             return;
         }
         let core = self.core.clone();
@@ -5845,22 +5931,8 @@ impl AppWindow {
                         parked::park(&ctx, &parked::Caller { terminal: &terminal, session: &session, pid }, &worker_args, worker_placement.as_ref())
                     }).await;
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if result.is_ok() {
-                            // The agent is closed; take its tab out exactly as agent.remove does.
-                            let current = this.agent_placement(&address);
-                            let expected_tab_exists = placement.as_ref().and_then(|p| p["tab"].as_str()).is_some_and(|id| this.model.tab(id).is_some());
-                            match crate::agents::removal_tab(current.as_ref(), placement.as_ref(), expected_tab_exists) {
-                                Ok(Some(tab)) => {
-                                    let (addrs, _) = this.model.remove_tab(&tab);
-                                    this.close_owned(&addrs);
-                                }
-                                Ok(None) => {}
-                                Err(error) => tracing::warn!("parked agent {address}: {error}"),
-                            }
-                            this.sync(window, cx);
-                            this.flush_documents(false, window, cx);
-                        }
-                        let _ = reply.send(parked::reply(result));
+                        if result.is_ok() { this.finish_park_tab(&address, placement.as_ref(), window, cx); }
+                        reply(parked::reply(result));
                     });
                 }
                 "agent.restore" => {
@@ -5875,7 +5947,7 @@ impl AppWindow {
                     let prepared = match prepared {
                         Ok(prepared) => prepared,
                         Err(refusal) => {
-                            let _ = reply.send(refusal.to_value());
+                            reply(refusal.to_value());
                             return;
                         }
                     };
@@ -5890,7 +5962,7 @@ impl AppWindow {
                     };
                     let worker_core = core.clone();
                     let result = cx.background_executor().spawn(async move { parked::finish_restore(&worker_core, &prepared, &launched, parked::CONFIRM_WAIT) }).await;
-                    let _ = reply.send(parked::reply(result));
+                    reply(parked::reply(result));
                 }
                 _ => {
                     let (worker_core, worker_live, worker_args, worker_who, worker_name) = (core.clone(), live.clone(), args.clone(), who.clone(), name.clone());
@@ -5903,7 +5975,7 @@ impl AppWindow {
                             parked::forget(&worker_core, caller.as_ref(), &worker_args, &worker_live)
                         }
                     }).await;
-                    let _ = reply.send(parked::reply(result));
+                    reply(parked::reply(result));
                 }
             }
         }).detach();
@@ -6073,6 +6145,16 @@ impl AppWindow {
                     let _ = reply.send(result.unwrap_or_else(|error| json!({"error":error})));
                 }).detach();
             }
+            Request::ParkedAgents { action, args, reply } => self.parked_mod_request(&action, args, reply, window, cx),
+            Request::ValidateParkPlacement { address, generation, placement, reply } => {
+                let machine = address.split_once('/').map(|(alias, _)| alias);
+                let current = generation == self.core_generation
+                    && !self.draining && self.documents_watching && self.require_document(machine).is_ok()
+                    && self.agent_placement(&address).is_some_and(|current| {
+                        current["dedicated"] == true && current["tab"] == placement["tab"] && current["space"] == placement["space"]
+                    });
+                let _ = reply.send(current);
+            }
             Request::Control { cmd, reply } => {
                 if let Some(name) = cmd["do"].as_str() {
                     let args = cmd.get("args").cloned().unwrap_or(Value::Null);
@@ -6085,7 +6167,7 @@ impl AppWindow {
                         return;
                     }
                     if matches!(name, "agent.park" | "agent.restore" | "agent.parked" | "agent.parked.forget") {
-                        self.parked_request(name.into(), args, None, reply, window, cx);
+                        self.parked_request(name.into(), args, None, move |value| { let _ = reply.send(value); }, window, cx);
                         return;
                     }
                     if let Some((name, args, machine)) = self.pi_launch(name, &args, false) {

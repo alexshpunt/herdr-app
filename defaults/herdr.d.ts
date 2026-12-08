@@ -122,16 +122,66 @@ export function terminalSleepOptions(options: { terminal: string; sleep_after?: 
  * owner's current session before grouping. A missing launch relation yields a null kind.
  * Reads are asynchronous, may be stale as soon as they complete, and accept at most 256
  * addresses. Unreachable or deadline-exceeded entries return errors and can be retried.
+ * Use `{ fresh: true }` before an action that requires current ownership. It skips cached
+ * answers but still checks that the target matches the captured terminal observation.
  * The promise rejects while the local event stream is unavailable. */
-export function helperRelations(terminals: string[]): Promise<Record<string,
+export function helperRelations(terminals: string[], options?: { fresh?: boolean }): Promise<Record<string,
   { owner: string | null; ownerSession: string | null; kind: "subagent" | "replica" | "tamed" | null;
-    launchRelation?: "subagent" | "replica" | null; targetSession?: string } |
+    launchRelation?: "subagent" | "replica" | null; targetSession?: string; revision?: number } |
   { pending: true } | { error: string }
 >>;
 
 /** Monotone invalidation revision for cached helper ownership. Watch the
  * "helperRelations" snapshot key, then re-read affected relations. */
 export function helperRelationsRevision(): number;
+/** Per-target ownership revision for a user Park request. It is returned with
+ * `targetSession` by `helperRelations()`; it is not the snapshot revision. */
+export interface ParkedAgentSelection {
+  owner: { terminal: string; session: string };
+  target: { terminal: string; session: string };
+  revision: number;
+}
+export interface ParkedAgent {
+  id: string;
+  name: string;
+  state: "parked" | "restoring" | "restored-by-user";
+  relation: "subagent" | "replica";
+  parkedAt: number;
+  task: string;
+  child: { session: string; sessionFile: string; machine: string; folder: string;
+    model: string | null; thinking: string | null; depth: number };
+  /** The last verified display name is optional, including on bookmarks from older App builds. */
+  owner: { terminal: string; session: string; machine: string; name?: string };
+  ownerClosed: boolean;
+  terminal?: string;
+  restoredAt?: number;
+}
+export interface ParkedAgentFailure {
+  error: string;
+  code: string;
+  effect: "not-applied" | "unknown";
+  data?: unknown;
+}
+/** Read local bookmarks, optionally scoped to one owner Pi session. No recovery command or environment. */
+export function parkedAgents(action: "list", args?: { owner?: string }): Promise<{ items: ParkedAgent[] } | ParkedAgentFailure>;
+/** Park a selected idle sub-agent or replica. The App rechecks identity, ownership, dedicated placement and reopenability. */
+export function parkedAgents(action: "park", args: ParkedAgentSelection): Promise<{
+  outcome: "parked"; bookmark: string; name: string; terminal: string; session: string; sessionFile: string;
+  relation: ParkedAgent["relation"]; repeated?: true; exit?: unknown;
+} | ParkedAgentFailure>;
+/** Restore as a user-owned agent on the same Pi session, in a new unfocused space. */
+export function parkedAgents(action: "restore", args: { id: string; requestId?: string; message?: string }): Promise<{
+  outcome: "restored"; terminal: string; space: string; tab: string; name: string; bookmark: string;
+  session: string; sessionFile: string; relation: ParkedAgent["relation"]; confirmed: boolean;
+} | ParkedAgentFailure>;
+/** Forget the bookmark, without deleting the Pi session file. */
+export function parkedAgents(action: "forget", args: { id: string }): Promise<{
+  outcome: "forgotten"; id: string; name: string;
+} | ParkedAgentFailure>;
+/** Whether the local bookmark store and this terminal's Core support Park. Park still checks the terminal itself. */
+export function parkedAgentsCapability(terminal: string): boolean;
+/** Read the invalidation revision for bookmarks, owner presence and Park capability. Watch "parkedAgents". */
+export function parkedAgentsRevision(): number;
 /** Transfer ownership between managed Pi sessions on the same machine. Set owner to
  * null to make the target independent. The App checks exact identities and the
  * current graph. When a working Pi needs confirmation, retry with the returned
@@ -891,7 +941,7 @@ export function setShared(key: string, value: unknown): null;
  * views and callbacks. Subscribe before taking the initial snapshot, then notify the affected
  * views yourself. A manual subscription's keys cannot change until the copy reloads.
  */
-export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'helperRelations' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
+export function nextSnapshotChange(keys: Array<'spaces' | 'machines' | 'agents' | 'panes' | 'apps' | 'terminals' | 'finished_helpers' | 'helperRelations' | 'parkedAgents' | 'focused' | 'layout' | 'window'>, options?: { manual?: boolean }): Promise<null>;
 
 /**
  * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).

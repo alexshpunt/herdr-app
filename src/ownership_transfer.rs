@@ -18,7 +18,7 @@ const MAX_INTENTS: usize = 8;
 const MAX_CHAIN: usize = 256;
 const MARKER: &str = "ownershipAdmission";
 const INTENTS: &str = "ownershipDeliveries";
-static GATE: Mutex<()> = Mutex::new(());
+pub(crate) static GATE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

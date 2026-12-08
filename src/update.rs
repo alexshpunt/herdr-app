@@ -505,7 +505,7 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
 
 /// FORK: a plain or fork version's base and build numbers, which order it;
 /// None for another pre-release.
-fn fork_order(v: &str) -> Option<(Vec<u64>, Vec<u64>)> {
+pub(crate) fn fork_order(v: &str) -> Option<(Vec<u64>, Vec<u64>)> {
     let numbers = |s: &str| s.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>();
     let v = v.trim_start_matches('v');
     let (base, build) = match v.split_once('-') {

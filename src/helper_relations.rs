@@ -416,6 +416,7 @@ impl Cache {
         terminal: &str,
         observation: Option<&Value>,
         now: std::time::Instant,
+        fresh: bool,
         read: impl FnOnce() -> Result<Value, String>,
     ) -> Result<Value, String> {
         let Some(observation) = observation else {
@@ -427,7 +428,8 @@ impl Cache {
         );
         let ticket = {
             let mut entries = self.entries.lock().unwrap();
-            if let Some(entry) = entries.get(&key)
+            if !fresh
+                && let Some(entry) = entries.get(&key)
                 && &entry.observation == observation
                 && now.saturating_duration_since(entry.started) < MAX_AGE
                 && let Some(result) = &entry.result
@@ -475,11 +477,22 @@ impl Cache {
         terminals: &[String],
         observations: &std::collections::HashMap<String, Value>,
     ) -> Value {
+        self.read_with_freshness(core, terminals, observations, false)
+    }
+
+    pub(crate) fn read_with_freshness(
+        &self,
+        core: &crate::hc::Core,
+        terminals: &[String],
+        observations: &std::collections::HashMap<String, Value>,
+        fresh: bool,
+    ) -> Value {
         read_batch(terminals, READ_BUDGET, |terminal, deadline| {
             self.observed(
                 terminal,
                 observations.get(terminal),
                 std::time::Instant::now(),
+                fresh,
                 || read_one(core, terminal, deadline, observations.get(terminal)),
             )
         })
@@ -531,6 +544,7 @@ fn read_one(
     {
         normalized["launchRelation"] = json!(kind);
         normalized["targetSession"] = pi["session"].clone();
+        normalized["revision"] = json!(revision(&doc));
     }
     Ok(normalized)
 }
@@ -600,7 +614,7 @@ mod tests {
         let fetch = |owner: &'static str| move || Ok(json!({"owner":owner}));
         assert_eq!(
             cache
-                .observed(target, Some(&first), now, fetch("remote/t2"))
+                .observed(target, Some(&first), now, false, fetch("remote/t2"))
                 .unwrap()["owner"],
             "remote/t2"
         );
@@ -612,7 +626,7 @@ mod tests {
         unrelated["labels"]["herdr.composer.state"] = json!("new draft");
         assert_eq!(
             cache
-                .observed(target, Some(&observation(&unrelated)), now, || panic!(
+                .observed(target, Some(&observation(&unrelated)), now, false, || panic!(
                     "cache hit"
                 ))
                 .unwrap()["owner"],
@@ -622,7 +636,7 @@ mod tests {
         assert!(cache.invalidate(machine, name));
         assert_eq!(
             cache
-                .observed(target, Some(&first), now, fetch("remote/t3"))
+                .observed(target, Some(&first), now, false, fetch("remote/t3"))
                 .unwrap()["owner"],
             "remote/t3"
         );
@@ -631,16 +645,62 @@ mod tests {
         let second = observation(&changed);
         assert_eq!(
             cache
-                .observed(target, Some(&second), now, fetch("remote/t4"))
+                .observed(target, Some(&second), now, false, fetch("remote/t4"))
                 .unwrap()["owner"],
             "remote/t4"
         );
         assert_eq!(
             cache
-                .observed(target, Some(&second), now + MAX_AGE, fetch("remote/t5"))
+                .observed(target, Some(&second), now + MAX_AGE, false, fetch("remote/t5"))
                 .unwrap()["owner"],
             "remote/t5"
         );
+    }
+
+    #[test]
+    fn fresh_ownership_reads_the_core_even_when_the_observation_has_not_changed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let released = Arc::new(AtomicBool::new(false));
+        let identity_changed = Arc::new(AtomicBool::new(false));
+        let core = crate::hc::test_rpc({
+            let released = released.clone();
+            let identity_changed = identity_changed.clone();
+            move |request| match request["method"].as_str() {
+                Some("terminal.get") => {
+                    let mut record = record();
+                    if identity_changed.load(Ordering::SeqCst) {
+                        record["pid"] = json!(43);
+                    }
+                    Ok(record)
+                }
+                Some("doc.get") if released.load(Ordering::SeqCst) => Ok(json!({
+                    "version": 2, "value": {"version": 1, "targetSession": "s1", "owner": null}
+                })),
+                Some("doc.get") => Ok(json!({"version": 0, "value": null})),
+                _ => panic!("unexpected request: {request}"),
+            }
+        });
+        let cache = Cache::default();
+        let terminals = ["t1".to_owned()];
+        let observations = [("t1".to_owned(), observation(&record()))].into();
+        let read = |fresh| {
+            cache.read_with_freshness(&core, &terminals, &observations, fresh)["t1"].clone()
+        };
+
+        let launch = read(false);
+        assert_eq!(launch["owner"], "workstation/t1");
+        assert_eq!(launch["revision"], 0);
+        released.store(true, Ordering::SeqCst);
+        // No document event has arrived yet; a render can keep its cached row.
+        assert_eq!(read(false), launch);
+        let verified = read(true);
+        assert_eq!(verified["owner"], Value::Null);
+        assert_eq!(verified["targetSession"], "s1");
+        assert_eq!(verified["revision"], 2);
+        identity_changed.store(true, Ordering::SeqCst);
+        assert_eq!(read(true), json!({"pending": true}));
     }
 
     #[test]
@@ -666,23 +726,25 @@ mod tests {
 
     #[test]
     fn an_invalidated_ownership_read_cannot_repopulate_the_cache() {
-        let cache = Cache::default();
-        let key = document_key("t1").unwrap();
-        let now = std::time::Instant::now();
-        let observation = observation(&record());
-        let result = cache
-            .observed("t1", Some(&observation), now, || {
-                assert!(cache.invalidate(key.0, key.1));
-                Ok(json!({"owner":"t2"}))
-            })
-            .unwrap();
-        assert_eq!(result, json!({"pending":true}));
-        assert_eq!(
-            cache
-                .observed("t1", Some(&observation), now, || Ok(json!({"owner":"t3"})))
-                .unwrap()["owner"],
-            "t3"
-        );
+        for fresh in [false, true] {
+            let cache = Cache::default();
+            let key = document_key("t1").unwrap();
+            let now = std::time::Instant::now();
+            let observation = observation(&record());
+            let result = cache
+                .observed("t1", Some(&observation), now, fresh, || {
+                    assert!(cache.invalidate(key.0, key.1));
+                    Ok(json!({"owner":"t2"}))
+                })
+                .unwrap();
+            assert_eq!(result, json!({"pending":true}));
+            assert_eq!(
+                cache
+                    .observed("t1", Some(&observation), now, false, || Ok(json!({"owner":"t3"})))
+                    .unwrap()["owner"],
+                "t3"
+            );
+        }
     }
 
     #[test]
@@ -939,7 +1001,7 @@ mod tests {
         assert!(resolve(active, &record, &wrong).is_err());
         let now = std::time::Instant::now();
         cache
-            .observed(active, Some(&observed), now, || {
+            .observed(active, Some(&observed), now, false, || {
                 resolve(active, &record, &correct)
             })
             .unwrap();

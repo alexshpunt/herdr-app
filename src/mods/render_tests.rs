@@ -252,6 +252,9 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         Ok(std::future::ready(Ok(to_host(&result))))
     });
     module = module.function("helperRelationsRevision", |_| Ok(HostValue::Number(0.0)));
+    module = module.function("parkedAgentsRevision", |_| Ok(HostValue::Number(0.0)));
+    module = module.function("parkedAgentsCapability", |_| Ok(HostValue::Bool(false)));
+    module = module.async_function("parkedAgents", |_| Ok(async { Ok(to_host(&json!({"items":[]}))) }));
     module = module.async_function("reparentAgent", |_| {
         Ok(std::future::ready(Ok(to_host(&json!({"state":"refused"})))))
     });
