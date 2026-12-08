@@ -18,12 +18,20 @@ function Prepare-TypographyHome {
         zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9
     } -Force
     Save-Json 'app/settings.json' $settings
+    $settingsPath = Join-Path $appHome 'settings.json'
+    $raw = [IO.File]::ReadAllText($settingsPath)
+    [IO.File]::WriteAllText($settingsPath, ($raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'))
     $mod = Join-Path $appHome 'mods/typography-probe'
     $null = [IO.Directory]::CreateDirectory($mod)
     Save-Json 'app/mods/typography-probe/mod.json' @{place='none'}
     Copy-Item -LiteralPath (Join-Path $workspace 'TypographyProbe.js') -Destination (Join-Path $mod 'main.js')
+    $observer = Join-Path $appHome 'mods/typography-observer'
+    $null = [IO.Directory]::CreateDirectory($observer)
+    Save-Json 'app/mods/typography-observer/mod.json' @{place='none'}
+    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyObserver.js') -Destination (Join-Path $observer 'main.js')
     $layout = Read-Json (Join-Path $appHome 'layouts/personal.json')
     $layout.children += @(@{id='typography-probe'; type='block'; content=@{mod='typography-probe'}; size=@{px=330}})
+    $layout.children += @(@{id='typography-observer'; type='block'; content=@{mod='typography-observer'}; size=@{px=250}})
     Save-Json 'app/layouts/personal.json' $layout
     $layout | Add-Member -NotePropertyMembers @{ui_font='Arial'; font='Consolas'; font_size=12} -Force
     Save-Json 'app/layouts/font-legacy.json' $layout
@@ -59,6 +67,39 @@ function Invoke-Scenario {
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
     $initial = Sample-Typography 'sample' 'initial'
+    $mounted = $initial.applied.revision
+    $initialChat = ([double]$initial.applied.roles.'chat.body'.sizeDip).ToString('F2', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-UiElement @{label="Observer r$mounted (mounted r$mounted) $initialChat DIP"} 'stable' 4000
+
+    $path = Join-Path $appHome 'settings.json'
+    $hash = (Get-FileHash -LiteralPath $path).Hash
+    $bad = Sample-Typography 'invalid' 'invalid-js'
+    Check 'host-invalid-values-rejected' ($bad.rejected.Count -eq 7 -and
+        @($bad.rejected[0..2] -notmatch 'must be finite').Count -eq 0 -and
+        $bad.rejected[3] -match 'cannot be null' -and
+        $bad.rejected[4] -match 'Unknown font preference' -and $bad.rejected[5] -match 'unknown field' -and
+        $bad.rejected[6] -match 'cannot be an array')
+    Check 'host-invalid-values-no-write' ((Get-FileHash -LiteralPath $path).Hash -eq $hash -and
+        $bad.applied.revision -eq $mounted)
+
+    $chatDraft = Sample-Typography 'chat' 'chat-draft'
+    Check 'chat-only-draft-isolated' ($chatDraft.applied.revision -eq $mounted -and
+        (Get-FileHash -LiteralPath $path).Hash -eq $hash)
+    $applied = Sample-Typography 'apply' 'chat-applied'
+    $role = $applied.applied.roles.'chat.body'
+    $chatDip = ([double]$role.sizeDip).ToString('F2', [Globalization.CultureInfo]::InvariantCulture)
+    $observerLabel = "Observer r$($applied.applied.revision) (mounted r$mounted) $chatDip DIP"
+    $null = Wait-UiElement @{label=$observerLabel} 'stable' 4000
+    Check 'read-only-observer-updates' ($chatDip -ne $initialChat -and $applied.applied.revision -eq ($mounted + 1))
+    Check-Size 'chat-applied-interface-unchanged' $applied 10
+
+    $null = Invoke-AppDo 'app.zoom_in' @{}
+    Check 'zoom-preserves-raw-font-size' ([IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+    $undo = Sample-Typography 'undo' 'chat-undo-after-zoom'
+    Check 'undo-after-real-zoom' ((Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
+        $undo.applied.zoom -gt 1 -and [IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+    $null = Invoke-AppDo 'app.zoom_reset' @{}
+    $initial = Sample-Typography 'sample' 'chat-after-zoom-reset'
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
     $scales = [ordered]@{'100'=1.0; '125'=1.25; '150'=1.5; '175'=1.75}

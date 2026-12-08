@@ -58,14 +58,6 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     }
     let parent = path.parent().ok_or("File needs a parent directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    if expected.is_none() {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| e.to_string())?;
-        return f.write_all(text.as_bytes()).map_err(|e| e.to_string());
-    }
     // Resolve symlinks so replacing the file does not replace the link itself.
     let target = crate::persist::resolve_target(path).map_err(|e| e.to_string())?;
     let temp = target.with_file_name(format!(
@@ -81,17 +73,22 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
             .create_new(true)
             .open(&temp)
             .map_err(|e| e.to_string())?;
-        f.set_permissions(
-            std::fs::metadata(&target)
-                .map_err(|e| e.to_string())?
-                .permissions(),
-        )
-        .map_err(|e| e.to_string())?;
+        if expected.is_some() {
+            f.set_permissions(std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions())
+                .map_err(|e| e.to_string())?;
+        }
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        drop(f);
         if read(&target)?.as_deref() != expected {
             return Err("The file changed while saving. Reload before saving.".into());
         }
-        std::fs::rename(&temp, &target).map_err(|e| e.to_string())
+        if expected.is_some() {
+            std::fs::rename(&temp, &target).map_err(|e| e.to_string())
+        } else {
+            // Publish the completed file atomically without replacing a file
+            // created by another writer since the check above.
+            std::fs::hard_link(&temp, &target).map_err(|e| e.to_string())
+        }
     })();
     let _ = std::fs::remove_file(temp);
     result

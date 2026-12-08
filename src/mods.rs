@@ -1383,6 +1383,20 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+// Font editor requests use omission for reset. Unlike the generic JSON bridge,
+// this boundary must never turn a non-JSON number into a null preference.
+fn font_editor_json(value: &HostValue, field: &str) -> Result<Value, HostError> {
+    match value {
+        HostValue::Number(n) if !n.is_finite() => Err(HostError::new(format!("{field} must be finite"))),
+        HostValue::Null => Err(HostError::new(format!("{field} cannot be null; omit it to reset"))),
+        HostValue::Object(fields) => fields.iter().map(|(key, value)| {
+            Ok((key.clone(), font_editor_json(value, &format!("{field}.{key}"))?))
+        }).collect::<Result<serde_json::Map<_, _>, _>>().map(Value::Object),
+        HostValue::Array(_) => Err(HostError::new(format!("{field} cannot be an array"))),
+        _ => Ok(from_host(value)),
+    }
+}
+
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
@@ -2157,7 +2171,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             if !font_editor {
                 return Err(HostError::new("fontSettings() is for the App Fonts editor"));
             }
-            let action = serde_json::from_value(from_host(a.value(0)?)).map_err(|error| HostError::new(error.to_string()))?;
+            let value = font_editor_json(a.value(0)?, "fontSettings")?;
+            let action = serde_json::from_value(value).map_err(|error| HostError::new(error.to_string()))?;
             let (reply, result) = async_channel::bounded(1);
             request(Request::FontSettings { action, reply });
             Ok(async move {

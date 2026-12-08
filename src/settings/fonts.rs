@@ -95,9 +95,15 @@ pub(crate) struct FontPreferences {
     pub font_weight: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_weight_bold: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "explicit_grid_factor"
+    )]
     pub terminal_line_height: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "explicit_grid_factor"
+    )]
     pub terminal_cell_width: Option<f32>,
     #[serde(skip_serializing_if = "TypographyOverrides::is_empty")]
     pub typography: TypographyOverrides,
@@ -236,15 +242,38 @@ impl FontPreferences {
 pub(crate) enum FontSettingsRequest {
     Read,
     Preview {
+        #[serde(deserialize_with = "editor_preferences")]
         draft: FontPreferences,
     },
     Apply {
+        #[serde(deserialize_with = "editor_preferences")]
         before: FontPreferences,
+        #[serde(deserialize_with = "editor_preferences")]
         draft: FontPreferences,
     },
 }
 
-const FONT_KEYS: &[&str] = &[
+fn explicit_grid_factor<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<f32>, D::Error> {
+    f32::deserialize(de).map(Some)
+}
+
+// On disk, font preferences share a flat object with other App and mod settings.
+// A typo in the font-only editor payload must not turn it into a reset.
+fn editor_preferences<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<FontPreferences, D::Error> {
+    let fields = serde_json::Map::<String, Value>::deserialize(de)?;
+    for key in fields.keys() {
+        if key == super::UI_FONT_SIZE_UNIT || !FONT_KEYS.contains(&key.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "Unknown font preference {key:?}"
+            )));
+        }
+    }
+    serde_json::from_value(Value::Object(fields)).map_err(serde::de::Error::custom)
+}
+
+pub(super) const FONT_KEYS: &[&str] = &[
     "ui_font",
     "ui_font_size",
     super::UI_FONT_SIZE_UNIT,
@@ -257,7 +286,7 @@ const FONT_KEYS: &[&str] = &[
     "typography",
 ];
 
-type RawFields = BTreeMap<String, Box<RawValue>>;
+pub(super) type RawFields = BTreeMap<String, Box<RawValue>>;
 
 fn raw_fonts(fields: &RawFields) -> RawFields {
     FONT_KEYS

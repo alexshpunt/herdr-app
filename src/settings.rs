@@ -776,22 +776,24 @@ fn load_person_file(path: &Path) -> Result<Person, String> {
     edit_person_file(path, |previous| {
         let Some(previous) = previous else {
             person = Person::default();
-            return person_text(&person, "{}").map(Some);
+            return person_text(&person, r#"{"ui_font_size_unit":"pt"}"#).map(Some);
         };
         person = parse_person(previous).map_err(std::io::Error::other)?;
-        let mut raw = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(previous)?;
-        match raw.get(UI_FONT_SIZE_UNIT) {
-            Some(unit) if unit == POINT_UNIT => return Ok(None),
-            Some(unit) => return Err(std::io::Error::other(format!("Unsupported {UI_FONT_SIZE_UNIT}: {unit}"))),
-            None => {}
+        let mut raw: fonts::RawFields = serde_json::from_str(previous)?;
+        if let Some(unit) = raw.get(UI_FONT_SIZE_UNIT) {
+            return if serde_json::from_str::<String>(unit.get()).as_deref().ok() == Some(POINT_UNIT) {
+                Ok(None)
+            } else {
+                Err(std::io::Error::other(format!("Unsupported {UI_FONT_SIZE_UNIT}: {}", unit.get())))
+            };
         }
 
         // Save the value and marker together. Older releases preserve the marker as an unknown key.
         if let Some(size) = &mut person.fonts.ui_font_size {
             *size *= 72.0 / 96.0;
-            raw.insert("ui_font_size".into(), serde_json::json!(*size));
+            raw.insert("ui_font_size".into(), serde_json::value::to_raw_value(size)?);
         }
-        raw.insert(UI_FONT_SIZE_UNIT.into(), POINT_UNIT.into());
+        raw.insert(UI_FONT_SIZE_UNIT.into(), serde_json::value::to_raw_value(POINT_UNIT)?);
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     }).map_err(|error| error.to_string())?;
     Ok(person)
@@ -841,13 +843,17 @@ pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
-    edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
+    write_person_file(&path(), person)
+}
+
+fn write_person_file(path: &Path, person: &Person) -> std::io::Result<()> {
+    edit_person_file(path, |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
 
 pub fn clear_wsl() -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
         let Some(previous) = previous else { return Ok(None) };
-        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
+        let mut raw: fonts::RawFields = serde_json::from_str(previous)?;
         if raw.remove("wsl").is_none() { return Ok(None); }
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
@@ -855,8 +861,10 @@ pub fn clear_wsl() -> std::io::Result<()> {
 
 pub fn remember_core(core: &str) -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
-        let mut raw = validated_person_map(previous.unwrap_or("{}"))?;
-        raw.insert("core".into(), core.into());
+        let previous = previous.unwrap_or("{}");
+        parse_person(previous).map_err(std::io::Error::other)?;
+        let mut raw: fonts::RawFields = serde_json::from_str(previous)?;
+        raw.insert("core".into(), serde_json::value::to_raw_value(core)?);
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
 }
@@ -889,14 +897,18 @@ pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Resu
     let mut has_choices = None;
     edit_person_file(&home.join("settings.json"), |previous| {
         let Some(previous) = previous else { return Ok(None) };
-        let mut raw = validated_person_map(previous)?;
-        let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
+        parse_person(previous).map_err(std::io::Error::other)?;
+        let mut raw: fonts::RawFields = serde_json::from_str(previous)?;
+        let Some(layouts) = raw.get("layouts") else { return Ok(None) };
+        let mut layouts: serde_json::Value = serde_json::from_str(layouts.get())?;
+        let Some(layouts) = layouts.as_object_mut() else { return Ok(None) };
         if layouts.contains_key(to) {
             return Err(layout_options_taken(to));
         }
         let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else { return Ok(None) };
         has_choices = Some(!options.is_empty());
         layouts.insert(to.into(), serde_json::Value::Object(options.clone()));
+        raw.insert("layouts".into(), serde_json::value::to_raw_value(layouts)?);
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     }).map_err(|error| CopyLayoutOptionsError { error, has_choices })
 }
@@ -914,22 +926,21 @@ fn edit_person_file(path: &std::path::Path, mut edit: impl FnMut(Option<&str>) -
     result
 }
 
-// App look changes keep the latest layout options and mod preferences.
+// Non-font App edits keep the latest layout options and mod preferences.
 fn person_text(person: &Person, previous: &str) -> std::io::Result<String> {
-    let old: Person = serde_json::from_str(previous)?;
-    let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
+    let old = parse_person(previous).map_err(std::io::Error::other)?;
+    let mut raw: fonts::RawFields = serde_json::from_str(previous)?;
+    let preserve = |key: &str| key == "layouts" || fonts::FONT_KEYS.contains(&key);
     if let serde_json::Value::Object(owned) = serde_json::to_value(old)? {
-        for key in owned.keys() {
-            if key != "layouts" {
-                raw.remove(key);
-            }
+        for key in owned.keys().filter(|key| !preserve(key)) {
+            raw.remove(key);
         }
     }
-    if let serde_json::Value::Object(mut owned) = serde_json::to_value(person)? {
-        owned.remove("layouts");
-        raw.extend(owned);
+    if let serde_json::Value::Object(owned) = serde_json::to_value(person)? {
+        for (key, value) in owned.into_iter().filter(|(key, _)| !preserve(key)) {
+            raw.insert(key, serde_json::value::to_raw_value(&value)?);
+        }
     }
-    raw.insert(UI_FONT_SIZE_UNIT.into(), POINT_UNIT.into());
     Ok(serde_json::to_string_pretty(&raw)? + "\n")
 }
 
@@ -1204,7 +1215,7 @@ mod tests {
         assert_eq!(saved["zoom"], 1.5);
         assert_eq!(saved["worktrees"], serde_json::json!({"directory":"~/Developer/worktrees","future":true}));
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
-        assert!(saved.get("font").is_none());
+        assert_eq!(saved["font"], "custom");
         assert!(saved.get("telemetry").is_none());
         assert_eq!(serde_json::from_value::<Person>(saved).unwrap().zoom, 1.5);
         for broken in ["{", "null", "[]", r#"{"zoom":"big"}"#] {

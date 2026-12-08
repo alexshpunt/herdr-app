@@ -184,13 +184,9 @@ fn undo_restores_legacy_font_values_exactly_without_rewinding_other_settings() {
 
     // A restart creates a new editor. It cannot authorize the legacy restoration.
     assert!(FontEditor::default().apply(&path, &draft, &before).is_err());
-    let mut intervening: RawFields =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    intervening.insert(
-        "zoom".into(),
-        serde_json::value::to_raw_value(&1.25).unwrap(),
-    );
-    std::fs::write(&path, serde_json::to_string(&intervening).unwrap()).unwrap();
+    let mut intervening = load_person_file(&path).unwrap();
+    intervening.zoom = 1.25;
+    crate::settings::write_person_file(&path, &intervening).unwrap();
 
     editor.apply(&path, &draft, &before).unwrap().unwrap();
     let restored: RawFields =
@@ -237,4 +233,33 @@ fn stale_noop_and_undo_do_not_write() {
     );
     assert!(editor.apply(&path, &draft, &draft).unwrap().is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+}
+
+#[test]
+fn legacy_migration_changes_only_the_interface_size_and_its_unit() {
+    let scratch = Scratch::new();
+    let path = scratch.path();
+    let raw = r#"{"ui_font_size":12e0,"font_size":9e0,"font":"Consol\u0061s","terminal_cell_width":0.950}"#;
+    std::fs::write(&path, raw).unwrap();
+    assert_eq!(
+        load_person_file(&path).unwrap().fonts.ui_font_size,
+        Some(9.0)
+    );
+    let before: RawFields = serde_json::from_str(raw).unwrap();
+    let after: RawFields = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for key in ["font_size", "font", "terminal_cell_width"] {
+        assert_eq!(before[key].get(), after[key].get(), "{key}");
+    }
+    assert_eq!(after["ui_font_size_unit"].get(), r#""pt""#);
+}
+
+#[test]
+fn saved_grid_factors_must_be_numbers_when_present() {
+    for key in ["terminal_line_height", "terminal_cell_width"] {
+        assert!(
+            parse_person(&format!(r#"{{"{key}":null}}"#)).is_err(),
+            "{key}"
+        );
+    }
+    assert!(parse_person("{}").is_ok());
 }
