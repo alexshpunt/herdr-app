@@ -10,8 +10,8 @@
 // compare-and-set on its revision. A core that is not reachable is retried.
 // Without the feature the old one-shot `recover` argv is set exactly as before.
 //
-// Either way a deliberate quit forgets it, so a closed Pi does not come back;
-// a signal, a hang-up or a reload keeps it.
+// Without a Core-owned exit fallback, a deliberate quit forgets the record.
+// A signal, hang-up or reload keeps it.
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,6 +22,7 @@ import { watchShutdownSignals } from './interrupted-turn.mjs';
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
 export const RECOVERY_FEATURE = 'recovery_record';
+const FALLBACK_READY = 'exit_fallback_ready';
 export function loginLaunchPrefix(env) {
   const script = env.HERDR_PI_LOGIN_EXEC, shell = env.HERDR_PI_LOGIN_SHELL;
   return typeof script === 'string' && posix.isAbsolute(script) && posix.basename(script) === 'login-exec.sh'
@@ -85,7 +86,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   };
   const call = core ?? (async (method, params) => {
     if (method === 'hello') return connection().ready;
-    if (method === 'terminal.exit_fallback') return connection().call(method, params, 5000);
+    if (method === 'terminal.exit_fallback' || method === 'terminal.recovery_ready') return connection().call(method, params, 5000);
     // The record is not an argv, which `hc keep` cannot carry.
     if (method === 'terminal.keep' && !Array.isArray(params.recover)) return connection().call(method, params, 5000);
     const hc = resolveHc({ env });
@@ -105,9 +106,12 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   const enqueue = work => (queue = queue.catch(() => {}).then(work));
   // 'record', 'legacy', or 'unknown' until the core has answered hello.
   let mode = 'unknown';
+  let readySupported;
   const recordSupported = async () => {
     const hello = await call('hello', {});
-    mode = Array.isArray(hello?.features) && hello.features.includes(RECOVERY_FEATURE) ? 'record' : 'legacy';
+    const features = Array.isArray(hello?.features) ? hello.features : [];
+    readySupported = features.includes(FALLBACK_READY);
+    mode = features.includes(RECOVERY_FEATURE) ? 'record' : 'legacy';
     return mode === 'record';
   };
   // Only a terminal the App keeps: setting a recovery command must not make another terminal kept.
@@ -133,6 +137,15 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   }
 
   const loginRoot = record => loginPrefix && record?.pid === pid && record.exit_fallback?.env_policy === 'login';
+  let initialized = false, ready = false;
+  async function confirmReady() {
+    if (ready || !env.HC_SCOPE) return;
+    if (readySupported === undefined) await recordSupported();
+    if (!readySupported) return;
+    await call('terminal.recovery_ready', { terminal, pid, scope: env.HC_SCOPE });
+    ready = true;
+  }
+
   let refreshedFolder;
   async function applyRecord({ sessionFile, flags, started, model, thinking, folder }, owned) {
     const prefix = loginRoot(owned) ? loginPrefix : undefined;
@@ -164,7 +177,10 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   const apply = async state => {
     const owned = await ownedKeptTerminal();
     if (!owned) return false;
-    return (await recordSupported()) ? applyRecord(state, owned) : applyLegacy(state);
+    if (!await recordSupported()) return applyLegacy(state);
+    const applied = await applyRecord(state, owned);
+    if (initialized && loginRoot(owned)) await confirmReady();
+    return applied;
   };
 
   // The first update goes at once; later changes wait for a quiet 300 ms. A state the core
@@ -214,6 +230,15 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
       timer = setTimeout(flush, sentOnce ? debounceMs : 0);
       return new Promise((resolve, reject) => { waiters.push({ resolve, reject }); });
     },
+    /** All session-start hooks finished. Don't treat a crashing startup as a ready Pi. */
+    initialized() {
+      if (!terminal || !env.HC_TERMINAL_SOCKET || !loginPrefix || !env.HC_SCOPE) return queue;
+      initialized = true;
+      flush();
+      return enqueue(async () => {
+        if (!ready && loginRoot(await ownedKeptTerminal())) await confirmReady();
+      });
+    },
     /** Send what is pending now and wait for the core, up to `ms`: the record must exist before a model call. */
     async settled(ms = 2000) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return;
@@ -222,7 +247,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
       await Promise.race([queue.catch(() => {}), new Promise(resolve => { timeout = setTimeout(resolve, ms); })]);
       clearTimeout(timeout);
     },
-    /** Forget it after a deliberate quit; a signal or a session switch keeps it. */
+    /** On quit, let Core consume its armed fallback or clear the legacy session record. */
     shutdown(reason) {
       if (!terminal || !env.HC_TERMINAL_SOCKET) return queue;
       stopRetry();
@@ -233,10 +258,14 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
       stopRetry();
       if (reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
-        if (loginPrefix && loginRoot(await ownedKeptTerminal()) && !signals.signalled) {
-          // Snapshot cwd before Node goes away. Core still owns the one-shot
-          // shell handoff, even if a signal arrives after this update.
+        if (loginPrefix && loginRoot(await ownedKeptTerminal())) {
+          if (signals.signalled) return;
+          // Quit can overtake the first session update after recovery. Clear
+          // the stabilization window, but let Core consume recovery atomically
+          // with the handoff. If confirmation failed, recovery is still armed.
+          await confirmReady();
           await call('terminal.exit_fallback', { terminal });
+          return;
         }
         if (!current) {
           if (!inherited) return;

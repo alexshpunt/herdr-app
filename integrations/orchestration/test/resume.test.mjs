@@ -21,7 +21,7 @@ function setup({ record = { pid: 42, keep: true }, processObject = new EventEmit
 
 // A core with the durable record: it keeps `recovery`, bumps its revision on a change and
 // refuses a stale `expect_revision`, as the contract says.
-function recordCore({ owner = { pid: 42, keep: true }, recovery, features = ['recovery_record'], failures = [] } = {}) {
+function recordCore({ owner = { pid: 42, keep: true }, recovery, features = ['recovery_record'], failures = [], rejectReady = false } = {}) {
   const state = { recovery, calls: [], keeps: [], failures: [...failures] };
   state.core = async (method, params) => {
     state.calls.push([method, params]);
@@ -30,6 +30,11 @@ function recordCore({ owner = { pid: 42, keep: true }, recovery, features = ['re
     if (method === 'terminal.exit_fallback') {
       assert.deepEqual(params, { terminal: 't7' }, 'cwd update does not clear or re-arm Core’s fallback');
       return { exit_fallback: owner.exit_fallback };
+    }
+    if (method === 'terminal.recovery_ready') {
+      assert.deepEqual(params, { terminal: 't7', pid: owner.pid, scope: 'this-launch' });
+      if (rejectReady) throw new Error('this holder is no longer current');
+      return { ...owner, recovery: state.recovery };
     }
     if (method !== 'terminal.keep') throw new Error(`unexpected ${method}`);
     if (state.failures.length) throw state.failures.shift();
@@ -203,6 +208,39 @@ test('after moving a login-exec Pi, cold recovery sources its profile and quit o
   await recorded(core, { env: interactiveEnv }).shutdown('quit');
   assert.deepEqual(core.calls.at(-1), ['terminal.exit_fallback', { terminal: 't7' }]);
   assert.equal(core.keeps.length, 2, 'Core will consume its armed record on exit');
+});
+
+const readinessFeatures = ['recovery_record', 'exit_fallback', 'exit_fallback_ready'];
+const scopedLogin = { ...interactiveEnv, HC_SCOPE: 'this-launch' };
+
+test('a recovered direct Pi confirms readiness after its durable record and never clears the fallback by hand', async () => {
+  const core = recordCore({ owner: interactiveOwner, features: readinessFeatures });
+  const resume = recorded(core, { env: scopedLogin });
+  await resume.update(state());
+  assert.ok(core.calls.every(([method]) => method !== 'terminal.recovery_ready'), 'initializing Pi can still be retried');
+  await resume.initialized();
+  await resume.update(state({ folder: '/other' }));
+  await resume.shutdown('quit');
+  assert.deepEqual(core.calls.filter(([method]) => method === 'terminal.recovery_ready'),
+    [['terminal.recovery_ready', { terminal: 't7', pid: 42, scope: 'this-launch' }]]);
+  const methods = core.calls.map(([method]) => method);
+  assert.ok(methods.indexOf('terminal.keep') < methods.indexOf('terminal.recovery_ready'));
+  assert.ok(core.recovery, 'the holder consumes recovery and starts the shell on exit');
+});
+
+test('quit before the first session update confirms the current root first, without erasing its recovery', async () => {
+  const owner = interactiveOwner;
+  const recovery = { command: command(), folder: '/work', revision: 1 };
+  for (const rejectReady of [false, true]) {
+    const core = recordCore({ owner, recovery, features: readinessFeatures, rejectReady });
+    const resume = recorded(core, { env: scopedLogin });
+    if (rejectReady) await assert.rejects(resume.shutdown('quit'), /no longer current/);
+    else await resume.shutdown('quit');
+    const methods = core.calls.map(([method]) => method);
+    assert.deepEqual(methods, ['terminal.get', 'hello', 'terminal.recovery_ready',
+      ...(!rejectReady ? ['terminal.exit_fallback'] : [])]);
+    assert.deepEqual(core.recovery, recovery);
+  }
 });
 
 test('inherited login markers cannot claim the fallback of another root', async () => {

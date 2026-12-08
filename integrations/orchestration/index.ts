@@ -195,6 +195,14 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   // state costs no call. A Pi started from a shell becomes the terminal's foreground a moment
   // after it starts, so the end of a turn is a second chance to set it.
   pi.on('session_start', async (_event, ctx) => { void followSession(ctx); });
+  // Pi emits this after all session-start hooks. A recovered root that fails
+  // before then still belongs to Core's startup retry path.
+  pi.on('resources_discover', (_event, ctx) => {
+    if (ctx.mode !== 'tui' || !process.env.HERDR_PI_LOGIN_EXEC) return;
+    void (resume ??= loadResume()).then(tracker => tracker.initialized()).catch(() => {
+      // The next record update retries; a deliberate quit also confirms readiness.
+    });
+  });
   pi.on('agent_end', async (_event, ctx) => { void followSession(ctx); });
   pi.on('model_select', async (_event, ctx) => { void followSession(ctx); });
   pi.on('thinking_level_select', async (_event, ctx) => { void followSession(ctx); });
@@ -464,7 +472,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     handoffRefusal = undefined;
     if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
       handoffRefusal = process.platform === 'linux'
-        ? 'This Pi is running inside a shell. Quit, then reopen it from Previous sessions to use GUI v2.'
+        ? 'This Pi is running inside a shell. Update Herdr Core on this machine before quitting and reopening it from Previous sessions.'
         : 'GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.';
     } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
       try { handoffSupport = await paneHandoffSupport(pi, ctx, owner, promptReference); }

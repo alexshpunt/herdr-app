@@ -360,11 +360,17 @@ impl LoginExec {
 /// Use the target's own immutable launcher and shell; never forward the viewer's env.
 pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> Result<Vec<String>, String> {
     let receipt = ensure(core, on)?;
-    let mut argv = runtime_argv(&receipt)?;
-    let fresh = args.is_empty();
+    interactive_argv(&receipt, on, args, || {
+        core.target_supports(on, &[crate::hc::EXIT_FALLBACK, crate::hc::EXIT_FALLBACK_READY])
+            .map_err(|error| format!("{error:#}"))
+    })
+}
+
+fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, supports_fallback: impl FnOnce() -> Result<bool, String>) -> Result<Vec<String>, String> {
+    let mut argv = runtime_argv(receipt)?;
     argv.extend(args);
     if let Ok(launch) = serde_json::from_value::<LoginExec>(receipt["interactive"].clone())
-        && core.target_supports(on, crate::hc::EXIT_FALLBACK).map_err(|error| format!("{error:#}"))?
+        && supports_fallback()?
     {
         let command = launch.prefix().into_iter().map(str::to_owned).chain(argv).collect();
         let mut launches = LOGIN_LAUNCHES.get_or_init(Mutex::default)
@@ -373,7 +379,7 @@ pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> R
         if !target.contains(&launch) { target.push(launch); }
         return Ok(command);
     }
-    if fresh && argv[0].starts_with('/') {
+    if argv[0].starts_with('/') {
         argv.push("--herdr-shell-hosted".into());
         argv = crate::remote_shell::launch(argv);
     }
@@ -774,6 +780,34 @@ mod tests {
     fn embedded_unix_scripts_keep_lf_on_windows() {
         for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh")) {
             assert!(!source.contains('\r'), "{name} must be shipped with LF line endings");
+        }
+    }
+
+    #[test]
+    fn interactive_launch_preserves_legacy_shells_and_uses_only_the_target_launcher() {
+        let unix = json!({
+            "launch":["/opt/node","/opt/pi.js"],
+            "interactive":{"launcher":"/target/revision/login-exec.sh","shell":"/bin/zsh","option":"-li"}
+        });
+        let windows = json!({"launch":[r"C:\Tools\node.exe",r"C:\Pi\pi.js"]});
+        let peer = Some("fixture-ssh");
+        remember_runtime(&unix);
+        for args in [vec![], vec!["--session".into(), "/sessions/saved chat.jsonl".into()]] {
+            let legacy = interactive_argv(&unix, peer, args.clone(), || Ok(false)).unwrap();
+            let inner = crate::remote_shell::launched_command(&legacy).unwrap();
+            assert_eq!(inner, ["/opt/node".to_owned(), "/opt/pi.js".to_owned()]
+                .into_iter().chain(args.clone()).chain(["--herdr-shell-hosted".into()]).collect::<Vec<_>>());
+            assert_eq!(login_exit_shell(&legacy, peer), None);
+
+            let remote = interactive_argv(&unix, peer, args.clone(), || Ok(true)).unwrap();
+            assert_eq!(remote, ["/bin/sh", "/target/revision/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"]
+                .map(str::to_owned).into_iter().chain(args.clone()).collect::<Vec<_>>());
+            assert_eq!(login_exit_shell(&remote, peer), Some(["/bin/zsh".into(), "-li".into()]));
+            assert_eq!(login_exit_shell(&remote, None), None);
+
+            let native = interactive_argv(&windows, None, args.clone(), || panic!("native Windows has no login launcher")).unwrap();
+            assert_eq!(native, [r"C:\Tools\node.exe",r"C:\Pi\pi.js"].map(str::to_owned)
+                .into_iter().chain(args).collect::<Vec<_>>());
         }
     }
 

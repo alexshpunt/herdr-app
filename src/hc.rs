@@ -100,18 +100,28 @@ impl EventLines {
 
     /// Candidates for ownership reads, newest finished first.
     pub fn finished_helpers(&self) -> Value {
-        let mut records: Vec<&Value> = self.terminals.iter().filter(|t| {
-            t["state"] == "finished"
-                && t["address"].as_str().is_some_and(|s| !s.is_empty())
-                && (t.pointer("/labels/herdr.helper-owner").and_then(Value::as_str).is_some()
-                    || t.pointer("/labels/herdr.pi").and_then(Value::as_str).is_some())
+        let mut records: Vec<Value> = self.terminals.iter().filter_map(|t| {
+            if t["state"] != "finished" || !t["address"].as_str().is_some_and(|s| !s.is_empty()) {
+                return None;
+            }
+            let mut t = t.clone();
+            crate::agents::project_exit_fallback(&mut t);
+            (t["dormant_pi_session"].is_string()
+                || t["labels"]["herdr.helper-owner"].is_string()
+                || t["labels"]["herdr.pi"].is_string()).then_some(t)
         }).collect();
         records.sort_by(|a, b| b["finished_ms"].as_u64().unwrap_or(0).cmp(&a["finished_ms"].as_u64().unwrap_or(0))
             .then_with(|| a["address"].as_str().cmp(&b["address"].as_str())));
-        Value::Array(records.into_iter().map(|t| json!({
-            "address": t["address"], "name": t["name"], "state": t["state"],
-            "labels": t["labels"], "finished_ms": t["finished_ms"]
-        })).collect())
+        Value::Array(records.into_iter().map(|t| {
+            let mut record = json!({
+                "address": t["address"], "name": t["name"], "state": t["state"],
+                "labels": t["labels"], "finished_ms": t["finished_ms"]
+            });
+            if t["dormant_pi_session"].is_string() {
+                record["dormant_pi_session"] = t["dormant_pi_session"].clone();
+            }
+            record
+        }).collect())
     }
 
     /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
@@ -335,6 +345,9 @@ impl EventLines {
             "labels" => set(&["labels"]),
             "keep" => {
                 t["keep"] = data["keep"].clone();
+                if data.get("exit_fallback_started").is_some_and(Value::is_null) {
+                    t.as_object_mut().map(|record| record.remove("exit_fallback_started"));
+                }
                 if let Some(recover) = data.get("recover") {
                     // A core with the durable record may send the record itself: its command is what recovers.
                     t["recover"] = recover.get("command").unwrap_or(recover).clone();
@@ -423,6 +436,8 @@ pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.get", "te
 pub const RECOVERY_RECORD: &str = "recovery_record";
 /// Core can hand the same kept PTY to a login shell after the root process exits.
 pub const EXIT_FALLBACK: &str = "exit_fallback";
+/// The recovered writer can end the stabilization window when it is ready.
+pub const EXIT_FALLBACK_READY: &str = "exit_fallback_ready";
 
 /// What an agent launch tells the core about bringing the agent back: the terminal's name and,
 /// for a Pi, the command that reopens it before the Pi itself has set a better one.
@@ -755,12 +770,14 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
     }
 
-    pub fn target_supports(&self, on: Option<&str>, feature: &str) -> Result<bool> {
-        let Some(on) = on else { return Ok(self.supports(feature)) };
+    pub fn target_supports(&self, on: Option<&str>, required: &[&str]) -> Result<bool> {
+        let Some(on) = on else { return Ok(required.iter().all(|feature| self.supports(feature))) };
         let listing = self.call("machine.list", json!({}))?;
         let machines = listing["machines"].as_array().ok_or_else(|| anyhow!("machine.list returned no machines"))?;
         Ok(machines.iter().any(|machine| machine["name"] == on &&
-            machine["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))))
+            machine["features"].as_array().is_some_and(|fs| required.iter().all(|feature| {
+                fs.iter().any(|f| f.as_str() == Some(*feature))
+            }))))
     }
 
     pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
@@ -769,7 +786,14 @@ impl Core {
 
     pub fn terminal_get_timeout(&self, address: &str, fields: &[&str], timeout: Duration) -> Result<Value> {
         let mut params = json!({"terminal":address});
-        if self.supports("terminal_get_fields") {
+        let pi_identity = fields.contains(&"labels") && fields.contains(&"pid");
+        // Projected Pi reads must include the fact that its process exited. A
+        // remote peer may not know this field even when the viewer's Core does.
+        if self.supports("terminal_get_fields") && !(pi_identity && address.contains('/')) {
+            let mut fields = fields.to_vec();
+            if pi_identity && self.supports(EXIT_FALLBACK) && !fields.contains(&"exit_fallback_started") {
+                fields.push("exit_fallback_started");
+            }
             params["fields"] = json!(fields);
         }
         self.call_timeout("terminal.get", params, timeout)
@@ -1215,6 +1239,24 @@ mod tests {
     }
 
     #[test]
+    fn retained_shell_keeps_its_session_after_holder_loss_and_reports_it_on_close() {
+        let labels = json!({"herdr.retained-pi":json!({"version":1,"pid":17,"session":"saved-chat"}).to_string()});
+        let marker = json!({"previous_pid":17,"exit":{"code":0,"signal":null}});
+        let mut lines = EventLines::new(&json!({"terminals":[{"address":"t1","state":"live","pid":18,"labels":labels,"exit_fallback_started":marker}]}));
+        let event = |kind, data| json!({"terminal":"t1","type":kind,"data":data});
+        lines.apply(&event("lost", json!({"reason":"lost_holder"})));
+        lines.apply(&event("restarted", json!({"address":"t1","state":"live","pid":19,"labels":labels,"exit_fallback_started":marker})));
+        lines.apply(&event("keep", json!({"keep":true})));
+        lines.apply(&event("finished", json!({"reason":"closed","finished_ms":100})));
+        let finished = lines.finished_helpers();
+        assert_eq!(finished[0]["dormant_pi_session"], "saved-chat");
+        assert!(finished[0]["labels"]["herdr.pi"].is_null());
+
+        lines.apply(&event("keep", json!({"keep":true,"exit_fallback_started":null})));
+        assert_eq!(lines.finished_helpers(), json!([]));
+    }
+
+    #[test]
     fn agent_times_follow_state_words_and_support_older_cores() {
         let mut lines = EventLines::new(&json!({"terminals": [
             {"address": "t1", "state": "live", "status": {"state": "working"}, "status_ms": 123},
@@ -1441,15 +1483,16 @@ mod tests {
 
     #[test]
     fn machine_capabilities_follow_the_target_and_run_arms_its_shell_atomically() {
-        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback"]}));
+        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback","exit_fallback_ready"]}));
         let peer = answer_calls(&core, frames, vec!["machine.list", "machine.list", "terminal.run"], |method, _| if method == "machine.list" {
-            Ok(json!({"machines":[{"name":"old","features":[]}, {"name":"remote","features":["exit_fallback"]}]}))
+            Ok(json!({"machines":[{"name":"old","features":["exit_fallback"]}, {"name":"remote","features":["exit_fallback","exit_fallback_ready"]}]}))
         } else {
             Ok(json!({"address":"remote/t3"}))
         });
-        assert!(core.target_supports(None, EXIT_FALLBACK).unwrap());
-        assert!(!core.target_supports(Some("old"), EXIT_FALLBACK).unwrap());
-        assert!(core.target_supports(Some("remote"), EXIT_FALLBACK).unwrap());
+        let required = [EXIT_FALLBACK, EXIT_FALLBACK_READY];
+        assert!(core.target_supports(None, &required).unwrap());
+        assert!(!core.target_supports(Some("old"), &required).unwrap());
+        assert!(core.target_supports(Some("remote"), &required).unwrap());
         let argv = ["/bin/sh", "/private/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"].map(str::to_owned);
         let relaunch = Relaunch {
             name: None,

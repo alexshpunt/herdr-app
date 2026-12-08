@@ -9,7 +9,7 @@ shift
 recovery_cwd=
 for arg do
   case "$arg" in
-    --session|--herdr-workflow-recovery) recovery_cwd=$PWD; break ;;
+    --session) recovery_cwd=$PWD; break ;;
   esac
 done
 

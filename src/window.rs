@@ -8301,7 +8301,7 @@ fn gui_v2_unavailable<'a>(record: &'a Value, pi: Option<&'a Value>, renderer: bo
     }
     if record["keep"] != true { return Some("Open the saved session in a new Herdr pane to use GUI v2."); }
     if pi["pid"] != record["pid"] {
-        return Some("This Pi is running inside a shell. Quit, then reopen it from Previous sessions to use GUI v2.");
+        return Some("This Pi is running inside a shell. Update Herdr Core on this machine before quitting and reopening it from Previous sessions.");
     }
     if pi["rpcCapable"] != 1 {
         return Some("Reload this saved Pi with compatible GUI v2 extensions.");

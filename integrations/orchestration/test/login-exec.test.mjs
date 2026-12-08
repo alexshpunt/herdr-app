@@ -1,0 +1,291 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const launcher = fileURLToPath(new URL('../login-exec.sh', import.meta.url));
+const legacyLauncher = new URL('../launch-shell.sh', import.meta.url);
+const probe = `const fs = require('node:fs');
+const observed = JSON.stringify({
+  pid: process.pid, tty: process.stdin.isTTY === true,
+  device: fs.readlinkSync('/proc/self/fd/0'), cwd: process.cwd(),
+  home: process.env.HOME, path: process.env.PATH,
+  login: process.env.TEST_LOGIN, interactive: process.env.TEST_INTERACTIVE,
+  launcher: process.env.HERDR_PI_LOGIN_EXEC, shell: process.env.HERDR_PI_LOGIN_SHELL,
+  argv: process.argv.slice(2),
+});
+const mode = process.argv[2];
+if (mode === 'wait-for-exit' || mode === 'after-exit') {
+  const receipt = require('node:path').join(process.env.HOME, mode + '.json');
+  fs.writeFileSync(receipt + '.tmp', observed);
+  fs.renameSync(receipt + '.tmp', receipt);
+}
+console.log('LAUNCH_PROBE ' + observed);
+if (mode === 'wait-for-exit') process.stdin.once('data', () => process.exit(0));
+`;
+
+// pty.fork gives the launcher both a controlling terminal and a known PID.
+// execvp passes argv literally; no test-side shell parses the probe arguments.
+const ptyDriver = String.raw`
+import errno, json, os, pty, select, signal, sys, time
+
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+
+output = bytearray()
+quit_after_probe = os.environ.get('TEST_LEGACY_EXIT') == '1'
+deadline = time.monotonic() + 5
+try:
+    while True:
+        ready, _, _ = select.select([terminal], [], [], max(0, deadline - time.monotonic()))
+        if not ready:
+            raise TimeoutError('login launcher did not exit')
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if not chunk:
+            break
+        output.extend(chunk)
+        if quit_after_probe and b'LAUNCH_PROBE ' in output:
+            os.write(terminal, b'exit\n')
+            quit_after_probe = False
+finally:
+    os.close(terminal)
+    if sys.exc_info()[0] is not None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    _, status = os.waitpid(pid, 0)
+
+print(json.dumps({'pid': pid, 'code': os.waitstatus_to_exitcode(status), 'output': output.decode(errors='replace')}))
+`;
+
+function executable(command) {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    const candidate = path.resolve(dir, command);
+    try { accessSync(candidate, constants.X_OK); return candidate; } catch { /* try the next PATH entry */ }
+  }
+}
+
+const shellProfiles = {
+  bash: {
+    '.bash_profile': 'export TEST_LOGIN=loaded\n. "$HOME/.bashrc"\n',
+    '.bashrc': '[[ $- == *i* ]] || return\nexport TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\ncd "$HOME/profile folder"\n',
+  },
+  zsh: {
+    '.zprofile': 'export TEST_LOGIN=loaded\n',
+    '.zshrc': 'export TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\ncd "$HOME/profile folder"\n',
+  },
+  fish: {
+    '.config/fish/config.fish': 'status is-login; and set -gx TEST_LOGIN loaded\nstatus is-interactive; or return\nset -gx TEST_INTERACTIVE loaded\nset -gx PATH "$HOME/bin" $PATH\ncd "$HOME/profile folder"\n',
+  },
+};
+
+async function fixture(t, name, shell) {
+  const home = await mkdtemp(path.join(tmpdir(), 'herdr-login-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const config = path.join(home, '.config');
+  const moved = path.join(home, 'profile folder');
+  const cwd = path.join(home, 'original folder');
+  const cli = path.join(home, 'Pi entrypoint.cjs');
+  const bin = path.join(home, 'bin');
+  for (const dir of [path.join(config, 'fish'), moved, cwd, bin]) await mkdir(dir, { recursive: true });
+  for (const [file, contents] of Object.entries(shellProfiles[name])) await writeFile(path.join(home, file), contents);
+  await writeFile(cli, probe);
+  await symlink(process.execPath, path.join(bin, 'test-node'));
+  await symlink(cli, path.join(moved, 'fallback-probe.cjs'));
+  const env = {
+    HOME: home, SHELL: shell, TERM: 'xterm', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8',
+    XDG_CONFIG_HOME: config, XDG_DATA_HOME: path.join(home, 'data'), XDG_CACHE_HOME: path.join(home, 'cache'),
+  };
+  return { home, cwd, moved, cli, bin, env, shell };
+}
+
+function launchArgv(fixture, args, node = process.execPath, cli = fixture.cli) {
+  return ['/bin/sh', launcher, fixture.shell, node, cli, ...args];
+}
+
+async function launch(fixture, args, node, cli) {
+  const { stdout } = await run(executable('python3'), ['-c', ptyDriver, ...launchArgv(fixture, args, node, cli)], {
+    cwd: fixture.cwd, env: fixture.env, timeout: 10_000,
+  });
+  return JSON.parse(stdout);
+}
+
+function readProbe(output) {
+  const match = output.match(/(?:^|\r?\n)LAUNCH_PROBE (\{[^\r\n]*\})/);
+  assert.ok(match, output);
+  return JSON.parse(match[1]);
+}
+
+function checkLaunch(result, fixture, cwd, argv) {
+  assert.equal(result.code, 0, result.output);
+  const observed = readProbe(result.output);
+  assert.equal(observed.pid, result.pid, 'Pi must replace the launcher at the PTY root');
+  assert.equal(observed.tty, true);
+  assert.equal(observed.cwd, cwd);
+  assert.equal(observed.home, fixture.home);
+  assert.equal(observed.path.split(path.delimiter)[0], fixture.bin);
+  assert.equal(observed.login, 'loaded');
+  assert.equal(observed.interactive, 'loaded');
+  assert.equal(observed.launcher, launcher);
+  assert.equal(observed.shell, fixture.shell);
+  assert.deepEqual(observed.argv, argv);
+}
+
+// The launcher exits with Pi. Only Core can turn that exit into a new shell in the same PTY.
+const coreBinary = process.env.HERDR_LOGIN_TEST_CORE;
+function rpc(socketPath, method, params) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    socket.setEncoding('utf8');
+    socket.setTimeout(5000, () => socket.destroy(new Error(`${method} timed out`)));
+    socket.once('error', reject);
+    socket.once('close', () => reject(new Error(`${method} closed without a reply`)));
+    socket.once('connect', () => socket.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n'));
+    let output = '';
+    socket.on('data', chunk => {
+      output += chunk;
+      const end = output.indexOf('\n');
+      if (end < 0) return;
+      try {
+        const { result, error } = JSON.parse(output.slice(0, end));
+        if (error) reject(new Error(`${method}: ${JSON.stringify(error)}`));
+        else resolve(result);
+      } catch (error) {
+        reject(error);
+      } finally {
+        socket.destroy();
+      }
+    });
+  });
+}
+
+async function eventually(description, observe) {
+  const deadline = Date.now() + 5000;
+  do {
+    const value = await observe();
+    if (value) return value;
+    await delay(50);
+  } while (Date.now() < deadline);
+  throw new Error(description + ' did not happen within five seconds');
+}
+
+function receipt(home, name) {
+  return readFile(path.join(home, name + '.json'), 'utf8').then(JSON.parse, error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+}
+
+for (const name of Object.keys(shellProfiles)) {
+  const shell = executable(name);
+  const shellSkip = process.platform !== 'linux' ? 'requires a Linux PTY' : !shell ? `${name} is unavailable` : false;
+  const skip = shellSkip || (!executable('python3') && 'requires Python pty.fork');
+  test(`${name}: login profile supplies the environment and Pi replaces the PTY root`, { skip }, async t => {
+    const f = await fixture(t, name, shell);
+    const argv = ['--', 'a space', '"double" and \'single\'', 'a\\b', '$HOME * ? [abc]', 'line\nnext', '', 'café'];
+    checkLaunch(await launch(f, argv), f, f.moved, argv);
+  });
+
+  test(`${name}: saved sessions keep their folder, but an unsaved recovery uses the profile's cd`, { skip }, async t => {
+    const f = await fixture(t, name, shell);
+    const recovery = ['--herdr-workflow-recovery'];
+    const saved = ['--session', path.join(f.home, 'saved session.jsonl')];
+    for (const argv of [saved, [...saved, ...recovery]]) {
+      checkLaunch(await launch(f, argv), f, f.cwd, argv);
+    }
+    checkLaunch(await launch(f, recovery), f, f.moved, recovery);
+  });
+
+  test(`${name}: an older Core's shell-hosted Previous sessions retains its saved folder`, { skip }, async t => {
+    const f = await fixture(t, name, shell);
+    const argv = ['--session', path.join(f.home, 'saved session.jsonl'), '--herdr-shell-hosted'];
+    const script = await readFile(legacyLauncher, 'utf8');
+    const { stdout } = await run(executable('python3'), [
+      '-c', ptyDriver, '/bin/sh', '-c', script, 'sh', process.execPath, f.cli, ...argv,
+    ], { cwd: f.cwd, env: { ...f.env, TEST_LEGACY_EXIT: '1' }, timeout: 10_000 });
+    const result = JSON.parse(stdout), observed = readProbe(result.output);
+    assert.equal(result.code, 0, result.output);
+    assert.notEqual(observed.pid, result.pid, 'Pi stays a foreground child on an older Core');
+    assert.equal(observed.tty, true);
+    assert.equal(observed.cwd, f.cwd);
+    assert.equal(observed.login, 'loaded');
+    assert.equal(observed.interactive, 'loaded');
+    assert.deepEqual(observed.argv, argv);
+  });
+
+  test(`${name}: a missing Node or Pi fails at the PTY root`, { skip }, async t => {
+    const f = await fixture(t, name, shell);
+    const missingNode = path.join(f.home, 'missing-node');
+    const missingCli = path.join(f.home, 'missing-pi.cjs');
+    for (const [node, cli, missing] of [[missingNode, f.cli, missingNode], [process.execPath, missingCli, missingCli]]) {
+      const result = await launch(f, [], node, cli);
+      assert.ok(result.code > 0, result.output);
+      assert.ok(result.output.includes(missing), result.output);
+      assert.doesNotMatch(result.output, /LAUNCH_PROBE/);
+    }
+  });
+
+  test(`${name}: Core starts a working login shell in the same PTY when Pi exits`, {
+    skip: shellSkip || (!coreBinary && 'set HERDR_LOGIN_TEST_CORE to a Linux Core with exit_fallback'),
+  }, async t => {
+    assert.ok(path.isAbsolute(coreBinary), 'HERDR_LOGIN_TEST_CORE must be an absolute path');
+    const f = await fixture(t, name, shell);
+    const runtime = path.join(f.home, 'run');
+    const session = path.basename(f.home);
+    await mkdir(runtime);
+    const env = {
+      ...f.env, XDG_RUNTIME_DIR: runtime, XDG_STATE_HOME: path.join(f.home, 'state'),
+      HC_SESSION: session, HC_SETTLE_MS: '0',
+    };
+    const hc = args => run(coreBinary, ['--json', ...args], { cwd: f.cwd, env, timeout: 5000 }).then(({ stdout }) => JSON.parse(stdout));
+    const socket = path.join(runtime, 'herdr-core', session + '.sock');
+    try {
+      await hc(['server', 'start']);
+      const root = await rpc(socket, 'terminal.run', {
+        argv: launchArgv(f, ['wait-for-exit']), cwd: f.cwd, keep: true, bg: true,
+        exit_fallback: { argv: [shell, '-li'], env_policy: 'login' },
+      });
+      const first = await eventually('Pi startup', () => receipt(f.home, 'wait-for-exit'));
+      assert.equal(first.pid, root.pid);
+      assert.equal(first.tty, true);
+      assert.equal(first.cwd, f.moved);
+      await rpc(socket, 'terminal.exit_fallback', { terminal: root.address });
+      await hc(['send', root.address, 'exit-now']);
+      const replacement = await eventually('Core shell fallback', async () => {
+        const record = await hc(['get', root.address]);
+        return record.exit_fallback_started && record;
+      });
+      assert.equal(replacement.address, root.address);
+      assert.notEqual(replacement.pid, root.pid);
+      assert.equal(replacement.state, 'live');
+      assert.deepEqual(replacement.exit_fallback_started, { previous_pid: root.pid, exit: { code: 0, signal: null } });
+      await hc(['send', root.address, 'test-node ./fallback-probe.cjs after-exit']);
+      const after = await eventually('typed command in the fallback shell', () => receipt(f.home, 'after-exit'));
+      assert.equal(after.tty, true);
+      assert.equal(after.device, first.device);
+      assert.equal(after.cwd, first.cwd);
+      assert.equal(after.home, first.home);
+      assert.equal(after.path.split(path.delimiter)[0], f.bin);
+      assert.equal(after.login, 'loaded');
+      assert.equal(after.interactive, 'loaded');
+      assert.equal(after.launcher, undefined);
+      assert.equal(after.shell, undefined);
+    } finally {
+      await hc(['server', 'stop']);
+    }
+  });
+}

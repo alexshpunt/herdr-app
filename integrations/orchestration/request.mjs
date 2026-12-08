@@ -12,6 +12,8 @@ import { rpcChildOf } from './rpc-owner.mjs';
 export function reachable(record, pid, session) {
   let label;
   try { label = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { return null; }
+  const previous = record?.exit_fallback_started?.previous_pid;
+  if (Number.isSafeInteger(previous) && (label?.pid === previous || label?.rpcOwner === previous)) return null;
   return record?.state === 'live' && (record.pid === pid || record.foreground?.pid === pid || rpcChildOf(record, label, pid, session)) && label?.version === 1 && label.pid === pid && label.session === session
     && ['socket', 'token', 'node', 'request', 'hc'].every(key => typeof label[key] === 'string' && label[key]) ? label : null;
 }

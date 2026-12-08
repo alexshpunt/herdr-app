@@ -483,8 +483,8 @@ export class AppClient {
       if (!existingCore) this.releaseCore(core);
     }
   }
-  async localOwner(core) {
-    const terminal = await this.terminal(core, this.rpc ? ['keep'] : []);
+  async localOwner(core, fields = []) {
+    const terminal = await this.terminal(core, this.rpc && !fields.includes('keep') ? ['keep', ...fields] : fields);
     if (!ownsTerminal(terminal, this.pid, this.rpc)) throw new Error('This Pi does not own its Herdr terminal');
     return terminal;
   }
@@ -515,11 +515,20 @@ export class AppClient {
       return this.bindPlacement(await this.app(['ls'], {}, owner), owner.terminal, this.pid, this.session);
     } finally { this.releaseCore(core); }
   }
-  async publish(label) { return this.labels({ 'herdr.pi': JSON.stringify(label) }); }
-  async labels(labels) {
+  async publish(label) { return this.writeLabels({ 'herdr.pi': JSON.stringify(label) }, label); }
+  async labels(labels) { return this.writeLabels(labels); }
+  async writeLabels(labels, pi) {
     const core = this.withCore();
     try {
-      await this.localOwner(core);
+      const supported = pi && (await core.ready)?.features?.includes('exit_fallback');
+      const owner = await this.localOwner(core, supported ? ['keep', 'exit_fallback'] : []);
+      // A foreground Pi can replace herdr.pi. Only the kept root (or its
+      // verified direct RPC child) can change the identity retained on exit.
+      const root = this.rpc ? pi?.rpcOwner : this.pid;
+      if (supported && owner.state === 'live' && owner.keep === true && owner.pid === root
+        && owner.exit_fallback?.env_policy === 'login' && pi.pid === this.pid && pi.session === this.session) {
+        labels['herdr.retained-pi'] = JSON.stringify({ version: 1, pid: root, session: this.session });
+      }
       return await core.call('terminal.label', {
         terminal: process.env.HC_TERMINAL_ID, labels,
         ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),
