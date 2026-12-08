@@ -99,7 +99,7 @@ function Invoke-Scenario {
     Check 'zoom-advances-revision' ($zoom.applied.revision -gt $initial.applied.revision -and $zoom.applied.zoom -gt 1)
     Check-Size 'zoom' $zoom 10
     $null = Invoke-AppDo 'app.zoom_reset' @{}
-    $null = Invoke-AppDo 'layout.select' @{name='font-legacy'}
+    $null = Invoke-AppDo 'layout.switch' @{name='font-legacy'}
     $null = Wait-For 'legacy layout is active' { (Get-AppStatus).layout -eq 'font-legacy' } 8
     # Selecting a different layout may create a new mod copy; clear the prior sample's step counter comparison.
     $legacy = Sample-Typography 'draft' 'layout'
