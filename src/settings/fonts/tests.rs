@@ -27,6 +27,7 @@ impl Drop for Scratch {
 #[test]
 fn existing_point_preferences_are_byte_identical_on_load_and_untouched_by_apply() {
     let scratch = Scratch::new();
+    let mut editor = FontEditor::default();
     let path = scratch.path();
     let raw = r#"{"ui_font":"S\u0065goe UI", "ui_font_size":10.00, "ui_font_size_unit":"pt",
 "font":"Cascadia Mono", "font_size":9e0, "font_weight":500, "font_weight_bold":700,
@@ -36,7 +37,7 @@ fn existing_point_preferences_are_byte_identical_on_load_and_untouched_by_apply(
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     let mut draft = before.clone();
     draft.typography.chat.line_height = Some(1.7);
-    write_fonts(&path, &before, &draft).unwrap().unwrap();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
     let read = |s: &str| serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(s).unwrap();
     let original = read(raw);
     let saved = read(&std::fs::read_to_string(&path).unwrap());
@@ -49,7 +50,7 @@ fn existing_point_preferences_are_byte_identical_on_load_and_untouched_by_apply(
     );
     assert_eq!(load_person_file(&path).unwrap().fonts, draft);
 
-    write_fonts(&path, &draft, &before).unwrap().unwrap();
+    editor.apply(&path, &draft, &before).unwrap().unwrap();
     let undone = read(&std::fs::read_to_string(&path).unwrap());
     assert!(!undone.contains_key("typography"));
     assert_eq!(load_person_file(&path).unwrap().fonts, before);
@@ -58,6 +59,7 @@ fn existing_point_preferences_are_byte_identical_on_load_and_untouched_by_apply(
 #[test]
 fn a_sparse_reset_clears_only_the_requested_scope() {
     let scratch = Scratch::new();
+    let mut editor = FontEditor::default();
     let path = scratch.path();
     let original = json!({"ui_font_size":10.0,"ui_font_size_unit":"pt","terminal_line_height":1.25,"zoom":1.5,"typography":{
         "chat":{"family":"Arial","size":12,"line_height":1.6}, "code":{"family":"Cascadia Mono"}
@@ -66,20 +68,21 @@ fn a_sparse_reset_clears_only_the_requested_scope() {
     let mut draft = load_person_file(&path).unwrap().fonts;
     let before = draft.clone();
     draft.typography.chat.size = None;
-    write_fonts(&path, &before, &draft).unwrap().unwrap();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
     let saved = load_person_file(&path).unwrap();
     assert_eq!(saved.fonts.typography.chat.size, None);
     assert_eq!(saved.fonts.typography.chat.family.as_deref(), Some("Arial"));
     let before = draft.clone();
     draft.typography.chat = CategoryOverride::default();
-    write_fonts(&path, &before, &draft).unwrap().unwrap();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         saved["typography"],
         json!({"code":{"family":"Cascadia Mono"}})
     );
 
-    write_fonts(&path, &draft, &FontPreferences::default())
+    editor
+        .apply(&path, &draft, &FontPreferences::default())
         .unwrap()
         .unwrap();
     let reset: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -89,6 +92,7 @@ fn a_sparse_reset_clears_only_the_requested_scope() {
 #[test]
 fn draft_and_failed_or_noop_writes_do_not_advance_the_live_revision() {
     let scratch = Scratch::new();
+    let mut editor = FontEditor::default();
     let path = scratch.path();
     let original = r#"{"ui_font_size":10,"ui_font_size_unit":"pt"}"#;
     std::fs::write(&path, original).unwrap();
@@ -103,27 +107,37 @@ fn draft_and_failed_or_noop_writes_do_not_advance_the_live_revision() {
     assert_eq!(draft.revision, None);
     assert!(draft.roles["chat.body"].size_dip < initial.roles["chat.body"].size_dip);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    assert!(write_fonts(&path, &before, &before).unwrap().is_none());
+    assert!(editor.apply(&path, &before, &before).unwrap().is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 
     let blocked = scratch.0.join("full.json");
     let room = crate::mod_files::LIMIT as usize - r#"{"padding":""}"#.len();
     let full = json!({"padding": "x".repeat(room)}).to_string();
     std::fs::write(&blocked, &full).unwrap();
-    assert!(write_fonts(&blocked, &FontPreferences::default(), &person.fonts).is_err());
+    assert!(
+        editor
+            .apply(&blocked, &FontPreferences::default(), &person.fonts)
+            .is_err()
+    );
     assert_eq!(std::fs::read_to_string(&blocked).unwrap(), full);
     assert_eq!(crate::ui_scale::typography().revision, initial.revision);
-    let applied = write_fonts(&path, &before, &person.fonts).unwrap().unwrap();
+    let applied = editor
+        .apply(&path, &before, &person.fonts)
+        .unwrap()
+        .unwrap();
     assert!(set(compose(&applied)));
     let live = crate::ui_scale::typography();
     assert_eq!(live.revision, initial.revision.map(|rev| rev + 1));
     assert_eq!(live.roles, draft.roles);
     assert!(
-        write_fonts(&path, &before, &person.fonts).is_err(),
+        editor.apply(&path, &before, &person.fonts).is_err(),
         "refuse stale Apply"
     );
     assert_eq!(crate::ui_scale::typography().revision, live.revision);
-    let undone = write_fonts(&path, &person.fonts, &before).unwrap().unwrap();
+    let undone = editor
+        .apply(&path, &person.fonts, &before)
+        .unwrap()
+        .unwrap();
     set(compose(&undone));
     assert_eq!(crate::ui_scale::typography().roles, initial.roles);
     set((*saved).clone());
@@ -132,6 +146,7 @@ fn draft_and_failed_or_noop_writes_do_not_advance_the_live_revision() {
 #[test]
 fn invalid_font_edits_do_not_write() {
     let scratch = Scratch::new();
+    let mut editor = FontEditor::default();
     let path = scratch.path();
     std::fs::write(&path, "{}").unwrap();
     let before = FontPreferences::default();
@@ -144,12 +159,82 @@ fn invalid_font_edits_do_not_write() {
         json!({"typography":{"chat":{"family":"\t"}}}),
     ] {
         let draft = serde_json::from_value(invalid).unwrap();
-        assert!(write_fonts(&path, &before, &draft).is_err());
+        assert!(editor.apply(&path, &before, &draft).is_err());
     }
     let infinite = FontPreferences {
         ui_font_size: Some(f32::INFINITY),
         ..before.clone()
     };
-    assert!(write_fonts(&path, &before, &infinite).is_err());
+    assert!(editor.apply(&path, &before, &infinite).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+}
+
+#[test]
+fn undo_restores_legacy_font_values_exactly_without_rewinding_other_settings() {
+    let scratch = Scratch::new();
+    let path = scratch.path();
+    // Valid old settings can be outside the bounds of the new editor.
+    let original = r#"{"ui_font":"S\u0065goe UI","ui_font_size":2.1e1,"ui_font_size_unit":"pt",
+        "terminal_line_height":0.750,"typography": { "chat": { "size": 1.0e1 } }}"#;
+    std::fs::write(&path, original).unwrap();
+    let before = load_person_file(&path).unwrap().fonts;
+    let draft = FontPreferences::default();
+    let mut editor = FontEditor::default();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
+
+    // A restart creates a new editor. It cannot authorize the legacy restoration.
+    assert!(FontEditor::default().apply(&path, &draft, &before).is_err());
+    let mut intervening: RawFields =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    intervening.insert(
+        "zoom".into(),
+        serde_json::value::to_raw_value(&1.25).unwrap(),
+    );
+    std::fs::write(&path, serde_json::to_string(&intervening).unwrap()).unwrap();
+
+    editor.apply(&path, &draft, &before).unwrap().unwrap();
+    let restored: RawFields =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let original: RawFields = serde_json::from_str(original).unwrap();
+    for &key in FONT_KEYS {
+        assert_eq!(
+            restored.get(key).map(|value| value.get()),
+            original.get(key).map(|value| value.get()),
+            "{key}",
+        );
+    }
+    assert_eq!(restored["zoom"].get(), "1.25");
+}
+
+#[test]
+fn stale_noop_and_undo_do_not_write() {
+    let scratch = Scratch::new();
+    let path = scratch.path();
+    let original = r#"{"ui_font_size":10,"ui_font_size_unit":"pt"}"#;
+    std::fs::write(&path, original).unwrap();
+    let before = load_person_file(&path).unwrap().fonts;
+    let mut draft = before.clone();
+    draft.ui_font_size = Some(9.5);
+    let mut editor = FontEditor::default();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
+
+    // Even a representation-only change to a font value makes the receipt stale.
+    let changed = r#"{"ui_font_size":9.500,"ui_font_size_unit":"pt","zoom":1.1}"#;
+    std::fs::write(&path, changed).unwrap();
+    assert!(
+        editor
+            .apply(&path, &draft, &before)
+            .unwrap_err()
+            .to_string()
+            .contains("Fonts changed since Apply")
+    );
+    assert!(
+        editor
+            .apply(&path, &before, &before)
+            .unwrap_err()
+            .to_string()
+            .contains("Font preferences changed on disk")
+    );
+    assert!(editor.apply(&path, &draft, &draft).unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
 }

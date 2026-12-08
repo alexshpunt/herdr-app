@@ -244,63 +244,133 @@ pub(crate) enum FontSettingsRequest {
     },
 }
 
-/// Apply or undo one font edit. `None` means no write was needed. Consult the current file
-/// on each retry so an unrelated concurrent edit is neither lost nor applied from stale memory.
-pub(crate) fn write_fonts(
-    path: &Path,
-    before: &FontPreferences,
-    draft: &FontPreferences,
-) -> io::Result<Option<Person>> {
-    draft.validate_edit(before).map_err(io::Error::other)?;
-    if before == draft {
-        return Ok(None);
-    }
-    let mut written = None;
-    edit_person_file(path, |previous| {
-        let previous = previous.unwrap_or("{}");
-        let mut current = parse_person(previous).map_err(io::Error::other)?;
-        let mut raw: BTreeMap<String, Box<RawValue>> = serde_json::from_str(previous)?;
-        if let Some(unit) = raw.get(super::UI_FONT_SIZE_UNIT) {
-            if serde_json::from_str::<String>(unit.get())? != super::POINT_UNIT {
-                return Err(io::Error::other("Unsupported Interface font size unit"));
+const FONT_KEYS: &[&str] = &[
+    "ui_font",
+    "ui_font_size",
+    super::UI_FONT_SIZE_UNIT,
+    "font",
+    "font_size",
+    "font_weight",
+    "font_weight_bold",
+    "terminal_line_height",
+    "terminal_cell_width",
+    "typography",
+];
+
+type RawFields = BTreeMap<String, Box<RawValue>>;
+
+fn raw_fonts(fields: &RawFields) -> RawFields {
+    FONT_KEYS
+        .iter()
+        .filter_map(|&key| fields.get(key).map(|value| (key.into(), value.clone())))
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct FontEditor {
+    undo: Option<FontUndo>,
+}
+
+struct FontUndo {
+    before: FontPreferences,
+    after: FontPreferences,
+    previous_values: RawFields,
+    applied_values: RawFields,
+}
+
+impl FontEditor {
+    /// Apply a validated draft, or restore the exact saved values of this App's
+    /// last Apply. Disk comparison on each retry keeps unrelated edits intact.
+    pub(crate) fn apply(
+        &mut self,
+        path: &Path,
+        before: &FontPreferences,
+        draft: &FontPreferences,
+    ) -> io::Result<Option<Person>> {
+        let undo = self
+            .undo
+            .as_ref()
+            .filter(|undo| undo.after == *before && undo.before == *draft);
+        let mut written = None;
+        let mut next_undo = None;
+        edit_person_file(path, |previous| {
+            let previous = previous.unwrap_or("{}");
+            let mut raw: RawFields = serde_json::from_str(previous)?;
+            if let Some(undo) = undo {
+                if !FONT_KEYS.iter().all(|&key| {
+                    raw.get(key).map(|value| value.get())
+                        == undo.applied_values.get(key).map(|value| value.get())
+                }) {
+                    return Err(io::Error::other(
+                        "Fonts changed since Apply; Undo was not saved",
+                    ));
+                }
             }
-        } else if current.fonts.ui_font_size.is_some() {
-            return Err(io::Error::other(
-                "Reload settings before editing a legacy Interface font size",
-            ));
-        }
-        if current.fonts != *before {
-            return Err(io::Error::other(
-                "Font preferences changed on disk; reopen Fonts to edit them",
-            ));
-        }
-        let Value::Object(old) = serde_json::to_value(before)? else {
-            unreachable!("font preferences are an object")
-        };
-        let Value::Object(new) = serde_json::to_value(draft)? else {
-            unreachable!("font preferences are an object")
-        };
-        for key in old.keys().chain(new.keys()) {
-            if old.get(key) == new.get(key) {
-                continue;
+
+            let mut current = parse_person(previous).map_err(io::Error::other)?;
+            if let Some(unit) = raw.get(super::UI_FONT_SIZE_UNIT) {
+                if serde_json::from_str::<String>(unit.get())? != super::POINT_UNIT {
+                    return Err(io::Error::other("Unsupported Interface font size unit"));
+                }
+            } else if current.fonts.ui_font_size.is_some() {
+                return Err(io::Error::other(
+                    "Reload settings before editing a legacy Interface font size",
+                ));
             }
-            if let Some(value) = new.get(key) {
-                raw.insert(key.clone(), serde_json::value::to_raw_value(value)?);
+            if current.fonts != *before {
+                return Err(io::Error::other(
+                    "Font preferences changed on disk; reopen Fonts to edit them",
+                ));
+            }
+            if before == draft {
+                return Ok(None);
+            }
+
+            if let Some(undo) = undo {
+                raw.retain(|key, _| !FONT_KEYS.contains(&key.as_str()));
+                raw.extend(undo.previous_values.clone());
             } else {
-                raw.remove(key);
+                draft.validate_edit(before).map_err(io::Error::other)?;
+                let previous_values = raw_fonts(&raw);
+                let Value::Object(old) = serde_json::to_value(before)? else {
+                    unreachable!("font preferences are an object")
+                };
+                let Value::Object(new) = serde_json::to_value(draft)? else {
+                    unreachable!("font preferences are an object")
+                };
+                for &key in FONT_KEYS {
+                    if old.get(key) == new.get(key) {
+                        continue;
+                    }
+                    if let Some(value) = new.get(key) {
+                        raw.insert(key.into(), serde_json::value::to_raw_value(value)?);
+                    } else {
+                        raw.remove(key);
+                    }
+                }
+                if before.ui_font_size != draft.ui_font_size {
+                    raw.insert(
+                        super::UI_FONT_SIZE_UNIT.into(),
+                        serde_json::value::to_raw_value(super::POINT_UNIT)?,
+                    );
+                }
+                next_undo = Some(FontUndo {
+                    before: before.clone(),
+                    after: draft.clone(),
+                    previous_values,
+                    applied_values: raw_fonts(&raw),
+                });
             }
+
+            current.fonts = draft.clone();
+            written = Some(current);
+            Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+        })?;
+        if written.is_some() {
+            self.undo = next_undo;
         }
-        if before.ui_font_size != draft.ui_font_size {
-            raw.insert(
-                super::UI_FONT_SIZE_UNIT.into(),
-                serde_json::value::to_raw_value(super::POINT_UNIT)?,
-            );
-        }
-        current.fonts = draft.clone();
-        written = Some(current);
-        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
-    })?;
-    Ok(written)
+        Ok(written)
+    }
 }
 
 #[cfg(test)]

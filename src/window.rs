@@ -616,6 +616,7 @@ pub struct AppWindow {
     written_view: String,
     /// settings.json: zoom and sounds.
     person: settings::Person,
+    font_editor: settings::fonts::FontEditor,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
@@ -775,6 +776,7 @@ impl AppWindow {
             layout_file_ok: true,
             written_view: String::new(),
             person: settings::Person::default(),
+            font_editor: settings::fonts::FontEditor::default(),
             reply: None,
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
@@ -1181,7 +1183,7 @@ impl AppWindow {
                 Ok(json!({ "typography": draft }))
             }
             Apply { before, draft } => {
-                let written = settings::fonts::write_fonts(&settings::path(), &before, &draft).map_err(|error| error.to_string())?;
+                let written = self.font_editor.apply(&settings::path(), &before, &draft).map_err(|error| error.to_string())?;
                 let changed = written.is_some();
                 if let Some(person) = written {
                     // The file watcher still handles any concurrent non-font settings edit.
