@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSleepHold, hasPendingWork } from '../sleep-hold.mjs';
+import { hasPendingWork } from '../pending.mjs';
+import { createSleepHold } from '../sleep-hold.mjs';
 
 test('all unfinished publisher entries hold sleep, even beyond timeline limits', () => {
   const events = { emit(_event, request) {
@@ -14,7 +15,7 @@ test('all unfinished publisher entries hold sleep, even beyond timeline limits',
 test('holds during a turn and pending work, clears on completion and shutdown', async () => {
   let pending = false;
   const changes = [];
-  const events = { emit(_event, request) { if (pending) request.add({ kind: 'shell' }); } };
+  const events = { emit(_event, request) { if (pending) request.add({ kind: 'subagent', paneHandoff: 'restore-from-session' }); } };
   const coreFactory = () => ({ async call(method, params) {
     if (method === 'terminal.get') return { pid: 123 };
     changes.push(params.hold);
@@ -24,6 +25,7 @@ test('holds during a turn and pending work, clears on completion and shutdown', 
   await hold.working();
   pending = true;
   await hold.settled();
+  assert.deepEqual(changes, [false, true], 'following keeps the hold after the turn settles');
   pending = false;
   await hold.update();
   await hold.shutdown();

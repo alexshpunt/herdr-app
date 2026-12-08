@@ -1,3 +1,22 @@
+// Sleep and handoff need the full publisher stream, not the bounded timeline.
+function hasUnfinishedWork(events, blocks) {
+  let pending = false;
+  events.emit('agent:pending-work', { version: 1, add(item) {
+    if (item && typeof item === 'object' && item.endedAt == null && blocks(item)) pending = true;
+  } });
+  return pending;
+}
+
+export function hasPendingWork(events) {
+  return hasUnfinishedWork(events, () => true);
+}
+
+export function hasPaneHandoffWork(events) {
+  // A publisher may opt in only if the next Pi restores the work from this
+  // same saved session. Older entries and unknown values still block.
+  return hasUnfinishedWork(events, item => item.paneHandoff !== 'restore-from-session');
+}
+
 // Each publisher contributes a fresh snapshot synchronously. Keep only the
 // highest-priority items so a noisy publisher cannot exhaust the IPC budget.
 export function collectPending(events) {

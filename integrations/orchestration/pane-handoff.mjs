@@ -1,7 +1,7 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hasPendingWork } from './sleep-hold.mjs';
+import { hasPaneHandoffWork } from './pending.mjs';
 import { supportsPaneInputFence } from './pane-input-fence.mjs';
 
 import { HERDR_SESSION_FLAGS, PROMPT_FLAG } from './workflow-prompt.mjs';
@@ -64,10 +64,14 @@ export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
   return { ...launch, options: [...launch.options, ...workflow] };
 }
 
+export function isPaneHandoffBusy(pi, ctx) {
+  return !ctx.isIdle() || ctx.hasPendingMessages() || hasPaneHandoffWork(pi.events);
+}
+
 /** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
 export function preparePaneHandoff(pi, ctx, launch) {
   if (!launch || ctx.mode !== 'tui') throw new Error('This launch does not support GUI v2.');
-  if (!ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) throw new Error('Wait for Pi and its pending work to finish.');
+  if (isPaneHandoffBusy(pi, ctx)) throw new Error('Wait for Pi and its pending work to finish.');
   if (ctx.ui.getEditorText()) throw new Error('Send or clear the current draft before switching to GUI v2.');
   const sessionFile = ctx.sessionManager.getSessionFile();
   const sessionId = ctx.sessionManager.getSessionId();
