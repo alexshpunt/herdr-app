@@ -774,16 +774,9 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
     }
 
-    /// The launch target must be able to recover and hand a fenced Pi's PTY to an interactive shell.
-    pub fn target_supports_login_exit_fallback(&self, on: Option<&str>) -> Result<bool> {
-        let required = LOGIN_EXIT_FALLBACK_FEATURES;
-        let Some(on) = on else { return Ok(required.iter().all(|feature| self.supports(feature))) };
-        let listing = self.call("machine.list", json!({}))?;
-        let machines = listing["machines"].as_array().ok_or_else(|| anyhow!("machine.list returned no machines"))?;
-        Ok(machines.iter().any(|machine| machine["name"] == on &&
-            machine["features"].as_array().is_some_and(|fs| required.iter().all(|feature| {
-                fs.iter().any(|f| f.as_str() == Some(*feature))
-            }))))
+    /// Only the Core on this connection can safely authorize a direct chat launch.
+    pub fn supports_login_exit_fallback(&self) -> bool {
+        LOGIN_EXIT_FALLBACK_FEATURES.iter().all(|feature| self.supports(feature))
     }
 
     pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
@@ -854,6 +847,11 @@ impl Core {
         let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         if let Some(shell) = &relaunch.exit_shell {
+            // Launch preparation can outlive an App reconnect. Revalidate on
+            // this exact connection before sending the prepared command.
+            if on.is_some() || !self.supports_login_exit_fallback() {
+                bail!("This Core connection cannot start a direct Pi chat. Try opening the chat again.");
+            }
             params["exit_fallback"] = json!({"argv":shell, "env_policy":"login"});
         }
         // Released cores ignore unknown display and size parameters.
@@ -1446,26 +1444,17 @@ mod tests {
         (Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(child), lost }, frames)
     }
 
-    /// Answers the expected RPCs in order and returns the params they carried.
-    fn answer_calls(
-        core: &Core,
-        frames: mpsc::Receiver<Vec<u8>>,
-        methods: Vec<&'static str>,
-        reply: impl Fn(&str, &Value) -> Result<Value, Value> + Send + 'static,
-    ) -> std::thread::JoinHandle<Vec<Value>> {
+    /// Answers the expected launches and returns the params they carried.
+    fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
         let routes = core.routes.clone();
-        std::thread::spawn(move || methods.into_iter().map(|method| {
+        std::thread::spawn(move || (0..count).map(|_| {
             let frame = frames.recv().unwrap();
             let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
-            assert_eq!(request["method"], method);
+            assert_eq!(request["method"], "terminal.run");
             routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                .send(reply(method, &request["params"])).unwrap();
+                .send(reply(&request["params"])).unwrap();
             request["params"].clone()
         }).collect())
-    }
-
-    fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
-        answer_calls(core, frames, vec!["terminal.run"; count], move |_, params| reply(params))
     }
 
     #[test]
@@ -1490,36 +1479,39 @@ mod tests {
     #[test]
     fn local_recovery_readiness_alone_does_not_enable_login_exit_fallback() {
         let (core, _frames) = fixture_core(json!({"features":["exit_fallback","exit_fallback_ready"]}));
-        assert!(!core.target_supports_login_exit_fallback(None).unwrap());
+        assert!(!core.supports_login_exit_fallback());
     }
 
     #[test]
-    fn machine_capabilities_follow_the_target_and_run_arms_its_shell_atomically() {
+    fn prepared_login_launch_cannot_cross_to_an_unsupported_connection() {
+        let relaunch = Relaunch { exit_shell: Some(vec!["/bin/bash".into(), "-li".into()]), ..Relaunch::default() };
+        for (on, features) in [
+            (None, json!(["exit_fallback", "exit_fallback_ready"])),
+            (Some("ssh-peer"), json!(["exit_fallback", "exit_fallback_ready", "exit_fallback_fenced_recovery"])),
+        ] {
+            let (core, frames) = fixture_core(json!({"features":features}));
+            let error = core.run_agent(vec!["pi".into()], None, json!({}), on, None, json!({}), &relaunch).unwrap_err();
+            assert!(error.to_string().contains("cannot start a direct Pi chat"));
+            assert!(matches!(frames.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn local_capabilities_enable_run_to_arm_its_shell_atomically() {
         let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}));
-        let peer = answer_calls(&core, frames, vec!["machine.list", "machine.list", "machine.list", "terminal.run"], |method, _| if method == "machine.list" {
-            Ok(json!({"machines":[
-                {"name":"old","features":["exit_fallback"]},
-                {"name":"readiness-only","features":["exit_fallback","exit_fallback_ready"]},
-                {"name":"remote","features":["exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}
-            ]}))
-        } else {
-            Ok(json!({"address":"remote/t3"}))
-        });
-        assert!(core.target_supports_login_exit_fallback(None).unwrap());
-        assert!(!core.target_supports_login_exit_fallback(Some("old")).unwrap());
-        assert!(!core.target_supports_login_exit_fallback(Some("readiness-only")).unwrap());
-        assert!(core.target_supports_login_exit_fallback(Some("remote")).unwrap());
+        assert!(core.supports_login_exit_fallback());
+        let peer = answer(&core, frames, 1, |_| Ok(json!({"address":"t3"})));
         let argv = ["/bin/sh", "/private/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"].map(str::to_owned);
         let relaunch = Relaunch {
             name: None,
             command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
             exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
         };
-        let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), Some("remote"), None, json!({}), &relaunch).unwrap();
-        assert_eq!(address, "remote/t3");
+        let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
+        assert_eq!(address, "t3");
         let calls = peer.join().unwrap();
-        let launch = &calls[3];
-        assert_eq!(launch["on"], "remote");
+        let launch = &calls[0];
+        assert!(launch["on"].is_null());
         assert_eq!(launch["keep"], true);
         assert_eq!(launch["exit_fallback"], json!({"argv":["/bin/zsh","-li"],"env_policy":"login"}));
         assert_eq!(launch["recover"]["env"], json!({}));

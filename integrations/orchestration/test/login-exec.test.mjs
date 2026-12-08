@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,12 +14,12 @@ const run = promisify(execFile);
 const launcher = fileURLToPath(new URL('../login-exec.sh', import.meta.url));
 const legacyLauncher = new URL('../launch-shell.sh', import.meta.url);
 const fallbackScripts = ['fallback-shell.sh', 'fallback-bash-env.sh'];
-const zshStartup = ['.zshenv', '.zprofile', '.zshrc', '.zlogin'];
 const probe = `const fs = require('node:fs');
 const observed = {
   pid: process.pid, tty: process.stdin.isTTY === true,
   device: fs.readlinkSync('/proc/self/fd/0'), cwd: process.cwd(),
   home: process.env.HOME, path: process.env.PATH,
+  zdotdir: process.env.ZDOTDIR, envFile: process.env.ENV,
   login: process.env.TEST_LOGIN, interactive: process.env.TEST_INTERACTIVE,
   launcher: process.env.HERDR_PI_LOGIN_EXEC, shell: process.env.HERDR_PI_LOGIN_SHELL,
   fallbackEnv: Object.keys(process.env).filter(key => key.startsWith('HERDR_FALLBACK_')),
@@ -144,9 +144,6 @@ async function stageFallbackRevision(home) {
   await mkdir(revision);
   for (const script of fallbackScripts) {
     await copyFile(new URL('../' + script, import.meta.url), path.join(revision, script));
-  }
-  for (const rc of zshStartup) {
-    await copyFile(new URL('../fallback-zsh-rc.sh', import.meta.url), path.join(revision, rc));
   }
   return path.join(revision, 'fallback-shell.sh');
 }
@@ -319,7 +316,7 @@ for (const name of Object.keys(shellProfiles)) {
         const after = await eventually('typed command in the fallback shell', () => receipt(f.home, 'after-exit'));
         assert.equal(after.tty, true);
         assert.equal(after.device, first.device);
-        assert.equal(after.cwd, saved ? f.finalCwd : f.moved);
+        assert.equal(after.cwd, saved && name !== 'zsh' ? f.finalCwd : f.moved);
         assert.equal(after.home, first.home);
         assert.equal(after.path.split(path.delimiter)[0], f.bin);
         assert.equal(after.login, 'loaded');
@@ -374,23 +371,24 @@ if [[ -e /proc/$$/fd/9 ]]; then shell_fd=present; else shell_fd=absent; fi
 printf ' %s\\n' "$shell_fd"
 `;
 for (const startup of ['ordinary', 'redirected ZDOTDIR', 'RCS disabled']) {
-  test(`Zsh system startup (${startup}) and prompt never inherit a bootstrap fd`, {
+  test(`Zsh system startup (${startup}) keeps native ZDOTDIR and has no bootstrap fd`, {
     skip: process.platform !== 'linux' || !zsh || !unshare || !mount || !executable('python3') ||
       (!runSystemZshenv && 'set HERDR_LOGIN_TEST_ZSHENV=1 on Linux allowing private user/mount namespaces'),
   }, async t => {
     const f = await fixture(t, 'zsh', zsh);
-    const sharedTmp = path.join(f.home, 'shared tmp');
-    await mkdir(sharedTmp);
-    await chmod(sharedTmp, 0o777);
-    f.env.TMPDIR = sharedTmp;
+    const originalZdotdir = path.join(f.home, 'original zsh');
+    const redirected = path.join(f.home, 'redirected zsh');
+    f.env.ENV = '$HOME/native env';
+    if (startup === 'RCS disabled') f.env.ZDOTDIR = originalZdotdir;
     const etc = path.join(f.home, 'fixture-etc');
     await mkdir(path.join(etc, 'zsh'), { recursive: true });
     const nativeStartup = startup === 'redirected ZDOTDIR'
-      ? 'export ZDOTDIR="$HOME/redirected zsh"\n'
+      ? 'if [[ -z "${ZDOTDIR-}" ]]; then export ZDOTDIR="$HOME/redirected zsh"; fi\n'
       : startup === 'RCS disabled' ? 'unsetopt RCS\n' : '';
-    const global = `{ ${recordZshFds} } > "$HOME/global-fds"\n${nativeStartup}PROMPT='__HERDR_FIXTURE_PROMPT__ '\n`;
+    const global = `{ ${recordZshFds} } > "$HOME/global-fds"\n` +
+      'printf \'%s\' "${ZDOTDIR-}" > "$HOME/global-zdotdir"\n' +
+      nativeStartup + "PROMPT='__HERDR_FIXTURE_PROMPT__ '\n";
     for (const relativePath of ['zshenv', 'zsh/zshenv']) await writeFile(path.join(etc, relativePath), global);
-    const redirected = path.join(f.home, 'redirected zsh');
     await mkdir(redirected);
     for (const rc of ['.zprofile', '.zshrc', '.zlogin']) {
       await writeFile(path.join(redirected, rc), shellProfiles.zsh['zsh config/' + rc] +
@@ -408,23 +406,13 @@ for (const startup of ['ordinary', 'redirected ZDOTDIR', 'RCS disabled']) {
       assert.equal((await readFile(path.join(f.home, phase + '-fds'), 'utf8')).trim(), 'absent absent',
         `${phase} startup shell and its child must not inherit fd 9`);
     }
+    assert.equal(await readFile(path.join(f.home, 'global-zdotdir'), 'utf8'), f.env.ZDOTDIR ?? '');
+    assert.equal(observed.zdotdir, startup === 'ordinary' ? path.join(f.home, 'zsh config')
+      : startup === 'redirected ZDOTDIR' ? redirected : originalZdotdir);
+    assert.equal(observed.envFile, f.env.ENV);
     assert.equal(observed.interactive, startup === 'ordinary' ? 'loaded'
       : startup === 'redirected ZDOTDIR' ? 'from-system-zdotdir' : undefined);
-    assert.equal(observed.cwd, startup === 'redirected ZDOTDIR' ? f.moved : f.finalCwd);
-    assert.deepEqual(await readdir(sharedTmp), []);
-    const metadata = async () => (await readdir(f.home)).filter(name => name.startsWith('.zsh-startup.'));
-    if (startup !== 'ordinary') {
-      const leftovers = await metadata();
-      assert.equal(leftovers.length, 1, 'a skipped user rc leaves one private receipt');
-      const leftover = path.join(f.home, leftovers[0]);
-      assert.equal((await stat(leftover)).mode & 0o777, 0o700);
-      assert.equal((await stat(path.join(leftover, 'state'))).mode & 0o777, 0o600);
-      // The old shell has exited. The next normal startup reaps its receipt.
-      for (const relativePath of ['zshenv', 'zsh/zshenv']) {
-        await writeFile(path.join(etc, relativePath), "PROMPT='__HERDR_FIXTURE_PROMPT__ '\n");
-      }
-      await observeFallbackPrompt(f, fallback, runInFixture, command);
-    }
-    assert.deepEqual(await metadata(), [], 'the normal startup consumes its receipt');
+    assert.equal(observed.cwd, startup === 'RCS disabled' ? f.finalCwd : f.moved,
+      'native Zsh login files, not Herdr, choose the final folder');
   });
 }

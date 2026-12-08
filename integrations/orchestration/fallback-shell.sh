@@ -1,10 +1,7 @@
 # Core provides Pi's last working directory and the base terminal environment.
-# Let the shell load its login files, then restore that directory before input.
+# Restore that directory where the shell supports it without changing native startup.
 shell=$1
 revision=${0%/*}
-# Keep any trailing newline in a directory name; strip pwd's newline and the sentinel.
-cwd=$(pwd -P && printf '.') || exec "$shell" -i
-cwd=${cwd%?.}
 
 quote_word() {
   fragment=$1
@@ -16,36 +13,19 @@ quote_word() {
   printf "%s'" "$fragment"
 }
 
-zsh_login() {
-  # The installed revision's parent is trusted, unlike an arbitrary TMPDIR.
-  # Create per-process state before exec; even the first system zshenv
-  # must run without a bootstrap descriptor.
-  parent=${revision%/*}
-  ownership=$(stat -Lc '%u:%a' -- "$parent") || return
-  [ "${ownership%:*}" = "$(id -u)" ] || return
-  mode=${ownership#*:}
-  [ "$((0$mode & 022))" -eq 0 ] || return
-  state="$parent/.zsh-startup.$$"
-  # A system zshenv can skip our rc altogether. Discard its leftover only
-  # after that process has exited. Never remove anything besides our data.
-  for previous in "$parent"/.zsh-startup.*; do
-    pid=${previous##*.}
-    case "$pid" in ''|*[!0-9]*) continue ;; esac
-    [ -d "$previous" ] && [ ! -L "$previous" ] || continue
-    if ! kill -0 "$pid" 2>/dev/null; then
-      rm -f -- "$previous/state"
-      rmdir -- "$previous" 2>/dev/null
-    fi
-  done
-  (umask 077; mkdir -- "$state" && printf '%s\0' herdr-zsh-v1 "$cwd" "${ZDOTDIR+x}" "${ZDOTDIR-}" > "$state/state") || return
-  ZDOTDIR="$revision" exec "$shell" -li
-}
-
 flavor=${shell##*/}
 if [ "$flavor" = sh ]; then
   target=$(readlink -f -- "$shell")
   flavor=${target##*/}
 fi
+
+# System zshenv can choose ZDOTDIR or disable user startup. Keep native
+# startup intact, including any directory change it makes.
+if [ "$flavor" = zsh ]; then exec "$shell" -li; fi
+
+# Keep any trailing newline in a directory name; strip pwd's newline and the sentinel.
+cwd=$(pwd -P && printf '.') || exec "$shell" -i
+cwd=${cwd%?.}
 
 case "$flavor" in
   bash)
@@ -62,10 +42,6 @@ case "$flavor" in
     HERDR_FALLBACK_CWD="$cwd" exec "$shell" -li -C 'set -l herdr_cwd "$HERDR_FALLBACK_CWD"
 set -e HERDR_FALLBACK_CWD
 builtin cd -- "$herdr_cwd"'
-    ;;
-  zsh)
-    zsh_login
-    exec "$shell" -li
     ;;
   dash)
     # With -s, Dash executes -c after its normal startup (including ENV), then
