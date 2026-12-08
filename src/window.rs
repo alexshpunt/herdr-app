@@ -2229,7 +2229,9 @@ impl AppWindow {
             return Some("Wait for the current view change.".into());
         }
         let label = crate::agents::pi_label(record);
-        gui_v2_start_unavailable(address, record, label.as_ref(), self.view_mod("stereo-view").is_some()).map(str::to_owned)
+        let renderer = self.view_mod("stereo-view")
+            .is_some_and(|view| view.hint.supports_rpc_return_results());
+        gui_v2_start_unavailable(address, record, label.as_ref(), renderer).map(str::to_owned)
     }
 
     /// The view the person chose for a pane, whether or not it can be shown now.
@@ -4814,8 +4816,6 @@ impl AppWindow {
                     Some("toggle") => "gui",
                     _ => return self.fail("pane.view view is gui, tui or toggle"),
                 };
-                let choice = if mode == "gui" { settings::PaneView::Gui } else { settings::PaneView::Tui };
-                self.write_person(|person| person.default_pane_view = Some(choice), window, cx);
                 self.written_views.insert(address.clone(), mode.to_owned());
                 self.write_pane_view(address, window, cx);
             }
@@ -8311,27 +8311,25 @@ fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Va
     if address.contains('/') || record["labels"]["herdr.launch-target"] == "ssh" {
         return Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI.");
     }
+    // The local Pi's PID identifies a shell-hosted chat without guessing which
+    // wording its installed orchestration revision used.
+    let shell_hosted = pi.and_then(|label| label["pid"].as_u64())
+        .zip(record["pid"].as_u64())
+        .is_some_and(|(pi, root)| pi != root);
+    if shell_hosted {
+        return Some("This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions.");
+    }
     if !renderer {
-        return Some("Install or reload Stereo View in the Herdr App to use GUI v2.");
+        return Some("Update or install Stereo View in the Herdr App to use GUI v2.");
     }
     let Some(pi) = pi else { return Some("Wait for Pi to start, or reload Pi to load the Herdr integration."); };
-    let refusal = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty());
-    let shell_hosted = pi["pid"] != record["pid"];
-    // An older extension cannot distinguish unlabeled local launches from SSH.
-    if let Some(reason) = refusal
-        && !(shell_hosted && matches!(reason,
-            "This Pi is running inside a shell and cannot use GUI v2. Use TUI."
-            | "This Pi is running inside a shell. Update the local Herdr Core before quitting and reopening it from Previous sessions."))
-    {
+    if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
         return Some(reason);
     }
     if record["state"] == "asleep" || record["state"] == "waking" {
         return Some("Wake Pi before switching to GUI v2.");
     }
     if record["keep"] != true { return Some("Open the saved session in a new Herdr pane to use GUI v2."); }
-    if shell_hosted {
-        return Some("This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions.");
-    }
     if pi["rpcCapable"] != 1 {
         return Some("Reload this saved Pi with compatible GUI v2 extensions.");
     }
@@ -9058,7 +9056,12 @@ mod tests {
         record["status"] = json!("idle");
         assert_eq!(reason(&record, &pi, true), None);
         pi["pid"] = json!(18);
-        assert!(reason(&record, &pi, true).unwrap().contains("Previous sessions"));
+        pi["rpcRefusal"] = json!("GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.");
+        for renderer in [true, false] {
+            let migration = reason(&record, &pi, renderer).unwrap();
+            assert!(migration.contains("save") && migration.contains("quit") && migration.contains("Previous sessions"), "{migration}");
+        }
+        pi["pid"] = json!(17);
         pi["rpcRefusal"] = json!("GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.");
         assert_eq!(reason(&record, &pi, true), pi["rpcRefusal"].as_str());
         record["labels"] = json!({"herdr.launch-target": "ssh"});

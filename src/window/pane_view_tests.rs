@@ -114,6 +114,7 @@ export default class Probe extends View {
             this.terms["a"].view.read(cx).dimensions(),
         )
     });
+    let default = view.update(cx, |this, _| this.person.default_pane_view);
     for cycle in 0..10 {
         for mode in ["gui", "tui"] {
             view.update_in(cx, |this, window, cx| {
@@ -129,10 +130,7 @@ export default class Probe extends View {
                 assert!(result.get("error").is_none(), "{result}");
                 assert_eq!(this.pane_view_mode("a"), mode);
                 assert_eq!(this.pane_view_mode("b"), "tui");
-                assert_eq!(
-                    serde_json::to_value(&this.person).unwrap()["default_pane_view"],
-                    mode
-                );
+                assert_eq!(this.person.default_pane_view, default);
                 let visible = this.visible().1;
                 assert_eq!(
                     visible.iter().any(|(slot, _)| slot == "a#view"),
@@ -161,7 +159,7 @@ export default class Probe extends View {
         }
     }
     view.update_in(cx, |this, window, cx| {
-        // An unlabeled terminal follows the last choice; an explicit label wins.
+        // An unlabeled terminal follows the default; an explicit label wins.
         this.live.get_mut("term-b").unwrap()["labels"]
             .as_object_mut()
             .unwrap()
@@ -173,7 +171,7 @@ export default class Probe extends View {
             window,
             cx,
         );
-        assert_eq!(this.pane_view_mode("b"), "gui");
+        assert_eq!(this.pane_view_mode("b"), default.unwrap_or_default().as_str());
         this.live.get_mut("term-b").unwrap()["labels"]["herdr.view"] = json!("tui");
         assert_eq!(this.pane_view_mode("b"), "tui");
         this.run_as(
@@ -224,10 +222,7 @@ export default class Probe extends View {
             "tui",
             "a missing bridge falls back to the terminal"
         );
-        assert_eq!(
-            this.person.default_pane_view,
-            Some(crate::settings::PaneView::Gui)
-        );
+        assert_eq!(this.person.default_pane_view, default);
         let gui = this
             .pane_view_options("b")
             .into_iter()
@@ -237,6 +232,53 @@ export default class Probe extends View {
         assert!(gui["reason"].is_string());
         assert!(!this.visible().1.iter().any(|(slot, _)| slot == "b#view"));
     });
+}
+
+#[test]
+fn targeted_legacy_views_leave_other_panes_and_settings_unchanged() {
+    in_own_process("targeted_pane_settings");
+}
+
+#[gpui::test]
+fn targeted_pane_settings(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("targeted_pane_settings") {
+        return;
+    }
+    let (labels, received) = std::sync::mpsc::channel();
+    let core = crate::hc::test_rpc(move |request| {
+        if request["method"] == "terminal.label" && request["params"]["labels"]["herdr.view"].is_string() {
+            let _ = labels.send(request["params"].clone());
+        }
+        Ok(json!({}))
+    });
+    let (view, cx) = open_window_on(cx, core,
+        "pane-probe", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    let path = crate::settings::path();
+    let before = b"{\n  \"default_pane_view\": \"tui\",\n  \"zoom\": 1,\n  \"font_size\": 9,\n  \"ui_font_size_unit\": \"pt\"\n}\n";
+    std::fs::write(&path, before).unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.reload_config(window, cx);
+        assert_eq!(std::fs::read(&path).unwrap().as_slice(), before, "the baseline must not need a settings migration");
+        this.model = crate::model::Model::default();
+        let mut tab = super::Tab::new("tab", "", "sleeping", "t1");
+        tab.root.split("sleeping", super::Axis::Row, crate::model::pane("other", "t2"), "split".into());
+        this.model.add_space("local", "local", "/", tab);
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"asleep", "keep":true}));
+        this.live.insert("t2".into(), json!({"address":"t2", "state":"live"}));
+        for mode in ["tui", "gui"] {
+            let result = this.run_as("pane.view", json!({"pane":"sleeping","view":mode}), false, window, cx);
+            assert!(result.get("error").is_none(), "{result}");
+            assert_eq!(this.pane_view_choice("sleeping"), mode);
+            assert_eq!(this.pane_view_choice("other"), "tui");
+            let after = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(after.as_bytes(), before, "targeted {mode} rewrote settings.json: {after}");
+        }
+    });
+    cx.run_until_parked();
+    let written: Vec<_> = received.try_iter().map(|params| json!([params["terminal"], params["labels"]["herdr.view"]])).collect();
+    assert_eq!(written, [json!(["t1", "tui"]), json!(["t1", "gui"])]);
 }
 
 #[test]
@@ -276,6 +318,14 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
         };
 
         this.live.insert("t1".into(), record("t1", &pi));
+        let incompatible = refused(this, "local-pane", window, cx);
+        assert!(incompatible.contains("Stereo View") && incompatible.contains("Update"), "{incompatible}");
+        std::fs::write(
+            crate::mods::app_dir().join("mods/stereo-view/mod.json"),
+            r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2}"#,
+        )
+        .unwrap();
+        this.sync_folders(window, cx);
         assert_eq!(gui_v2(this, "local-pane")["available"], true);
 
         this.live.insert("t2".into(), record("t2", &pi));
@@ -296,7 +346,8 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
         assert!(peer.contains("TUI") && !peer.contains("Previous sessions"), "{peer}");
 
         pi["pid"] = json!(18);
-        pi["rpcRefusal"] = json!("This Pi is running inside a shell and cannot use GUI v2. Use TUI.");
+        // This is the exact shell-hosted report from released App 383f91f5.
+        pi["rpcRefusal"] = json!("GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.");
         this.live.insert("t1".into(), record("t1", &pi));
         let migration = refused(this, "local-pane", window, cx);
         assert!(migration.contains("Previous sessions"), "{migration}");
@@ -344,9 +395,12 @@ export default class Probe extends View {
 "#;
     let (view, cx) = open_window_on(cx, core, "stereo-view", probe,
         json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    let manifest = crate::mods::app_dir().join("mods/stereo-view/mod.json");
+    std::fs::write(&manifest, r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2}"#).unwrap();
     let mut pi = json!({"version":1, "pid":17, "session":"chat", "inspect":1, "rpcCapable":1, "rpcSaved":true,
         "node":"node", "request":"request.mjs", "hc":"hc", "socket":"/test/socket", "token":"test-token"});
     view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
         this.model = crate::model::Model::default();
         this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
@@ -377,15 +431,18 @@ export default class Probe extends View {
         assert_eq!(result, json!({"ok":true}));
     });
     cx.run_until_parked();
-    assert_eq!(crate::mods::shared("pane-view.return"), Some(json!("rpc-return:tui")));
+    assert!(crate::mods::shared("pane-view.return")
+        .as_ref().and_then(serde_json::Value::as_str)
+        .is_some_and(|command| command.starts_with("rpc-return:tui:")));
 
     view.update_in(cx, |this, window, cx| {
-        // A terminal without GUI v2 support uses the same legacy toggle and default.
+        // A terminal without GUI v2 support uses the per-pane legacy toggle.
+        let default = this.person.default_pane_view;
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "labels":{"herdr.view":"tui"}}));
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result, json!({"ok":true}));
         assert_eq!(this.written_views["t1"], "gui");
-        assert_eq!(this.person.default_pane_view, Some(crate::settings::PaneView::Gui));
+        assert_eq!(this.person.default_pane_view, default);
     });
 }
 
