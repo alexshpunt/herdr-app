@@ -82,6 +82,7 @@ const net = require('node:net');
 const socket = net.createConnection(process.argv[1]);
 let reply = Buffer.alloc(0);
 let finished = false;
+let connected = false;
 const finish = (code) => {
   finished = true;
   clearTimeout(timer);
@@ -89,8 +90,8 @@ const finish = (code) => {
   socket.destroy();
 };
 const timer = setTimeout(() => finish(3), 2500);
-socket.on('connect', () => socket.write(process.argv[2]));
-socket.on('error', (error) => finish(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? 2 : 3));
+socket.on('connect', () => { connected = true; socket.write(process.argv[2]); });
+socket.on('error', (error) => finish(!connected && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') ? 2 : 3));
 socket.on('data', (part) => {
   if (reply.length + part.length > 1024) return finish(3);
   reply = Buffer.concat([reply, part]);
@@ -99,42 +100,66 @@ socket.on('end', () => { process.stdout.write(reply); finish(0); });
 socket.on('close', () => { if (!finished) finish(3); });
 "#;
 
-pub(crate) fn force_rpc_tui(core: &Core, address: &str, expected: &Value) -> Result<(), String> {
-    if !exact_address(address) {
-        return Err("The terminal identity is unavailable. No switch was sent.".into());
+/// Whether the caller can offer a fresh confirmation without risking a second
+/// force request while the first might still be taking effect.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ForceTuiFailure {
+    NotSent(&'static str),
+    Unconfirmed(&'static str),
+}
+
+impl ForceTuiFailure {
+    pub(crate) fn message(&self) -> &'static str {
+        match *self {
+            Self::NotSent(message) | Self::Unconfirmed(message) => message,
+        }
     }
-    let changed = "The Pi pane changed. No switch was sent.";
+
+    pub(crate) fn can_retry(&self) -> bool {
+        matches!(self, Self::NotSent(_))
+    }
+}
+
+pub(crate) fn force_rpc_tui(core: &Core, address: &str, expected: &Value) -> Result<(), ForceTuiFailure> {
+    use ForceTuiFailure::{NotSent, Unconfirmed};
+
+    if !exact_address(address) {
+        return Err(NotSent("The terminal identity is unavailable. No switch was sent."));
+    }
+    let changed = NotSent("The Pi pane changed. No switch was sent.");
     let record = core.terminal_get_timeout(address, &["address", "state", "pid", "labels"], std::time::Duration::from_secs(3))
-        .map_err(|_| "Couldn't verify the Pi pane. No switch was sent.")?;
+        .map_err(|_| NotSent("Couldn't verify the Pi pane. No switch was sent."))?;
     let (machine, id) = address.split_once('/').map_or((None, address), |(machine, id)| (Some(machine), id));
     if !matches!(record["address"].as_str(), Some(actual) if actual == address || actual == id)
         || rpc_pane(&record).as_ref() != Some(expected)
         || record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty())
     {
-        return Err(changed.into());
+        return Err(changed);
     }
     let node = crate::pi_install::recovery_node(machine)
-        .ok_or("The App could not verify Node.js on this Pi’s machine. No switch was sent.")?;
+        .ok_or(NotSent("The App could not verify Node.js on this Pi’s machine. No switch was sent."))?;
     let socket = expected["socket"].as_str().and_then(|socket| socket.strip_suffix("/s"))
-        .ok_or(changed)?;
+        .ok_or(NotSent("The Pi pane changed. No switch was sent."))?;
     let input = format!("{}\n", json!({"op":"return-tui","owner":expected["owner"],"session":expected["session"]}));
-    if input.len() > 1024 { return Err("The Pi recovery identity is too large. No switch was sent.".into()); }
-    let unconfirmed = "Pi did not confirm Force TUI. Check whether the pane has switched before taking further action.";
+    if input.len() > 1024 {
+        return Err(NotSent("The Pi recovery identity is too large. No switch was sent."));
+    }
+    let unconfirmed = || Unconfirmed("Pi did not confirm Force TUI. Check whether the pane has switched before taking further action.");
     let reply = core.call_timeout("machine.exec", json!({
         "on":machine, "argv":[node,"-e",TUI_ESCAPE_CLIENT,"--",format!("{socket}/e"),input], "timeout":4
-    }), std::time::Duration::from_secs(6)).map_err(|_| unconfirmed)?;
-    if reply["timed_out"] == true { return Err(unconfirmed.into()); }
+    }), std::time::Duration::from_secs(6)).map_err(|_| unconfirmed())?;
+    if reply["timed_out"] == true { return Err(unconfirmed()); }
     if reply["code"] == 2 {
-        return Err("Pi's recovery socket is unavailable. Reload Stereo View or restart the saved session from the pane when available.".into());
+        return Err(NotSent("Pi's recovery socket is unavailable. Reload Stereo View or restart the saved session from the pane when available."));
     }
-    if reply["code"] != 0 { return Err(unconfirmed.into()); }
-    let stdout = reply["stdout"].as_str().filter(|s| s.len() <= 1370).ok_or(unconfirmed)?;
-    let output = base64::engine::general_purpose::STANDARD.decode(stdout).map_err(|_| unconfirmed)?;
-    let line = output.strip_suffix(b"\n").filter(|line| !line.contains(&b'\n')).ok_or(unconfirmed)?;
+    if reply["code"] != 0 { return Err(unconfirmed()); }
+    let stdout = reply["stdout"].as_str().filter(|s| s.len() <= 1370).ok_or_else(unconfirmed)?;
+    let output = base64::engine::general_purpose::STANDARD.decode(stdout).map_err(|_| unconfirmed())?;
+    let line = output.strip_suffix(b"\n").filter(|line| !line.contains(&b'\n')).ok_or_else(unconfirmed)?;
     match serde_json::from_slice::<Value>(line).ok() {
         Some(value) if value == json!({"outcome":"switching"}) => Ok(()),
-        Some(value) if value == json!({"error":"The current Pi identity changed."}) => Err(changed.into()),
-        _ => Err(unconfirmed.into()),
+        Some(value) if value == json!({"error":"The current Pi identity changed."}) => Err(changed),
+        _ => Err(unconfirmed()),
     }
 }
 
@@ -866,7 +891,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(line).unwrap(), json!({"op":"return-tui","owner":1,"session":"s1"}));
         let mut stale = route;
         stale["session"] = json!("stale");
-        assert!(force_rpc_tui(&core, &address, &stale).unwrap_err().contains("changed"));
+        assert!(force_rpc_tui(&core, &address, &stale).unwrap_err().message().contains("changed"));
         assert_eq!(seen.try_iter().map(|rpc| rpc["method"].clone()).collect::<Vec<_>>(), ["terminal.get"]);
     }
 
@@ -893,13 +918,14 @@ mod tests {
     fn force_rpc_tui_does_not_retry_or_accept_an_unknown_outcome() {
         let machine = "force-tui-no-retry";
         let address = format!("{machine}/t1");
-        for (code, timed_out, stdout) in [
-            (2, false, ""),
-            (0, true, "{\"outcome\":\"switching\"}\n"),
-            (0, false, "{\"outcome\":\"switching\"}"),
-            (0, false, "{\"outcome\":\"switching\"}\n{}\n"),
-            (0, false, "{\"outcome\":\"switching\",\"extra\":true}\n"),
-            (0, false, "{\"error\":\"The current Pi identity changed.\"}\n"),
+        for (code, timed_out, stdout, can_retry) in [
+            (2, false, "", true),
+            (2, true, "", false),
+            (0, true, "{\"outcome\":\"switching\"}\n", false),
+            (0, false, "{\"outcome\":\"switching\"}", false),
+            (0, false, "{\"outcome\":\"switching\"}\n{}\n", false),
+            (0, false, "{\"outcome\":\"switching\",\"extra\":true}\n", false),
+            (0, false, "{\"error\":\"The current Pi identity changed.\"}\n", true),
         ] {
             let terminal = rpc_recovery_record(machine);
             let route = rpc_pane(&terminal).unwrap();
@@ -914,7 +940,8 @@ mod tests {
                 Ok(json!({"code":code,"timed_out":timed_out,"stdout":base64::engine::general_purpose::STANDARD.encode(stdout)}))
             });
             crate::pi_install::ensure(&core, Some(machine)).unwrap();
-            assert!(force_rpc_tui(&core, &address, &route).is_err());
+            let error = force_rpc_tui(&core, &address, &route).unwrap_err();
+            assert_eq!(error.can_retry(), can_retry, "unexpected delivery certainty for {code}/{timed_out}/{stdout}");
             assert_eq!(seen.try_iter().count(), 1);
         }
     }

@@ -4,7 +4,10 @@ use super::*;
 
 const HANDOFF_WAIT: Duration = Duration::from_secs(8);
 const RETURN_WAIT: Duration = Duration::from_secs(16);
-const RECOVERY_BUTTON_BORDER: f32 = 2.;
+mod ui;
+
+use crate::agents::ForceTuiFailure;
+pub(super) use ui::Overlay;
 const NO_RENDERER: &str = "GUI v2 renderer unavailable";
 const NO_REPLY: &str = "GUI v2 did not respond to the TUI switch";
 const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
@@ -13,6 +16,22 @@ const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
 pub(super) struct Target {
     address: String,
     route: Value,
+}
+
+impl Target {
+    fn returned_pi(&self, record: &Value) -> bool {
+        record["state"] == "live"
+            && record["pid"] == self.route["owner"]
+            && record["labels"]["herdr.view"] == "tui"
+            && record["labels"]["herdr.rpc.transition"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            && crate::agents::pi_label(record).is_some_and(|pi| {
+                pi["rpcOwner"].is_null()
+                    && pi["pid"] != self.route["pid"]
+                    && pi["session"] == self.route["session"]
+            })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +73,8 @@ pub(super) struct Recovery {
 
 impl Recovery {
     fn matches_renderer(&self, renderer: Option<RendererGeneration>) -> bool {
-        matches!(self.stage, Stage::Forcing | Stage::Failed(_)) || self.renderer == renderer
+        matches!(self.stage, Stage::Forcing { .. } | Stage::Failed { .. })
+            || self.renderer == renderer
     }
 }
 
@@ -63,13 +83,17 @@ enum Stage {
         request: String,
     },
     Available(&'static str),
-    Confirm {
+    Confirm(&'static str),
+    Forcing {
         reason: &'static str,
-        cancel: FocusHandle,
-        previous: Option<WeakFocusHandle>,
+        operation: FocusHandle,
+        acknowledged: bool,
     },
-    Forcing,
-    Failed(String),
+    Failed {
+        reason: &'static str,
+        error: ForceTuiFailure,
+        acknowledged: bool,
+    },
 }
 
 impl AppWindow {
@@ -99,27 +123,70 @@ impl AppWindow {
     }
 
     pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let stale: Vec<String> = self
+        let finished: Vec<_> = self
             .rpc_recovery
             .iter()
             .filter_map(|(pane, entry)| {
-                (!self.rpc_recovery_current(pane, &entry.target)
-                    || !entry.matches_renderer(self.rpc_renderer(pane, cx))
-                    || (matches!(entry.stage, Stage::Confirm { .. })
-                        && !self.pane_in_shown_tab(pane)))
-                .then(|| pane.clone())
+                let committed = matches!(entry.stage, Stage::Forcing { .. } | Stage::Failed { .. });
+                let shown = self.pane_in_shown_tab(pane);
+                let acknowledged = matches!(
+                    entry.stage,
+                    Stage::Forcing {
+                        acknowledged: true,
+                        ..
+                    } | Stage::Failed {
+                        acknowledged: true,
+                        ..
+                    }
+                );
+                let returned = acknowledged && self.rpc_returned_to_tui(pane, &entry.target);
+                let stale = if committed {
+                    self.pane_view_address(pane).as_deref() != Some(&entry.target.address)
+                        || self.live.get(&entry.target.address).is_some_and(|record| {
+                            // The broker can briefly clear the RPC and Pi labels during the
+                            // handoff. A different owner or session, not a missing label,
+                            // proves that this is no longer the same recovery target.
+                            record["pid"].as_u64().is_some()
+                                && record["pid"] != entry.target.route["owner"]
+                                || crate::agents::pi_label(record).is_some_and(|pi| {
+                                    pi["session"] != entry.target.route["session"]
+                                })
+                        })
+                        || self
+                            .rpc_recovery_target(pane)
+                            .is_some_and(|target| target != entry.target)
+                } else {
+                    !self.rpc_recovery_current(pane, &entry.target)
+                        || !entry.matches_renderer(self.rpc_renderer(pane, cx))
+                        || (matches!(entry.stage, Stage::Confirm(_)) && !shown)
+                };
+                (returned || stale).then(|| (pane.clone(), returned && shown))
             })
             .collect();
-        for pane in stale {
-            if let Some(Recovery {
-                stage: Stage::Confirm { cancel, .. },
-                ..
-            }) = self.rpc_recovery.remove(&pane)
-                && cancel.is_focused(window)
-            {
-                self.restore_focus(window, cx);
+
+        for (pane, show_success) in finished {
+            self.rpc_recovery.remove(&pane);
+            if self.rpc_dialog_for(&pane) {
+                self.close_rpc_overlay(false, window, cx);
+            }
+            if show_success {
+                self.open_overlay(mods::new_overlay_id(), json!({
+                    "kind": "toast", "notification": {
+                        "title": "Back in TUI — same Pi session", "level": "success", "timeout": 3500
+                    }
+                }), window, cx);
             }
         }
+        self.prune_rpc_overlay(window, cx);
+    }
+
+    fn rpc_returned_to_tui(&self, pane: &str, target: &Target) -> bool {
+        self.pane_view_address(pane).as_deref() == Some(&target.address)
+            && self.pane_view_mode(pane) == "tui"
+            && self
+                .live
+                .get(&target.address)
+                .is_some_and(|record| target.returned_pi(record))
     }
 
     pub(super) fn rpc_renderer_failed(&self, pane: &str, cx: &App) -> bool {
@@ -133,8 +200,8 @@ impl AppWindow {
     fn rpc_recovery_reason(&self, pane: &str, target: &Target, cx: &App) -> Option<&'static str> {
         match self.rpc_recovery_stage(pane, target, cx) {
             Some(Stage::Available(reason)) => Some(*reason),
-            Some(Stage::Confirm { reason, .. }) => Some(*reason),
-            Some(Stage::Forcing | Stage::Failed(_)) => None,
+            Some(Stage::Confirm(reason)) => Some(*reason),
+            Some(Stage::Forcing { .. } | Stage::Failed { .. }) => None,
             _ if self.rpc_renderer_failed(pane, cx) => Some(NO_RENDERER),
             _ => None,
         }
@@ -158,13 +225,20 @@ impl AppWindow {
         }
         if matches!(
             self.rpc_recovery_stage(&pane, &target, cx),
-            Some(Stage::Graceful { .. } | Stage::Forcing | Stage::Confirm { .. })
+            Some(Stage::Graceful { .. } | Stage::Forcing { .. } | Stage::Confirm(_))
         ) {
             return;
         }
         if self.rpc_recovery_reason(&pane, &target, cx).is_some() {
             // The header can open the warning, but cannot authorize a force request.
             self.offer_rpc_tui(&pane, &target, window, cx);
+            return;
+        }
+        if matches!(
+            self.rpc_recovery_stage(&pane, &target, cx),
+            Some(Stage::Failed { .. })
+        ) {
+            self.reopen_rpc_failure(&pane, &target, window, cx);
             return;
         }
         if self.rpc_renderer_failed(&pane, cx) {
@@ -289,39 +363,45 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.rpc_recovery_current(pane, target) {
+        if !self.pane_in_shown_tab(pane) || !self.rpc_recovery_current(pane, target) {
             return false;
         }
-        if matches!(
-            self.rpc_recovery_stage(pane, target, cx),
-            Some(Stage::Confirm { .. })
-        ) {
-            return true;
+        if self.rpc_dialog_for(pane) {
+            return matches!(
+                self.rpc_recovery_stage(pane, target, cx),
+                Some(Stage::Confirm(_))
+            );
+        }
+        if self.rpc_modal_focus().is_some() || self.overlays.iter().any(|o| o.kind.modal_keys()) {
+            return false;
         }
         let Some(reason) = self.rpc_recovery_reason(pane, target, cx) else {
             return false;
         };
-        let cancel = cx.focus_handle().tab_stop(true);
-        let previous = window.focused(cx).map(|focus| focus.downgrade());
-        let renderer = self.rpc_renderer(pane, cx);
+        self.arm_rpc_confirmation(pane, target, reason, window, cx);
+        true
+    }
+
+    fn arm_rpc_confirmation(
+        &mut self,
+        pane: &str,
+        target: &Target,
+        reason: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.rpc_recovery.insert(
             pane.to_owned(),
             Recovery {
                 target: target.clone(),
-                renderer,
-                stage: Stage::Confirm {
-                    reason,
-                    cancel: cancel.clone(),
-                    previous,
-                },
+                renderer: self.rpc_renderer(pane, cx),
+                stage: Stage::Confirm(reason),
             },
         );
-        cancel.focus(window, cx);
-        cx.notify();
-        true
+        self.open_rpc_dialog(pane, target, window, cx);
     }
 
-    fn cancel_rpc_tui(
+    fn confirm_rpc_tui(
         &mut self,
         pane: &str,
         target: &Target,
@@ -329,146 +409,141 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Stage::Confirm {
-            reason,
-            cancel,
-            previous,
-        }) = self.rpc_recovery_stage(pane, target, cx)
-        else {
-            return;
-        };
-        if cancel != expected {
-            return;
-        }
-        let (reason, previous) = (
-            *reason,
-            previous.as_ref().and_then(WeakFocusHandle::upgrade),
-        );
-        if let Some(entry) = self.rpc_recovery.get_mut(pane) {
-            entry.stage = Stage::Available(reason);
-        }
-        if let Some(previous) = previous {
-            previous.focus(window, cx);
-        } else {
-            self.restore_focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn confirm_rpc_tui(
-        &mut self,
-        pane: String,
-        target: Target,
-        expected: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.pane_in_shown_tab(&pane)
-            || !self.rpc_recovery_current(&pane, &target)
-            || !matches!(self.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Confirm { cancel, .. }) if cancel == expected)
+        if !self.pane_in_shown_tab(pane)
+            || !self.rpc_recovery_current(pane, target)
+            || !self.rpc_dialog_is(expected)
         {
             return;
         }
-        let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
+        let Some(Stage::Confirm(reason)) = self.rpc_recovery_stage(pane, target, cx) else {
             return;
         };
-        entry.stage = Stage::Forcing;
+        let reason = *reason;
+        let operation = expected.clone();
+        let entry = self
+            .rpc_recovery
+            .get_mut(pane)
+            .expect("current confirmation");
+        entry.stage = Stage::Forcing {
+            reason,
+            operation: operation.clone(),
+            acknowledged: false,
+        };
+        operation.focus(window, cx);
         cx.notify();
         let core = self.core.clone();
+        let (pane, target) = (pane.to_owned(), target.clone());
         cx.spawn_in(window, async move |this, cx| {
             let (address, route) = (target.address.clone(), target.route.clone());
             let result = cx.background_executor().spawn(async move { crate::agents::force_rpc_tui(&core, &address, &route) }).await;
-            let failure = match result {
+            let error = match result {
                 Err(error) => error,
                 Ok(()) => {
+                    let still_waiting = this.update_in(cx, |this, window, cx| {
+                        if let Some(entry) = this.rpc_recovery.get_mut(&pane)
+                            && entry.target == target
+                            && let Stage::Forcing { operation: active, acknowledged, .. } = &mut entry.stage
+                            && active == &operation
+                        {
+                            *acknowledged = true;
+                        }
+                        this.prune_rpc_recovery(window, cx);
+                        this.rpc_recovery.get(&pane).is_some_and(|entry| {
+                            matches!(&entry.stage, Stage::Forcing { operation: active, .. } if active == &operation)
+                        })
+                    }).unwrap_or(false);
+                    if !still_waiting { return }
                     cx.background_executor().timer(RETURN_WAIT).await;
-                    "Pi accepted Force TUI but the pane did not return to TUI. Check the Pi session before taking further action.".into()
+                    ForceTuiFailure::Unconfirmed("Pi accepted Force TUI but the pane did not return to TUI. Check the Pi session before taking further action.")
                 }
             };
-            let _ = this.update_in(cx, |this, _, cx| {
-                if this.rpc_recovery_current(&pane, &target)
-                    && let Some(entry) = this.rpc_recovery.get_mut(&pane)
-                    && entry.target == target && matches!(entry.stage, Stage::Forcing)
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.prune_rpc_recovery(window, cx);
+                if let Some(entry) = this.rpc_recovery.get_mut(&pane)
+                    && entry.target == target
+                    && let Stage::Forcing { operation: active, acknowledged, .. } = &entry.stage
+                    && active == &operation
                 {
-                    entry.stage = Stage::Failed(failure);
+                    entry.stage = Stage::Failed { reason, error, acknowledged: *acknowledged };
+                    if this.rpc_dialog_is(&operation) {
+                        this.focus_rpc_dialog_default(window, cx);
+                    }
                     cx.notify();
                 }
             });
         }).detach();
     }
 
-    /// Add nothing to a healthy pane, including while its graceful switch runs.
+    /// Keep a recovery hint outside the dialog only when normal return is
+    /// genuinely unavailable, or when a dismissed attempt still needs attention.
     pub(super) fn render_rpc_recovery(
         &self,
         pane: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.rpc_recovery_target(pane)?;
-        let pane = pane.to_owned();
-        let section = div()
-            .id(ElementId::Name(format!("rpc-recovery-{pane}").into()))
-            .flex()
-            .flex_col()
-            .gap(ui_scale::length(8.))
-            .px(ui_scale::length(12.))
-            .py(ui_scale::length(8.))
-            .text_size(Text::Body.size())
-            .text_color(c("foreground"));
-        let notice = |text: SharedString| {
-            div()
-                .text_size(Text::Secondary.size())
-                .text_color(c("muted"))
-                .child(text)
+        let (title, detail) = match self.rpc_recovery_stage(pane, &target, cx) {
+            Some(Stage::Failed { error, .. }) if !self.rpc_dialog_for(pane) => {
+                ("Force TUI failed", error.message())
+            }
+            Some(Stage::Failed { .. }) => return None,
+            Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
+            _ => (
+                self.rpc_recovery_reason(pane, &target, cx)?,
+                "Choose TUI or open Pane actions to recover this pane.",
+            ),
         };
-        Some(match self.rpc_recovery_stage(&pane, &target, cx) {
-            Some(Stage::Confirm { reason: _, cancel, .. }) => {
-                let escape = (pane.clone(), target.clone(), cancel.clone());
-                let dismiss = (pane.clone(), target.clone(), cancel.clone());
-                let confirm = cancel.clone();
-                section.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.cancel_rpc_tui(&escape.0, &escape.1, &escape.2, window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                    .child(div().font_weight(Text::Heading.weight()).child("Force Pi back to TUI?"))
-                    .child(notice("This discards the GUI v2 draft and pending attachments and interrupts the current turn. Pi will reopen the same saved session.".into()))
-                    .child(div().flex().flex_wrap().gap(ui_scale::length(8.))
-                        .child(recovery_button("rpc-force-cancel", "Cancel").track_focus(cancel)
-                            .on_click(cx.listener(move |this, _, window, cx| this.cancel_rpc_tui(&dismiss.0, &dismiss.1, &dismiss.2, window, cx))))
-                        .child(recovery_button("rpc-force-confirm", "Force TUI")
-                            .on_click(cx.listener(move |this, _, window, cx| this.confirm_rpc_tui(pane.clone(), target.clone(), &confirm, window, cx)))))
-            }
-            Some(Stage::Forcing) => section.child("Returning to TUI…"),
-            Some(Stage::Failed(error)) => section
-                .child(div().font_weight(Text::Heading.weight()).child("Force TUI failed"))
-                .child(notice(error.clone().into())),
-            _ => {
-                let reason = self.rpc_recovery_reason(&pane, &target, cx)?;
-                section
-                    .child(div().font_weight(Text::Heading.weight()).child(reason))
-                    .child(notice("Choose TUI to recover this pane.".into()))
-            }
-        }.into_any_element())
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui_scale::length(4.))
+                .px(ui_scale::length(12.))
+                .py(ui_scale::length(8.))
+                .border_l_2()
+                .border_color(c("blocked"))
+                .bg(c("blocked").opacity(0.08))
+                .text_size(Text::Secondary.size())
+                .child(
+                    div()
+                        .text_size(Text::Body.size())
+                        .font_weight(Text::Heading.weight())
+                        .child(title),
+                )
+                .child(div().text_color(c("muted")).child(detail))
+                .into_any_element(),
+        )
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn recovery_button(id: &'static str, label: &'static str) -> gpui_base::Button {
-    gpui_base::Button::new(id)
-        .self_start()
-        .cursor_pointer()
-        .min_h(ui_scale::length(24.))
-        .px(ui_scale::length(10.))
-        .py(ui_scale::length(4.))
-        .rounded(ui_scale::length(4.))
-        .border(ui_scale::length(RECOVERY_BUTTON_BORDER))
-        .border_color(c("border"))
-        .bg(c("raised"))
-        .text_size(Text::Secondary.size())
-        .text_color(c("foreground"))
-        .hover(|style| style.bg(c("hover")))
-        // Cancel receives programmatic focus even when opening with the pointer.
-        .focus(|style| style.border_color(c("accent")))
-        .accessibility_label(label)
-        .child(label)
+    #[test]
+    fn rpc_tui_success_requires_the_same_live_session_after_the_handoff() {
+        let target = Target {
+            address: "fixture/t1".into(),
+            route: json!({"owner": 42, "pid": 43, "session": "saved"}),
+        };
+        let observed = |owner: u32, state: &str, view: &str, transition: &str, pi: Value| {
+            json!({"pid": owner, "state": state, "labels": {
+                "herdr.pi": pi.to_string(), "herdr.view": view, "herdr.rpc.transition": transition
+            }})
+        };
+        let tui = json!({"version": 1, "pid": 44, "session": "saved"});
+        let preview = json!({"version": 1, "pid": 43, "session": "saved", "rpcOwner": 42});
+        let other_session = json!({"version": 1, "pid": 44, "session": "some-other-session"});
+        for record in [
+            observed(42, "live", "tui", "", Value::Null),
+            observed(42, "live", "tui", "", preview),
+            observed(42, "live", "tui", "Returning to Pi…", tui.clone()),
+            observed(42, "finished", "tui", "", tui.clone()),
+            observed(42, "live", "gui-v2", "", tui.clone()),
+            observed(42, "live", "tui", "", other_session),
+            observed(99, "live", "tui", "", tui.clone()),
+        ] {
+            assert!(!target.returned_pi(&record), "{record}");
+        }
+        assert!(target.returned_pi(&observed(42, "live", "tui", "", tui)));
+    }
 }

@@ -562,6 +562,7 @@ pub struct AppWindow {
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
+    rpc_overlay: Option<rpc_recovery::Overlay>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
     /// Not saved; it ends with the mod copy that asked (see `remove_copy`).
@@ -736,6 +737,7 @@ impl AppWindow {
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
+            rpc_overlay: None,
             focused_view_mode: None,
             header_heights: HashMap::new(),
             footer_heights: HashMap::new(),
@@ -2045,7 +2047,7 @@ impl AppWindow {
         }
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys());
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2138,7 +2140,8 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
+        let dialog = self.rpc_modal_focus().cloned()
+            .or_else(|| self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()));
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -2424,7 +2427,7 @@ impl AppWindow {
     /// Gives the focused pane the keyboard, unless something other than the
     /// window holds it: a dialog, a mod block, an input.
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        let dialog = self.rpc_modal_focus().is_some() || self.overlays.iter().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
         if dialog || self.focused_block.is_some() || !window_holds_keys {
             return;
@@ -3978,6 +3981,9 @@ impl AppWindow {
     }
 
     fn run_key(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rpc_modal_focus().is_some() {
+            return;
+        }
         // Close the dialog holding the keyboard, not the terminal behind it.
         let implicit_close = match crate::keys::current(name).as_str() {
             "tab.close" => Self::arg(&args, "id").is_none(),
@@ -4550,7 +4556,7 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
+                    if self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
                         f.focus(window, cx);
                     }
                     self.publish(cx);
@@ -5249,7 +5255,7 @@ impl AppWindow {
         }
         self.focused_block = Some(id.to_owned());
         self.sync(window, cx);
-        if !self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
@@ -6496,26 +6502,55 @@ impl AppWindow {
                 continue;
             }
             copy.source_revision = revision;
-            // The reloaded code starts its own streams.
-            crate::mod_stream::close_copy(copy.id);
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
-            let results_v2 = self.folders.get(&copy.inst.name).is_some_and(|folder| copy.read_rpc_return_contract(&folder.dir));
-            let error = runtime.reload_now(root, window, cx).err();
-            if error.is_none() {
-                copy.capture_rpc_return_contract(results_v2, cx);
-            }
+            let folder = self.folders.get(&copy.inst.name);
+            let error = Self::reload_copy_source(copy, &runtime, folder, window, cx);
             if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
                 exhausted.insert(copy.inst.name.clone());
             }
-            let error = error.map(|e| format!("{e:#}"));
-            if let Some(e) = &error {
-                tracing::warn!("mod reload failed: {e}");
-            }
-            copy.error = error;
         }
         self.prune_rpc_recovery(window, cx);
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
+        }
+    }
+
+    /// Reload only this copy; an unsuccessful reload leaves the last working
+    /// tree and return contract in place.
+    fn reload_copy_source(copy: &mut Copy, runtime: &ShellRuntime, folder: Option<&Found>, window: &mut Window, cx: &mut Context<Self>) -> Option<anyhow::Error> {
+        let root = copy.root.as_ref()?;
+        crate::mod_stream::close_copy(copy.id);
+        let results_v2 = folder.is_some_and(|folder| copy.read_rpc_return_contract(&folder.dir));
+        let error = runtime.reload_now(root, window, cx).err();
+        if error.is_none() {
+            copy.capture_rpc_return_contract(results_v2, cx);
+        }
+        copy.error = error.as_ref().map(|error| format!("{error:#}"));
+        if let Some(e) = &copy.error {
+            tracing::warn!("mod reload failed: {e}");
+        }
+        error
+    }
+
+    fn reload_rpc_view(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = format!("{pane}#view");
+        let Some(runtime) = self.runtime.clone() else { return };
+        if runtime.memory_share() >= RESTART_MODS_AT {
+            self.error_notice("Could not reload Stereo View", "The App’s mod runtime is low on memory. Pi is still running.", window, cx);
+            return;
+        }
+        let folder = self.folders.get("stereo-view");
+        let revision = folder.and_then(|folder| self.file_events.as_ref()?.revision(&folder.dir));
+        if let Some(copy) = self.copies.get_mut(&slot).filter(|copy| copy.root.is_some() && copy.inst.props["view"] == "gui-v2") {
+            copy.source_revision = revision;
+            let _ = Self::reload_copy_source(copy, &runtime, folder, window, cx);
+            self.prune_rpc_recovery(window, cx);
+            cx.notify();
+        } else {
+            self.failed_loads.remove("stereo-view");
+            self.remove_copy(&slot, window, cx);
+            self.sync_folders(window, cx);
+            self.sync(window, cx);
         }
     }
 
@@ -6840,7 +6875,12 @@ impl AppWindow {
                 ).absolute().inset_0());
                 prepaint_body_first |= slot == "frame" && !h.bottom() && !h.hover();
             }
-            let head = head.child(self.render_slot(&format!("{}#{slot}", n.id), cx));
+            let content = self.render_slot(&format!("{}#{slot}", n.id), cx);
+            let head = if let Some(actions) = (slot == "frame").then(|| self.render_rpc_actions(&n.id, cx)).flatten() {
+                head.child(div().flex_1().min_w_0().h_full().child(content)).child(actions)
+            } else {
+                head.child(content)
+            };
             let at_bottom = slot == "footer" || h.bottom();
             if h.hover() {
                 let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.));
@@ -8475,6 +8515,7 @@ impl Render for AppWindow {
         let tree = if self.dock_host().is_none() { self.render_workspace(tree, cx) } else { tree };
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let rpc_dialog = self.render_rpc_dialog(window.viewport_size(), cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
@@ -8492,6 +8533,9 @@ impl Render for AppWindow {
             .font_family(settings::get().ui_font_family.clone())
             .text_size(Text::Body.size())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
+                if this.rpc_modal_focus().is_some() {
+                    return;
+                }
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")
                     && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
@@ -8507,6 +8551,9 @@ impl Render for AppWindow {
                 this.run_action(a.id(), w, cx);
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| {
+                if this.rpc_modal_focus().is_some() {
+                    return;
+                }
                 match a.command() {
                     Ok((name, args)) => {
                         #[cfg(target_os = "macos")]
@@ -8528,7 +8575,7 @@ impl Render for AppWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" {
+                if this.rpc_modal_focus().is_none() && ev.keystroke.key == "escape" {
                     if this.cancel_pane_drag(cx) {
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
@@ -8563,6 +8610,7 @@ impl Render for AppWindow {
             }))
             .child(tree)
             .children(overlays)
+            .children(rpc_dialog)
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
