@@ -75,6 +75,69 @@ pub fn rpc_pane(record: &Value) -> Option<Value> {
     .then_some(route)
 }
 
+/// A one-shot client on the terminal's machine. No shell is involved, and no
+/// client or renderer state is needed on the App machine.
+const TUI_ESCAPE_CLIENT: &str = r#"
+const net = require('node:net');
+const socket = net.createConnection(process.argv[1]);
+let reply = Buffer.alloc(0);
+let finished = false;
+const finish = (code) => {
+  finished = true;
+  clearTimeout(timer);
+  process.exitCode = code;
+  socket.destroy();
+};
+const timer = setTimeout(() => finish(3), 2500);
+socket.on('connect', () => socket.write(process.argv[2]));
+socket.on('error', (error) => finish(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? 2 : 3));
+socket.on('data', (part) => {
+  if (reply.length + part.length > 1024) return finish(3);
+  reply = Buffer.concat([reply, part]);
+});
+socket.on('end', () => { process.stdout.write(reply); finish(0); });
+socket.on('close', () => { if (!finished) finish(3); });
+"#;
+
+pub(crate) fn force_rpc_tui(core: &Core, address: &str, expected: &Value) -> Result<(), String> {
+    if !exact_address(address) {
+        return Err("The terminal identity is unavailable. No switch was sent.".into());
+    }
+    let changed = "The Pi pane changed. No switch was sent.";
+    let record = core.terminal_get_timeout(address, &["address", "state", "pid", "labels"], std::time::Duration::from_secs(3))
+        .map_err(|_| "Couldn't verify the Pi pane. No switch was sent.")?;
+    let (machine, id) = address.split_once('/').map_or((None, address), |(machine, id)| (Some(machine), id));
+    if !matches!(record["address"].as_str(), Some(actual) if actual == address || actual == id)
+        || rpc_pane(&record).as_ref() != Some(expected)
+        || record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty())
+    {
+        return Err(changed.into());
+    }
+    let node = crate::pi_install::recovery_node(machine)
+        .ok_or("The App could not verify Node.js on this Pi’s machine. No switch was sent.")?;
+    let socket = expected["socket"].as_str().and_then(|socket| socket.strip_suffix("/s"))
+        .ok_or(changed)?;
+    let input = format!("{}\n", json!({"op":"return-tui","owner":expected["owner"],"session":expected["session"]}));
+    if input.len() > 1024 { return Err("The Pi recovery identity is too large. No switch was sent.".into()); }
+    let unconfirmed = "Pi did not confirm Force TUI. Check whether the pane has switched before taking further action.";
+    let reply = core.call_timeout("machine.exec", json!({
+        "on":machine, "argv":[node,"-e",TUI_ESCAPE_CLIENT,"--",format!("{socket}/e"),input], "timeout":4
+    }), std::time::Duration::from_secs(6)).map_err(|_| unconfirmed)?;
+    if reply["timed_out"] == true { return Err(unconfirmed.into()); }
+    if reply["code"] == 2 {
+        return Err("Pi's recovery socket is unavailable. Reload Stereo View or restart the saved session from the pane when available.".into());
+    }
+    if reply["code"] != 0 { return Err(unconfirmed.into()); }
+    let stdout = reply["stdout"].as_str().filter(|s| s.len() <= 1370).ok_or(unconfirmed)?;
+    let output = base64::engine::general_purpose::STANDARD.decode(stdout).map_err(|_| unconfirmed)?;
+    let line = output.strip_suffix(b"\n").filter(|line| !line.contains(&b'\n')).ok_or(unconfirmed)?;
+    match serde_json::from_slice::<Value>(line).ok() {
+        Some(value) if value == json!({"outcome":"switching"}) => Ok(()),
+        Some(value) if value == json!({"error":"The current Pi identity changed."}) => Err(changed.into()),
+        _ => Err(unconfirmed.into()),
+    }
+}
+
 pub fn current_pi(record: &Value) -> bool {
     record["state"] == "live"
         && pi_label(record).is_some_and(|label| {
@@ -707,6 +770,114 @@ mod tests {
     fn record() -> Value {
         json!({"address":"remote/t1","state":"live","pid":1,"foreground":{"pid":7,"argv":["pi"]},"status":{"state":"working","app":"pi","msg":"Task"},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string(),"private":"secret"}})
     }
+    const MANAGED_RECOVERY_NODE: &str = "/fixture/managed/bin/node";
+    fn rpc_recovery_record(machine: &str) -> Value {
+        let mut pi = record();
+        pi["address"] = json!(format!("{machine}/t1"));
+        pi["labels"]["herdr.pi"] = json!({"version":1,"pid":7,"session":"s1","rpcOwner":1,"node":"/fixture/untrusted/published-command"}).to_string().into();
+        pi["labels"]["herdr.rpc"] = json!({"version":1,"pid":7,"owner":1,"session":"s1","socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string().into();
+        pi
+    }
+
+    fn recovery_install_receipt(rpc: &Value, machine: &str) -> Option<Value> {
+        if rpc["method"] != "machine.exec" || rpc["params"]["argv"][1] != "--input-type=commonjs" {
+            return None;
+        }
+        assert_eq!(rpc["params"]["on"], machine);
+        let receipt = json!({
+            "state":"ready", "path":"/fixture/managed/extension", "revision":"a".repeat(64),
+            "node":MANAGED_RECOVERY_NODE, "launchError":"No Pi CLI on PATH"
+        });
+        let output = format!("herdr-pi-install:{receipt}\n");
+        Some(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(output)}))
+    }
+
+    #[test]
+    fn force_rpc_tui_checks_current_identity_then_requires_one_same_machine_ack() {
+        let machine = "force-tui-current";
+        let address = format!("{machine}/t1");
+        let terminal = rpc_recovery_record(machine);
+        let route = rpc_pane(&terminal).unwrap();
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            if let Some(receipt) = recovery_install_receipt(rpc, machine) {
+                return Ok(receipt);
+            }
+            calls.send(rpc.clone()).unwrap();
+            match rpc["method"].as_str().unwrap() {
+                "terminal.get" => Ok(terminal.clone()),
+                "machine.exec" => Ok(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(b"{\"outcome\":\"switching\"}\n")})),
+                _ => panic!("unexpected RPC"),
+            }
+        });
+        crate::pi_install::ensure(&core, Some(machine)).unwrap();
+        assert_eq!(force_rpc_tui(&core, &address, &route), Ok(()));
+        let requests: Vec<_> = seen.try_iter().collect();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["method"], "terminal.get");
+        assert_eq!(requests[0]["params"]["terminal"], address);
+        assert_eq!(requests[1]["method"], "machine.exec");
+        assert_eq!(requests[1]["params"]["on"], machine);
+        let args = &requests[1]["params"]["argv"];
+        assert_eq!(args[0], MANAGED_RECOVERY_NODE, "never execute a path supplied by the Pi label");
+        assert_eq!(args[4], "/tmp/pi-rpc-preview-Abc123/e");
+        let line = args[5].as_str().unwrap().strip_suffix('\n').unwrap();
+        assert_eq!(serde_json::from_str::<Value>(line).unwrap(), json!({"op":"return-tui","owner":1,"session":"s1"}));
+        let mut stale = route;
+        stale["session"] = json!("stale");
+        assert!(force_rpc_tui(&core, &address, &stale).unwrap_err().contains("changed"));
+        assert_eq!(seen.try_iter().map(|rpc| rpc["method"].clone()).collect::<Vec<_>>(), ["terminal.get"]);
+    }
+
+    #[test]
+    fn force_rpc_tui_without_a_runtime_verified_for_this_machine_sends_nothing() {
+        let known = "force-tui-known";
+        let unknown = "force-tui-unknown";
+        let terminal = rpc_recovery_record(unknown);
+        let route = rpc_pane(&terminal).unwrap();
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            if let Some(receipt) = recovery_install_receipt(rpc, known) {
+                return Ok(receipt);
+            }
+            calls.send(rpc["method"].clone()).unwrap();
+            Ok(terminal.clone())
+        });
+        crate::pi_install::ensure(&core, Some(known)).unwrap();
+        assert!(force_rpc_tui(&core, &format!("{unknown}/t1"), &route).is_err());
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get"]);
+    }
+
+    #[test]
+    fn force_rpc_tui_does_not_retry_or_accept_an_unknown_outcome() {
+        let machine = "force-tui-no-retry";
+        let address = format!("{machine}/t1");
+        for (code, timed_out, stdout) in [
+            (2, false, ""),
+            (0, true, "{\"outcome\":\"switching\"}\n"),
+            (0, false, "{\"outcome\":\"switching\"}"),
+            (0, false, "{\"outcome\":\"switching\"}\n{}\n"),
+            (0, false, "{\"outcome\":\"switching\",\"extra\":true}\n"),
+            (0, false, "{\"error\":\"The current Pi identity changed.\"}\n"),
+        ] {
+            let terminal = rpc_recovery_record(machine);
+            let route = rpc_pane(&terminal).unwrap();
+            let (calls, seen) = std::sync::mpsc::channel();
+            let core = crate::hc::test_rpc(move |rpc| {
+                if let Some(receipt) = recovery_install_receipt(rpc, machine) {
+                    return Ok(receipt);
+                }
+                if rpc["method"] == "terminal.get" { return Ok(terminal.clone()); }
+                assert_eq!(rpc["method"], "machine.exec");
+                calls.send(()).unwrap();
+                Ok(json!({"code":code,"timed_out":timed_out,"stdout":base64::engine::general_purpose::STANDARD.encode(stdout)}))
+            });
+            crate::pi_install::ensure(&core, Some(machine)).unwrap();
+            assert!(force_rpc_tui(&core, &address, &route).is_err());
+            assert_eq!(seen.try_iter().count(), 1);
+        }
+    }
+
     #[test]
     fn rename_refuses_stale_sleeping_and_invalid_targets() {
         let target = record();
