@@ -488,6 +488,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
     ipc = await startAgentIpc({ pid: process.pid, session, terminal: process.env.HC_TERMINAL_ID,
+      handoffRefusalCode: (error: unknown) => error instanceof PaneHandoffRefusal ? error.code : undefined,
       prepareOwnership: async event => {
         const owner = await currentClient.owner();
         return cancelled => {

@@ -456,6 +456,7 @@ struct Copy {
     source_revision: Option<u64>,
     /// The manifest's return protocol belongs to the renderer generation that loaded it.
     rpc_return_contract: Option<(u64, u32)>,
+    rpc_connection: Option<(rpc_recovery::RendererGeneration, rpc_recovery::Target)>,
     _watch: Option<Watcher>,
     _render_health: Option<Subscription>,
     error: Option<String>,
@@ -2188,7 +2189,7 @@ impl AppWindow {
             self.view_mod("stereo-view")?;
             let machine = terminal.split_once('/').map(|(machine, _)| machine).unwrap_or("");
             return Some(Instance { name: "stereo-view".into(), props: json!({ "pane": n.id, "terminal": terminal,
-                "view": "gui-v2", "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"], "rpcMachine": machine }) });
+                "view": "gui-v2", "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"], "rpcMachine": machine, "rpcViewResults": 3 }) });
         }
         let (view, _) = self.pane_views_for(&n.id).into_iter().find(|(v, available)| v.id() == "gui" && *available)?;
         Some(Instance { name: view.name, props: json!({ "pane": n.id, "terminal": terminal, "view": "gui" }) })
@@ -2456,7 +2457,7 @@ impl AppWindow {
     }
 
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, rpc_return_contract: None, _watch: None, _render_health: None, error: None };
+        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, rpc_return_contract: None, rpc_connection: None, _watch: None, _render_health: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
@@ -2994,7 +2995,6 @@ impl AppWindow {
             mods::parked_agents_changed();
         }
         self.live = live;
-        self.observe_view_attempts(cx);
         self.prune_rpc_recovery(window, cx);
         self.written_views.retain(|addr, view| self.live.get(addr).is_some_and(|r| self.view_writes_in_flight.contains(addr) || r.pointer("/labels/herdr.view").and_then(Value::as_str) != Some(view.as_str())));
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
@@ -4049,9 +4049,8 @@ impl AppWindow {
             return;
         }
         // A click or key has nobody to read the reply: show why it failed.
-        if let Some(error) = self.run_as(name, args, true, window, cx).get("error").and_then(Value::as_str) {
-            self.command_error(name, error, window, cx);
-        }
+        let result = self.run_as(name, args, true, window, cx);
+        self.show_command_failure(name, &result, window, cx);
     }
 
     /// A frame mod's height request belongs to its own slot, including a footer.
@@ -4081,6 +4080,16 @@ impl AppWindow {
         }
         self.hidden_fit = Default::default();
         cx.notify();
+    }
+
+    fn show_command_failure(&mut self, name: &str, result: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let typed_failure = name == "pane.view"
+            && matches!(result["outcome"].as_str(), Some("refused" | "failed"))
+            && result["code"] != "recovery-confirmation";
+        let error = result["error"].as_str().or_else(|| if typed_failure { result["reason"].as_str() } else { None });
+        if let Some(error) = error {
+            self.command_error(name, error, window, cx);
+        }
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4764,18 +4773,33 @@ impl AppWindow {
                 };
                 if recover && requested != Some("tui") { return self.fail("recover requires view: tui"); }
                 let record = &self.live[&address];
+                let rpc = crate::agents::rpc_pane(record).is_some();
                 if record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty()) {
-                    return self.fail("Pi is already switching view modes.");
+                    let view = match requested {
+                        Some("gui-v2") => "gui-v2",
+                        Some("tui") => "tui",
+                        Some("gui") => "gui",
+                        Some("toggle") if rpc || self.pane_view_mode(&pane) == "gui" => "tui",
+                        Some("toggle") => "gui",
+                        _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+                    };
+                    return self.refuse_view_attempt(&pane, &address, view, "switching", window, cx);
                 }
-                if crate::agents::rpc_pane(record).is_some() {
+                if rpc {
                     let mode = match requested {
-                        Some("gui-v2") => return self.answer(Ok(json!({"outcome":"committed","view":"gui-v2"}))),
+                        Some("gui-v2") => {
+                            // No new handoff: verify the current route's renderer before replying.
+                            if self.begin_view_attempt(&pane, &address, "gui-v2", false, window, cx).is_some() {
+                                self.observe_view_attempts(cx);
+                            }
+                            return;
+                        }
                         Some("gui") => "gui",
                         Some("tui" | "toggle") => "tui",
                         _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
                     };
                     if mode == "tui" && !self.pane_in_shown_tab(&pane) {
-                        return self.fail("Show this pane before switching it to TUI.");
+                        return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", window, cx);
                     }
                     return self.request_rpc_return(pane, mode, recover, window, cx);
                 }
@@ -4794,18 +4818,24 @@ impl AppWindow {
                     let exact = self.view_mod("stereo-view").is_some_and(|view| view.hint.rpc_return_results() == Some(3));
                     let Some(id) = self.begin_view_attempt(&pane, &address, "gui-v2", exact, window, cx) else { return };
                     let core = self.core.clone();
-                    let wire = json!({"action":"pane-rpc", "resultVersion":3, "attemptId":id});
+                    let mut wire = json!({"action":"pane-rpc", "resultVersion":3});
+                    if exact {
+                        wire["attemptId"] = json!(id);
+                    }
                     cx.spawn_in(window, async move |this, cx| {
                         let result = cx.background_executor().spawn(async move {
                             crate::agents::pi_request(&core, &address, &record, wire)
                         }).await;
-                        let _ = this.update_in(cx, |this, _, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
                             if let Ok(value) = result {
-                                match value["outcome"].as_str() {
+                                let completed = match value["outcome"].as_str() {
                                     Some("refused") => this.finish_view_attempt(&pane, &id, "refused", value["code"].as_str(), cx),
                                     Some("failed") => this.finish_view_attempt(&pane, &id, "failed", None, cx),
                                     // A source reservation or lost reply does not prove whether the destination attached.
-                                    _ => this.observe_view_attempts(cx),
+                                    _ => { this.observe_view_attempts(cx); None }
+                                };
+                                if person && let Some(result) = completed {
+                                    this.show_command_failure("pane.view", &result, window, cx);
                                 }
                             }
                         });
@@ -6523,6 +6553,7 @@ impl AppWindow {
             crate::mod_stream::close_copy(copy.id);
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let return_version = self.folders.get(&copy.inst.name).and_then(|folder| copy.read_rpc_return_contract(&folder.dir));
+            copy.rpc_connection = None;
             let error = runtime.reload_now(root, window, cx).err();
             if error.is_none() {
                 copy.capture_rpc_return_contract(return_version, cx);
@@ -10470,7 +10501,10 @@ export default class Stereo extends View {
             assert!(reply.get("error").is_some(), "a failed reload must not arm Force: {reply}");
             assert_eq!(crate::mods::shared("fixture.return"), Some(json!("rpc-return:tui")));
             let reply = this.run_as("pane.view", json!({"pane":"other","view":"tui","recover":true}), false, window, cx);
-            assert!(reply.get("error").is_some(), "a hidden pane cannot show confirmation: {reply}");
+            assert_eq!(reply["outcome"], "refused");
+            assert_eq!(reply["code"], "hidden-pane");
+            assert!(reply["attemptId"].is_string());
+            assert_eq!(reply["view"], "tui");
             assert_eq!(this.model.active_tab().unwrap().id, "active");
         });
 
@@ -10497,6 +10531,50 @@ export default class Stereo extends View {
             let request = command.as_str().unwrap().strip_prefix("rpc-return:tui:").expect("correlated request");
             if version == 3 { request.strip_suffix(":3").expect("v3 return command").to_owned() } else { request.to_owned() }
         };
+        let control_attempt = |cx: &mut gpui::VisualTestContext, mode: &str| {
+            let (reply, result) = std::sync::mpsc::channel();
+            view.update_in(cx, |this, window, cx| {
+                let cmd = json!({"do":"pane.view","args":{"pane":"visible","view":mode}});
+                this.handle(super::Request::Control { cmd, reply }, window, cx);
+            });
+            result
+        };
+        let report = |cx: &mut gpui::VisualTestContext, args| {
+            view.update_in(cx, |this, window, cx| {
+                let loaded = &this.copies["visible#view"];
+                let generation = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx).application_generation_id();
+                this.run_from_copy(loaded.id, generation, "pane.view_result", args, window, cx);
+            });
+        };
+
+        // Both v2 timeout branches must finish the original CLI request before
+        // recovery is offered. A reservation starts a new timer, not a new attempt.
+        for reserved in [false, true] {
+            reload(false, cx);
+            let final_result = control_attempt(cx, "tui");
+            cx.run_until_parked();
+            let command = crate::mods::shared("fixture.return").unwrap();
+            let command = command.as_str().unwrap();
+            let id = command.strip_prefix("rpc-return:tui:").unwrap();
+            assert!(matches!(final_result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            if reserved {
+                report(cx, json!({"request":id,"outcome":"switching"}));
+                cx.run_until_parked();
+                cx.executor().advance_clock(std::time::Duration::from_secs(9));
+                cx.run_until_parked();
+                assert!(matches!(final_result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            }
+            cx.executor().advance_clock(std::time::Duration::from_secs(9));
+            cx.run_until_parked();
+            let result = final_result.try_recv().expect("v2 timeout returns a final reply");
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["attemptId"], id);
+            view.update_in(cx, |this, window, cx| {
+                let result = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                assert_eq!(result["code"], "recovery-confirmation");
+            });
+        }
+
         reload(true, cx);
         let previous_request = request(cx, 2);
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
@@ -10523,6 +10601,50 @@ export default class Stereo extends View {
             this.run_from_copy(copy, generation, "pane.view_result", json!({"request":current_request,"outcome":"refused","reason":"busy"}), window, cx);
             assert_eq!(this.pane_view_refusal("visible").unwrap()["code"], "busy");
         });
+
+        // A live v3 return comes from exactly one renderer generation.
+        let interrupted = control_attempt(cx, "tui");
+        cx.run_until_parked();
+        let old_command = crate::mods::shared("fixture.return").unwrap();
+        let old_id = old_command.as_str().unwrap().split(':').nth(2).unwrap();
+        let generation = view.update_in(cx, |this, _, cx| {
+            this.copies["visible#view"].root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx).application_generation_id()
+        });
+        reload(false, cx);
+        let result = interrupted.try_recv().expect("reload releases the caller without waiting for the deadline");
+        assert_eq!(result["outcome"], "unknown");
+        assert_eq!(result["attemptId"], old_id);
+        let retry = request(cx, 3);
+        assert_ne!(retry, old_id);
+        view.update_in(cx, |this, window, cx| {
+            this.run_from_copy(copy, generation, "pane.view_result", json!({"request":retry,"outcome":"unavailable"}), window, cx);
+            assert!(this.pane_view_refusal("visible").is_none());
+        });
+        report(cx, json!({"request":retry,"outcome":"refused","reason":"busy"}));
+
+        // The already-RPC path still waits for a connected render of this
+        // copy on this route, and a disconnected or broken renderer cannot commit.
+        cx.refresh().unwrap();
+        let gui = control_attempt(cx, "gui-v2");
+        view.update_in(cx, |this, window, cx| {
+            this.run_from_copy(copy, generation, "pane.view_result", json!({"outcome":"ready","connected":true}), window, cx);
+        });
+        assert!(matches!(gui.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        report(cx, json!({"outcome":"ready","connected":true}));
+        assert_eq!(gui.try_recv().unwrap()["outcome"], "committed");
+        assert_eq!(control_attempt(cx, "gui-v2").try_recv().unwrap()["outcome"], "committed");
+        report(cx, json!({"outcome":"ready","connected":false}));
+        let gui = control_attempt(cx, "gui-v2");
+        assert!(matches!(gui.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        std::fs::write(folder.join("main.js"), "throw new Error('test renderer fails');").unwrap();
+        save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+        cx.run_until_parked();
+        let result = gui.try_recv().expect("failed renderer cannot commit the RPC route");
+        assert_eq!(result["outcome"], "refused");
+        assert_eq!(result["code"], "unavailable");
+        let result = control_attempt(cx, "gui-v2").try_recv().unwrap();
+        assert_eq!(result["outcome"], "refused");
+        assert_eq!(result["code"], "unavailable");
     }
 
     /// Saves `heavy`'s main.js as `version` and lets the window apply it, then

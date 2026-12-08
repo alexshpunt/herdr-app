@@ -16,7 +16,7 @@ pub(super) struct Target {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct RendererGeneration {
+pub(super) struct RendererGeneration {
     copy: u64,
     generation: u64,
 }
@@ -71,6 +71,7 @@ impl Recovery {
 enum Stage {
     Graceful {
         request: String,
+        attempt: String,
     },
     Available(&'static str),
     Confirm {
@@ -83,7 +84,7 @@ enum Stage {
 }
 
 impl AppWindow {
-    fn rpc_recovery_target(&self, pane: &str) -> Option<Target> {
+    pub(super) fn rpc_recovery_target(&self, pane: &str) -> Option<Target> {
         let address = self.pane_view_address(pane)?;
         let route = crate::agents::rpc_pane(self.live.get(&address)?)?;
         Some(Target { address, route })
@@ -93,10 +94,80 @@ impl AppWindow {
         self.rpc_recovery_target(pane).as_ref() == Some(target)
     }
 
-    fn rpc_renderer(&self, pane: &str, cx: &App) -> Option<RendererGeneration> {
+    pub(super) fn rpc_renderer(&self, pane: &str, cx: &App) -> Option<RendererGeneration> {
         self.copies
             .get(&format!("{pane}#view"))?
             .renderer_generation(cx)
+    }
+
+    fn rpc_target_copy(&self, pane: &str, target: &Target) -> Option<&Copy> {
+        let copy = self.copies.get(&format!("{pane}#view"))?;
+        let props = &copy.inst.props;
+        (copy.inst.name == "stereo-view"
+            && props["view"] == "gui-v2"
+            && props["terminal"] == target.address
+            && props["rpcSocket"] == target.route["socket"]
+            && props["rpcOwner"] == target.route["owner"]
+            && props["rpcSession"] == target.route["session"])
+            .then_some(copy)
+    }
+
+    pub(super) fn rpc_mount_confirmed(&self, pane: &str, target: &Target, cx: &App) -> bool {
+        self.rpc_target_copy(pane, target).is_some_and(|copy| {
+            let Some((renderer, route)) = &copy.rpc_connection else {
+                return false;
+            };
+            route == target
+                && copy.renderer_generation(cx) == Some(*renderer)
+                && copy.rpc_return_version(*renderer) == Some(3)
+                && copy.error.is_none()
+                && copy
+                    .root
+                    .as_ref()
+                    .and_then(|root| root.read(cx).script_view())
+                    .is_some_and(|view| {
+                        let view = view.read(cx);
+                        view.snapshot().is_some() && !view.render_failed()
+                    })
+        })
+    }
+
+    pub(super) fn rpc_mount_failed(&self, pane: &str, target: &Target, cx: &App) -> bool {
+        self.rpc_target_copy(pane, target)
+            .is_some_and(|copy| copy.error.is_some() || self.rpc_renderer_failed(pane, cx))
+    }
+
+    fn rpc_ready(&mut self, renderer: RendererGeneration, connected: bool, cx: &mut Context<Self>) {
+        let Some(pane) = self
+            .copies
+            .iter()
+            .find_map(|(slot, copy)| {
+                (copy.id == renderer.copy)
+                    .then(|| slot.strip_suffix("#view"))
+                    .flatten()
+            })
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(target) = self.rpc_recovery_target(&pane) else {
+            return;
+        };
+        let Some(copy) = self.rpc_target_copy(&pane, &target) else {
+            return;
+        };
+        if copy.error.is_some()
+            || copy.renderer_generation(cx) != Some(renderer)
+            || copy.rpc_return_version(renderer) != Some(3)
+        {
+            return;
+        }
+        let copy = self
+            .copies
+            .get_mut(&format!("{pane}#view"))
+            .expect("matching renderer copy");
+        copy.rpc_connection = connected.then_some((renderer, target));
+        self.observe_view_attempts(cx);
     }
 
     fn rpc_recovery_stage(&self, pane: &str, target: &Target, cx: &App) -> Option<&Stage> {
@@ -109,6 +180,7 @@ impl AppWindow {
     }
 
     pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.observe_view_attempts(cx);
         let stale: Vec<String> = self
             .rpc_recovery
             .iter()
@@ -239,6 +311,7 @@ impl AppWindow {
                 renderer,
                 stage: Stage::Graceful {
                     request: id.clone(),
+                    attempt: id.clone(),
                 },
             },
         );
@@ -258,11 +331,18 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if !this.rpc_recovery_current(&pane, &target)
-                    || !matches!(this.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Graceful { request: pending }) if *pending == request)
-                {
+                let Some(Stage::Graceful {
+                    request: pending,
+                    attempt,
+                }) = this.rpc_recovery_stage(&pane, &target, cx)
+                else {
+                    return;
+                };
+                if *pending != request || !this.rpc_recovery_current(&pane, &target) {
                     return;
                 }
+                let attempt = attempt.clone();
+                this.finish_view_attempt(&pane, &attempt, "unknown", None, cx);
                 if legacy {
                     if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
                         entry.stage = Stage::Available(NO_REPLY);
@@ -272,7 +352,8 @@ impl AppWindow {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn rpc_view_result(
@@ -283,15 +364,21 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let renderer = RendererGeneration { copy, generation };
+        if args["outcome"] == "ready" {
+            if let Some(connected) = args["connected"].as_bool() {
+                self.rpc_ready(renderer, connected, cx);
+            }
+            return;
+        }
         let (Some(request), Some(outcome)) =
             (Self::arg(args, "request"), Self::arg(args, "outcome"))
         else {
             return;
         };
-        let renderer = RendererGeneration { copy, generation };
         let Some((pane, target)) = self.rpc_recovery.iter().find_map(|(pane, entry)| {
             (entry.renderer == Some(renderer)
-                && matches!(&entry.stage, Stage::Graceful { request: pending } if request == pending)
+                && matches!(&entry.stage, Stage::Graceful { request: pending, .. } if request == pending)
                 && self.rpc_renderer(pane, cx) == Some(renderer))
                 .then(|| (pane.clone(), entry.target.clone()))
         }) else { return };
@@ -306,25 +393,21 @@ impl AppWindow {
             return;
         }
         let reason = Self::arg(args, "reason");
-        match outcome {
-            "refused" => self.finish_view_attempt(
-                &pane,
-                request,
+        let completion = match outcome {
+            "refused" => Some((
                 "refused",
                 if version == 2 && reason != Some("warming") {
                     None
                 } else {
                     reason
                 },
-                cx,
-            ),
-            "unavailable" => {
-                self.finish_view_attempt(&pane, request, "refused", Some("unavailable"), cx)
-            }
-            "failed" if version == 3 => {
-                self.finish_view_attempt(&pane, request, "failed", None, cx)
-            }
-            _ => {}
+            )),
+            "unavailable" => Some(("refused", Some("unavailable"))),
+            "failed" if version == 3 => Some(("failed", None)),
+            _ => None,
+        };
+        if let Some((result, reason)) = completion {
+            self.finish_view_attempt(&pane, request, result, reason, cx);
         }
         let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
             return;
@@ -341,11 +424,12 @@ impl AppWindow {
             }
             "unavailable" => entry.stage = Stage::Available(NO_REPLY),
             "switching" if version == 2 => {
-                let request = mods::new_overlay_id();
+                let timer = mods::new_overlay_id();
                 entry.stage = Stage::Graceful {
-                    request: request.clone(),
+                    request: timer.clone(),
+                    attempt: request.to_owned(),
                 };
-                self.watch_rpc_handoff(pane, target, request, RETURN_WAIT, true, window, cx);
+                self.watch_rpc_handoff(pane, target, timer, RETURN_WAIT, true, window, cx);
             }
             _ => return,
         }

@@ -1,4 +1,5 @@
 //! The caller gets a final result only when App can verify the destination.
+use super::rpc_recovery::{RendererGeneration, Target};
 use super::*;
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(44);
@@ -10,6 +11,8 @@ pub(super) struct Attempt {
     view: &'static str,
     generation: u64,
     exact: bool,
+    gui_proof: bool,
+    source_rpc: Option<(Target, Option<RendererGeneration>)>,
     pub reply: Option<std::sync::mpsc::Sender<Value>>,
 }
 
@@ -25,6 +28,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "draft" => "Send or clear the current draft before switching.",
         "dialog" => "Answer or close Pi’s open dialog before switching.",
         "switching" => "Wait for the current pane switch to finish.",
+        "hidden-pane" => "Show this pane before switching it to TUI.",
         "wrong-pane" => "GUI v2 can switch only this Pi’s own pane.",
         "terminal-starting" => "Wait for the remote terminal to start before switching.",
         "terminal-running" => {
@@ -56,6 +60,25 @@ fn reason(code: &str) -> (&str, &'static str) {
     (code, message)
 }
 
+fn attempt_id() -> String {
+    format!(
+        "{}-{}-{}",
+        crate::agents::now_ms(),
+        std::process::id(),
+        mods::new_overlay_id()
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuiMount {
+    Waiting,
+    Connected,
+    Failed,
+    Legacy,
+}
+
+type Completion = (&'static str, Option<&'static str>);
+
 impl AppWindow {
     pub(super) fn refuse_view_attempt(
         &mut self,
@@ -80,9 +103,11 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if let Some(attempt) = self.pane_view_attempts.get(pane) {
-            self.reply = Some(json!({"outcome":"refused", "attemptId":attempt.id,
-                "code":"switching", "reason":reason("switching").1}));
+        if self.pane_view_attempts.contains_key(pane) {
+            self.reply = Some(
+                json!({"outcome":"refused", "attemptId":attempt_id(), "view":view,
+                "code":"switching", "reason":reason("switching").1}),
+            );
             return None;
         }
         let session = self
@@ -94,12 +119,14 @@ impl AppWindow {
             self.fail("The pane does not have a saved Pi session.");
             return None;
         };
-        let id = format!(
-            "{}-{}-{}",
-            crate::agents::now_ms(),
-            std::process::id(),
-            mods::new_overlay_id()
-        );
+        let id = attempt_id();
+        let gui_proof = view == "gui-v2"
+            && self
+                .view_mod("stereo-view")
+                .is_some_and(|view| view.hint.rpc_return_results() == Some(3));
+        let source_rpc = self
+            .rpc_recovery_target(pane)
+            .map(|target| (target, self.rpc_renderer(pane, cx)));
         self.pane_view_refusals.remove(pane);
         self.pane_view_attempts.insert(
             pane.to_owned(),
@@ -110,6 +137,8 @@ impl AppWindow {
                 view,
                 generation: self.core_generation,
                 exact,
+                gui_proof,
+                source_rpc,
                 reply: None,
             },
         );
@@ -135,13 +164,13 @@ impl AppWindow {
         outcome: &'static str,
         code: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<Value> {
         if self
             .pane_view_attempts
             .get(pane)
             .is_none_or(|attempt| attempt.id != id)
         {
-            return;
+            return None;
         }
         let mut attempt = self
             .pane_view_attempts
@@ -163,8 +192,12 @@ impl AppWindow {
         } else if outcome == "failed" {
             result["reason"] = json!("Pi could not switch views. Check the pane before retrying.");
         } else if outcome == "unknown" {
-            result["reason"] =
-                json!("The switch was not confirmed. Inspect the pane before retrying.");
+            let message = if code == Some("legacy-renderer") {
+                "This Stereo View cannot confirm that GUI v2 mounted. Check the pane before retrying."
+            } else {
+                "The switch was not confirmed. Inspect the pane before retrying."
+            };
+            result["reason"] = json!(message);
         }
         if let Some(reply) = reply {
             let _ = reply.send(result.clone());
@@ -175,10 +208,11 @@ impl AppWindow {
             .as_ref()
             .is_some_and(|value| value["attemptId"] == id)
         {
-            self.reply = Some(result);
+            self.reply = Some(result.clone());
         }
         self.refresh_snapshot_mods(cx);
         cx.notify();
+        Some(result)
     }
 
     fn view_identity(&self, pane: &str, attempt: &Attempt) -> bool {
@@ -206,12 +240,12 @@ impl AppWindow {
             .pane_view_attempts
             .iter()
             .filter_map(|(pane, attempt)| {
-                let outcome = self.observe_view_attempt(pane, attempt)?;
+                let outcome = self.observe_view_attempt(pane, attempt, cx)?;
                 Some((pane.clone(), attempt.id.clone(), outcome))
             })
             .collect();
-        for (pane, id, outcome) in finished {
-            self.finish_view_attempt(&pane, &id, outcome, None, cx);
+        for (pane, id, (outcome, code)) in finished {
+            self.finish_view_attempt(&pane, &id, outcome, code, cx);
         }
         let cleared: Vec<_> = self
             .pane_view_refusals
@@ -227,12 +261,40 @@ impl AppWindow {
         }
     }
 
-    fn observe_view_attempt(&self, pane: &str, attempt: &Attempt) -> Option<&'static str> {
+    fn observe_view_attempt(&self, pane: &str, attempt: &Attempt, cx: &App) -> Option<Completion> {
         if !self.view_identity(pane, attempt) {
-            return Some("unknown");
+            return Some(("unknown", None));
         }
         let record = self.live.get(&attempt.address)?;
-        destination_outcome(record, attempt, || self.pane_view_mode(pane))
+        let target = self.rpc_recovery_target(pane);
+        if let (Some(target), Some((source, renderer))) = (&target, &attempt.source_rpc) {
+            // A real TUI destination may temporarily have no renderer while detaching.
+            // Retire only while a GUI v2 route still exists.
+            if source != target
+                || (attempt.view != "gui-v2" && self.rpc_renderer(pane, cx) != *renderer)
+            {
+                return Some(("unknown", None));
+            }
+        }
+        destination_outcome(
+            record,
+            attempt,
+            || self.pane_view_mode(pane),
+            || {
+                let Some(target) = target else {
+                    return GuiMount::Waiting;
+                };
+                if !attempt.gui_proof {
+                    GuiMount::Legacy
+                } else if self.rpc_mount_failed(pane, &target, cx) {
+                    GuiMount::Failed
+                } else if self.rpc_mount_confirmed(pane, &target, cx) {
+                    GuiMount::Connected
+                } else {
+                    GuiMount::Waiting
+                }
+            },
+        )
     }
 }
 
@@ -240,14 +302,15 @@ fn destination_outcome(
     record: &Value,
     attempt: &Attempt,
     visible_mode: impl FnOnce() -> &'static str,
-) -> Option<&'static str> {
+    gui_mount: impl FnOnce() -> GuiMount,
+) -> Option<Completion> {
     let labels = &record["labels"];
     let pi = crate::agents::pi_label(record)?;
     if !crate::agents::current_pi(record) {
         return None;
     }
     if pi["session"] != attempt.session {
-        return Some("unknown");
+        return Some(("unknown", None));
     }
     if attempt.exact && labels["herdr.rpc.attempt"] != attempt.id {
         return None;
@@ -263,20 +326,30 @@ fn destination_outcome(
             .as_str()
             .is_some_and(|value| !value.is_empty())
     {
-        return Some("failed");
+        return Some(("failed", None));
     }
     let rpc = crate::agents::rpc_pane(record).is_some();
-    let ready = if attempt.view == "gui-v2" {
-        rpc
-    } else {
-        !rpc && pi["pid"] == record["pid"] && labels["herdr.view"] == attempt.view
-    };
-    (ready && visible_mode() == attempt.view).then_some("committed")
+    if visible_mode() != attempt.view {
+        return None;
+    }
+    if attempt.view == "gui-v2" {
+        if !rpc {
+            return None;
+        }
+        return match gui_mount() {
+            GuiMount::Connected => Some(("committed", None)),
+            GuiMount::Failed => Some(("refused", Some("unavailable"))),
+            GuiMount::Legacy => Some(("unknown", Some("legacy-renderer"))),
+            GuiMount::Waiting => None,
+        };
+    }
+    (!rpc && pi["pid"] == record["pid"] && labels["herdr.view"] == attempt.view)
+        .then_some(("committed", None))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, destination_outcome, reason};
+    use super::{Attempt, GuiMount, destination_outcome, reason};
     use serde_json::{Value, json};
 
     fn attempt(view: &'static str) -> Attempt {
@@ -287,6 +360,8 @@ mod tests {
             view,
             generation: 1,
             exact: true,
+            gui_proof: true,
+            source_rpc: None,
             reply: None,
         }
     }
@@ -311,27 +386,42 @@ mod tests {
     #[test]
     fn commits_only_the_matching_route_in_its_destination_mode() {
         let mut core = record(true);
+        let gui = attempt("gui-v2");
+        let destination = |mount| destination_outcome(&core, &gui, || "gui-v2", || mount);
+        assert_eq!(destination(GuiMount::Waiting), None);
         assert_eq!(
-            destination_outcome(&core, &attempt("gui-v2"), || "gui-v2"),
-            Some("committed")
+            destination(GuiMount::Failed),
+            Some(("refused", Some("unavailable")))
         );
-        assert_eq!(destination_outcome(&core, &attempt("tui"), || "tui"), None);
+        assert_eq!(destination(GuiMount::Connected), Some(("committed", None)));
+        assert_eq!(
+            destination(GuiMount::Legacy),
+            Some(("unknown", Some("legacy-renderer")))
+        );
+        assert_eq!(
+            destination_outcome(&core, &attempt("tui"), || "tui", || unreachable!()),
+            None
+        );
         core["labels"]["herdr.rpc.attempt"] = json!("older-request");
         assert_eq!(
-            destination_outcome(&core, &attempt("gui-v2"), || "gui-v2"),
+            destination_outcome(&core, &gui, || "gui-v2", || GuiMount::Connected),
             None
         );
         let mut core = record(false);
         core["labels"]["herdr.rpc.transition"] = json!("Returning to Pi…");
-        assert_eq!(destination_outcome(&core, &attempt("tui"), || "tui"), None);
+        let tui = attempt("tui");
+        assert_eq!(
+            destination_outcome(&core, &tui, || "tui", || unreachable!()),
+            None
+        );
         core["labels"]["herdr.rpc.transition"] = json!("");
         assert_eq!(
-            destination_outcome(&core, &attempt("tui"), || "gui-v2"),
+            destination_outcome(&core, &tui, || "gui-v2", || unreachable!()),
             None
         );
         assert_eq!(
-            destination_outcome(&core, &attempt("tui"), || "tui"),
-            Some("committed")
+            destination_outcome(&core, &tui, || "tui", || unreachable!()),
+            Some(("committed", None))
         );
     }
 
@@ -339,14 +429,15 @@ mod tests {
     fn distinguishes_correlated_failure_from_an_untrusted_reason_or_stale_session() {
         let mut core = record(false);
         core["labels"]["herdr.rpc.error"] = json!("raw failure should not leave Core");
+        let gui = attempt("gui-v2");
         assert_eq!(
-            destination_outcome(&core, &attempt("gui-v2"), || "tui"),
-            Some("failed")
+            destination_outcome(&core, &gui, || "tui", || unreachable!()),
+            Some(("failed", None))
         );
         core["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":1,"session":"changed"}"#);
         assert_eq!(
-            destination_outcome(&core, &attempt("gui-v2"), || "tui"),
-            Some("unknown")
+            destination_outcome(&core, &gui, || "tui", || unreachable!()),
+            Some(("unknown", None))
         );
         assert_eq!(reason("secret from publisher").0, "refused");
     }
