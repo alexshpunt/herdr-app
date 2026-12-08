@@ -13,22 +13,15 @@
 // Without a Core-owned exit fallback, a deliberate quit forgets the record.
 // A signal, hang-up or reload keeps it.
 import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreRpc, ownsTerminal } from './client.mjs';
-import { launchEnv } from './recovery-record.mjs';
+import { FALLBACK_READY, launchEnv, loginLaunchPrefix, supportsLoginFallback } from './recovery-record.mjs';
 import { watchShutdownSignals } from './interrupted-turn.mjs';
 
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
 export const RECOVERY_FEATURE = 'recovery_record';
-const FALLBACK_READY = 'exit_fallback_ready';
-const LOGIN_FALLBACK_FEATURES = ['exit_fallback', FALLBACK_READY, 'exit_fallback_fenced_recovery'];
-export function loginLaunchPrefix(env) {
-  const script = env.HERDR_PI_LOGIN_EXEC, shell = env.HERDR_PI_LOGIN_SHELL;
-  return typeof script === 'string' && posix.isAbsolute(script) && posix.basename(script) === 'login-exec.sh'
-    && typeof shell === 'string' && posix.isAbsolute(shell) ? ['/bin/sh', script, shell] : undefined;
-}
+export { loginLaunchPrefix };
 function inShell(argv) {
   const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
   return ['sh', '-c', launcher, 'sh', ...argv];
@@ -138,7 +131,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
 
   let refreshedFolder;
   async function applyRecord(call, { sessionFile, flags, started, model, thinking, folder }, owned, features) {
-    const canRecoverLogin = LOGIN_FALLBACK_FEATURES.every(feature => features.includes(feature));
+    const canRecoverLogin = supportsLoginFallback(features);
     for (let attempt = 0; attempt < 4; ++attempt) {
       const prefix = canRecoverLogin && loginRoot(owned) ? loginPrefix : undefined;
       if (prefix && folder !== refreshedFolder) {

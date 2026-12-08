@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { isPaneHandoffBusy, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { isPaneHandoffBusy, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
 
@@ -402,12 +402,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
       const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
       const file = ctx.sessionManager.getSessionFile();
-      const paneSwitch = handoffSupport ? {
+      const refusal = handoffRefusal ?? (handoffSupport ? paneHandoffComponentRefusal(pi) : undefined);
+      const paneSwitch = handoffSupport && !refusal ? {
         rpcCapable: 1, rpcSaved: Boolean(file && statSync(file, { throwIfNoEntry: false })?.isFile()),
         ...(openPrompt ? { rpcDialog: true } : {}),
       } : {};
       const label = { version: 1, pid: process.pid, session, models, startup, ...route, ...naming, ...ownership, ...launchAssignment,
-        ...paneSwitch, ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}),
+        ...paneSwitch, ...(refusal ? { rpcRefusal: refusal } : {}),
         ...(rpcOwner ? { rpcOwner, ...(ipc ? { rpcSend: 1 } : {}) } : {}),
         ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
@@ -421,6 +422,12 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.events.on('herdr:ownership-event-ready', async () => {
     const ctx = activeContext;
     if (ctx) try { await publish(ctx); } catch (value) { report(ctx, value); }
+  });
+  // Stereo mounts asynchronously and may initialize after orchestration.
+  // Refresh the label when its non-mutating readiness probe can answer.
+  pi.events.on('herdr:rpc-pane-support-changed', async () => {
+    const ctx = activeContext;
+    if (ctx && handoffSupport) try { await publish(ctx); } catch (value) { report(ctx, value); }
   });
   const loadIpcModules = () => {
     const generation = randomUUID();
@@ -607,6 +614,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           catch { throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error }); }
           finally { handoffReserved = false; }
           throw error;
+        } finally {
+          fence?.close();
         }
       },
       report: (value: unknown) => report(ctx, value),

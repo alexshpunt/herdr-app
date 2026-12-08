@@ -82,6 +82,33 @@ export function isPaneHandoffBusy(pi, ctx) {
 }
 
 /** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
+function paneHandoffComponents(pi, probe) {
+  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
+  const replies = {};
+  const request = {
+    version: 1, probe,
+    // A compatible Stereo returns plain argv. Only the pinned Core fence
+    // transaction may add the freshly authorized login wrapper.
+    setStereo(value, plainRecovery) { if (plainRecovery === 1 && typeof value === 'function') replies.stereo = value; },
+    setPaste() { replies.paste = true; },
+    refuse(reason) { replies.refusal ??= reason; },
+  };
+  pi.events.emit('herdr:prepare-rpc-pane', request);
+  if (!probe && replies.refusal) throw new Error(replies.refusal);
+  if (!replies.stereo) throw new Error('GUI v2 needs a compatible Stereo View. Update it and reload Pi.');
+  // The supported Paste Composer reports a current draft refusal instead of
+  // setPaste(). The probe must distinguish that from an absent extension.
+  if (!replies.paste && !(probe && replies.refusal)) {
+    throw new Error('GUI v2 needs a compatible Paste Composer. Update it and reload Pi.');
+  }
+  return replies.stereo;
+}
+
+export function paneHandoffComponentRefusal(pi) {
+  try { paneHandoffComponents(pi, true); }
+  catch (error) { return error instanceof Error ? error.message : 'GUI v2 could not verify its companion extensions. Reload Pi.'; }
+}
+
 export function preparePaneHandoff(pi, ctx, launch) {
   if (!launch || ctx.mode !== 'tui') throw new Error('This launch does not support GUI v2.');
   if (isPaneHandoffBusy(pi, ctx)) throw new Error('Wait for Pi and its pending work to finish.');
@@ -94,13 +121,7 @@ export function preparePaneHandoff(pi, ctx, launch) {
   if (leafId !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
     throw new Error('Pi has not saved this branch position. Continue the branch or switch to its latest saved entry first.');
   }
-  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
-  const replies = {};
-  const request = { version: 1, setStereo(value) { replies.stereo = value; }, setPaste() { replies.paste = true; }, refuse(reason) { replies.refusal ??= reason; } };
-  pi.events.emit('herdr:prepare-rpc-pane', request);
-  if (replies.refusal) throw new Error(replies.refusal);
-  const stereo = replies.stereo;
-  if (!stereo || !replies.paste) throw new Error('Reload Pi with compatible Stereo View and Paste Composer before switching.');
+  const stereo = paneHandoffComponents(pi, false);
   const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
   if (!model) throw new Error('Select a model before switching this Pi to GUI v2.');
   const thinking = pi.getThinkingLevel();

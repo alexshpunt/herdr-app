@@ -6,6 +6,21 @@
 // this module is the single place that decides. src/pi_install.rs mirrors the
 // list for the App's own terminal.run, and a test keeps the two equal.
 
+import { posix } from 'node:path';
+
+export const FALLBACK_READY = 'exit_fallback_ready';
+const LOGIN_FALLBACK_FEATURES = ['exit_fallback', FALLBACK_READY, 'exit_fallback_fenced_recovery'];
+
+export function supportsLoginFallback(features) {
+  return Array.isArray(features) && LOGIN_FALLBACK_FEATURES.every(feature => features.includes(feature));
+}
+
+export function loginLaunchPrefix(env) {
+  const script = env.HERDR_PI_LOGIN_EXEC, shell = env.HERDR_PI_LOGIN_SHELL;
+  return typeof script === 'string' && posix.isAbsolute(script) && posix.basename(script) === 'login-exec.sh'
+    && typeof shell === 'string' && posix.isAbsolute(shell) ? ['/bin/sh', script, shell] : undefined;
+}
+
 /** Stable, non-secret launch variables the Pi extensions read at start. */
 export const LAUNCH_ENV = Object.freeze([
   'PI_CODING_AGENT_DIR',
