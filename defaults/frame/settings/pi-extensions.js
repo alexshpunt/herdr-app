@@ -48,6 +48,12 @@ export class PiExtensionsSettings {
   get globalPage() { return this.id ? this.model.page(this.id) : null; }
   get projectSlot() { return this.model.phase === "ready" && this.hasProjects && this.globalPage?.schema?.scopes?.includes("project") === true; }
   get editingProject() { return this.projectSlot && Boolean(this.selection); }
+  get projectCountPending() {
+    const page = this.currentPage;
+    if (!page) return false;
+    const revision = this.projectModel.store(page, "project")?.revision;
+    return revision !== undefined && (Boolean(this.registryRequest) || this.revisions.get(this.id) !== revision);
+  }
   get activeModel() { return this.editingProject ? this.projectModel : this.model; }
   get currentPage() {
     const id = this.id;
@@ -279,14 +285,17 @@ export class PiExtensionsSettings {
     const project = this.editingProject ? this.project : null;
     const explanation = project ? "Project settings override Global. Only what you change here is saved for this project."
       : `Global settings apply to every project on ${machineLabel(this.machine)}${this.projectSlot ? " unless a project overrides them" : ""}.`;
-    const count = project?.overrideCount;
+    // The row changes as soon as its write is confirmed; the cross-extension total is a separate read.
+    const counting = project && this.projectCountPending;
+    const count = counting || this.registryError ? null : project?.overrideCount;
+    const overrideSummary = counting ? "Updating override count…" : count == null ? "Override count unavailable" : `${count} overridden`;
     const intro = v_flex().id("pi-page-intro").gap(uiSize(4)).mb(uiSize(INTRO_GAP))
       .child(controls.titleLine(t, schema.extension.title, extensionIcon(extension.icon ?? schema.extension.icon)))
       .child(controls.about(t, schema.extension.description))
       .child(div().id("pi-scope-explanation").mt(uiSize(4)).child(controls.about(t, explanation)))
       .when(Boolean(project), el => el.child(h_flex().id("pi-project-summary").mt(uiSize(4)).gap(uiSize(8)).items_center().flex_wrap()
         .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(project.name))
-        .child(controls.about(t, count == null ? "Override count unavailable" : `${count} overridden`))))
+        .child(div().id("pi-project-count").role("label").accessibility_label(overrideSummary).child(controls.about(t, overrideSummary)))))
       .when(Boolean(project) && count === 0, el => el.child(controls.about(t, "This project inherits all settings from Global. Change a value to override it.")));
     const items = [intro];
     const lock = m.locked(page);
