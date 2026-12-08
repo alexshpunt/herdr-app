@@ -27,6 +27,10 @@ function recordCore({ owner = { pid: 42, keep: true }, recovery, features = ['re
     state.calls.push([method, params]);
     if (method === 'hello') return { features };
     if (method === 'terminal.get') return { ...owner, ...(state.recovery ? { recovery: state.recovery, recover: state.recovery.command } : {}) };
+    if (method === 'terminal.exit_fallback') {
+      assert.deepEqual(params, { terminal: 't7' }, 'cwd update does not clear or re-arm Core’s fallback');
+      return { exit_fallback: owner.exit_fallback };
+    }
     if (method !== 'terminal.keep') throw new Error(`unexpected ${method}`);
     if (state.failures.length) throw state.failures.shift();
     const { recover, expect_revision: expected } = params;
@@ -171,6 +175,43 @@ test('outside a Herdr terminal it does nothing', async () => {
 const state = (extra = {}) => ({ sessionFile: '/s/a.jsonl', flags: {}, started: true, model: 'p/m', thinking: 'high', folder: '/work/a', ...extra });
 const command = (file = '/s/a.jsonl', model = 'p/m', thinking = 'high') =>
   ['/node', '/pi/cli.js', '--session', file, '--model', model, '--thinking', thinking, '--herdr-workflow-recovery'];
+
+const interactiveEnv = {
+  HERDR_PI_LOGIN_EXEC: "/agent/a 'quoted' revision/login-exec.sh", HERDR_PI_LOGIN_SHELL: '/bin/bash',
+  LPT_LOGIN_ONLY: 'from-profile', PI_OFFLINE: '1',
+};
+const interactiveOwner = { pid: 42, keep: true, exit_fallback: { argv: ['/bin/bash', '-li'], env_policy: 'login' } };
+
+test('after moving a login-exec Pi, cold recovery sources its profile and quit only refreshes the shell cwd', async () => {
+  const core = recordCore({ owner: interactiveOwner, features: ['recovery_record', 'exit_fallback'] });
+  const resume = recorded(core, { env: interactiveEnv });
+  const first = state();
+  const moved = state({ sessionFile: '/new/session.jsonl', folder: '/new' });
+  await resume.update(first);
+  await resume.update(moved);
+  await resume.update(moved);
+  await resume.shutdown('reload');
+  const armed = core.calls.filter(([method]) => method === 'terminal.exit_fallback');
+  assert.equal(armed.length, 2, 'one refresh for each cwd and none for reload');
+  assert.deepEqual(core.recovery, {
+    command: ['/bin/sh', interactiveEnv.HERDR_PI_LOGIN_EXEC, '/bin/bash', ...command(moved.sessionFile)],
+    folder: '/new', env: { PI_OFFLINE: '1' }, revision: 2,
+  });
+
+  // Even when Stereo's saved TUI record is still in effect and the session
+  // has not offered a new record, a deliberate exit refreshes the live folder.
+  await recorded(core, { env: interactiveEnv }).shutdown('quit');
+  assert.deepEqual(core.calls.at(-1), ['terminal.exit_fallback', { terminal: 't7' }]);
+  assert.equal(core.keeps.length, 2, 'Core will consume its armed record on exit');
+});
+
+test('inherited login markers cannot claim the fallback of another root', async () => {
+  const core = recordCore({ owner: { ...interactiveOwner, pid: 1, foreground: { pid: 42 } } });
+  const resume = recorded(core, { env: interactiveEnv });
+  await resume.update(state());
+  assert.deepEqual(core.recovery.command, command());
+  assert.ok(core.calls.every(([method]) => method !== 'terminal.exit_fallback'));
+});
 
 test('with the feature, the record holds the command, folder and launch environment, and no task message', async () => {
   const core = recordCore();

@@ -13,6 +13,7 @@
 // Either way a deliberate quit forgets it, so a closed Pi does not come back;
 // a signal, a hang-up or a reload keeps it.
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreRpc, runJson, resolveHc, ownsTerminal } from './client.mjs';
 import { launchEnv } from './recovery-record.mjs';
@@ -21,6 +22,11 @@ import { watchShutdownSignals } from './interrupted-turn.mjs';
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
 export const RECOVERY_FEATURE = 'recovery_record';
+export function loginLaunchPrefix(env) {
+  const script = env.HERDR_PI_LOGIN_EXEC, shell = env.HERDR_PI_LOGIN_SHELL;
+  return typeof script === 'string' && posix.isAbsolute(script) && posix.basename(script) === 'login-exec.sh'
+    && typeof shell === 'string' && posix.isAbsolute(shell) ? ['/bin/sh', script, shell] : undefined;
+}
 function inShell(argv) {
   const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
   return ['sh', '-c', launcher, 'sh', ...argv];
@@ -31,7 +37,7 @@ function inShell(argv) {
  * `record`: for the core's durable record, which always names the model and thinking level the Pi
  * has now and carries `--herdr-workflow-recovery`, so the recovered Pi knows it was recovered.
  */
-export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false, model, thinking, record = false }) {
+export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false, loginPrefix, model, thinking, record = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
   const herdr = HERDR_SESSION_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
   const chosenModel = model || flags['herdr-workflow-model'];
@@ -46,7 +52,7 @@ export function resumeArgv({ execPath, script, sessionFile, flags = {}, started 
       '--herdr-workflow-recovery'];
   }
   const argv = [execPath, script, '--session', sessionFile, ...startup, ...herdr];
-  return shellHosted ? inShell([...argv, SHELL_HOSTED]) : argv;
+  return shellHosted ? inShell([...argv, SHELL_HOSTED]) : [...(loginPrefix ?? []), ...argv];
 }
 
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -66,6 +72,7 @@ const isConflict = error => error?.code === 'conflict' || /revision/i.test(error
 export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false,
   debounceMs = 300, retryBaseMs = 1500, retryCapMs = 60000, report = /** @type {((error: unknown, failures: number) => void) | undefined} */ (undefined) } = {}) {
   const terminal = env.HC_TERMINAL_ID;
+  const loginPrefix = loginLaunchPrefix(env);
   // One connection to the core serves hello and the record; it closes when idle.
   let rpc, rpcIdle;
   const closeRpc = () => { clearTimeout(rpcIdle); rpc?.close(); rpc = undefined; };
@@ -78,6 +85,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   };
   const call = core ?? (async (method, params) => {
     if (method === 'hello') return connection().ready;
+    if (method === 'terminal.exit_fallback') return connection().call(method, params, 5000);
     // The record is not an argv, which `hc keep` cannot carry.
     if (method === 'terminal.keep' && !Array.isArray(params.recover)) return connection().call(method, params, 5000);
     const hc = resolveHc({ env });
@@ -124,8 +132,15 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     return true;
   }
 
+  const loginRoot = record => loginPrefix && record?.pid === pid && record.exit_fallback?.env_policy === 'login';
+  let refreshedFolder;
   async function applyRecord({ sessionFile, flags, started, model, thinking, folder }, owned) {
-    const command = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted, model, thinking, record: true });
+    const prefix = loginRoot(owned) ? loginPrefix : undefined;
+    if (prefix && folder !== refreshedFolder) {
+      await call('terminal.exit_fallback', { terminal });
+      refreshedFolder = folder;
+    }
+    const command = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted, loginPrefix: prefix, model, thinking, record: true });
     if (!command) return false;
     const wanted = { command, ...(folder ? { folder } : {}), env: launchEnv(env) };
     if (JSON.stringify(wanted) === current) return true;
@@ -218,6 +233,11 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
       stopRetry();
       if (reason !== 'quit' || signals.signalled) return queue;
       return enqueue(async () => {
+        if (loginPrefix && loginRoot(await ownedKeptTerminal()) && !signals.signalled) {
+          // Snapshot cwd before Node goes away. Core still owns the one-shot
+          // shell handoff, even if a signal arrives after this update.
+          await call('terminal.exit_fallback', { terminal });
+        }
         if (!current) {
           if (!inherited) return;
           const record = await ownedKeptTerminal();

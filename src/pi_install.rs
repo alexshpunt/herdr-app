@@ -86,6 +86,10 @@ const FILES: &[(&str, &str)] = &[
         "launch-shell.sh",
         include_str!("../integrations/orchestration/launch-shell.sh"),
     ),
+    (
+        "login-exec.sh",
+        include_str!("../integrations/orchestration/login-exec.sh"),
+    ),
 ];
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
@@ -178,6 +182,18 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
   const target = path.join(extensions, 'herdr-orchestration');
   const revisions = path.join(agent, 'herdr-orchestration-revisions');
   const snapshot = path.join(revisions, revision);
+  // Preserve the selected spelling (e.g. /bin/sh rather than its symlink
+  // target). The shell can use it to pick its startup mode.
+  let interactive;
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    const configuredShell = process.env.SHELL;
+    const shell = configuredShell?.startsWith('/') ? configuredShell : '/bin/sh';
+    try {
+      await fs.access(shell, require('node:fs').constants.X_OK);
+      const option = /^(?:fish|sh|bash|zsh|dash|ksh)$/.test(path.basename(shell)) ? '-li' : '-i';
+      interactive = { launcher: path.join(snapshot, 'login-exec.sh'), shell, option };
+    } catch { /* Leave the existing launcher in use when this shell is not executable. */ }
+  }
   const entrypoint = `export { default } from "../../herdr-orchestration-revisions/${revision}/index.ts";\n`;
   const lock = path.join(agent, '.herdr-orchestration-install.lock');
   const token = randomUUID();
@@ -261,7 +277,7 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await fs.writeFile(entryStage, entrypoint, { mode: 0o600, flag: 'wx' });
       await fs.rename(entryStage, entry);
     }
-    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime, node: process.execPath }) + '\n');
+    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, interactive, ...runtime, node: process.execPath }) + '\n');
   } finally {
     try {
       await fs.rm(stage, { recursive: true, force: true });
@@ -328,6 +344,48 @@ static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLo
 // Keep verified prefixes while a later disk refresh is in flight; otherwise a
 // queued UI launch could accidentally regain a shell wrapper during refresh.
 static RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
+static LOGIN_LAUNCHES: OnceLock<Mutex<HashMap<Option<String>, Vec<LoginExec>>>> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+struct LoginExec {
+    launcher: String,
+    shell: String,
+    option: String,
+}
+
+impl LoginExec {
+    fn prefix(&self) -> [&str; 3] { ["/bin/sh", &self.launcher, &self.shell] }
+}
+
+/// Use the target's own immutable launcher and shell; never forward the viewer's env.
+pub fn launch_interactive(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
+    let receipt = ensure(core, on)?;
+    let mut argv = runtime_argv(&receipt)?;
+    if let Ok(launch) = serde_json::from_value::<LoginExec>(receipt["interactive"].clone())
+        && core.target_supports(on, crate::hc::EXIT_FALLBACK).map_err(|error| format!("{error:#}"))?
+    {
+        let command = launch.prefix().into_iter().map(str::to_owned).chain(argv).collect();
+        let mut launches = LOGIN_LAUNCHES.get_or_init(Mutex::default)
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = launches.entry(on.map(str::to_owned)).or_default();
+        if !target.contains(&launch) { target.push(launch); }
+        return Ok(command);
+    }
+    if argv[0].starts_with('/') {
+        argv.push("--herdr-shell-hosted".into());
+        argv = crate::remote_shell::launch(argv);
+    }
+    Ok(argv)
+}
+
+/// Recognize only the login launcher selected on this target for a verified Pi.
+pub fn login_exit_shell(argv: &[String], on: Option<&str>) -> Option<[String; 2]> {
+    let launches = LOGIN_LAUNCHES.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let known = launches.get(&on.map(str::to_owned))?;
+    let (prefix, command) = argv.split_at_checked(3)?;
+    known.iter().find(|launch| prefix == launch.prefix() && is_direct_pi(command))
+        .map(|launch| [launch.shell.clone(), launch.option.clone()])
+}
 pub(crate) fn remember_runtime(receipt: &Value) {
     if let Ok(argv) = runtime_argv(receipt) {
         let mut runtimes = RUNTIMES
@@ -404,7 +462,7 @@ pub fn start(core: Arc<Core>, on: Option<String>) {
 
 /// Ensure the complete bundled source is installed on the machine that runs Pi.
 /// This may wait for an in-flight installation; do not call it on the UI thread.
-pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
+fn ensure(core: &Core, on: Option<&str>) -> Result<Value, String> {
     let install = entry(on);
     let mut state = install
         .state
@@ -421,7 +479,7 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
             }
             // Recheck disk on subsequent launches; cache only a nearby startup
             // install so simultaneous creates share the same result.
-            State::Ready { features, at, .. } if *features == desired && at.elapsed() < Duration::from_secs(5) => return Ok(()),
+            State::Ready { features, receipt, at } if *features == desired && at.elapsed() < Duration::from_secs(5) => return Ok(receipt.clone()),
             State::Failed { features, error, at } if *features == desired && at.elapsed() < Duration::from_secs(5) => {
                 return Err(error.clone())
             }
@@ -457,14 +515,13 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
     drop(state);
     // A click during installation must not leave a machine on the old value.
     if features() != desired { return ensure(core, on); }
-    result.map(|_| ())
+    result
 }
 
 /// Resolve the target's own Node/Pi CLI after installing the extension. Native
 /// argv keeps task text intact and makes Pi, not its shell, the terminal owner.
 pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
-    ensure(core, on)?;
-    runtime_argv(&status(on))
+    runtime_argv(&ensure(core, on)?)
 }
 /// Store literal bytes on the target. An immutable, private file can be
 /// reopened after a crash, unlike a launch-scoped temporary file.

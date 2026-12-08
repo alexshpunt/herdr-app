@@ -45,16 +45,29 @@ async function piArguments(argv) {
 
 /** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
 export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
-  if (process.platform !== 'linux' || !process.execve || process.versions.node.split('.')[0] !== '24' || ctx.mode !== 'tui' ||
-    process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
+  if (ctx.mode !== 'tui') return undefined;
+  if (process.platform !== 'linux') throw new Error('GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.');
+  if (!process.execve || process.versions.node.split('.')[0] !== '24') {
+    throw new Error('GUI v2 needs Node 24 with process replacement support. Update Node on the Pi machine and reopen the saved session.');
+  }
+  if (process.execArgv.length || process.env.NODE_OPTIONS) {
+    throw new Error('GUI v2 cannot safely resume custom Node options. Remove the options and reopen the saved session.');
+  }
+  if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) {
+    throw new Error('GUI v2 needs a Pi started from the Herdr App.');
+  }
   if (owner.keep !== true) throw new Error('GUI v2 needs a kept Herdr Pi pane.');
   // The committed recovery command replaces the launcher, so an exec'd env
   // wrapper's overrides would not be recreated by Core after sleep or loss.
   if (path.basename(owner.argv?.[0] ?? '') === 'env') {
     throw new Error('GUI v2 cannot safely resume a launch with an environment wrapper. Put environment overrides in Herdr launch settings.');
   }
-  accessSync('/usr/bin/setpriv', constants.X_OK);
-  accessSync('/usr/bin/flock', constants.X_OK);
+  try {
+    accessSync('/usr/bin/setpriv', constants.X_OK);
+    accessSync('/usr/bin/flock', constants.X_OK);
+  } catch {
+    throw new Error('GUI v2 needs setpriv and flock on the Pi machine. Install both and reload Pi.');
+  }
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
   const workflow = HERDR_SESSION_FLAGS.flatMap(name => {

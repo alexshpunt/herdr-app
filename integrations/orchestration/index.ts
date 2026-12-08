@@ -134,8 +134,6 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let handoffRefusal: string | undefined;
   let protectedSession: string | undefined;
   let openPrompt = false;
-  pi.on('ui_prompt_start', () => { openPrompt = true; });
-  pi.on('ui_prompt_end', () => { openPrompt = false; });
   const managedRpc = (ctx: ExtensionContext) => ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
   const keepRpcSession = (_event: unknown, ctx: ExtensionContext) => {
     if (!managedRpc(ctx)) return;
@@ -250,10 +248,15 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       catch (value) { ctx.ui.notify(`Herdr agents: could not continue the interrupted turn: ${value instanceof Error ? value.message : String(value)}`, 'warning'); }
     }, 500).unref();
   });
-  pi.on('session_shutdown', async event => {
+  pi.on('session_shutdown', async (event, ctx) => {
     clearTimeout(recoveryTimer);
-    try { if (!switchingPane()) await (await resume)?.shutdown(event.reason); }
-    catch { /* The next loss then reopens it once. */ }
+    if (switchingPane() || ctx.mode === 'rpc') return;
+    try {
+      // A TUI returned by Stereo may still be using its recovery record.
+      // Refresh its shell cwd on quit, even before a new record is needed.
+      if (event.reason === 'quit' && process.env.HERDR_PI_LOGIN_EXEC) resume ??= loadResume();
+      await (await resume)?.shutdown(event.reason);
+    } catch { /* Core still has its last known folder and fallback. */ }
   });
   // Pending-work publishers change independently of Pi turns, so reconcile while
   // idle too. Hold before a turn starts, closing the gap before its first snapshot.
@@ -390,8 +393,15 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const naming = ipc && typeof pi.setSessionName === 'function'
         ? { rename: 1, sessionName: ctx.sessionManager.getSessionName() ?? null } : {};
       const rpcOwner = ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid ? process.ppid : undefined;
+      const file = ctx.sessionManager.getSessionFile();
+      const paneSwitch = handoffSupport ? {
+        rpcCapable: 1, rpcSaved: Boolean(file && statSync(file, { throwIfNoEntry: false })?.isFile()),
+        ...(openPrompt ? { rpcDialog: true } : {}),
+      } : {};
       const label = { version: 1, pid: process.pid, session, models, startup, ...route, ...naming, ...ownership, ...launchAssignment,
-        ...(handoffSupport ? { rpcCapable: 1 } : {}), ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}), ...(rpcOwner ? { rpcOwner, ...(ipc ? { rpcSend: 1 } : {}) } : {}), ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
+        ...paneSwitch, ...(handoffRefusal ? { rpcRefusal: handoffRefusal } : {}),
+        ...(rpcOwner ? { rpcOwner, ...(ipc ? { rpcSend: 1 } : {}) } : {}),
+        ...(helperSession ? { helperSession } : {}), ...(error ? { error } : {}) };
       const serialized = JSON.stringify(label);
       if (serialized === lastPublication) return;
       await client.publish(label);
@@ -453,7 +463,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     handoffSupport = undefined;
     handoffRefusal = undefined;
     if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {
-      handoffRefusal = 'GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.';
+      handoffRefusal = process.platform === 'linux'
+        ? 'This Pi is running inside a shell. Quit, then reopen it from Previous sessions to use GUI v2.'
+        : 'GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.';
     } else if (ctx.mode === 'tui' && owner.pid === process.pid) {
       try { handoffSupport = await paneHandoffSupport(pi, ctx, owner, promptReference); }
       catch (value) {
@@ -613,8 +625,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('message_end', async event => { inspection?.event(event); });
   pi.on('tool_execution_start', async event => { inspection?.event(event); });
   pi.on('tool_execution_end', async event => { inspection?.event(event); });
-  pi.on('ui_prompt_start', async event => { inspection?.event(event); });
-  pi.on('ui_prompt_end', async event => { inspection?.event(event); });
+  const publishDialog = async (event: Parameters<NonNullable<typeof inspection>['event']>[0], ctx: ExtensionContext) => {
+    openPrompt = event.type === 'ui_prompt_start';
+    inspection?.event(event);
+    if (handoffSupport && activeContext) try { await publish(ctx); } catch (value) { report(ctx, value); }
+  };
+  pi.on('ui_prompt_start', publishDialog);
+  pi.on('ui_prompt_end', publishDialog);
   pi.on('agent_settled', async event => { inspection?.event(event); });
   const restoreInspection = (_event: unknown, ctx: ExtensionContext) => {
     if (inspection && createInspection) inspection = createInspection(ctx, () => collectPending(pi.events));

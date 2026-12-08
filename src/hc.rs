@@ -239,10 +239,13 @@ impl EventLines {
         let at = self.terminals.iter().position(|t| &t["address"] == address);
         let whole = match kind {
             "created" | "restarted" => Some(data),
-            "labels" => data.get("record"),
+            "labels" | "exit_fallback_started" => data.get("record"),
             _ => None,
         };
         if let Some(record) = whole {
+            if kind == "exit_fallback_started" && let Some(address) = address.as_str() {
+                self.pi_crashes.remove(address);
+            }
             match at {
                 Some(i) => {
                     let prev = &self.terminals[i];
@@ -418,6 +421,8 @@ pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.get", "te
 /// The core's hello feature for the durable recovery record (`terminal.run` and `terminal.keep`
 /// take `recover: {command, folder, env}`). Without it the old one-shot `recover` argv stays in use.
 pub const RECOVERY_RECORD: &str = "recovery_record";
+/// Core can hand the same kept PTY to a login shell after the root process exits.
+pub const EXIT_FALLBACK: &str = "exit_fallback";
 
 /// What an agent launch tells the core about bringing the agent back: the terminal's name and,
 /// for a Pi, the command that reopens it before the Pi itself has set a better one.
@@ -426,6 +431,8 @@ pub struct Relaunch {
     pub name: Option<String>,
     /// The Pi launch without its first task message and with `--herdr-workflow-recovery`.
     pub command: Option<Vec<String>>,
+    /// The target's own interactive shell, armed before the first Pi starts.
+    pub exit_shell: Option<[String; 2]>,
 }
 
 impl Relaunch {
@@ -741,6 +748,14 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
     }
 
+    pub fn target_supports(&self, on: Option<&str>, feature: &str) -> Result<bool> {
+        let Some(on) = on else { return Ok(self.supports(feature)) };
+        let listing = self.call("machine.list", json!({}))?;
+        let machines = listing["machines"].as_array().ok_or_else(|| anyhow!("machine.list returned no machines"))?;
+        Ok(machines.iter().any(|machine| machine["name"] == on &&
+            machine["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))))
+    }
+
     pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
         self.terminal_get_timeout(address, fields, Duration::from_secs(10))
     }
@@ -801,7 +816,10 @@ impl Core {
     pub fn run_agent(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, relaunch: &Relaunch) -> Result<String> {
         let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
-        // Released cores ignore unknown parameters, including when forwarding to another machine.
+        if let Some(shell) = &relaunch.exit_shell {
+            params["exit_fallback"] = json!({"argv":shell, "env_policy":"login"});
+        }
+        // Released cores ignore unknown display and size parameters.
         if let Some((cols, rows)) = size {
             params["size"] = json!({"cols": cols, "rows": rows});
         }
@@ -1065,6 +1083,18 @@ mod tests {
         assert_eq!(crate::agents::summary("t1", &current, None)["exit"], json!({"kind":"signal","signal":9}));
         lines.push(event(4, "labels", json!({"record":rec(9, 9)})).as_bytes());
         assert!(lines.live()["terminals"][0].get(crate::agents::PI_CRASH).is_none());
+    }
+
+    #[test]
+    fn a_shell_fallback_replaces_the_terminal_record_without_removing_it() {
+        let before = json!({"address":"t4","state":"live","pid":77,"status":{"state":"working","app":"pi"}});
+        let after = json!({"address":"t4","state":"live","pid":80,"argv":["/bin/bash","-li"],
+            "exit_fallback_started":{"previous_pid":77,"exit":{"code":0,"signal":null}}});
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[before]}));
+        assert!(lines.apply(&json!({"type":"exit_fallback_started","terminal":"t4","data":{
+            "record":after, "exit":{"code":0,"signal":null}
+        }})));
+        assert_eq!(lines.live()["terminals"], json!([after]));
     }
 
     #[test]
@@ -1375,7 +1405,7 @@ mod tests {
 
     #[test]
     fn an_agent_start_carries_its_name_and_the_recovery_record_only_for_a_core_that_has_it() {
-        let relaunch = Relaunch { name: Some("Exec LPT-2249".into()), command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]) };
+        let relaunch = Relaunch { name: Some("Exec LPT-2249".into()), command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]), ..Relaunch::default() };
         for (hello, durable) in [(json!({"features": ["recovery_record"]}), true), (json!({"features": []}), false)] {
             let (core, frames) = fixture_core(hello);
             let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
@@ -1393,8 +1423,36 @@ mod tests {
     }
 
     #[test]
+    fn machine_capabilities_follow_the_target_and_run_arms_its_shell_atomically() {
+        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback"]}));
+        let peer = answer(&core, frames, 3, |params| if params.get("argv").is_none() {
+            Ok(json!({"machines":[{"name":"old","features":[]}, {"name":"remote","features":["exit_fallback"]}]}))
+        } else {
+            Ok(json!({"address":"remote/t3"}))
+        });
+        assert!(core.target_supports(None, EXIT_FALLBACK).unwrap());
+        assert!(!core.target_supports(Some("old"), EXIT_FALLBACK).unwrap());
+        assert!(core.target_supports(Some("remote"), EXIT_FALLBACK).unwrap());
+        let argv = ["/bin/sh", "/private/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"].map(str::to_owned);
+        let relaunch = Relaunch {
+            name: None,
+            command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
+            exit_shell: Some(["/bin/zsh".into(), "-li".into()]),
+        };
+        let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), Some("remote"), None, json!({}), &relaunch).unwrap();
+        assert_eq!(address, "remote/t3");
+        let calls = peer.join().unwrap();
+        let launch = &calls[2];
+        assert_eq!(launch["on"], "remote");
+        assert_eq!(launch["keep"], true);
+        assert_eq!(launch["exit_fallback"], json!({"argv":["/bin/zsh","-li"],"env_policy":"login"}));
+        assert_eq!(launch["recover"]["env"], json!({}));
+        assert_eq!(launch["recover"]["command"][1], "/private/login-exec.sh");
+    }
+
+    #[test]
     fn a_taken_name_gets_the_next_spelling_and_at_last_no_name() {
-        let relaunch = Relaunch { name: Some("conductor".into()), command: None };
+        let relaunch = Relaunch { name: Some("conductor".into()), ..Relaunch::default() };
         let (core, frames) = fixture_core(Value::Null);
         let taken = |params: &Value| match params["name"].as_str() {
             Some("conductor" | "conductor-2") => Err(json!({"message": "a live terminal is already named", "data": {"kind": "name_taken"}})),

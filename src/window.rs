@@ -2206,23 +2206,11 @@ impl AppWindow {
                 else { None };
             json!({"id": view.id(), "label": view.reg.label, "available": reason.is_none(), "reason": reason})
         }));
-        if self.view_mod("stereo-view").is_some() && self.model.address_of(pane).is_some() {
-            if let Some(record) = self.pane_view_address(pane).and_then(|address| self.live.get(&address)) {
-                if let Some(pi) = crate::agents::pi_label(record) {
-                    let transition = record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty());
-                    let available = transition.is_none() && (crate::agents::rpc_pane(record).is_some() ||
-                        (crate::agents::current_pi(record) && record["keep"] == true && pi["pid"] == record["pid"] && pi["rpcCapable"] == 1));
-                    let reason = transition.or_else(|| (!available).then(|| {
-                        pi["rpcRefusal"].as_str().unwrap_or_else(|| {
-                            if record["keep"] != true || pi["pid"] != record["pid"] {
-                                "GUI v2 needs a Pi launched directly by Herdr in a kept pane."
-                            } else {
-                                "Reload this saved Pi with compatible GUI v2 extensions."
-                            }
-                        })
-                    }));
-                    views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": available, "reason": reason}));
-                }
+        if let Some(record) = self.pane_view_address(pane).and_then(|address| self.live.get(&address)) {
+            let label = crate::agents::pi_label(record);
+            if label.is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
+                let reason = gui_v2_unavailable(record, label.as_ref(), self.view_mod("stereo-view").is_some());
+                views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": reason.is_none(), "reason": reason}));
             }
         }
         views
@@ -2961,6 +2949,7 @@ impl AppWindow {
         let mut list = v.get("terminals").cloned().unwrap_or(Value::Array(vec![]));
         let mut live = HashMap::new();
         for t in list.as_array_mut().into_iter().flatten() {
+            crate::agents::project_exit_fallback(t);
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
             let word = crate::hc::status_word(&report).clone();
@@ -3531,14 +3520,15 @@ impl AppWindow {
     fn relaunch(argv: Option<&Vec<String>>, on: Option<&str>, name: Option<&str>) -> crate::hc::Relaunch {
         let Some(argv) = argv.filter(|argv| !argv.is_empty()) else { return crate::hc::Relaunch::default() };
         let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+        let exit_shell = crate::pi_install::login_exit_shell(argv, on);
         let command = Self::agent_argv(Some(argv.clone()), None, on)
-            .filter(|cmd| crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
+            .filter(|cmd| exit_shell.is_some() || crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
             .map(|mut cmd| {
                 // A restored agent's recorded command already carries the flag.
                 if !cmd.iter().any(|part| part == "--herdr-workflow-recovery") { cmd.push("--herdr-workflow-recovery".into()); }
                 cmd
             });
-        crate::hc::Relaunch { name, command }
+        crate::hc::Relaunch { name, command, exit_shell }
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
@@ -3567,7 +3557,7 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), command: None };
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), ..Default::default() };
                 self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
@@ -3588,13 +3578,14 @@ impl AppWindow {
         vec!["powershell.exe".into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(cmd)]
     }
 
-    /// A verified Pi runs directly unless the interactive launch already chose a shell.
-    /// A kept terminal recovers program loss, not ordinary exits.
+    /// A verified Pi runs directly, or through the interactive launcher chosen
+    /// on the machine that runs it. Other programs use the ordinary agent shell.
     fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
             if crate::pi_install::is_direct_pi(&cmd)
+                || crate::pi_install::login_exit_shell(&cmd, on).is_some()
                 || crate::remote_shell::launched_command(&cmd).is_some_and(crate::pi_install::is_direct_pi)
             { return cmd; }
             if on.is_some() {
@@ -4783,8 +4774,9 @@ impl AppWindow {
                     if self.view_writes_in_flight.contains(&address) {
                         return self.fail("Wait for the current view change.");
                     }
-                    if !self.pane_view_options(&pane).iter().any(|option| option["id"] == "gui-v2" && option["available"] == true) {
-                        return self.fail("GUI v2 is unavailable for this Pi. Check the pane switch tooltip.");
+                    let label = crate::agents::pi_label(record);
+                    if let Some(reason) = gui_v2_unavailable(record, label.as_ref(), self.view_mod("stereo-view").is_some()) {
+                        return self.fail(reason.to_owned());
                     }
                     let record = record.clone();
                     let core = self.core.clone();
@@ -6135,26 +6127,22 @@ impl AppWindow {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let profile = Self::owned(&args, "profile");
+            let cli_args = Self::argv(&args).unwrap_or_default();
             let result = cx.background_executor().spawn(async move {
                 let target = machine.as_deref();
+                if interactive_chat { return crate::pi_install::launch_interactive(&core, target); }
                 let mut runtime = crate::pi_install::launch(&core, target)?;
                 if let Some(profile) = profile {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
                 }
-                Ok::<_, String>(runtime)
+                runtime.extend(cli_args.into_iter().skip(1));
+                Ok(runtime)
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let response = match result {
-                    Ok(mut runtime) => {
+                    Ok(runtime) => {
                         let mut args = args;
                         if let Some(fields) = args.as_object_mut() { fields.remove("profile"); }
-                        if let Some(argv) = Self::argv(&args) { runtime.extend(argv.into_iter().skip(1)); }
-                        // These paths came from the target's Node installer, not the
-                        // viewer. Leave native Windows on its existing direct route.
-                        if interactive_chat && runtime[0].starts_with('/') {
-                            runtime.push("--herdr-shell-hosted".into());
-                            runtime = crate::remote_shell::launch(runtime);
-                        }
                         args["argv"] = json!(runtime);
                         this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
                     }
@@ -8290,6 +8278,36 @@ fn foreground_pi(record: &Value) -> bool {
         crate::programs::of(None, &args)["key"] == "pi"
     });
     orchestration || stereo || named_pi
+}
+
+fn gui_v2_unavailable<'a>(record: &'a Value, pi: Option<&'a Value>, renderer: bool) -> Option<&'a str> {
+    if let Some(transition) = record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty()) {
+        return Some(transition);
+    }
+    if !renderer {
+        return Some("Install or reload Stereo View in the Herdr App to use GUI v2.");
+    }
+    if crate::agents::rpc_pane(record).is_some() { return None; }
+    let Some(pi) = pi else { return Some("Wait for Pi to start, or reload Pi to load the Herdr integration."); };
+    if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
+        return Some(reason);
+    }
+    if record["state"] == "asleep" || record["state"] == "waking" {
+        return Some("Wake Pi before switching to GUI v2.");
+    }
+    if record["keep"] != true { return Some("Open the saved session in a new Herdr pane to use GUI v2."); }
+    if pi["pid"] != record["pid"] {
+        return Some("This Pi is running inside a shell. Quit, then reopen it from Previous sessions to use GUI v2.");
+    }
+    if pi["rpcCapable"] != 1 {
+        return Some("Reload this saved Pi with compatible GUI v2 extensions.");
+    }
+    if pi["rpcDialog"] == true || record["status"] == "blocked" {
+        return Some("Answer Pi’s open dialog before switching.");
+    }
+    if record["status"] == "working" { return Some("Wait for Pi to finish before switching."); }
+    if pi["rpcSaved"] == false { return Some("Send a message to save the session before switching to GUI v2."); }
+    None
 }
 
 // A program can clear its report while stopping for sleep. Keep the pane in the

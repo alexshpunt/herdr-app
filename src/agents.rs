@@ -40,12 +40,34 @@ pub fn removal_tab(
     }
     Err("The agent ended, but its tab changed during removal. The tab was retained.".into())
 }
-pub fn pi_label(record: &Value) -> Option<Value> {
+fn fallback_started(record: &Value) -> bool {
+    record["exit_fallback_started"]["previous_pid"].is_u64()
+}
+
+fn raw_pi_label(record: &Value) -> Option<Value> {
     let label: Value = serde_json::from_str(record["labels"]["herdr.pi"].as_str()?).ok()?;
     (label["version"] == 1
         && label["pid"].as_u64().is_some()
         && label["session"].as_str().is_some_and(|s| !s.is_empty()))
     .then_some(label)
+}
+
+pub fn pi_label(record: &Value) -> Option<Value> {
+    if fallback_started(record) { return None; }
+    raw_pi_label(record)
+}
+
+/// The retained shell keeps a session's sidebar placement without owning that session.
+pub fn project_exit_fallback(record: &mut Value) {
+    if !fallback_started(record) { return; }
+    if let Some(session) = raw_pi_label(record).and_then(|label| label["session"].as_str().map(str::to_owned)) {
+        record["dormant_pi_session"] = session.into();
+    }
+    if let Some(labels) = record["labels"].as_object_mut() {
+        for label in ["herdr.pi", "herdr.rpc", "herdr.rpc.transition", "herdr.rpc.error", "herdr.stereo.bridge", "herdr.view", "herdr.right-click"] {
+            labels.remove(label);
+        }
+    }
 }
 
 fn report(record: &Value) -> &Value {
@@ -146,7 +168,7 @@ pub fn current_pi(record: &Value) -> bool {
 }
 
 pub fn is_pi(record: &Value) -> bool {
-    current_pi(record) || sleeping_pi(record) || report(record)["app"] == "pi"
+    !fallback_started(record) && (current_pi(record) || sleeping_pi(record) || report(record)["app"] == "pi")
 }
 
 const CLOSED_BY: &str = "herdr.closed_by";
@@ -917,6 +939,25 @@ mod tests {
             assert!(force_rpc_tui(&core, &address, &route).is_err());
             assert_eq!(seen.try_iter().count(), 1);
         }
+    }
+
+    #[test]
+    fn a_replacement_shell_retains_the_saved_session_without_exposing_a_pi_route() {
+        let mut shell = record();
+        shell["pid"] = json!(113);
+        shell["foreground"] = Value::Null;
+        shell["status"] = Value::Null;
+        shell["argv"] = json!(["/bin/bash", "-li"]);
+        shell["exit_fallback_started"] = json!({"previous_pid":7,"exit":{"code":null,"signal":9}});
+        shell["labels"]["herdr.rpc.transition"] = json!("Waiting for Pi");
+        shell["labels"]["herdr.space"] = json!("project");
+        assert!(pi_label(&shell).is_none());
+        assert!(!is_pi(&shell));
+        project_exit_fallback(&mut shell);
+        assert_eq!(shell["dormant_pi_session"], "s1");
+        assert_eq!(shell["labels"]["herdr.space"], "project");
+        assert!(shell["labels"].get("herdr.pi").is_none());
+        assert!(shell["labels"].get("herdr.rpc.transition").is_none());
     }
 
     #[test]
