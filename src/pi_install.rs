@@ -478,7 +478,7 @@ pub fn start(core: Arc<Core>, on: Option<String>) {
 
 /// Ensure the complete bundled source is installed on the machine that runs Pi.
 /// This may wait for an in-flight installation; do not call it on the UI thread.
-fn ensure(core: &Core, on: Option<&str>) -> Result<Value, String> {
+pub(crate) fn ensure(core: &Core, on: Option<&str>) -> Result<Value, String> {
     let install = entry(on);
     let mut state = install
         .state
