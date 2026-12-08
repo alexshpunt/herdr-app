@@ -30,19 +30,29 @@ impl Copy {
         })
     }
 
-    pub(super) fn read_rpc_return_contract(&self, dir: &std::path::Path) -> bool {
-        self.inst.props["view"] == "gui-v2"
-            && std::fs::read_to_string(dir.join("mod.json"))
-                .ok()
-                .and_then(|source| serde_json::from_str::<mods::Hint>(&source).ok())
-                .is_some_and(|hint| hint.supports_rpc_return_results())
+    pub(super) fn read_rpc_return_contract(&self, dir: &std::path::Path) -> Option<u32> {
+        if self.inst.props["view"] != "gui-v2" {
+            return None;
+        }
+        let source = std::fs::read_to_string(dir.join("mod.json")).ok()?;
+        serde_json::from_str::<mods::Hint>(&source)
+            .ok()?
+            .rpc_return_results()
     }
 
-    pub(super) fn capture_rpc_return_contract(&mut self, supports_v2: bool, cx: &App) {
-        self.rpc_return_v2_generation = self
+    pub(super) fn capture_rpc_return_contract(&mut self, version: Option<u32>, cx: &App) {
+        self.rpc_return_contract = self
             .renderer_generation(cx)
-            .filter(|_| supports_v2)
-            .map(|renderer| renderer.generation);
+            .zip(version)
+            .map(|(renderer, version)| (renderer.generation, version));
+    }
+
+    fn rpc_return_version(&self, renderer: RendererGeneration) -> Option<u32> {
+        self.rpc_return_contract
+            .filter(|(generation, _)| {
+                self.id == renderer.copy && *generation == renderer.generation
+            })
+            .map(|(_, version)| version)
     }
 }
 
@@ -140,9 +150,10 @@ impl AppWindow {
         }
     }
 
-    pub(super) fn request_rpc_tui(
+    pub(super) fn request_rpc_return(
         &mut self,
         pane: String,
+        mode: &'static str,
         recover: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -160,53 +171,78 @@ impl AppWindow {
             self.rpc_recovery_stage(&pane, &target, cx),
             Some(Stage::Graceful { .. } | Stage::Forcing | Stage::Confirm { .. })
         ) {
-            return;
+            return self.refuse_view_attempt(&pane, &target.address, mode, "switching", window, cx);
         }
-        if self.rpc_recovery_reason(&pane, &target, cx).is_some() {
+        if mode == "tui" && self.rpc_recovery_reason(&pane, &target, cx).is_some() {
             // The header can open the warning, but cannot authorize a force request.
             self.offer_rpc_tui(&pane, &target, window, cx);
-            return;
+            return self.refuse_view_attempt(
+                &pane,
+                &target.address,
+                mode,
+                "recovery-confirmation",
+                window,
+                cx,
+            );
         }
         if self.rpc_renderer_failed(&pane, cx) {
-            return;
+            return self.refuse_view_attempt(
+                &pane,
+                &target.address,
+                mode,
+                "unavailable",
+                window,
+                cx,
+            );
         }
         let Some(copy) = self.copies.get(&format!("{pane}#view")) else {
             return;
         };
+        let copy_id = copy.id;
         let renderer = copy.renderer_generation(cx);
-        // A legacy or independently reloaded renderer has no verified reply
-        // contract. Its silence cannot distinguish outage from an ordinary refusal.
-        let request = renderer
-            .filter(|renderer| copy.rpc_return_v2_generation == Some(renderer.generation))
-            .map(|_| mods::new_overlay_id());
-        let command = match &request {
-            Some(request) => format!("rpc-return:tui:{request}"),
-            None => "rpc-return:tui".into(),
+        // Silence from a legacy or independently reloaded renderer does not prove an outage.
+        let version = renderer.and_then(|renderer| copy.rpc_return_version(renderer));
+        let Some(id) =
+            self.begin_view_attempt(&pane, &target.address, mode, version == Some(3), window, cx)
+        else {
+            return;
         };
-        if !mods::queue_command_to(copy.id, &command) {
-            self.rpc_recovery.insert(
-                pane,
-                Recovery {
-                    target,
-                    renderer,
-                    stage: Stage::Available(NO_RENDERER),
-                },
-            );
+        let command = match (mode, version) {
+            (_, Some(3)) => format!("rpc-return:{mode}:{id}:3"),
+            ("tui", Some(2)) => format!("rpc-return:{mode}:{id}"),
+            _ => format!("rpc-return:{mode}"),
+        };
+        if !mods::queue_command_to(copy_id, &command) {
+            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), cx);
+            if mode == "tui" {
+                self.rpc_recovery.insert(
+                    pane,
+                    Recovery {
+                        target,
+                        renderer,
+                        stage: Stage::Available(NO_RENDERER),
+                    },
+                );
+            }
             cx.notify();
             return;
         }
-        let Some(request) = request else { return };
+        let deadline = match (mode, version) {
+            (_, Some(3)) => pane_view_attempt::TIMEOUT,
+            ("tui", Some(2)) => HANDOFF_WAIT,
+            _ => return,
+        };
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
                 target: target.clone(),
                 renderer,
                 stage: Stage::Graceful {
-                    request: request.clone(),
+                    request: id.clone(),
                 },
             },
         );
-        self.watch_rpc_handoff(pane, target, request, HANDOFF_WAIT, window, cx);
+        self.watch_rpc_handoff(pane, target, id, deadline, version == Some(2), window, cx);
     }
 
     fn watch_rpc_handoff(
@@ -215,19 +251,26 @@ impl AppWindow {
         target: Target,
         request: String,
         timeout: Duration,
+        legacy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if this.rpc_recovery_current(&pane, &target)
-                    && matches!(this.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Graceful { request: pending }) if *pending == request)
-                    && let Some(entry) = this.rpc_recovery.get_mut(&pane)
+                if !this.rpc_recovery_current(&pane, &target)
+                    || !matches!(this.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Graceful { request: pending }) if *pending == request)
                 {
-                    entry.stage = Stage::Available(NO_REPLY);
-                    cx.notify();
+                    return;
                 }
+                if legacy {
+                    if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
+                        entry.stage = Stage::Available(NO_REPLY);
+                    }
+                } else {
+                    this.rpc_recovery.remove(&pane);
+                }
+                cx.notify();
             });
         }).detach();
     }
@@ -245,37 +288,64 @@ impl AppWindow {
         else {
             return;
         };
-        let renderer = Some(RendererGeneration { copy, generation });
+        let renderer = RendererGeneration { copy, generation };
         let Some((pane, target)) = self.rpc_recovery.iter().find_map(|(pane, entry)| {
-            (entry.renderer == renderer && matches!(&entry.stage, Stage::Graceful { request: pending } if request == pending)
-                && self.rpc_renderer(pane, cx) == renderer)
+            (entry.renderer == Some(renderer)
+                && matches!(&entry.stage, Stage::Graceful { request: pending } if request == pending)
+                && self.rpc_renderer(pane, cx) == Some(renderer))
                 .then(|| (pane.clone(), entry.target.clone()))
-        }) else {
+        }) else { return };
+        let Some(version) = self
+            .copies
+            .get(&format!("{pane}#view"))
+            .and_then(|copy| copy.rpc_return_version(renderer))
+        else {
             return;
         };
         if !self.rpc_recovery_current(&pane, &target) {
             return;
         }
+        let reason = Self::arg(args, "reason");
+        match outcome {
+            "refused" => self.finish_view_attempt(
+                &pane,
+                request,
+                "refused",
+                if version == 2 && reason != Some("warming") {
+                    None
+                } else {
+                    reason
+                },
+                cx,
+            ),
+            "unavailable" => {
+                self.finish_view_attempt(&pane, request, "refused", Some("unavailable"), cx)
+            }
+            "failed" if version == 3 => {
+                self.finish_view_attempt(&pane, request, "failed", None, cx)
+            }
+            _ => {}
+        }
         let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
             return;
         };
         match outcome {
-            "refused" if Self::arg(args, "reason") == Some("warming") => {
-                // The renderer's queue expired before the handoff could reach Pi.
-                entry.stage = Stage::Available(WARMING_EXPIRED);
+            "refused" if reason == Some("warming") => {
+                entry.stage = Stage::Available(WARMING_EXPIRED)
             }
             "refused" => {
                 self.rpc_recovery.remove(&pane);
             }
-            "unavailable" => {
-                entry.stage = Stage::Available(NO_REPLY);
+            "failed" | "unknown" if version == 3 => {
+                self.rpc_recovery.remove(&pane);
             }
-            "switching" => {
+            "unavailable" => entry.stage = Stage::Available(NO_REPLY),
+            "switching" if version == 2 => {
                 let request = mods::new_overlay_id();
                 entry.stage = Stage::Graceful {
                     request: request.clone(),
                 };
-                self.watch_rpc_handoff(pane, target, request, RETURN_WAIT, window, cx);
+                self.watch_rpc_handoff(pane, target, request, RETURN_WAIT, true, window, cx);
             }
             _ => return,
         }

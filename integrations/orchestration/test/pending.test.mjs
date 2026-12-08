@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collectPending } from '../pending.mjs';
+import { collectPending, hasPendingWork, paneHandoffBlocker } from '../pending.mjs';
+test('queries terminal lifecycle hazards only for handoff, without copying private state', () => {
+  for (const [state, expected] of [['starting', 'terminal-starting'], ['delivering', 'terminal-delivering']]) {
+    const events = { emit(_name, request) {
+      request.add({ kind: 'task', paneHandoff: 'restore-from-session' });
+      if (request.purpose === 'pane-handoff') request.add({ kind: 'shell', state, summary: 'secret' });
+    } };
+    assert.deepEqual(collectPending(events), { items: [], omitted: 0 });
+    assert.equal(hasPendingWork(events), true);
+    assert.equal(paneHandoffBlocker(events), expected);
+  }
+});
+
+test('handoff ignores saved bindings and finished work, but blocks waits and unknown publishers', () => {
+  const events = (...items) => ({ emit(_name, request) { items.forEach(item => request.add(item)); } });
+  const task = { kind: 'task', paneHandoff: 'restore-from-session' };
+  const ended = { kind: 'shell', state: 'completed', endedAt: 1 };
+  assert.equal(paneHandoffBlocker(events(task, ended)), undefined);
+  assert.equal(paneHandoffBlocker(events(task, { kind: 'agent wait' })), 'background-wait');
+  assert.equal(paneHandoffBlocker(events({ paneHandoff: 'unknown' })), 'pending-work');
+});
 test('preserves a bounded wake event supplied by a publisher', () => {
   const result = collectPending({ emit(_name, request) { request.add({ kind: 'fixture', summary: 'job', state: 'running', wakes: true, wakeOn: 'x'.repeat(300), startedAt: 1 }); } });
   assert.equal(result.items[0].wakeOn, 'x'.repeat(200));

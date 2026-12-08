@@ -15,6 +15,7 @@ pub(crate) use pane_drag::{group_dock_component, tab_dock_component};
 mod app_tabs;
 mod pane_size;
 mod rpc_recovery;
+mod pane_view_attempt;
 mod side_panel;
 mod titlebar;
 
@@ -453,8 +454,8 @@ struct Copy {
     root: Option<Entity<ShellRoot>>,
     /// Native notifications already reflected in this copy's last load attempt.
     source_revision: Option<u64>,
-    /// A v2 manifest belongs to the code that actually loaded with it.
-    rpc_return_v2_generation: Option<u64>,
+    /// The manifest's return protocol belongs to the renderer generation that loaded it.
+    rpc_return_contract: Option<(u64, u32)>,
     _watch: Option<Watcher>,
     _render_health: Option<Subscription>,
     error: Option<String>,
@@ -562,6 +563,8 @@ pub struct AppWindow {
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
+    pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
+    pane_view_refusals: HashMap<String, pane_view_attempt::Refusal>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
     /// Not saved; it ends with the mod copy that asked (see `remove_copy`).
@@ -736,6 +739,8 @@ impl AppWindow {
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
+            pane_view_attempts: HashMap::new(),
+            pane_view_refusals: HashMap::new(),
             focused_view_mode: None,
             header_heights: HashMap::new(),
             footer_heights: HashMap::new(),
@@ -2320,6 +2325,7 @@ impl AppWindow {
     fn pane_view_ready(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
         let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(); gate.ready = true; waiting });
         if preparing { self.sync(window, cx); }
+        self.observe_view_attempts(cx);
     }
 
     /// Why a pane that would show its GUI shows the terminal for now: the program
@@ -2450,7 +2456,7 @@ impl AppWindow {
     }
 
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, rpc_return_v2_generation: None, _watch: None, _render_health: None, error: None };
+        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, rpc_return_contract: None, _watch: None, _render_health: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
@@ -2458,7 +2464,7 @@ impl AppWindow {
         copy.id = mods::prepare_load(&copy.inst);
         copy.source_revision = self.file_events.as_ref().and_then(|events| events.revision(&folder.dir));
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
-        let results_v2 = copy.read_rpc_return_contract(&folder.dir);
+        let return_version = copy.read_rpc_return_contract(&folder.dir);
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
                 if self.file_events.is_none() {
@@ -2471,7 +2477,7 @@ impl AppWindow {
                     }));
                 }
                 copy.root = Some(root);
-                copy.capture_rpc_return_contract(results_v2, cx);
+                copy.capture_rpc_return_contract(return_version, cx);
             }
             Err(e) => {
                 tracing::warn!("mod {} failed to load: {e:#}", copy.inst.name);
@@ -2592,6 +2598,7 @@ impl AppWindow {
                         "program": self.program(addr), "pi_session": exit.map(|e| &e.session),
                         "focused": focused, "zoomed": zoomed, "movable": false,
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
+                        "view_refusal": self.pane_view_refusal(&p.id),
                     }));
                     if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
@@ -2619,7 +2626,8 @@ impl AppWindow {
             let cwd = (if self.shows_agent() { self.shown_agent() } else { m.address_of(&pane) }).and_then(|a| self.cwds.get(&a).cloned());
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.focused_agent(), "cwd": cwd,
-                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane) }))
+                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane),
+                "view_refusal": self.pane_view_refusal(&pane) }))
         });
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
@@ -2986,6 +2994,7 @@ impl AppWindow {
             mods::parked_agents_changed();
         }
         self.live = live;
+        self.observe_view_attempts(cx);
         self.prune_rpc_recovery(window, cx);
         self.written_views.retain(|addr, view| self.live.get(addr).is_some_and(|r| self.view_writes_in_flight.contains(addr) || r.pointer("/labels/herdr.view").and_then(Value::as_str) != Some(view.as_str())));
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
@@ -4760,40 +4769,46 @@ impl AppWindow {
                 }
                 if crate::agents::rpc_pane(record).is_some() {
                     let mode = match requested {
-                        Some("gui-v2") => return,
+                        Some("gui-v2") => return self.answer(Ok(json!({"outcome":"committed","view":"gui-v2"}))),
                         Some("gui") => "gui",
                         Some("tui" | "toggle") => "tui",
                         _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
                     };
-                    if mode == "tui" {
-                        if !self.pane_in_shown_tab(&pane) {
-                            return self.fail("Show this pane before switching it to TUI.");
-                        }
-                        return self.request_rpc_tui(pane, recover, window, cx);
+                    if mode == "tui" && !self.pane_in_shown_tab(&pane) {
+                        return self.fail("Show this pane before switching it to TUI.");
                     }
-                    if let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|copy| copy.root.is_some())
-                        && mods::queue_command_to(copy.id, "rpc-return:gui") { return; }
-                    return self.fail("The GUI v2 renderer is unavailable. Reinstall or reload Stereo View, or use Restart saved session in the pane.");
+                    return self.request_rpc_return(pane, mode, recover, window, cx);
                 }
                 if recover { return self.fail("No current GUI v2 Pi in this pane."); }
                 if requested == Some("gui-v2") {
                     if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
-                        return self.fail("GUI v2 can switch only this Pi’s own pane.");
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "wrong-pane", window, cx);
                     }
                     if self.view_writes_in_flight.contains(&address) {
-                        return self.fail("Wait for the current view change.");
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "switching", window, cx);
                     }
                     if !self.pane_view_options(&pane).iter().any(|option| option["id"] == "gui-v2" && option["available"] == true) {
-                        return self.fail("GUI v2 is unavailable for this Pi. Check the pane switch tooltip.");
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "unavailable", window, cx);
                     }
                     let record = record.clone();
+                    let exact = self.view_mod("stereo-view").is_some_and(|view| view.hint.rpc_return_results() == Some(3));
+                    let Some(id) = self.begin_view_attempt(&pane, &address, "gui-v2", exact, window, cx) else { return };
                     let core = self.core.clone();
+                    let wire = json!({"action":"pane-rpc", "resultVersion":3, "attemptId":id});
                     cx.spawn_in(window, async move |this, cx| {
-                        if let Err(error) = cx.background_executor().spawn(async move {
-                            crate::agents::pi_request(&core, &address, &record, json!({"action":"pane-rpc"}))
-                        }).await {
-                            let _ = this.update_in(cx, |this, window, cx| this.command_error("Switch to GUI v2", &error, window, cx));
-                        }
+                        let result = cx.background_executor().spawn(async move {
+                            crate::agents::pi_request(&core, &address, &record, wire)
+                        }).await;
+                        let _ = this.update_in(cx, |this, _, cx| {
+                            if let Ok(value) = result {
+                                match value["outcome"].as_str() {
+                                    Some("refused") => this.finish_view_attempt(&pane, &id, "refused", value["code"].as_str(), cx),
+                                    Some("failed") => this.finish_view_attempt(&pane, &id, "failed", None, cx),
+                                    // A source reservation or lost reply does not prove whether the destination attached.
+                                    _ => this.observe_view_attempts(cx),
+                                }
+                            }
+                        });
                     }).detach();
                     return;
                 }
@@ -6245,7 +6260,15 @@ impl AppWindow {
                         return;
                     }
                 }
-                let _ = reply.send(self.control(cmd, window, cx));
+                let pane_view = cmd["do"] == "pane.view";
+                let result = self.control(cmd, window, cx);
+                if pane_view && result["outcome"] == "switching"
+                    && let Some(attempt) = self.pane_view_attempts.values_mut().find(|attempt| result["attemptId"] == attempt.id)
+                {
+                    attempt.reply = Some(reply);
+                } else {
+                    let _ = reply.send(result);
+                }
             }
             Request::BrowserLink { url, pane } => {
                 let (space, origin) = if let Some(pane) = pane {
@@ -6499,10 +6522,10 @@ impl AppWindow {
             // The reloaded code starts its own streams.
             crate::mod_stream::close_copy(copy.id);
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
-            let results_v2 = self.folders.get(&copy.inst.name).is_some_and(|folder| copy.read_rpc_return_contract(&folder.dir));
+            let return_version = self.folders.get(&copy.inst.name).and_then(|folder| copy.read_rpc_return_contract(&folder.dir));
             let error = runtime.reload_now(root, window, cx).err();
             if error.is_none() {
-                copy.capture_rpc_return_contract(results_v2, cx);
+                copy.capture_rpc_return_contract(return_version, cx);
             }
             if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
                 exhausted.insert(copy.inst.name.clone());
