@@ -10547,9 +10547,9 @@ export default class Stereo extends View {
             save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
             cx.run_until_parked();
         };
-        let request = |cx: &mut gpui::VisualTestContext| {
+        let request = |action, args, cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |this, window, cx| {
-                let reply = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                let reply = this.run_as(action, args, false, window, cx);
                 assert!(reply.get("error").is_none(), "{reply}");
             });
             cx.run_until_parked();
@@ -10557,7 +10557,8 @@ export default class Stereo extends View {
                 .strip_prefix("rpc-return:tui:").expect("v2 request").to_owned()
         };
         reload(true, cx);
-        let previous_request = request(cx);
+        // The stock toggle must use the same scoped request as the explicit TUI control.
+        let previous_request = request("pane.view:toggle", json!({"pane":"visible"}), cx);
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
             let loaded = &this.copies["visible#view"];
             let view = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx);
@@ -10567,7 +10568,7 @@ export default class Stereo extends View {
             source
         });
         reload(false, cx);
-        let current_request = request(cx);
+        let current_request = request("pane.view", json!({"pane":"visible","view":"tui"}), cx);
         assert_ne!(previous_request, current_request);
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.copies["visible#view"].id, copy);
