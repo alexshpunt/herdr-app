@@ -1398,16 +1398,26 @@ mod tests {
         (Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(child), lost }, frames)
     }
 
-    /// Answers the next `count` requests with `reply(params)` and returns the params it saw.
-    fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
+    /// Answers the expected RPCs in order and returns the params they carried.
+    fn answer_calls(
+        core: &Core,
+        frames: mpsc::Receiver<Vec<u8>>,
+        methods: Vec<&'static str>,
+        reply: impl Fn(&str, &Value) -> Result<Value, Value> + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<Value>> {
         let routes = core.routes.clone();
-        std::thread::spawn(move || (0..count).map(|_| {
+        std::thread::spawn(move || methods.into_iter().map(|method| {
             let frame = frames.recv().unwrap();
             let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
-            assert_eq!(request["method"], "terminal.run");
-            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(reply(&request["params"])).unwrap();
+            assert_eq!(request["method"], method);
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                .send(reply(method, &request["params"])).unwrap();
             request["params"].clone()
         }).collect())
+    }
+
+    fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
+        answer_calls(core, frames, vec!["terminal.run"; count], move |_, params| reply(params))
     }
 
     #[test]
@@ -1432,7 +1442,7 @@ mod tests {
     #[test]
     fn machine_capabilities_follow_the_target_and_run_arms_its_shell_atomically() {
         let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback"]}));
-        let peer = answer(&core, frames, 3, |params| if params.get("argv").is_none() {
+        let peer = answer_calls(&core, frames, vec!["machine.list", "machine.list", "terminal.run"], |method, _| if method == "machine.list" {
             Ok(json!({"machines":[{"name":"old","features":[]}, {"name":"remote","features":["exit_fallback"]}]}))
         } else {
             Ok(json!({"address":"remote/t3"}))

@@ -771,6 +771,13 @@ mod tests {
     }
 
     #[test]
+    fn embedded_unix_scripts_keep_lf_on_windows() {
+        for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh")) {
+            assert!(!source.contains('\r'), "{name} must be shipped with LF line endings");
+        }
+    }
+
+    #[test]
     fn native_launches_use_only_installer_verified_runtime_prefixes() {
         let runtime = json!({"launch":["/herdr-native-test/node", "/herdr-native-test/pi.js"]});
         let mut argv = runtime_argv(&runtime).unwrap();
