@@ -1,0 +1,307 @@
+//! Global font preferences and the transactional editor shared by Apply and Undo.
+
+use super::{Person, edit_person_file, parse_person};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, value::RawValue};
+use std::{collections::BTreeMap, io, path::Path};
+
+pub(crate) const INTERFACE_FAMILY: &str = "Geist";
+pub(crate) const INTERFACE_SIZE: f32 = 9.75;
+pub(crate) const INTERFACE_LINE: f32 = 1.40;
+pub(crate) const TERMINAL_SIZE: f32 = 14.0;
+pub(crate) const TERMINAL_WEIGHT: u16 = 500;
+pub(crate) const TERMINAL_BOLD: u16 = 700;
+pub(crate) const TERMINAL_LINE: f32 = 1.0;
+pub(crate) const TERMINAL_WIDTH: f32 = 1.0;
+pub(crate) const CHAT_LINE: f32 = 1.55;
+pub(crate) const ACTIVITY_LINE: f32 = 1.45;
+pub(crate) const CODE_LINE: f32 = 1.45;
+
+pub(crate) const INTERFACE_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=16.5;
+pub(crate) const TERMINAL_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=72.0;
+pub(crate) const GRID_FACTOR_RANGE: std::ops::RangeInclusive<f32> = 0.8..=2.0;
+pub(crate) const WEIGHT_RANGE: std::ops::RangeInclusive<u16> = 100..=900;
+// The Fonts stand uses these bounds for newly editable text categories.
+const TEXT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=24.0;
+const TEXT_LINE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=2.0;
+
+pub(crate) fn clamp_grid_factor(value: f32) -> f32 {
+    value.clamp(*GRID_FACTOR_RANGE.start(), *GRID_FACTOR_RANGE.end())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    #[default]
+    Default,
+    Global,
+    Layout,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FontOrigins {
+    pub interface_family: Source,
+    pub interface_size: Source,
+    pub terminal_family: Source,
+    pub terminal_size: Source,
+    pub terminal_weight: Source,
+    pub terminal_bold: Source,
+    pub terminal_line: Source,
+    pub terminal_width: Source,
+}
+
+impl FontOrigins {
+    pub(super) fn new(fonts: &FontPreferences, look: &crate::layout::Look) -> Self {
+        let source = |layout, global| match (layout, global) {
+            (true, _) => Source::Layout,
+            (_, true) => Source::Global,
+            _ => Source::Default,
+        };
+        Self {
+            interface_family: source(look.ui_font.is_some(), fonts.ui_font.is_some()),
+            interface_size: source(false, fonts.ui_font_size.is_some()),
+            terminal_family: source(look.font.is_some(), fonts.font.is_some()),
+            terminal_size: source(look.font_size.is_some(), fonts.font_size.is_some()),
+            terminal_weight: source(look.font_weight.is_some(), fonts.font_weight.is_some()),
+            terminal_bold: source(
+                look.font_weight_bold.is_some(),
+                fonts.font_weight_bold.is_some(),
+            ),
+            terminal_line: source(
+                look.terminal_line_height.is_some(),
+                fonts.terminal_line_height.is_some(),
+            ),
+            terminal_width: source(
+                look.terminal_cell_width.is_some(),
+                fonts.terminal_cell_width.is_some(),
+            ),
+        }
+    }
+}
+
+/// Only explicit Global preferences. The layout and the resolved values never enter this object.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct FontPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_font_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight_bold: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_line_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_cell_width: Option<f32>,
+    #[serde(skip_serializing_if = "TypographyOverrides::is_empty")]
+    pub typography: TypographyOverrides,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TypographyOverrides {
+    #[serde(skip_serializing_if = "CategoryOverride::is_empty")]
+    pub chat: CategoryOverride,
+    #[serde(skip_serializing_if = "CategoryOverride::is_empty")]
+    pub activity: CategoryOverride,
+    #[serde(skip_serializing_if = "CategoryOverride::is_empty")]
+    pub code: CategoryOverride,
+}
+
+impl TypographyOverrides {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        for (category, fields) in [
+            ("chat", &self.chat),
+            ("activity", &self.activity),
+            ("code", &self.code),
+        ] {
+            let key = |field| format!("typography.{category}.{field}");
+            validate_family(&key("family"), fields.family.as_deref())?;
+            validate_range(&key("size"), fields.size, TEXT_SIZE_RANGE)?;
+            validate_range(&key("line_height"), fields.line_height, TEXT_LINE_RANGE)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CategoryOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+}
+
+impl CategoryOverride {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+fn validate_family(key: &str, value: Option<&str>) -> Result<(), String> {
+    if value.is_some_and(|text| text.trim().is_empty() || text.chars().any(char::is_control)) {
+        return Err(format!("{key} must name a font family"));
+    }
+    Ok(())
+}
+
+fn validate_range<T: Copy + PartialOrd + std::fmt::Display>(
+    key: &str,
+    value: Option<T>,
+    range: std::ops::RangeInclusive<T>,
+) -> Result<(), String> {
+    if let Some(value) = value.filter(|v| !range.contains(v)) {
+        return Err(format!(
+            "{key}: {value} is outside {}..{}",
+            range.start(),
+            range.end()
+        ));
+    }
+    Ok(())
+}
+
+impl FontPreferences {
+    pub(crate) fn validate_edit(&self, before: &Self) -> Result<(), String> {
+        // Existing files may contain legacy out-of-range values. Do not make an unrelated
+        // font edit rewrite or reject one of those values.
+        for (key, old, new) in [
+            ("ui_font", &before.ui_font, &self.ui_font),
+            ("font", &before.font, &self.font),
+        ] {
+            if old != new {
+                validate_family(key, new.as_deref())?;
+            }
+        }
+        for (key, old, new, range) in [
+            (
+                "ui_font_size",
+                before.ui_font_size,
+                self.ui_font_size,
+                INTERFACE_SIZE_RANGE,
+            ),
+            (
+                "font_size",
+                before.font_size,
+                self.font_size,
+                TERMINAL_SIZE_RANGE,
+            ),
+            (
+                "terminal_line_height",
+                before.terminal_line_height,
+                self.terminal_line_height,
+                GRID_FACTOR_RANGE,
+            ),
+            (
+                "terminal_cell_width",
+                before.terminal_cell_width,
+                self.terminal_cell_width,
+                GRID_FACTOR_RANGE,
+            ),
+        ] {
+            if old != new {
+                validate_range(key, new, range)?;
+            }
+        }
+        for (key, old, new) in [
+            ("font_weight", before.font_weight, self.font_weight),
+            (
+                "font_weight_bold",
+                before.font_weight_bold,
+                self.font_weight_bold,
+            ),
+        ] {
+            if old != new {
+                validate_range(key, new, WEIGHT_RANGE)?;
+            }
+        }
+        self.typography.validate()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum FontSettingsRequest {
+    Read,
+    Preview {
+        draft: FontPreferences,
+    },
+    Apply {
+        before: FontPreferences,
+        draft: FontPreferences,
+    },
+}
+
+/// Apply or undo one font edit. `None` means no write was needed. Consult the current file
+/// on each retry so an unrelated concurrent edit is neither lost nor applied from stale memory.
+pub(crate) fn write_fonts(
+    path: &Path,
+    before: &FontPreferences,
+    draft: &FontPreferences,
+) -> io::Result<Option<Person>> {
+    draft.validate_edit(before).map_err(io::Error::other)?;
+    if before == draft {
+        return Ok(None);
+    }
+    let mut written = None;
+    edit_person_file(path, |previous| {
+        let previous = previous.unwrap_or("{}");
+        let mut current = parse_person(previous).map_err(io::Error::other)?;
+        let mut raw: BTreeMap<String, Box<RawValue>> = serde_json::from_str(previous)?;
+        if let Some(unit) = raw.get(super::UI_FONT_SIZE_UNIT) {
+            if serde_json::from_str::<String>(unit.get())? != super::POINT_UNIT {
+                return Err(io::Error::other("Unsupported Interface font size unit"));
+            }
+        } else if current.fonts.ui_font_size.is_some() {
+            return Err(io::Error::other(
+                "Reload settings before editing a legacy Interface font size",
+            ));
+        }
+        if current.fonts != *before {
+            return Err(io::Error::other(
+                "Font preferences changed on disk; reopen Fonts to edit them",
+            ));
+        }
+        let Value::Object(old) = serde_json::to_value(before)? else {
+            unreachable!("font preferences are an object")
+        };
+        let Value::Object(new) = serde_json::to_value(draft)? else {
+            unreachable!("font preferences are an object")
+        };
+        for key in old.keys().chain(new.keys()) {
+            if old.get(key) == new.get(key) {
+                continue;
+            }
+            if let Some(value) = new.get(key) {
+                raw.insert(key.clone(), serde_json::value::to_raw_value(value)?);
+            } else {
+                raw.remove(key);
+            }
+        }
+        if before.ui_font_size != draft.ui_font_size {
+            raw.insert(
+                super::UI_FONT_SIZE_UNIT.into(),
+                serde_json::value::to_raw_value(super::POINT_UNIT)?,
+            );
+        }
+        current.fonts = draft.clone();
+        written = Some(current);
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })?;
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests;

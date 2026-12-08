@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 
+pub(crate) mod fonts;
+use fonts::*;
+
 /// A terminal palette, as herdr-app shipped them.
 #[derive(Clone)]
 struct Palette {
@@ -379,33 +382,15 @@ pub struct Person {
     /// Windows only: the WSL distribution that runs "This computer" (wsl.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
-    /// Fonts for layouts that don't set their own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<f32>,
-    /// The terminals' text weight, 100 to 900.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_weight: Option<u16>,
-    /// The terminals' bold text weight, 100 to 900.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_weight_bold: Option<u16>,
+    /// Explicit Global font preferences, under their original flat keys.
+    #[serde(flatten)]
+    pub(crate) fonts: FontPreferences,
     /// Enable programming ligatures in terminal fonts.
     pub font_ligatures: bool,
     /// Reorder right-to-left text in terminal panes.
     pub terminal_rtl: bool,
-    /// Cell height multiplier, 0.8..2.
-    pub terminal_line_height: f32,
-    /// Cell width multiplier, 0.8..2.
-    pub terminal_cell_width: f32,
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
-    /// The panels' font family.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ui_font: Option<String>,
-    /// Base interface text size in points at zoom 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ui_font_size: Option<f32>,
     /// Anonymous usage data (telemetry.rs). On unless set to false.
     #[serde(skip_serializing_if = "is_true")]
     pub telemetry: bool,
@@ -500,17 +485,10 @@ impl Default for Person {
             sounds: Sounds::default(),
             core: None,
             wsl: None,
-            font: None,
-            font_size: None,
-            font_weight: None,
-            font_weight_bold: None,
+            fonts: FontPreferences::default(),
             font_ligatures: false,
             terminal_rtl: false,
-            terminal_line_height: 1.0,
-            terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
-            ui_font: None,
-            ui_font_size: None,
             telemetry: true,
             workflow_enabled: true,
             usage_enabled: true,
@@ -552,6 +530,12 @@ pub struct Settings {
     pub ui_font_family: String,
     /// Effective interface size in points, before zoom.
     pub ui_font_size: f32,
+    #[serde(skip)]
+    pub(crate) typography: TypographyOverrides,
+    #[serde(skip)]
+    pub(crate) font_origins: FontOrigins,
+    #[serde(skip)]
+    pub(crate) font_layout: Option<String>,
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
     /// The theme showing: a preset or a file in themes/.
@@ -603,16 +587,19 @@ impl Default for Settings {
             workflow_enabled: true,
             usage_enabled: true,
             font_family: DEFAULT_FONT.into(),
-            font_size: 14.0,
-            font_weight: 500,
-            font_weight_bold: 700,
+            font_size: TERMINAL_SIZE,
+            font_weight: TERMINAL_WEIGHT,
+            font_weight_bold: TERMINAL_BOLD,
             font_ligatures: false,
             terminal_rtl: false,
-            terminal_line_height: 1.0,
-            terminal_cell_width: 1.0,
+            terminal_line_height: TERMINAL_LINE,
+            terminal_cell_width: TERMINAL_WIDTH,
             terminal_scroll_speed: 1.0,
-            ui_font_family: "Geist".into(),
-            ui_font_size: 9.75,
+            ui_font_family: INTERFACE_FAMILY.into(),
+            ui_font_size: INTERFACE_SIZE,
+            typography: TypographyOverrides::default(),
+            font_origins: FontOrigins::default(),
+            font_layout: None,
             zoom: 1.0,
             theme: DEFAULT_DARK.into(),
             theme_light: DEFAULT_LIGHT.into(),
@@ -635,6 +622,7 @@ impl Default for Settings {
 impl Settings {
     pub fn compose(person: &Person, look: &crate::layout::Look, system_dark: bool) -> Settings {
         let d = Settings::default();
+        let fonts = &person.fonts;
         let mut colors = person.colors.clone();
         colors.extend(look.colors.clone().unwrap_or_default());
         let dark = match person.appearance {
@@ -650,17 +638,20 @@ impl Settings {
             workflow_enabled: person.workflow_enabled,
             usage_enabled: person.usage_enabled,
             // The layout's own, else the person's, else Herdr's.
-            font_family: look.font.clone().or(person.font.clone()).unwrap_or(d.font_family),
-            font_size: look.font_size.or(person.font_size).unwrap_or(d.font_size),
-            font_weight: look.font_weight.or(person.font_weight).unwrap_or(d.font_weight),
-            font_weight_bold: look.font_weight_bold.or(person.font_weight_bold).unwrap_or(d.font_weight_bold),
+            font_family: look.font.clone().or_else(|| fonts.font.clone()).unwrap_or(d.font_family),
+            font_size: look.font_size.or(fonts.font_size).unwrap_or(d.font_size),
+            font_weight: look.font_weight.or(fonts.font_weight).unwrap_or(d.font_weight),
+            font_weight_bold: look.font_weight_bold.or(fonts.font_weight_bold).unwrap_or(d.font_weight_bold),
             font_ligatures: person.font_ligatures,
             terminal_rtl: person.terminal_rtl,
-            terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
-            terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
+            terminal_line_height: clamp_grid_factor(look.terminal_line_height.or(fonts.terminal_line_height).unwrap_or(TERMINAL_LINE)),
+            terminal_cell_width: clamp_grid_factor(look.terminal_cell_width.or(fonts.terminal_cell_width).unwrap_or(TERMINAL_WIDTH)),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
-            ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
-            ui_font_size: person.ui_font_size.unwrap_or(d.ui_font_size).clamp(6.0, 16.5),
+            ui_font_family: look.ui_font.clone().or_else(|| fonts.ui_font.clone()).unwrap_or(d.ui_font_family),
+            ui_font_size: fonts.ui_font_size.unwrap_or(d.ui_font_size).clamp(*INTERFACE_SIZE_RANGE.start(), *INTERFACE_SIZE_RANGE.end()),
+            typography: fonts.typography.clone(),
+            font_origins: FontOrigins::new(fonts, look),
+            font_layout: None,
             zoom: person.zoom,
             theme: if dark { theme_dark.clone() } else { theme_light.clone() },
             theme_light,
@@ -796,7 +787,7 @@ fn load_person_file(path: &Path) -> Result<Person, String> {
         }
 
         // Save the value and marker together. Older releases preserve the marker as an unknown key.
-        if let Some(size) = &mut person.ui_font_size {
+        if let Some(size) = &mut person.fonts.ui_font_size {
             *size *= 72.0 / 96.0;
             raw.insert("ui_font_size".into(), serde_json::json!(*size));
         }
@@ -830,6 +821,7 @@ fn normalize_wsl(wsl: Option<String>) -> Option<String> {
 fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     person.wsl = normalize_wsl(person.wsl);
+    person.fonts.typography.validate()?;
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -972,7 +964,8 @@ pub fn set(s: Settings) -> bool {
         let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
-        if *c.borrow().0 == s && *c.borrow().1 == theme {
+        let typography_changed = crate::ui_scale::publish_typography(&s);
+        if !typography_changed && *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }
         herdr_shell::set_pixel_scale(s.zoom);
@@ -1101,10 +1094,13 @@ pub fn fonts_added() -> u64 {
 /// the platform's own fallback is proportional and breaks the grid.
 pub fn terminal_font() -> String {
     let family = get().font_family.clone();
-    match FONTS.lock().unwrap().as_ref() {
-        Some(have) if !have.contains(&family.to_lowercase()) => DEFAULT_FONT.into(),
-        _ => family,
-    }
+    with_family_support(|exists| if exists(&family) { family.clone() } else { DEFAULT_FONT.into() })
+}
+
+/// Resolve all roles against one catalogue, so a parent and its followers see the same fonts.
+pub(crate) fn with_family_support<T>(f: impl FnOnce(&dyn Fn(&str) -> bool) -> T) -> T {
+    let names = FONTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&|family| names.as_ref().is_none_or(|have| have.contains(&family.to_lowercase())))
 }
 
 /// Fonts Herdr ships, so the defaults look the same everywhere.
@@ -1199,7 +1195,7 @@ mod tests {
         let raw = r#"{"zoom":1,"font":"custom","telemetry":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
         let mut person: Person = serde_json::from_str(raw).unwrap();
         person.zoom = 1.5;
-        person.font = None;
+        person.fonts.font = None;
         person.telemetry = true;
         let mut latest: serde_json::Value = serde_json::from_str(raw).unwrap();
         latest["layouts"] = serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
@@ -1229,7 +1225,7 @@ mod tests {
         let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_line_height":0.1,"terminal_scroll_speed":10}"#).unwrap();
         let s = Settings::compose(&person, &look, true);
         assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (0.8, 5.0));
-        let person = Person { terminal_line_height: 5.0, terminal_scroll_speed: 0.0, ..default };
+        let person = Person { fonts: FontPreferences { terminal_line_height: Some(5.0), ..default.fonts }, terminal_scroll_speed: 0.0, ..default };
         let s = Settings::compose(&person, &crate::layout::Look::default(), true);
         assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (2.0, 0.1));
     }
@@ -1246,7 +1242,7 @@ mod tests {
         assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 1.1);
         let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_cell_width":0.1}"#).unwrap();
         assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 0.8);
-        let person = Person { terminal_cell_width: 5.0, ..default };
+        let person = Person { fonts: FontPreferences { terminal_cell_width: Some(5.0), ..default.fonts }, ..default };
         assert_eq!(Settings::compose(&person, &none, true).terminal_cell_width, 2.0);
     }
 
@@ -1274,7 +1270,7 @@ mod tests {
         expected["ui_font_size_unit"] = "pt".into();
         assert_eq!(saved, expected);
 
-        assert_eq!(load_person_file(&path).unwrap().ui_font_size, Some(10.5));
+        assert_eq!(load_person_file(&path).unwrap().fonts.ui_font_size, Some(10.5));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
         std::fs::remove_file(path).unwrap();
     }
@@ -1291,7 +1287,7 @@ mod tests {
 
         saved["ui_font_size"] = 12.375.into();
         std::fs::write(&path, saved.to_string()).unwrap();
-        assert_eq!(load_person_file(&path).unwrap().ui_font_size, Some(12.375));
+        assert_eq!(load_person_file(&path).unwrap().fonts.ui_font_size, Some(12.375));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1305,7 +1301,7 @@ mod tests {
         assert_eq!(effective.ui_font_size, 10.5);
         assert_eq!(effective.ui_font_pixels() * effective.zoom, 17.5);
 
-        person.ui_font_size = None;
+        person.fonts.ui_font_size = None;
         let reset = person_text(&person, &roundtrip).unwrap();
         let raw: serde_json::Value = serde_json::from_str(&reset).unwrap();
         assert!(raw.get("ui_font_size").is_none());
@@ -1319,7 +1315,7 @@ mod tests {
         assert_eq!(reset.ui_font_family, effective.ui_font_family);
 
         for (size, expected) in [(0.0, 6.0), (12.0, 12.0), (100.0, 16.5)] {
-            person.ui_font_size = Some(size);
+            person.fonts.ui_font_size = Some(size);
             assert_eq!(Settings::compose(&person, &look, true).ui_font_size, expected);
         }
     }
@@ -1327,7 +1323,7 @@ mod tests {
     #[test]
     fn layout_look_wins_and_settings_fill_what_it_leaves_unset() {
         let person = Person {
-            font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()),
+            fonts: FontPreferences { font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()), ..Default::default() },
             theme: Some(crate::layout::ThemeChoice::One("paper".into())),
             colors: [("accent".into(), "#123456".into())].into(),
             ..Person::default()
@@ -1392,7 +1388,7 @@ mod tests {
             assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
         }
         let look = crate::layout::Look { font_weight: Some(300), ..Default::default() };
-        let person = Person { font_weight: Some(400), ..Person::default() };
+        let person = Person { fonts: FontPreferences { font_weight: Some(400), ..Default::default() }, ..Person::default() };
         assert_eq!(Settings::compose(&person, &look, true).font_weight, 300);
     }
 
@@ -1408,7 +1404,7 @@ mod tests {
             assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
         }
         let look = crate::layout::Look { font_weight_bold: Some(600), ..Default::default() };
-        let person = Person { font_weight: Some(300), font_weight_bold: Some(500), ..Person::default() };
+        let person = Person { fonts: FontPreferences { font_weight: Some(300), font_weight_bold: Some(500), ..Default::default() }, ..Person::default() };
         let settings = Settings::compose(&person, &look, true);
         assert_eq!((settings.font_weight, settings.font_weight_bold), (300, 600));
     }
@@ -1449,7 +1445,7 @@ mod tests {
     #[test]
     fn shipped_looks_and_theme_clicks_have_the_same_precedence() {
         use crate::layout::{Node, ThemeChoice};
-        let person = Person { font_size: Some(19.0), theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
+        let person = Person { fonts: FontPreferences { font_size: Some(19.0), ..Default::default() }, theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
         assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
@@ -1495,7 +1491,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), ui_font_size: Some(13.0), telemetry: false, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), fonts: serde_json::from_value(serde_json::json!({"font":"", "font_size":14, "font_weight":400, "font_weight_bold":700, "ui_font":"", "ui_font_size":13, "terminal_line_height":1, "terminal_cell_width":1, "typography":{"chat":{"size":12}}})).unwrap(), telemetry: false, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

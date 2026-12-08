@@ -1145,7 +1145,7 @@ impl AppWindow {
         if settings::load_home_fonts(cx) {
             mods::note_fonts(cx);
         }
-        let s = settings::Settings::compose(&self.person, &self.shown_chrome().look, self.system_dark);
+        let s = self.compose_look(&self.person);
         let problems = s.problems();
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
@@ -1159,6 +1159,37 @@ impl AppWindow {
             mods::apply_theme(cx);
             self.refresh_mods(cx);
             window.refresh();
+        }
+    }
+
+    fn compose_look(&self, person: &settings::Person) -> settings::Settings {
+        let mut composed = settings::Settings::compose(person, &self.shown_chrome().look, self.system_dark);
+        composed.font_layout = Some(self.layout_name.clone());
+        composed
+    }
+
+    fn font_settings(
+        &mut self, action: settings::fonts::FontSettingsRequest, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        use settings::fonts::FontSettingsRequest::*;
+        match action {
+            Read => Ok(json!({ "preferences": self.person.fonts, "typography": &*crate::ui_scale::typography() })),
+            Preview { draft } => {
+                draft.validate_edit(&self.person.fonts)?;
+                let person = settings::Person { fonts: draft, ..self.person.clone() };
+                let draft = crate::ui_scale::resolve_typography(&self.compose_look(&person));
+                Ok(json!({ "typography": draft }))
+            }
+            Apply { before, draft } => {
+                let written = settings::fonts::write_fonts(&settings::path(), &before, &draft).map_err(|error| error.to_string())?;
+                let changed = written.is_some();
+                if let Some(person) = written {
+                    // The file watcher still handles any concurrent non-font settings edit.
+                    self.person.fonts = person.fonts;
+                    self.apply_look(window, cx);
+                }
+                Ok(json!({ "changed": changed, "typography": &*crate::ui_scale::typography() }))
+            }
         }
     }
 
@@ -6175,6 +6206,9 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
+            Request::FontSettings { action, reply } => {
+                let _ = reply.try_send(self.font_settings(action, window, cx));
+            }
             Request::WorkflowEditor { action, args, reply } => {
                 cx.background_executor().spawn(async move {
                     let result = crate::workflow::command(&action, &args, true);
