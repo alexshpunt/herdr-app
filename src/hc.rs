@@ -69,6 +69,8 @@ pub struct Pushed {
     pub docs: bool,
     /// Latest layout document event seen on each machine in this batch.
     pub layout_versions: HashMap<String, u64>,
+    /// A local parked-agent document changed.
+    pub parked_docs: bool,
     /// A mailbox or ownership document changed; the relation cache filters by key.
     pub ownership_docs: std::collections::HashSet<(String, String)>,
     pub terminals: bool,
@@ -79,6 +81,7 @@ pub struct Pushed {
 impl Pushed {
     pub fn merge(&mut self, other: Self) {
         self.docs |= other.docs;
+        self.parked_docs |= other.parked_docs;
         self.terminals |= other.terminals;
         self.woke |= other.woke;
         self.ownership_docs.extend(other.ownership_docs);
@@ -204,6 +207,10 @@ impl EventLines {
                                 } else {
                                     pushed.docs = true;
                                 }
+                            }
+                            Some(name) if crate::parked::is_doc_name(name)
+                                && p["machine"].as_str().unwrap_or_default().is_empty() => {
+                                pushed.parked_docs = true;
                             }
                             Some(name) if name.starts_with("ho.") => {
                                 let machine = p["machine"].as_str().unwrap_or_default();
@@ -961,7 +968,12 @@ pub fn offline_with_input() -> (Arc<Core>, impl Fn() -> Vec<(u32, Vec<u8>)>) {
 
 /// A request/reply transport for tests. The handler sees the actual RPCs from Core.
 #[cfg(test)]
-pub fn test_rpc(mut handle: impl FnMut(&Value) -> Result<Value, Value> + Send + 'static) -> Arc<Core> {
+pub fn test_rpc(handle: impl FnMut(&Value) -> Result<Value, Value> + Send + 'static) -> Arc<Core> {
+    test_rpc_with_hello(Value::Null, handle)
+}
+
+#[cfg(test)]
+pub fn test_rpc_with_hello(hello: Value, mut handle: impl FnMut(&Value) -> Result<Value, Value> + Send + 'static) -> Arc<Core> {
     let (writer, frames) = mpsc::channel::<Vec<u8>>();
     let (lost_tx, lost) = async_channel::bounded(1);
     let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -980,7 +992,7 @@ pub fn test_rpc(mut handle: impl FnMut(&Value) -> Result<Value, Value> + Send + 
             }
         }
     });
-    Arc::new(Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(child), lost })
+    Arc::new(Core { hello, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(child), lost })
 }
 
 #[cfg(test)]
@@ -1277,6 +1289,24 @@ mod tests {
         pushed.merge(lines.push(event("herdr-app", "", 3, 5).as_bytes()));
         pushed.merge(lines.push(event("herdr-app", "remote", 4, 0).as_bytes()));
         assert_eq!(pushed.layout_versions, HashMap::from([("remote".into(), 0), (String::new(), 5)]));
+        assert!(!pushed.docs && !pushed.terminals);
+    }
+
+    #[test]
+    fn only_local_parked_documents_wake_parked_readers() {
+        let mut lines = EventLines::default();
+        let event = |name: &str, machine: &str, seq| {
+            format!("{}\n", json!({"method":"event","params":{
+                "seq":seq,"type":"doc","machine":machine,"data":{"name":name,"version":seq}
+            }}))
+        };
+        let name = crate::parked::doc_name("owner");
+        let mut pushed = lines.push(event(&name, "remote", 1).as_bytes());
+        pushed.merge(lines.push(event("hp.malformed", "", 2).as_bytes()));
+        assert!(!pushed.parked_docs);
+        pushed.merge(lines.push(event(&name, "", 3).as_bytes()));
+        assert!(pushed.parked_docs);
+        assert!(pushed.layout_versions.is_empty() && pushed.ownership_docs.is_empty());
         assert!(!pushed.docs && !pushed.terminals);
     }
 

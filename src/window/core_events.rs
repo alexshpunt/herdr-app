@@ -182,6 +182,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut layout_versions = Default::default();
             let mut ownership_docs = Default::default();
             let mut ownership_peers_changed = false;
+            let mut parked_docs = false;
             let mut listed = None;
 
             match wake {
@@ -254,6 +255,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     refresh_documents = pushed.docs;
                     layout_versions = pushed.layout_versions;
                     ownership_docs = pushed.ownership_docs;
+                    parked_docs = pushed.parked_docs;
                     if pushed.woke && opening.is_none() {
                         opening = Some(Box::pin(open(&executor, core.clone(), false)));
                     }
@@ -305,6 +307,20 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     );
                 }
                 mods::invalidate_relations(refresh_documents, ownership_docs);
+                let mut parked_changed = false;
+                if parked_docs || refresh_documents || watching.is_some() {
+                    mods::parked_agents_changed();
+                    parked_changed = true;
+                }
+                if watching.is_some() || machine_list.is_some() {
+                    parked_changed |= mods::publish_parked_capabilities(
+                        this.documents_watching.then_some(core.as_ref()),
+                        &known_machines,
+                    );
+                }
+                if parked_changed {
+                    this.refresh_snapshot_mods(cx);
+                }
                 if watching == Some(true) || local_document.is_some() {
                     this.documents
                         .entry(String::new())

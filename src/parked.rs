@@ -61,7 +61,7 @@ pub fn doc_name(owner_session: &str) -> String {
     )
 }
 
-fn is_doc_name(name: &str) -> bool {
+pub(crate) fn is_doc_name(name: &str) -> bool {
     name.len() == 31
         && name.starts_with("hp.")
         && name[3..]
@@ -69,6 +69,81 @@ fn is_doc_name(name: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+/// A user's selection in the App, not a credential and never admitted on the mailbox.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    pub owner: SelectedAgent,
+    pub target: SelectedAgent,
+    pub revision: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SelectedAgent {
+    pub terminal: String,
+    pub session: String,
+}
+
+impl Selection {
+    pub fn parse(args: Value) -> Res<Self> {
+        serde_json::from_value::<Self>(args)
+            .ok()
+            .filter(|selection| {
+                [&selection.owner, &selection.target].iter().all(|agent| {
+                    crate::helper_relations::address(&agent.terminal).is_ok()
+                        && !agent.session.trim().is_empty()
+                }) && selection.owner.terminal != selection.target.terminal
+            })
+            .ok_or_else(|| {
+                refuse(
+                    "HERDR_PARK_INVALID",
+                    "Park needs the selected owner, target and ownership revision.",
+                    Value::Null,
+                )
+            })
+    }
+}
+
+pub(crate) fn storage_supported(core: &Core) -> bool {
+    core.hello["methods"].as_array().is_some_and(|methods| {
+        ["doc.get", "doc.set", "doc.list"]
+            .iter()
+            .all(|method| methods.iter().any(|m| m == *method))
+    })
+}
+
+/// Connected remote rows do not carry the peer hello features in this generation.
+pub(crate) fn peer_can_park(peer: &Value) -> bool {
+    peer["state"] == "connected"
+        && peer["version"]
+            .as_str()
+            .and_then(crate::update::fork_order)
+            .is_some_and(|(base, build)| {
+                base.len() == 3 && build.len() == 2 && build[0] >= 38 && build[1] > 0
+            })
+}
+
+enum ParkAuthority<'a> {
+    Agent(&'a Caller<'a>),
+    User {
+        owner: &'a SelectedAgent,
+        placement_current: &'a dyn Fn() -> bool,
+    },
+}
+
+impl ParkAuthority<'_> {
+    fn owner(&self) -> (&str, &str) {
+        match self {
+            Self::Agent(caller) => (caller.terminal, caller.session),
+            Self::User { owner, .. } => (&owner.terminal, &owner.session),
+        }
+    }
+
+    fn is_user(&self) -> bool {
+        matches!(self, Self::User { .. })
+    }
+}
 /// The verified identity of an agent calling through the mailbox. Never taken from arguments.
 #[derive(Clone, Copy)]
 pub struct Caller<'a> {
@@ -189,7 +264,15 @@ fn update<T>(
     for _ in 0..CAS_ATTEMPTS {
         let (mut doc, version) = read_document(core, name)?;
         if let Some(owner) = owner {
-            doc["owner"] = owner.clone();
+            let previous = &doc["owner"];
+            let mut owner = owner.clone();
+            if owner.get("name").is_none()
+                && previous["session"] == owner["session"]
+                && let Some(name) = previous["name"].as_str()
+            {
+                owner["name"] = json!(name);
+            }
+            doc["owner"] = owner;
         }
         let out = change(&mut doc)?;
         match core.call(
@@ -216,8 +299,29 @@ fn update<T>(
     ))
 }
 
-fn owner_value(caller: &Caller) -> Value {
-    json!({"session": caller.session, "terminal": caller.terminal, "machine": machine_of(caller.terminal).unwrap_or_default()})
+fn owner_value(terminal: &str, session: &str, name: Option<&str>) -> Value {
+    let mut owner = json!({
+        "session": session, "terminal": terminal, "machine": machine_of(terminal).unwrap_or_default()
+    });
+    if let Some(name) = name {
+        owner["name"] = json!(name);
+    }
+    owner
+}
+
+fn owner_display_name(terminal: &str, record: &Value) -> Option<String> {
+    let pi = agents::pi_label(record).unwrap_or_default();
+    let id = terminal.rsplit('/').next().unwrap_or(terminal);
+    [
+        &pi["sessionName"],
+        &record["labels"]["herdr.helper-name"],
+        &record["name"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|name| !name.is_empty() && *name != terminal && *name != id)
+    .map(str::to_owned)
 }
 
 fn pi_session(record: &Value) -> Option<String> {
@@ -228,11 +332,16 @@ fn alive(record: &Value) -> bool {
     matches!(record["state"].as_str(), Some("live" | "asleep" | "waking"))
 }
 
+pub(crate) fn running_owner_session(record: &Value) -> Option<String> {
+    (alive(record) && !crate::descendants::record_gone(record))
+        .then(|| pi_session(record))
+        .flatten()
+}
 /// The terminal that runs `session` right now, if any, among the App's terminals.
 fn running_session<'a>(live: &'a HashMap<String, Value>, session: &str) -> Option<&'a str> {
     let mut found: Vec<&String> = live
         .iter()
-        .filter(|(_, record)| alive(record) && pi_session(record).as_deref() == Some(session))
+        .filter(|(_, record)| running_owner_session(record).as_deref() == Some(session))
         .map(|(address, _)| address)
         .collect();
     found.sort();
@@ -541,8 +650,260 @@ pub fn park_with(
     hook: &mut dyn FnMut(Step) -> bool,
 ) -> Res<Value> {
     let (address, pid, session, revision) = valid_park_args(args)?;
-    let name = doc_name(caller.session);
-    let owner = owner_value(caller);
+    park_impl(
+        ctx,
+        ParkAuthority::Agent(caller),
+        address,
+        Some(pid),
+        session,
+        revision,
+        placement,
+        hook,
+    )
+}
+
+pub(crate) fn park_selection(
+    ctx: &Context,
+    selection: &Selection,
+    placement: Option<&Value>,
+    placement_current: &dyn Fn() -> bool,
+) -> Res<Value> {
+    park_impl(
+        ctx,
+        ParkAuthority::User {
+            owner: &selection.owner,
+            placement_current,
+        },
+        &selection.target.terminal,
+        None,
+        &selection.target.session,
+        selection.revision,
+        placement,
+        &mut |_| false,
+    )
+}
+
+fn check_ownership(
+    core: &Core,
+    authority: &ParkAuthority<'_>,
+    address: &str,
+    record: &Value,
+    revision: u64,
+) -> Res<&'static str> {
+    // Authority: the recorded owner at this revision, and a helper that is not tamed or the user's.
+    let key = crate::helper_relations::root(address, record)
+        .and_then(|root| crate::helper_relations::DocKey::from_root(&root))
+        .map_err(|e| refuse("HERDR_PARK_FAILED", e, Value::Null))?;
+    let ownership = core.call("doc.get", key.args()).map_err(|e| {
+        refuse(
+            "HERDR_PARK_FAILED",
+            format!("Cannot read who owns {address}: {}", rpc_error(&e)),
+            Value::Null,
+        )
+    })?;
+    let resolved = crate::helper_relations::resolve(address, record, &ownership)
+        .map_err(|e| refuse("HERDR_PARK_FAILED", e, Value::Null))?;
+    if resolved["pending"] == true {
+        return Err(refuse(
+            "HERDR_PARK_STALE",
+            "The agent has not published its Pi identity yet.",
+            json!({"reason": "starting"}),
+        ));
+    }
+    let relation = resolved["kind"].as_str();
+    if resolved["owner"].is_null() || !matches!(relation, Some("subagent" | "replica")) {
+        let relation = (relation == Some("tamed")).then_some("tamed");
+        return Err(refuse(
+            "HERDR_PARK_NOT_HELPER",
+            "Only a sub-agent or replica you started can be parked, not a claimed or user-started agent.",
+            json!({"relation": relation}),
+        ));
+    }
+    let (owner_terminal, owner_session) = authority.owner();
+    let recorded_owner =
+        json!({"terminal": resolved["owner"], "session": resolved["ownerSession"]});
+    if resolved["ownerSession"] != owner_session
+        || (authority.is_user() && resolved["owner"] != owner_terminal)
+        || crate::helper_relations::revision(&ownership) != revision
+    {
+        return Err(refuse(
+            "HERDR_PARK_NOT_OWNER",
+            "You are not this agent's owner at that revision.",
+            json!({"owner": recorded_owner}),
+        ));
+    }
+    Ok(if relation == Some("replica") {
+        "replica"
+    } else {
+        "subagent"
+    })
+}
+
+fn unavailable() -> Refusal {
+    refuse(
+        "HERDR_PARK_UNAVAILABLE",
+        "The required Core park capabilities are unavailable.",
+        Value::Null,
+    )
+}
+
+fn require_park_support(core: &Core, address: &str, owner: &str) -> Res<()> {
+    if !storage_supported(core) || !core.supports(hc::RECOVERY_RECORD) {
+        return Err(unavailable());
+    }
+    if machine_of(address).is_none() && machine_of(owner).is_none() {
+        return Ok(());
+    }
+    let listing = core
+        .call("machine.list", json!({}))
+        .map_err(|_| unavailable())?;
+    for terminal in [address, owner] {
+        let Some(alias) = machine_of(terminal) else {
+            continue;
+        };
+        let matching = listing["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|peer| peer["name"] == alias);
+        let peers: Vec<_> = matching.collect();
+        if peers.len() != 1
+            || !peer_can_park(peers[0])
+            || core.hello["core"]["id"] == alias
+            || core.hello["core"]["name"] == alias
+        {
+            return Err(unavailable());
+        }
+    }
+    Ok(())
+}
+
+fn stale_identity(message: impl Into<String>) -> Refusal {
+    refuse("HERDR_PARK_STALE", message, json!({"reason":"identity"}))
+}
+
+fn selected_record(core: &Core, address: &str) -> Res<Value> {
+    let record = core
+        .call("terminal.get", json!({"terminal":address}))
+        .map_err(|_| stale_identity(format!("Cannot verify the selected terminal {address}.")))?;
+    if record["address"] != address {
+        return Err(stale_identity(
+            "Core did not return the exact selected address.",
+        ));
+    }
+    Ok(record)
+}
+
+fn check_selected_owner(core: &Core, address: &str, session: &str) -> Res<Value> {
+    let record = selected_record(core, address)?;
+    let identity =
+        json!({"pid":agents::pi_label(&record).map(|p| p["pid"].clone()),"session":session});
+    if record["state"] == "asleep" {
+        agents::validate_sleeping_identity(&record, &identity).map(|_| ())
+    } else {
+        agents::validate_identity(&record, &identity)
+    }
+    .map_err(stale_identity)?;
+    Ok(record)
+}
+
+fn lookup_caller_name(core: &Core, caller: &Caller) -> Option<String> {
+    let record = selected_record(core, caller.terminal).ok()?;
+    let identity = json!({"pid":caller.pid, "session":caller.session});
+    agents::validate_identity(&record, &identity).ok()?;
+    owner_display_name(caller.terminal, &record)
+}
+
+fn check_descendants(ctx: &Context, address: &str, fresh: bool) -> Res<()> {
+    let failure = || {
+        refuse(
+            "HERDR_PARK_FAILED",
+            format!("Cannot verify what {address} owns."),
+            Value::Null,
+        )
+    };
+    let tree = if fresh {
+        let listing = ctx
+            .core
+            .call("terminal.list", json!({"all":true}))
+            .map_err(|_| failure())?;
+        let mut live: HashMap<String, Value> = listing["terminals"]
+            .as_array()
+            .ok_or_else(failure)?
+            .iter()
+            .filter_map(|record| Some((record["address"].as_str()?.to_owned(), record.clone())))
+            .collect();
+        if !live.contains_key(address) {
+            return Err(failure());
+        }
+        // Core lists peers on a best-effort basis. A previously observed live Pi
+        // missing from the list still needs verification, not silent omission.
+        for (terminal, record) in ctx
+            .live
+            .iter()
+            .filter(|(_, record)| alive(record) && crate::descendants::candidate(record))
+        {
+            if !live.contains_key(terminal) {
+                match ctx.core.call("terminal.get", json!({"terminal":terminal})) {
+                    Ok(current) if current["address"] == terminal.as_str() => {
+                        live.insert(terminal.clone(), current);
+                    }
+                    Err(error) if hc::error_kind(&error) == Some("not_found") => {}
+                    _ => return Err(failure()),
+                }
+            }
+        }
+        let candidates: Vec<String> = live
+            .iter()
+            .filter(|(_, record)| alive(record) && crate::descendants::candidate(record))
+            .map(|(terminal, _)| terminal.clone())
+            .collect();
+        let resolved =
+            crate::helper_relations::Cache::default().read(ctx.core, &candidates, &HashMap::new());
+        if candidates.iter().any(|terminal| {
+            let item = &resolved[terminal];
+            item.get("owner").is_none() || item["pending"] == true || !item["error"].is_null()
+        }) {
+            return Err(failure());
+        }
+        crate::descendants::build(&live, &resolved, Some(address))
+    } else {
+        crate::descendants::compute(ctx.core, ctx.live, Some(address))
+    }
+    .map_err(|_| failure())?;
+    let nodes = blocking_nodes(&tree);
+    if !nodes.is_empty() {
+        return Err(refuse(
+            "HERDR_PARK_DESCENDANTS",
+            format!(
+                "{address} still owns {} agent(s); nothing was closed.",
+                nodes.len()
+            ),
+            json!({"nodes":nodes}),
+        ));
+    }
+    Ok(())
+}
+
+fn park_impl(
+    ctx: &Context,
+    authority: ParkAuthority<'_>,
+    address: &str,
+    pid: Option<u64>,
+    session: &str,
+    revision: u64,
+    placement: Option<&Value>,
+    hook: &mut dyn FnMut(Step) -> bool,
+) -> Res<Value> {
+    let (owner_terminal, owner_session) = authority.owner();
+    let name = doc_name(owner_session);
+    let selected_owner_name = if authority.is_user() {
+        require_park_support(ctx.core, address, owner_terminal)?;
+        let record = check_selected_owner(ctx.core, owner_terminal, owner_session)?;
+        owner_display_name(owner_terminal, &record)
+    } else {
+        None
+    };
     let _park = park_claim(ctx.core, &name).ok_or_else(|| {
         refuse(
             "HERDR_PARK_CONFLICT",
@@ -587,6 +948,14 @@ pub fn park_with(
             json!({"reason": "address"}),
         ));
     }
+    if authority.is_user() && record["address"] != address {
+        return Err(stale_identity(
+            "Core did not return the exact selected address.",
+        ));
+    }
+    let pid = pid
+        .or_else(|| agents::pi_label(&record).and_then(|label| label["pid"].as_u64()))
+        .ok_or_else(|| stale_identity("The selected target no longer has a Pi identity."))?;
     let identity = json!({"pid": pid, "session": session});
     let identified = if record["state"] == "asleep" {
         agents::validate_sleeping_identity(&record, &identity).map(|_| ())
@@ -602,47 +971,7 @@ pub fn park_with(
         refuse("HERDR_PARK_STALE", message, json!({"reason": reason}))
     })?;
 
-    // Authority: the recorded owner at this revision, and a helper that is not tamed or the user's.
-    let key = crate::helper_relations::root(address, &record)
-        .and_then(|root| crate::helper_relations::DocKey::from_root(&root))
-        .map_err(|e| refuse("HERDR_PARK_FAILED", e, Value::Null))?;
-    let ownership = ctx.core.call("doc.get", key.args()).map_err(|e| {
-        refuse(
-            "HERDR_PARK_FAILED",
-            format!("Cannot read who owns {address}: {}", rpc_error(&e)),
-            Value::Null,
-        )
-    })?;
-    let resolved = crate::helper_relations::resolve(address, &record, &ownership)
-        .map_err(|e| refuse("HERDR_PARK_FAILED", e, Value::Null))?;
-    if resolved["pending"] == true {
-        return Err(refuse(
-            "HERDR_PARK_STALE",
-            "The agent has not published its Pi identity yet.",
-            json!({"reason": "starting"}),
-        ));
-    }
-    let relation = resolved["kind"].as_str();
-    if resolved["owner"].is_null() || !matches!(relation, Some("subagent" | "replica")) {
-        let relation = (relation == Some("tamed")).then_some("tamed");
-        return Err(refuse(
-            "HERDR_PARK_NOT_HELPER",
-            "Only a sub-agent or replica you started can be parked, not a claimed or user-started agent.",
-            json!({"relation": relation}),
-        ));
-    }
-    let recorded_owner =
-        json!({"terminal": resolved["owner"], "session": resolved["ownerSession"]});
-    if resolved["ownerSession"] != caller.session
-        || crate::helper_relations::revision(&ownership) != revision
-    {
-        return Err(refuse(
-            "HERDR_PARK_NOT_OWNER",
-            "You are not this agent's owner at that revision.",
-            json!({"owner": recorded_owner}),
-        ));
-    }
-    let relation = relation.expect("checked helper relation");
+    let relation = check_ownership(ctx.core, &authority, address, &record, revision)?;
 
     if agents::require_dedicated(placement).is_err() {
         return Err(refuse(
@@ -652,26 +981,7 @@ pub fn park_with(
         ));
     }
 
-    // Nothing below it runs.
-    let tree = crate::descendants::compute(ctx.core, ctx.live, Some(address)).map_err(|e| {
-        refuse(
-            "HERDR_PARK_FAILED",
-            format!("Could not list what {address} owns: {e}"),
-            Value::Null,
-        )
-    })?;
-    let nodes = blocking_nodes(&tree);
-    if !nodes.is_empty() {
-        return Err(refuse(
-            "HERDR_PARK_DESCENDANTS",
-            format!(
-                "{address} still owns {} agent(s); nothing was closed.",
-                nodes.len()
-            ),
-            json!({"nodes": nodes}),
-        ));
-    }
-
+    check_descendants(ctx, address, authority.is_user())?;
     require_idle(ctx, address, &record, &identity, placement)?;
 
     // The recovery record must reopen the same Pi session.
@@ -721,6 +1031,11 @@ pub fn park_with(
     }
 
     // Write ahead.
+    let owner_name = match &authority {
+        ParkAuthority::Agent(caller) => lookup_caller_name(ctx.core, caller),
+        ParkAuthority::User { .. } => selected_owner_name,
+    };
+    let owner = owner_value(owner_terminal, owner_session, owner_name.as_deref());
     let labels = &record["labels"];
     let agent_name = labels["herdr.helper-name"]
         .as_str()
@@ -754,7 +1069,7 @@ pub fn park_with(
         let new = new_id(doc);
         let item = json!({
             "id": new, "name": unique_name(doc, &agent_name), "state": "closing", "relation": relation, "parkedAt": now,
-            "parkedBy": {"terminal": caller.terminal, "session": caller.session},
+            "parkedBy": if authority.is_user() { json!({"user":true}) } else { json!({"terminal":owner_terminal,"session":owner_session}) },
             "child": {
                 "session": session, "sessionFile": file, "folder": folder, "machine": machine.unwrap_or_default(),
                 "model": parsed.model, "thinking": parsed.thinking, "depth": parsed.depth,
@@ -774,22 +1089,61 @@ pub fn park_with(
         ));
     }
 
-    // Recheck, then close exactly as agent.remove does.
-    let recheck = ctx.core.terminal_get(
-        address,
-        &["state", "status", "hold", "labels", "pid", "foreground"],
-    );
-    let still_idle = recheck.as_ref().is_ok_and(|now| {
-        now["state"] == "asleep"
-            || (now["hold"] != true
-                && now["status"]["state"]
-                    .as_str()
-                    .or_else(|| now["status"].as_str())
-                    != Some("working"))
-    });
-    if !still_idle {
+    // Recheck, then close exactly as agent.remove does. The local gate prevents
+    // concurrent ownership mutations through this App during the final checks.
+    let mut gate = None;
+    let preclose = (|| {
+        if let ParkAuthority::User {
+            placement_current, ..
+        } = &authority
+        {
+            gate = Some(crate::ownership_transfer::GATE.try_lock().map_err(|_| {
+                refuse(
+                    "HERDR_PARK_CONFLICT",
+                    "Another ownership change is in progress.",
+                    Value::Null,
+                )
+            })?);
+            check_descendants(ctx, address, true)?;
+            let current = selected_record(ctx.core, address)?;
+            if current["state"] == "asleep" {
+                agents::validate_sleeping_identity(&current, &identity).map(|_| ())
+            } else {
+                agents::validate_identity(&current, &identity)
+            }
+            .map_err(stale_identity)?;
+            if current["recovery"] != record["recovery"] {
+                return Err(stale_identity(
+                    "The selected target's recovery record changed.",
+                ));
+            }
+            require_idle(ctx, address, &current, &identity, placement)?;
+            check_selected_owner(ctx.core, owner_terminal, owner_session)?;
+            check_ownership(ctx.core, &authority, address, &current, revision)?;
+            if !placement_current() {
+                return Err(refuse(
+                    "HERDR_PARK_SPLIT_TAB",
+                    "The agent's tab changed; try again.",
+                    Value::Null,
+                ));
+            }
+        }
+        let current = ctx.core.terminal_get(address, &["state", "status", "hold"]);
+        if !current.as_ref().is_ok_and(|now| {
+            now["state"] == "asleep"
+                || (now["hold"] != true
+                    && now["status"]["state"]
+                        .as_str()
+                        .or_else(|| now["status"].as_str())
+                        != Some("working"))
+        }) {
+            return Err(working("turn", Vec::new()));
+        }
+        Ok(())
+    })();
+    if let Err(failure) = preclose {
         drop_item(ctx.core, &name, &id)?;
-        return Err(working("turn", Vec::new()));
+        return Err(failure);
     }
     let closed = agents::request(
         ctx.core,
@@ -797,16 +1151,27 @@ pub fn park_with(
         &json!({"terminal": address, "pid": pid, "session": session}),
         placement,
         None,
-        agents::ClosedBy::Agent {
-            terminal: caller.terminal,
-            session: caller.session,
+        if authority.is_user() {
+            agents::ClosedBy::User
+        } else {
+            agents::ClosedBy::Agent {
+                terminal: owner_terminal,
+                session: owner_session,
+            }
         },
         &Value::Null,
     );
+    drop(gate);
     let removal = match closed {
         Ok(removal) => removal,
         Err(message) => {
             // Still running: the park never happened. Otherwise reconciliation settles it.
+            if authority.is_user() {
+                return Err(unknown(
+                    "HERDR_PARK_FAILED",
+                    format!("The agent's close was not confirmed: {message}"),
+                ));
+            }
             let running = ctx
                 .core
                 .terminal_get(address, &["state"])
@@ -845,14 +1210,17 @@ pub fn park_with(
     if let Err(error) = committed {
         tracing::warn!("cannot commit parked bookmark {id}: {}", error.message);
     }
-    let (doc, _) = read_document(ctx.core, &name)?;
-    let item = doc["items"].get(&id).cloned().ok_or_else(|| {
-        unknown(
-            "HERDR_PARK_FAILED",
-            "The bookmark disappeared after closing the agent.",
-        )
-    })?;
-    Ok(park_reply(&item, removal.get("exit"), false))
+    let (doc, _) = read_document(ctx.core, &name).map_err(|e| unknown(e.code, e.message))?;
+    let item = doc["items"]
+        .get(&id)
+        .filter(|item| item["state"] == "parked")
+        .ok_or_else(|| {
+            unknown(
+                "HERDR_PARK_FAILED",
+                "The agent closed but its bookmark is not confirmed.",
+            )
+        })?;
+    Ok(park_reply(item, removal.get("exit"), false))
 }
 
 fn park_reply(item: &Value, exit: Option<&Value>, repeated: bool) -> Value {
@@ -990,20 +1358,34 @@ fn reconcile_locked(core: &Core, name: &str, live: &HashMap<String, Value>, sett
 }
 
 /// Every owner's document, at App start and when the user lists them.
-pub fn document_names(core: &Core) -> Vec<String> {
-    core.call("doc.list", json!({"prefix": "hp."}))
-        .ok()
-        .and_then(|listing| listing["docs"].as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+fn document_names(core: &Core) -> Res<Vec<String>> {
+    let listing = core
+        .call("doc.list", json!({"prefix":"hp."}))
+        .map_err(|e| {
+            refuse(
+                "HERDR_PARK_FAILED",
+                format!("Cannot list parked bookmarks: {}", rpc_error(&e)),
+                Value::Null,
+            )
+        })?;
+    let docs = listing["docs"].as_array().ok_or_else(|| {
+        refuse(
+            "HERDR_PARK_FAILED",
+            "Core returned an invalid parked document list.",
+            Value::Null,
+        )
+    })?;
+    Ok(docs
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
         .filter(|name| is_doc_name(name))
-        .collect()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// App start: settle every owner's interrupted parks.
 pub fn reconcile_all(core: &Core, live: &HashMap<String, Value>) {
-    for name in document_names(core) {
+    for name in document_names(core).unwrap_or_default() {
         reconcile_with(core, &name, live, false);
     }
 }
@@ -1033,7 +1415,7 @@ pub fn list(
         }
         (Some(caller), None) => vec![doc_name(caller.session)],
         (None, Some(session)) => vec![doc_name(session)],
-        (None, None) => document_names(core),
+        (None, None) => document_names(core)?,
     };
     let mut out = Vec::new();
     for name in names {
@@ -1069,7 +1451,7 @@ fn locate(core: &Core, caller: Option<&Caller>, id: &str) -> Res<(String, Value)
     };
     let names = match caller {
         Some(caller) => vec![doc_name(caller.session)],
-        None => document_names(core),
+        None => document_names(core)?,
     };
     let mut found = None;
     for name in names {

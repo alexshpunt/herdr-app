@@ -671,6 +671,10 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// Settings' full role data stays on this in-process route, never the control wire.
     WorkflowEditor { action: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
+    /// User-facing parked-agent actions, separate from the verified agent mailbox.
+    ParkedAgents { action: String, args: Value, reply: async_channel::Sender<Value> },
+    /// A worker is about to close a parked selection. Only the window knows its current placement.
+    ValidateParkPlacement { address: String, generation: u64, placement: Value, reply: std::sync::mpsc::Sender<bool> },
     /// A browser pane asked for a new window: a link clicked in the shown tab.
     BrowserLink { url: String, pane: Option<String> },
     /// A link resolved off the UI thread (a file on another machine), to open
@@ -863,6 +867,7 @@ pub struct Snapshot {
     pub apps: Value,
     program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
+    parked_capabilities: std::collections::HashSet<String>,
     pub finished_helpers: Value,
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
@@ -876,7 +881,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), apps: json!({ "apps": [], "available": {} }), program_backgrounds: HashMap::new(), terminals: json!([]), finished_helpers: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, mod_settings: json!([]) }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), apps: json!({ "apps": [], "available": {} }), program_backgrounds: HashMap::new(), terminals: json!([]), parked_capabilities: Default::default(), finished_helpers: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, mod_settings: json!([]) }
     }
 }
 
@@ -903,6 +908,25 @@ struct Relations {
     cache: std::sync::Arc<crate::helper_relations::Cache>,
 }
 
+pub fn parked_agents_changed() {
+    REVISIONS.with_borrow_mut(|r| *r.entry("parkedAgents").or_default() += 1);
+    wake_snapshot_watchers("parkedAgents");
+}
+
+pub fn publish_parked_capabilities(core: Option<&crate::hc::Core>, peers: &Value) -> bool {
+    let mut supported = std::collections::HashSet::new();
+    if core.is_some_and(|core| crate::parked::storage_supported(core) && core.supports(crate::hc::RECOVERY_RECORD)) {
+        supported.insert(String::new());
+        for peer in peers["machines"].as_array().into_iter().flatten().filter(|peer| {
+            peer["temporary"] != true && crate::parked::peer_can_park(peer)
+        }) {
+            if let Some(alias) = peer["name"].as_str() { supported.insert(alias.to_owned()); }
+        }
+    }
+    publish_changed("parkedAgents", |snapshot| {
+        std::mem::replace(&mut snapshot.parked_capabilities, supported) != snapshot.parked_capabilities
+    })
+}
 fn relations_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry("helperRelations").or_default() += 1);
     wake_snapshot_watchers("helperRelations");
@@ -1867,12 +1891,50 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(to_host(&result))
             })
         })
+        .function("parkedAgentsRevision", {
+            let reads = reads.clone();
+            move |_| {
+                REVISIONS.with_borrow(|r| reads.borrow_mut().record("parkedAgents", r));
+                let revision = REVISIONS.with_borrow(|r| r.get("parkedAgents").copied().unwrap_or_default());
+                Ok(HostValue::Number(revision as f64))
+            }
+        })
+        .function("parkedAgentsCapability", {
+            let reads = reads.clone();
+            move |a| {
+                REVISIONS.with_borrow(|r| reads.borrow_mut().record("parkedAgents", r));
+                let terminal = a.string(0)?;
+                let supported = crate::helper_relations::address(terminal).ok().is_some_and(|(alias, _)| {
+                    SNAPSHOT.with_borrow(|snapshot| snapshot.parked_capabilities.contains(alias.unwrap_or_default()))
+                });
+                Ok(HostValue::Bool(supported))
+            }
+        })
+        .async_function("parkedAgents", |a| {
+            let action = a.string(0)?.to_owned();
+            let args = a.get(1).map(from_host).unwrap_or_default();
+            let (tx, rx) = async_channel::bounded(1);
+            let accepted = request_sender().is_some_and(|queue| {
+                queue.try_send(Request::ParkedAgents { action, args, reply: tx }).is_ok()
+            });
+            Ok(async move {
+                let value = if accepted {
+                    rx.recv().await.unwrap_or_else(|_| json!({
+                        "error":"App did not confirm the action.", "code":"HERDR_PARK_FAILED", "effect":"unknown", "data":null
+                    }))
+                } else {
+                    json!({"error":"App is unavailable.", "code":"HERDR_PARK_UNAVAILABLE", "effect":"not-applied", "data":null})
+                };
+                Ok(to_host(&value))
+            })
+        })
         .function("helperRelationsRevision", |_| {
             let revision = REVISIONS.with_borrow(|r| r.get("helperRelations").copied().unwrap_or_default());
             Ok(HostValue::Number(revision as f64))
         })
         .async_function("helperRelations", |a| {
             let terminals = strings(a.get(0));
+            let fresh = matches!(a.get(1).and_then(|options| options.get("fresh")), Some(HostValue::Bool(true)));
             if terminals.len() > 256 { return Err(HostError::new("at most 256 terminals per ownership read")); }
             let (core, cache) = RELATIONS.with_borrow(|slot| {
                 let relations = slot.as_ref()?;
@@ -1889,7 +1951,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             });
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
-                let result = cache.read(&core, &terminals, &observations);
+                let result = cache.read_with_freshness(&core, &terminals, &observations, fresh);
                 let _ = tx.send_blocking(result);
             });
             Ok(async move {
@@ -2148,7 +2210,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 let values = a.get(0).and_then(HostValue::as_array).ok_or_else(|| HostError::new("nextSnapshotChange requires an array of snapshot keys"))?;
                 let keys = values.iter().map(|value| value.as_str().map(str::to_owned).ok_or_else(|| HostError::new("snapshot keys must be strings"))).collect::<Result<Vec<_>, _>>()?;
                 if keys.is_empty() || keys.iter().any(|key| !matches!(key.as_str(),
-                    "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "helperRelations" | "focused" | "layout" | "window")) {
+                    "spaces" | "machines" | "agents" | "panes" | "apps" | "terminals" | "finished_helpers" | "helperRelations" | "parkedAgents" | "focused" | "layout" | "window")) {
                     return Err(HostError::new("nextSnapshotChange requires known snapshot keys"));
                 }
                 let requested = keys.iter().cloned().collect::<std::collections::HashSet<_>>();
