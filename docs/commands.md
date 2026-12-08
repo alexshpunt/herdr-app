@@ -303,7 +303,9 @@ Focus a pane (or the pane showing a terminal).
 
 ## `pane.view`
 
-Show a pane's view: "gui", "tui", "gui-v2" or "toggle". Target a pane or terminal; default: the focused pane. GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI. With view "tui" and recover true, open native confirmation if GUI v2 cannot switch normally.
+Show a tab pane's view: "gui", "tui", "gui-v2" or "toggle". Target a tab pane or its terminal; default: the focused tab pane. Sidebar helper peeks are not switch targets. When a peek has the keyboard, an implicit request is refused instead of switching the tab behind it. Open the helper as a tab to switch or recover it.
+
+GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI. With view "tui" and recover true, open native confirmation if GUI v2 cannot switch normally.
 
 | Argument | Required |
 |---|---|

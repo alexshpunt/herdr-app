@@ -306,7 +306,7 @@ export function playSound(sound: string): null;
  *   pane.header_height {pane?, px?} (a pane header mod sets its own height, e.g. a footer that grows with its content;
  *   px null or missing takes the request back; see "Pane frames" in the guide),
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target},
- *   pane.view {view: "gui" | "tui" | "toggle", pane?, terminal?} (default: focused pane; saved in herdr.view; unavailable GUI falls back to terminal).
+ *   pane.view {view: "gui" | "gui-v2" | "tui" | "toggle", pane?, terminal?, recover?} (tab panes only; default: focused tab pane, unless a sidebar helper peek is on top).
  *   Pane menus get target { pane, terminal }.
  * Apps: app.open {mod, app?, props?, title?, for?, space?, reuse?} (a tab of the agent the pane of `for`
  *   or the focused pane works for; reuse: "agent" | "project" | "none"), app.beside {tab?} (into an
@@ -626,6 +626,9 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** ID of the top keyboard-modal overlay, or null when none is open.
+   *  Absent on older Apps. This does not change the backdrop tab's pane focus. */
+  modal_overlay?: string | null;
   /** Device pixels per logical pixel of the window (1 at 100 %, 1.5 at 150 %), live: it follows a move to another
    *  monitor and the render scale. Layout lengths a mod writes are logical px; read this to draw something whose
    *  unit is a device pixel, such as a one-pixel hatch whose period must keep its proportion to the text.

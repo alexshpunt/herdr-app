@@ -79,10 +79,6 @@ impl AppWindow {
         Some(Target { address, route })
     }
 
-    fn rpc_recovery_shown(&self, pane: &str) -> bool {
-        self.pane_in_shown_tab(pane) || self.peek_pane_is_top_modal(pane)
-    }
-
     fn rpc_recovery_current(&self, pane: &str, target: &Target) -> bool {
         self.rpc_recovery_target(pane).as_ref() == Some(target)
     }
@@ -110,7 +106,7 @@ impl AppWindow {
                 (!self.rpc_recovery_current(pane, &entry.target)
                     || !entry.matches_renderer(self.rpc_renderer(pane, cx))
                     || (matches!(entry.stage, Stage::Confirm { .. })
-                        && !self.rpc_recovery_shown(pane)))
+                        && !self.pane_in_shown_tab(pane)))
                 .then(|| pane.clone())
             })
             .collect();
@@ -151,6 +147,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.pane_in_shown_tab(&pane) {
+            return self.fail("Show this pane before switching it to TUI.");
+        }
         let Some(target) = self.rpc_recovery_target(&pane) else {
             return self.fail("No current GUI v2 Pi in this pane.");
         };
@@ -293,7 +292,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.rpc_recovery_shown(pane) || !self.rpc_recovery_current(pane, target) {
+        if !self.pane_in_shown_tab(pane) || !self.rpc_recovery_current(pane, target) {
             return false;
         }
         if matches!(
@@ -367,7 +366,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.rpc_recovery_shown(&pane)
+        if !self.pane_in_shown_tab(&pane)
             || !self.rpc_recovery_current(&pane, &target)
             || !matches!(self.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Confirm { cancel, .. }) if cancel == expected)
         {
@@ -424,6 +423,31 @@ impl AppWindow {
                 .text_color(c("muted"))
                 .child(text)
         };
+        if self.is_peek_pane(&pane) {
+            let reason = if self.rpc_renderer_failed(&pane, cx) {
+                NO_RENDERER
+            } else if self.live[&target.address]["labels"]["herdr.rpc.error"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            {
+                // The supervisor can keep the route published after losing its broker.
+                // Its normal "Switch to TUI" hint does not apply to a peek.
+                "GUI v2 disconnected"
+            } else {
+                return None;
+            };
+            return Some(
+                section
+                    .child(div().font_weight(Text::Heading.weight()).child(reason))
+                    .child(
+                        notice("Open the helper as a tab to recover it".into())
+                            .id("rpc-peek-recovery-notice")
+                            .role(gpui::Role::Status)
+                            .aria_label("Open the helper as a tab to recover it"),
+                    )
+                    .into_any_element(),
+            );
+        }
         Some(match self.rpc_recovery_stage(&pane, &target, cx) {
             Some(Stage::Confirm { reason: _, cancel, .. }) => {
                 let escape = (pane.clone(), target.clone(), cancel.clone());
@@ -449,19 +473,9 @@ impl AppWindow {
                 .child(notice(error.clone().into())),
             _ => {
                 let reason = self.rpc_recovery_reason(&pane, &target, cx)?;
-                let renderer = self.rpc_renderer(&pane, cx);
                 section
                     .child(div().font_weight(Text::Heading.weight()).child(reason))
                     .child(notice("Choose TUI to recover this pane.".into()))
-                    // Peek has no pane header with the view switch.
-                    .when(self.is_peek_pane(&pane), |s| {
-                        s.child(recovery_button("rpc-peek-tui", "TUI")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.rpc_renderer(&pane, cx) == renderer {
-                                    this.offer_rpc_tui(&pane, &target, window, cx);
-                                }
-                            })))
-                    })
             }
         }.into_any_element())
     }

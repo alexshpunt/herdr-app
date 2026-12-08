@@ -1932,6 +1932,16 @@ impl AppWindow {
         self.kept_pi_exits.retain(|address, _| model.pane_of(address).is_some());
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
+        // A tab takes precedence over a writable peek. Remove the overlay (and
+        // stop its owner streams in the nested sync) before loading a tab copy.
+        if self.peek().is_some_and(|(_, peek)| {
+            self.copies.get(&format!("{}#view", peek.pane)).is_some_and(|copy| {
+                copy.inst.props["rpcReadOnly"] != true && self.tab_hosts_peek_route(&copy.inst)
+            })
+        }) {
+            self.remove_overlay(TERMINAL_PEEK, window, cx);
+            return;
+        }
         let (mut terms, mods_visible) = self.visible();
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
@@ -4289,6 +4299,7 @@ impl AppWindow {
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
+            && !(name == "pane.view" && self.modal_overlay_id() == Some(TERMINAL_PEEK))
             && !(name == "pane.go" && self.focused_block.is_some())
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
@@ -4767,13 +4778,10 @@ impl AppWindow {
                 self.peek_terminal(t, window, cx);
             }
             "pane.view" => {
-                let target = Self::owned(a, "pane")
-                    .or_else(|| Self::arg(a, "terminal").and_then(|t| {
-                        self.swapped.iter().find_map(|(pane, shown)| (shown == t).then(|| pane.clone()))
-                            .or_else(|| self.model.pane_of(t))
-                    }))
-                    .or_else(|| if Self::arg(a, "terminal").is_none() { self.model.focused_pane() } else { None });
-                let Some(pane) = target.filter(|p| !self.is_peek_pane(p)) else { return self.fail("no such terminal pane") };
+                let pane = match self.pane_view_target(a) {
+                    Ok(pane) => pane,
+                    Err(message) => return self.fail(message),
+                };
                 let Some(address) = self.pane_view_address(&pane).filter(|a| self.live.contains_key(a)) else { return self.fail("no running terminal in pane") };
                 let requested = Self::arg(a, "view");
                 let recover = match a.get("recover") {
@@ -5527,6 +5535,9 @@ impl AppWindow {
         if kind == OverlayKind::Toast {
             self.toast_scroll.set_offset(Point::default());
         }
+        if kind.modal_keys() && mods::publish_window(self.window_json(window)) {
+            self.refresh_snapshot_mods(cx);
+        }
         if has_layout {
             self.sync(window, cx);
             if kind.modal_keys()
@@ -5548,14 +5559,51 @@ impl AppWindow {
         self.peek().is_some_and(|(_, peek)| peek.pane == pane)
     }
 
-    fn peek_pane_is_top_modal(&self, pane: &str) -> bool {
-        self.overlays.iter().rfind(|o| o.kind.modal_keys())
-            .and_then(|o| o.peek.as_ref()).is_some_and(|peek| peek.pane == pane)
+    fn modal_overlay_id(&self) -> Option<&str> {
+        self.overlays.iter().rfind(|o| o.kind.modal_keys()).map(|o| o.id.as_str())
+    }
+
+    fn pane_view_target(&self, args: &Value) -> Result<String, &'static str> {
+        const PEEK_UNSUPPORTED: &str = "pane.view only switches tab panes. Open the helper as a tab to recover it.";
+        let target = if let Some(pane) = Self::owned(args, "pane") {
+            if self.is_peek_pane(&pane) { return Err(PEEK_UNSUPPORTED); }
+            Some(pane)
+        } else if let Some(terminal) = Self::arg(args, "terminal") {
+            let pane = self.swapped.iter().find_map(|(pane, shown)| (shown == terminal).then(|| pane.clone()))
+                .or_else(|| self.model.pane_of(terminal));
+            if pane.is_none() && self.peek().is_some_and(|(_, peek)| {
+                self.pane_view_address(&peek.pane).as_deref() == Some(terminal)
+            }) {
+                return Err(PEEK_UNSUPPORTED);
+            }
+            pane
+        } else {
+            if self.modal_overlay_id() == Some(TERMINAL_PEEK) { return Err(PEEK_UNSUPPORTED); }
+            self.model.focused_pane()
+        };
+        target.filter(|p| self.model.tab_of(p).is_some()).ok_or("no such terminal pane")
+    }
+
+    /// The matching tab copy may own a writer even when its pane is hidden.
+    /// Include a shown tab that is about to load in this sync.
+    fn tab_hosts_peek_route(&self, peek: &Instance) -> bool {
+        let Some(address) = peek.props["terminal"].as_str() else { return false };
+        if self.live.get(address).and_then(crate::agents::rpc_pane).is_none() { return false; }
+        self.model.tabs().any(|tab| tab.root.terminals().iter().any(|n| {
+            self.pane_view_address(&n.id).as_deref() == Some(address) &&
+                self.pane_view_instance(&n.id).is_some_and(|wanted| {
+                    self.pane_in_shown_tab(&n.id) ||
+                        self.copies.get(&format!("{}#view", n.id)).is_some_and(|copy| copy.inst == wanted)
+                })
+        }))
     }
 
     fn peek_view(&self) -> Option<(String, Instance)> {
         let (_, peek) = self.peek()?;
-        let instance = self.pane_view_instance(&peek.pane)?;
+        let mut instance = self.pane_view_instance(&peek.pane)?;
+        if self.tab_hosts_peek_route(&instance) {
+            instance.props["rpcReadOnly"] = json!(true);
+        }
         Some((format!("{}#view", peek.pane), instance))
     }
 
@@ -5646,6 +5694,9 @@ impl AppWindow {
                 }
             }
             self.remove_copy(&o.slot, window, cx);
+            if o.kind.modal_keys() && mods::publish_window(self.window_json(window)) {
+                self.refresh_snapshot_mods(cx);
+            }
             if o.layout.is_some() {
                 self.sync(window, cx);
             } else {
@@ -7034,6 +7085,10 @@ impl AppWindow {
     }
 
     fn rpc_view_recovery(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_peek_pane(pane) {
+            return div().size_full().flex().items_center().justify_center()
+                .children(self.render_rpc_recovery(pane, cx)).into_any_element();
+        }
         let address = self.pane_view_address(pane);
         let restartable = address.as_ref().and_then(|a| self.live.get(a)).is_some_and(|r| r["restartable"] == true);
         let recovery = self.render_rpc_recovery(pane, cx);

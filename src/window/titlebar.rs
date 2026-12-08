@@ -96,6 +96,7 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "modal_overlay": self.modal_overlay_id(),
             "scale_factor": window.scale_factor(),
         })
     }
