@@ -176,10 +176,13 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
   const agent = configured ? path.resolve(configured === '~' ? os.homedir() : configured.startsWith('~/') || configured.startsWith('~\\') ? path.join(os.homedir(), configured.slice(2)) : configured) : path.join(os.homedir(), '.pi', 'agent');
   const extensions = path.join(agent, 'extensions');
   const target = path.join(extensions, 'herdr-orchestration');
+  const revisions = path.join(agent, 'herdr-orchestration-revisions');
+  const snapshot = path.join(revisions, revision);
+  const entrypoint = `export { default } from "../../herdr-orchestration-revisions/${revision}/index.ts";\n`;
   const lock = path.join(agent, '.herdr-orchestration-install.lock');
   const token = randomUUID();
   const stage = path.join(agent, `.herdr-orchestration-stage-${token}`);
-  const backup = path.join(agent, `.herdr-orchestration-backup-${token}`);
+  const entryStage = path.join(agent, `.herdr-orchestration-entry-${token}.ts`);
   await fs.mkdir(extensions, { recursive: true });
   let held = false;
   const deadline = Date.now() + 20000;
@@ -201,7 +204,6 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await delay(100);
     }
   }
-  let moved = false;
   try {
     const featurePath = path.join(agent, 'herdr-features.json');
     let previous, missing = false;
@@ -214,44 +216,57 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await fs.writeFile(featureStage, JSON.stringify({ version: 1, ...features, usageSince }), { mode: 0o600, flag: 'wx' });
       await fs.rename(featureStage, featurePath);
     } finally { await fs.rm(featureStage, { force: true }); }
+
     const existing = await optionalStat(target);
-    let metadata;
+    const entry = path.join(target, 'index.ts');
+    let currentEntry;
     if (existing) {
       if (!existing.isDirectory() || existing.isSymbolicLink()) throw new Error(`Refusing to replace an unmanaged Pi extension at ${target}`);
+      let metadata;
       try { metadata = await readJson(path.join(target, marker)); } catch { /* Missing metadata means this is not our directory. */ }
       if (metadata?.owner !== owner || !Array.isArray(metadata.files) || metadata.files.some(name => typeof name !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(name))) throw new Error(`Refusing to replace an unmanaged Pi extension at ${target}`);
       const allowed = new Set([...metadata.files, marker]);
       if ((await fs.readdir(target)).some(name => !allowed.has(name))) throw new Error(`The managed Pi extension contains personal files; move them out of ${target} before updating`);
-      let unchanged = metadata.revision === revision;
+      const stat = await optionalStat(entry);
+      if (stat?.isFile()) currentEntry = await fs.readFile(entry, 'utf8');
+    }
+
+    // Pi caches native ESM dependencies by URL, including across /reload.
+    // Publish the entire graph at a new path outside extension discovery.
+    // Keep old snapshots: live Pis and their published IPC routes still use them.
+    await fs.mkdir(revisions, { recursive: true, mode: 0o700 });
+    if (!(await fs.lstat(revisions)).isDirectory()) throw new Error(`Not a Pi extension revision directory: ${revisions}`);
+    const installed = await optionalStat(snapshot);
+    if (installed) {
+      if (!installed.isDirectory() || (await fs.readdir(snapshot)).length !== files.length) throw new Error(`Invalid Pi extension revision at ${snapshot}`);
       for (const [name, content] of files) {
-        const stat = await optionalStat(path.join(target, name));
-        if (!stat?.isFile() || stat.isSymbolicLink() || await fs.readFile(path.join(target, name), 'utf8') !== content) unchanged = false;
+        const file = path.join(snapshot, name);
+        if (!(await optionalStat(file))?.isFile() || await fs.readFile(file, 'utf8') !== content) throw new Error(`Invalid Pi extension revision file at ${file}`);
       }
-      if (unchanged && metadata.files.length === files.length) {
-        process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed: false, ...runtime }) + '\n');
-        return;
-      }
+    } else {
+      await fs.mkdir(stage, { mode: 0o700 });
+      for (const [name, content] of files) await fs.writeFile(path.join(stage, name), content, { mode: 0o600, flag: 'wx' });
+      await fs.rename(stage, snapshot);
     }
-    // Stage and backup live outside extensions, so Pi never discovers a
-    // temporary second copy while another process starts or reloads.
-    await fs.mkdir(stage, { mode: 0o700 });
-    for (const [name, content] of files) await fs.writeFile(path.join(stage, name), content, { mode: 0o600, flag: 'wx' });
-    await fs.writeFile(path.join(stage, marker), JSON.stringify({ owner, revision, files: files.map(item => item[0]) }), { mode: 0o600, flag: 'wx' });
-    if (existing) { await fs.rename(target, backup); moved = true; }
-    try { await fs.rename(stage, target); }
-    catch (error) {
-      if (moved) {
-        try { await fs.rename(backup, target); moved = false; }
-        catch (restore) { throw new Error(`Pi extension update failed (${error.message}); the previous copy remains at ${backup}: ${restore.message}`); }
-      }
-      throw error;
+
+    // Do not touch the flat helper files left by pre-snapshot installers.
+    // An already running Pi can still import them by their original paths.
+    const changed = currentEntry !== entrypoint;
+    if (!existing) {
+      await fs.mkdir(stage, { mode: 0o700 });
+      await fs.writeFile(path.join(stage, 'index.ts'), entrypoint, { mode: 0o600, flag: 'wx' });
+      await fs.writeFile(path.join(stage, marker), JSON.stringify({ owner, files: ['index.ts'] }), { mode: 0o600, flag: 'wx' });
+      await fs.rename(stage, target);
+    } else if (changed) {
+      await fs.writeFile(entryStage, entrypoint, { mode: 0o600, flag: 'wx' });
+      await fs.rename(entryStage, entry);
     }
-    if (moved) { await fs.rm(backup, { recursive: true }); moved = false; }
-    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed: true, ...runtime }) + '\n');
+    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime }) + '\n');
   } finally {
-    try { await fs.rm(stage, { recursive: true, force: true }); }
-    finally {
-      // Keep a backup if restoring it failed; never discard the last good copy.
+    try {
+      await fs.rm(stage, { recursive: true, force: true });
+      await fs.rm(entryStage, { force: true });
+    } finally {
       if (held) {
         let current;
         try { current = await readJson(lock); } catch { /* Leave an unknown lock alone. */ }

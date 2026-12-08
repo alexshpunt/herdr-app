@@ -405,19 +405,44 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const ctx = activeContext;
     if (ctx) try { await publish(ctx); } catch (value) { report(ctx, value); }
   });
+  const loadIpcModules = () => {
+    const generation = randomUUID();
+    const load = (file: string) => {
+      const url = new URL(file, import.meta.url);
+      url.searchParams.set('load', generation);
+      return importFresh(url.href);
+    };
+    return Promise.all([
+      load('./client.mjs') as Promise<typeof import('./client.mjs')>,
+      load('./orchestration.mjs') as Promise<typeof import('./orchestration.mjs')>,
+      load('./ipc.mjs') as Promise<typeof import('./ipc.mjs')>,
+      load('./inspect.mjs') as Promise<typeof import('./inspect.mjs')>,
+    ]);
+  };
+  let ipcModules: ReturnType<typeof loadIpcModules> | undefined;
+  let importWarned = false;
+  let createInspection: typeof import('./inspect.mjs').createInspection | undefined;
   const initialize = async (ctx: ExtensionContext) => {
+    if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return;
+    let modules;
+    try { modules = await (ipcModules ??= loadIpcModules()); }
+    catch {
+      if (!importWarned) {
+        importWarned = true;
+        ctx.ui.notify('Herdr messaging could not load. Run /reload after the App reinstalls the extension.', 'warning');
+      }
+      return;
+    }
+    const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindPlacement },
+      { startAgentIpc }, inspectionModule] = modules;
+    createInspection = inspectionModule.createInspection;
     activeContext = undefined;
     await publishing.catch(() => {});
     await ipc?.stop(); ipc = undefined;
     client?.close();
     client = undefined; service = undefined; inspection = undefined; selectionError = undefined; lastPublication = '';
-    if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return;
     const session = ctx.sessionManager.getSessionId();
     if (session !== ownerSession) { startup = 'pending'; error = undefined; ownerSession = session; }
-    const suffix = randomUUID();
-    const clientUrl = new URL('./client.mjs', import.meta.url); clientUrl.searchParams.set('load', suffix);
-    const serviceUrl = new URL('./orchestration.mjs', import.meta.url); serviceUrl.searchParams.set('load', suffix);
-    const [{ AppClient, ownsTerminal, workflowSelectionError }, { Orchestrator, bindPlacement }] = await Promise.all([importFresh(clientUrl.href), importFresh(serviceUrl.href)]);
     const rpc = ctx.mode === 'rpc';
     const candidate = new AppClient(bindPlacement, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery'), rpc });
     const owner = await candidate.terminal(undefined, rpc ? ['keep'] : ['keep', 'argv'])
@@ -450,12 +475,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       }
       if (previous.pid === process.pid && previous.session === session && previous.startup === 'started') startup = 'started';
     } catch { /* An unrelated/malformed label cannot establish successful startup. */ }
-    const ipcUrl = new URL('./ipc.mjs', import.meta.url); ipcUrl.searchParams.set('load', suffix);
-    const { startAgentIpc } = await importFresh(ipcUrl.href) as typeof import('./ipc.mjs');
     const currentClient = candidate;
-    const inspectUrl = new URL('./inspect.mjs', import.meta.url); inspectUrl.searchParams.set('load', suffix);
-    const { createInspection, launchAssignmentLabel } = await importFresh(inspectUrl.href) as typeof import('./inspect.mjs');
-    launchAssignment = launchAssignmentLabel(session, owner.labels);
+    launchAssignment = inspectionModule.launchAssignmentLabel(session, owner.labels);
     inspection = createInspection(ctx, () => collectPending(pi.events));
     const currentSession = () => {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
@@ -585,11 +606,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('ui_prompt_start', async event => { inspection?.event(event); });
   pi.on('ui_prompt_end', async event => { inspection?.event(event); });
   pi.on('agent_settled', async event => { inspection?.event(event); });
-  const restoreInspection = async (_event: unknown, ctx: ExtensionContext) => {
-    if (!inspection) return;
-    const url = new URL('./inspect.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
-    const { createInspection } = await importFresh(url.href) as typeof import('./inspect.mjs');
-    inspection = createInspection(ctx, () => collectPending(pi.events));
+  const restoreInspection = (_event: unknown, ctx: ExtensionContext) => {
+    if (inspection && createInspection) inspection = createInspection(ctx, () => collectPending(pi.events));
   };
   pi.on('session_tree', restoreInspection);
   pi.on('session_compact', restoreInspection);

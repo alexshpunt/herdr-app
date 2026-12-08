@@ -316,7 +316,9 @@ function publishedRpcChild(terminal, pid, session) {
 }
 
 export class AppClient {
-  constructor(bindPlacement, pid, session, { recoveryRoot, coreFactory, rpc = false } = {}) {
+  /** @param {{ recoveryRoot?: string, coreFactory?: () => CoreRpc, rpc?: boolean }} [options] */
+  constructor(bindPlacement, pid, session, options = {}) {
+    const { recoveryRoot, coreFactory, rpc = false } = options;
     this.bindPlacement = bindPlacement; this.pid = pid; this.session = session; this.hc = resolveHc();
     this.rpc = rpc;
     this.coreFactory = coreFactory ?? (() => new CoreRpc());
