@@ -107,6 +107,7 @@ function Invoke-Scenario {
 
     $null = Sample-Typography 'chat' 'chat-draft-before-alerts'
     $applied = Sample-Typography 'apply' 'chat-applied-before-alerts'
+    Check 'alerts-before-toggle-raw-font-size' ([IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
     $null = Invoke-AppDo 'app.settings' @{section='alerts'}
     $null = Wait-UiElement @{id='st-sounds'} 'stable' 4000
     $null = Invoke-UiClick @{id='st-sounds'}
@@ -115,8 +116,8 @@ function Invoke-Scenario {
         $null -ne $saved.sounds.enabled -and $saved.sounds.enabled -eq $false
     } 8
     $duringAlerts = [IO.File]::ReadAllText($path)
-    Save-Json 'chat-after-alerts.json' @{fontSizeStayedExponential=($duringAlerts -match '"font_size"\s*:\s*9e0(?=\s*[,}])')}
-    $null = Invoke-AppDo 'app.settings' @{}
+    Check 'alerts-rewrites-equivalent-font-size' ($duringAlerts -match '"font_size"\s*:\s*9(?=\s*[,}])')
+    $null = Invoke-AppDo 'overlay.close' @{id='settings'}
     $undo = Sample-Typography 'undo' 'chat-undo-after-alerts'
     Check 'undo-after-play-sounds-toggle' (
         (Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
