@@ -1,7 +1,7 @@
 // The Settings title bar and its popups/sheets. PiExtensionsSettings owns the machine, registry and active page.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
-import { machines, uiText, uiSize, uiPixels } from "herdr";
+import { machines, settings, uiText, uiSize, uiPixels } from "herdr";
 import { AccountControls, I, CONTROL_HEIGHT, ICON } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
 import { errorText } from "./pi-model.js";
@@ -14,12 +14,43 @@ const SHORTCUT = "pi-focused-project";
 const CLOSE = "st-close";
 const TITLE_HANDLES = [MACHINE, PROJECT, RESET, SHORTCUT, CLOSE];
 const NO_FILL = "#00000000";
+const BUTTON_PAD_X = 6;
+// The filter searches every name; bound the rows and focus handles a single render needs.
+const BROWSE_ROW_LIMIT = 40;
+const FOCUS_RESERVE = 32;
+// Budget the visible path in design pixels. Native text truncation handles glyph widths within each slot.
+const PATH_GAP = 4;
+const PATH_CHEVRON = 12;
+const PATH_ELLIPSIS = 24;
+const PATH_ANCESTOR_MAX = 112;
+const PATH_CURRENT_RESERVE = 144;
+const PATH_GLYPH_BUDGET = 8;
 const projectId = path => `pi-project-select-${path}`;
 const removeId = path => `pi-project-remove-${path}`;
 const icon = (name, color, size = ICON) => svg(I(name)).flex_none().size(uiSize(size)).text_color(color);
 const filterText = input => input.value().trim().toLowerCase();
 const matches = (entry, query) => `${entry.name} ${entry.path}`.toLowerCase().includes(query);
 const countText = count => count == null ? "Count unavailable" : `${count} overridden`;
+
+function pathLabelBudget(name) {
+  return [...name].length * PATH_GLYPH_BUDGET + BUTTON_PAD_X * 2 + 2; // include the focus border
+}
+
+// Keep the root and as much of the contiguous tail as fits after reserving the current folder's label.
+function visibleAncestors(breadcrumbs, width) {
+  const ancestors = breadcrumbs.slice(0, -1).map((crumb, index) => ({ ...crumb, index, width: Math.min(PATH_ANCESTOR_MAX, pathLabelBudget(crumb.name)) }));
+  const current = breadcrumbs.at(-1);
+  const budget = width - Math.min(PATH_CURRENT_RESERVE, pathLabelBudget(current.name));
+  const cost = part => part.width + PATH_CHEVRON;
+  if (ancestors.length <= 1 || ancestors.reduce((sum, part) => sum + cost(part), 0) <= budget) return ancestors;
+
+  const root = ancestors[0];
+  const ellipsis = { width: PATH_ELLIPSIS };
+  let remaining = budget - cost(root) - cost(ellipsis);
+  let first = ancestors.length;
+  while (first > 1 && remaining >= cost(ancestors[first - 1])) remaining -= cost(ancestors[--first]);
+  return [root, ellipsis, ...ancestors.slice(first)];
+}
 
 // A Reset that appears or disappears cannot claim another title-bar control's focus handle.
 class ProjectFocus extends AccountControls {
@@ -60,8 +91,13 @@ export class PiProjectControls {
   }
 
   tick(cx) {
-    this.focus.ensure(cx, Math.max(this.pi.projects.length * 2, this.flow?.listing?.folders.length ?? 0)
-      + (this.flow?.listing?.breadcrumbs.length ?? 0) + 32);
+    if (this.menu === PROJECT && !this.pi.projectSlot) {
+      this.closeMenu(cx, false);
+      this.pi.view.focusSection(cx);
+    }
+    const projectRows = this.menu === PROJECT ? Math.min(this.pi.projects.length, BROWSE_ROW_LIMIT) * 2 : 0;
+    const folderRows = Math.min(this.flow?.listing?.folders.length ?? 0, BROWSE_ROW_LIMIT);
+    this.focus.ensure(cx, Math.max(projectRows, folderRows) + FOCUS_RESERVE);
     this.focus.flush(cx);
     if (this.wantInput) {
       this.wantInput.focus();
@@ -112,9 +148,9 @@ export class PiProjectControls {
     if (!flow || flow.busy) return;
     this.flow = null;
     this.wantInput = null;
-    if (!confirm && flow.type !== "reset") {
+    if (!confirm && flow.type !== "reset" && this.pi.projectSlot) {
       this.openMenu(PROJECT, cx, { filter: flow.filter, returnTo: flow.opener });
-    } else if (flow.type === "reset" && (confirm || !this.pi.resetRows.length)) {
+    } else if (flow.type === "reset" ? confirm || !this.pi.resetRows.length : !this.pi.projectSlot) {
       this.pi.view.focusSection(cx);
     } else {
       this.focus.restore(flow.type === "reset" ? RESET : PROJECT, cx);
@@ -145,7 +181,7 @@ export class PiProjectControls {
   }
 
   button(t, id, label, content, act, { behind = true, enabled = true, color = t.foreground, keys = null, title } = {}) {
-    const box = h_flex().min_w(0).min_h(uiSize(CONTROL_HEIGHT)).px(uiSize(6)).gap(uiSize(6)).items_center().rounded(uiSize(7))
+    const box = h_flex().min_w(0).min_h(uiSize(CONTROL_HEIGHT)).px(uiSize(BUTTON_PAD_X)).gap(uiSize(6)).items_center().rounded(uiSize(7))
       .text_size(uiText.body).text_color(enabled ? color : t.dim).children(content);
     const control = enabled ? this.focus.focusable(t, box, id, act, { behind, keys }).hover(s => s.bg(t.hover)).cursor_pointer() : box.id(id).border_1().border_color(NO_FILL).disabled(true);
     return control.role("button").accessibility_label(label).when(Boolean(title), el => el.tooltip(title));
@@ -228,7 +264,8 @@ export class PiProjectControls {
   projectMenu(t, width) {
     const pi = this.pi;
     const selected = pi.project;
-    const found = pi.projects.filter(entry => matches(entry, filterText(this.projectSearch)));
+    const query = filterText(this.projectSearch);
+    const found = pi.projects.filter(entry => matches(entry, query));
     const global = "pi-project-select-global";
     const add = "pi-project-add";
     this.tabs = [this.projectSearch, global, add];
@@ -237,7 +274,7 @@ export class PiProjectControls {
       this.closeMenu(cx);
       pi.selectProject(entry, cx);
     };
-    const entries = found.map(entry => {
+    const entries = found.slice(0, BROWSE_ROW_LIMIT).map(entry => {
       const id = projectId(entry.path);
       const remove = removeId(entry.path);
       const on = selected?.path === entry.path;
@@ -267,7 +304,9 @@ export class PiProjectControls {
         .child(v_flex().mt(uiSize(4)).pt(uiSize(4)).border_t(1).border_color(t.border)
           .children(entries.length ? entries : [this.copy(t, empty).p(uiSize(8))])))
       .when(Boolean(pi.registryError), el => el.child(this.copy(t, pi.registryError, t.blocked)))
-      .when(entries.length > 0, el => el.child(this.copy(t, `${entries.length} ${entries.length === 1 ? "project" : "projects"}`).px(uiSize(8))));
+      .when(entries.length > 0, el => el.child(this.copy(t, found.length > entries.length
+        ? `Showing ${entries.length} of ${found.length} projects. Refine the search to see others.`
+        : `${entries.length} ${entries.length === 1 ? "project" : "projects"}`).px(uiSize(8))));
   }
 
   copy(t, text, color = t.muted) { return div().text_size(uiText.body).line_height(uiSize(17)).text_color(color).child(text); }
@@ -309,13 +348,49 @@ export class PiProjectControls {
         if (this.flow !== flow) return;
         if (parent && path && listing.parent && !flow.listing) listing = await read(listing.parent);
         if (this.flow !== flow) return;
-        this.focus.ensure(kx, listing.folders.length + listing.breadcrumbs.length + 32);
+        this.focus.ensure(kx, Math.min(listing.folders.length, BROWSE_ROW_LIMIT) + FOCUS_RESERVE);
         flow.listing = listing;
         this.folderSearch.set_value("");
         this.wantInput = this.folderSearch;
       } catch (error) { if (this.flow === flow) flow.error = errorText(error); }
       finally { if (this.flow === flow) { flow.loading = false; kx.notify(); } }
     });
+  }
+
+  folderPath(t, id, flow, tab) {
+    const { listing } = flow;
+    const { breadcrumbs, path } = listing;
+    const enabled = !flow.loading && !flow.busy;
+    const ancestors = visibleAncestors(breadcrumbs, flow.pathWidth ?? 0);
+    const current = breadcrumbs.at(-1);
+    const up = `${id}-up`;
+    tab.push(up);
+    const trail = h_flex().id(`${id}-path`).role("navigation").accessibility_label("Current folder path")
+      .flex_1().min_w(0).items_center().overflow_hidden().text_size(uiText.body)
+      .on_size_change(({ width }, cx) => {
+        if (this.flow !== flow) return;
+        const designWidth = Math.floor(width / settings().zoom / uiPixels(1));
+        if (flow.pathWidth !== designWidth) { flow.pathWidth = designWidth; cx.notify(); }
+      })
+      .children(ancestors.flatMap(crumb => {
+        let element;
+        if (crumb.index === undefined) {
+          element = div().id(`${id}-path-ellipsis`).role("label").accessibility_label("Intermediate folders hidden. Use Up to reach them.")
+            .flex_none().w(uiSize(crumb.width)).text_center().text_color(t.muted).child("…");
+        } else {
+          const part = `${id}-path-${crumb.index}`;
+          tab.push(part);
+          element = this.button(t, part, crumb.name, [div().min_w(0).truncate().child(crumb.name)], (_e, cx) => this.browse(crumb.path, cx),
+            { behind: false, enabled, title: crumb.path }).flex_none().max_w(uiSize(crumb.width));
+        }
+        return [element, icon("chevron-right", t.dim, PATH_CHEVRON)];
+      }))
+      .child(div().id(`${id}-current`).role("label").accessibility_label(path).min_w(0).px(uiSize(BUTTON_PAD_X)).truncate()
+        .font_semibold().text_color(t.foreground).tooltip(path).child(current.name));
+    return h_flex().w_full().gap(uiSize(PATH_GAP)).items_center()
+      .child(this.button(t, up, "Up", [icon("up", t.muted), div().child("Up")],
+        (_e, cx) => this.browse(listing.parent, cx), { behind: false, enabled: Boolean(listing.parent && enabled) }).flex_none())
+      .child(trail);
   }
 
   folderSheet(t, flow, height) {
@@ -334,21 +409,13 @@ export class PiProjectControls {
     }, { primary: true, enabled: Boolean(listing?.parent && !flow.loading && !flow.busy) });
     const body = [];
     if (listing) {
-      const path = h_flex().id(`${id}-path`).flex_1().min_w(0).flex_wrap().items_center()
-        .children(listing.breadcrumbs.map((crumb, i) => {
-          if (i === listing.breadcrumbs.length - 1) return div().id(`${id}-current`).min_w(0).max_w_full().px(uiSize(6)).truncate().text_size(uiText.body).font_semibold().text_color(t.foreground).tooltip(crumb.name).child(crumb.name);
-          const part = `${id}-path-${i}`;
-          tab.push(part);
-          return h_flex().flex_none().max_w_full().items_center().child(this.button(t, part, crumb.name, [div().min_w(0).truncate().child(crumb.name)], (_e, kx) => this.browse(crumb.path, kx),
-            { behind: false, enabled: !flow.loading && !flow.busy })).child(icon("chevron-right", t.dim, 12));
-        }));
-      tab.push(`${id}-up`, this.folderSearch);
-      body.push(h_flex().w_full().gap(uiSize(4)).items_center().child(path).child(this.button(t, `${id}-up`, "Up", [icon("up", t.muted), div().child("Up")],
-        (_e, kx) => this.browse(listing.parent, kx), { behind: false, enabled: Boolean(listing.parent && !flow.loading && !flow.busy) }).flex_none()));
+      body.push(this.folderPath(t, id, flow, tab));
+      tab.push(this.folderSearch);
       body.push(this.search(t, `${id}-filter`, this.folderSearch, "Filter folders"));
-      const folders = listing.folders.filter(entry => matches(entry, filterText(this.folderSearch)));
+      const query = filterText(this.folderSearch);
+      const folders = listing.folders.filter(entry => matches(entry, query));
       body.push(v_flex().id(`${id}-list`).h(Math.max(uiPixels(50), Math.min(uiPixels(200), height - uiPixels(228)))).overflow_y_scrollbar()
-        .border_1().border_color(t.border).rounded(uiSize(7)).bg(t.surface).p(uiSize(4)).children(folders.map(entry => {
+        .border_1().border_color(t.border).rounded(uiSize(7)).bg(t.surface).p(uiSize(4)).children(folders.slice(0, BROWSE_ROW_LIMIT).map(entry => {
           const row = `${id}-open-${entry.path}`;
           tab.push(row);
           choices.push(row);
@@ -356,6 +423,7 @@ export class PiProjectControls {
             div().flex_1().min_w(0).truncate().child(entry.name), ...(entry.git ? [icon("git-branch", t.muted), div().text_size(uiText.secondary).text_color(t.muted).child("Git")] : []),
           ], (_e, kx) => this.browse(entry.path, kx), { behind: false, enabled: !flow.loading && !flow.busy });
         })).when(!folders.length, el => el.child(this.copy(t, "No matching folders.").p(uiSize(8)))));
+      if (folders.length > BROWSE_ROW_LIMIT) body.push(this.copy(t, `Showing ${BROWSE_ROW_LIMIT} of ${folders.length} folders. Refine the filter to see others.`));
     }
     if (flow.loading) body.push(this.copy(t, "Reading folders…"));
     if (flow.error) body.push(this.copy(t, flow.error, t.blocked));

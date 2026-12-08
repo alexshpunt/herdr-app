@@ -143,6 +143,7 @@ export default class Settings extends View {
     this.pi.start(cx, props()?.origin);
     this.mods.start(cx);
     this.account.start(cx);
+    if (isAccountSection(this.section)) this.pi.activateAccount(cx);
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines(cx);
@@ -1405,6 +1406,7 @@ export default class Settings extends View {
       else this.workflow.refresh(cx);
     }
     if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    if (isAccountSection(section)) this.pi.activateAccount(cx);
     this.owner(section)?.show(section, cx);
     cx.notify();
   }
@@ -1470,6 +1472,7 @@ export default class Settings extends View {
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
     const owner = this.owner(this.section);
     const chrome = this.pi.chrome;
+    const feedback = this.pi.feedback;
     const accountModal = isAccountSection(this.section) && this.account.pageSheetOpen;
     const title = chrome.title(t, { width, compact, narrow, accountModal });
     const page = this.section === "look" ? this.look(t, cx)
@@ -1492,6 +1495,9 @@ export default class Settings extends View {
               .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
               .when(index === page.length - 1, el => el.pb(uiSize(compact ? 16 : 22))).child(item))))
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()))
+        .when(Boolean(feedback), el => el.child(div().id("pi-page-feedback").role("status").accessibility_label(feedback)
+          .flex_none().px(uiSize(compact ? 14 : 28)).py(uiSize(8)).bg(t.surface).border_t(1).border_color(t.border)
+          .text_size(uiText.body).text_color(t.muted).child(feedback)))
         .when(Boolean(chrome.actionError), el => el.child(div().id("pi-project-action-error").role("alert").px(uiSize(14)).py(uiSize(8))
           .border_t(1).border_color(t.border).text_size(uiText.body).text_color(t.blocked).child(chrome.actionError))));
     return v_flex().id("settings").relative().track_focus(this.handle).w_full().h(dialogHeight).min_h(0).bg(t.background)

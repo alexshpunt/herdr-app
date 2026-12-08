@@ -1630,11 +1630,12 @@ fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppCon
 fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for (section, project_scope, changed) in [
-        ("look", false, false),
-        ("pi:pi-stereo-view", false, true),
-        ("pi:fixture", true, false),
-        ("pi:fixture", true, true),
+    for (section, project_scope, changed, project_missing) in [
+        ("look", false, false, false),
+        ("pi:pi-stereo-view", false, true, false),
+        ("pi:fixture", true, false, false),
+        ("pi:fixture", true, true, false),
+        ("pi:fixture", true, true, true),
     ] {
         let mut p = props();
         p["section"] = json!(section);
@@ -1649,27 +1650,57 @@ fn settings_scope_and_reset_are_in_the_shared_title_bar(cx: &mut TestAppContext)
         });
         let setup = format!(r#"
             const m = this.pi.model;
-            // Cancel any in-flight host start and stop the queued start from replacing this renderer fixture.
+            if (this.section === "look" && (this.pi.connecting || m.phase !== "idle" || this.pi.accountTarget.model.choice)) {{
+                throw Error("Look started a Pi settings connection");
+            }}
+            // Keep the queued host connection from replacing the deterministic renderer fixture.
+            this.pi.connecting = null;
             m.close();
-            m.select = async () => {{}};
             m.phase = "ready";
             m.client = {{close() {{}}, sweep() {{}}, hello: {{ops: ["projects.list", "projects.browse", "projects.add", "projects.remove", "settings.resetPage"]}}}};
             m.choice = {{machine: null, request: {{}}}};
             const page = {page};
             Object.assign(page, {{source: m, pending: new Set(), reloads: new Map()}});
+            if ({changed}) page.feedback = {{kind: "set", scope: "global", label: page.schema.sections[0].rows[0].label}};
             m.extensions = [page.schema.extension];
             m.pages.set(page.id, page);
-            if (this.section === "look") this.pi.selection = {{path: "/fixture/project", name: "Project"}};
+            if ({project_missing}) this.pi.projectModel.phase = "ready";
+            if (this.section === "look" || {project_missing}) this.pi.selection = {{path: "/fixture/project", name: "Project"}};
         "#);
-        let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&setup)).unwrap();
+        let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&setup)).unwrap();
         let title = tree.find("st-titlebar").expect("every page uses the same title bar");
         let body = tree.find("st-body").expect("settings page");
         let header = &tree[title..body];
         assert!(header.contains("st-target-breadcrumb") && header.contains("st-machine"), "{header}");
         assert_eq!(header.contains("pi-project-popup"), project_scope, "{header}");
         assert_eq!(header.contains("pi-project-global"), !project_scope, "{header}");
-        assert_eq!(header.contains("pi-reset-page"), changed, "{header}");
-        assert_eq!(tree.contains(&format!("schema-pi-{id}-enabled-reset")), changed, "{tree}");
+        let reset_visible = changed && !project_missing;
+        assert_eq!(header.contains("pi-reset-page"), reset_visible, "{header}");
+        assert_eq!(tree.contains(&format!("schema-pi-{id}-enabled-reset")), reset_visible, "{tree}");
+        assert_eq!(tree.contains("pi-page-feedback"), reset_visible, "{tree}");
+        if project_missing {
+            assert!(header.contains("Project: Project"), "{header}");
+            assert!(tree.contains("Fixture extension is not available in this project"), "{tree}");
+            assert!(!tree.contains("Loading Fixture extension"), "{tree}");
+            assert!(!tree.contains("schema-pi-fixture-enabled"), "{tree}");
+        }
+        if section == "pi:fixture" && !changed {
+            let populate = r#"
+                this.pi.projects = Array.from({length: 80}, (_, i) => ({
+                    path: "/fixture/folder-" + i, name: "folder-" + i, overrideCount: 0,
+                }));
+                this.pi.chrome.menu = "pi-project";
+            "#;
+            let root = format!("{setup}{populate}");
+            let picker = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&root)).unwrap();
+            assert!(picker.contains("pi-project-select-/fixture/folder-0"), "{picker}");
+            assert!(picker.contains("pi-project-select-/fixture/folder-39"), "{picker}");
+            assert!(!picker.contains("pi-project-select-/fixture/folder-40"), "{picker}");
+            let filtered = format!(r#"{root} this.pi.chrome.projectSearch.set_value("folder-79");"#);
+            let picker = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&filtered)).unwrap();
+            assert!(picker.contains("pi-project-select-/fixture/folder-79"), "{picker}");
+            assert!(!picker.contains("pi-project-select-/fixture/folder-0"), "{picker}");
+        }
     }
 }
 

@@ -35,7 +35,7 @@ export function errorText(error) {
     case "TARGET_UNTRUSTED": return "This project is not trusted in Pi, so its settings cannot be changed here.";
     case "SCOPE_UNAVAILABLE": return "This setting does not exist in that scope.";
     case "TIMEOUT": return "The settings service did not answer. The change may or may not be saved; the page shows what is saved now.";
-    case "HOST_UNAVAILABLE": return "The settings service stopped. Reopen Settings to start it again.";
+    case "HOST_UNAVAILABLE": return "The connection to the settings service was lost. Try again.";
     case "PI_NOT_RUNNING": return "That Pi is no longer running. Choose another one.";
     case "TARGET_NOT_FOUND": return "That folder is not on this machine any more. Choose another one.";
     case "TARGET_AMBIGUOUS": return "That Pi did not say which settings folder it uses. Choose its machine and project instead.";
@@ -136,7 +136,17 @@ export class PiSettingsModel {
     this.phase = "connecting";
     this.changed();
     const target = this.target;
-    const client = new HostClient(() => this.open(choice.machine));
+    const client = new HostClient(() => this.open(choice.machine), error => {
+      if (generation !== this.generation || this.phase !== "ready") return;
+      const pendingWrite = [...this.pages.values()].some(page => page.pending.size > 0);
+      this.connectionFailed(error, pendingWrite);
+      for (const page of this.pages.values()) {
+        page.status = "failed";
+        page.error = this.error.message;
+        page.feedback = null;
+      }
+      this.changed();
+    });
     this.client = client;
     try {
       await client.start();
@@ -146,16 +156,23 @@ export class PiSettingsModel {
       this.resolved = resolved.target;
       const listing = await client.call("settings.list", { target });
       if (generation !== this.generation) return;
+      if (client.exited) throw client.exited;
       this.extensions = listing.extensions.filter(extension => extension.enabled !== false);
       this.problems = listing.problems ?? [];
       this.phase = "ready";
     } catch (error) {
       if (generation !== this.generation) return;
-      this.phase = "failed";
-      this.error = { code: error?.code ?? "INTERNAL", message: error?.code === "HOST_NOT_INSTALLED" ? error.message : errorText(error), details: error?.details };
+      this.connectionFailed(error);
       client.close();
     }
     this.changed();
+  }
+
+  connectionFailed(error, pendingWrite = false) {
+    const code = error?.code ?? "INTERNAL";
+    const message = ["HOST_NOT_INSTALLED", "HOST_UNAVAILABLE"].includes(code) ? error.message : errorText(error);
+    this.phase = "failed";
+    this.error = { code, message: pendingWrite ? `${message} Some changes may not have been saved.` : message, details: error?.details };
   }
 
   close() {
@@ -219,7 +236,7 @@ export class PiSettingsModel {
     const generation = this.generation;
     try {
       const listing = await this.client.call("settings.list", { target: this.target });
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || this.phase !== "ready") return;
       const extensions = listing.extensions.filter(extension => extension.enabled !== false);
       const problems = listing.problems ?? [];
       if (JSON.stringify([extensions, problems]) !== JSON.stringify([this.extensions, this.problems])) {
@@ -261,7 +278,7 @@ export class PiSettingsModel {
     return {
       client,
       target,
-      current: () => client !== null && client === this.client && page === this.page(page.id),
+      current: () => this.phase === "ready" && client !== null && client === this.client && page === this.page(page.id),
     };
   }
 
@@ -301,11 +318,18 @@ export class PiSettingsModel {
   setScope(page, scope) {
     if (scope === page.scope || !this.scopes(page).includes(scope)) return;
     page.scope = scope;
+    page.feedback = null;
     // A refused value belongs to the scope it was typed in.
     page.drafts = {};
     page.rowErrors = {};
     page.refused.clear();
     this.changed();
+  }
+
+  /** The last confirmed change in this page's visible scope, not an optimistic or partial write. */
+  writeFeedback(page) {
+    const feedback = page?.feedback;
+    return feedback && feedback.scope === page.scope && !page.pending.size ? feedback : null;
   }
 
   /** Save one row. The value stays as it was until the service confirms; a failure is shown at the row. */
@@ -346,6 +370,7 @@ export class PiSettingsModel {
         if (!request.current()) return;
         this.applyWrite(page, scope, result);
         this.recordResets(page, scope, Object.keys(result.values), result.reload);
+        if (page.scope === scope) page.feedback = { kind: "reset-page", scope, label: page.schema.extension.title };
       } catch (error) {
         if (!request.current()) return;
         if (error?.code === "EXTENSION_NOT_FOUND") { this.markGone(page.id); return; }
@@ -408,7 +433,10 @@ export class PiSettingsModel {
         if (!request.current()) return;
         this.applyWrite(page, scope, result);
         this.recordReload(page, scope, rowId, result.reload);
-        if (page.scope === scope) this.discardSavedDraft(page, rowId);
+        if (page.scope === scope) {
+          this.discardSavedDraft(page, rowId);
+          if (row && op !== "settings.resetSection") page.feedback = { kind: op === "settings.set" ? "set" : "reset-row", scope, label: row.label };
+        }
         try {
           await this.readStores(page, request, this.scopes(page).filter(candidate => candidate !== scope));
         } catch {
@@ -434,7 +462,10 @@ export class PiSettingsModel {
     this.changed();
     return this.enqueue(async () => {
       try {
-        if (request.current()) await write();
+        if (request.current()) {
+          page.feedback = null;
+          await write();
+        }
       } finally {
         page.pending.delete(rowId);
         if (request.client === this.client) this.changed();
@@ -443,6 +474,7 @@ export class PiSettingsModel {
   }
 
   refuseWrite(page, rowId, error) {
+    page.feedback = null;
     page.rowErrors[rowId] = error;
     this.changed();
     return Promise.resolve();

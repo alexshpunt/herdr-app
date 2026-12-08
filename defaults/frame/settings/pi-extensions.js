@@ -32,6 +32,8 @@ export class PiExtensionsSettings {
       choose: (choice, cx) => { if (choice) cx.spawn(async kx => { await this.accountTarget.model.select(choice); kx.notify(); }); },
     };
     this.chrome = new PiProjectControls(this);
+    this.machine = null;
+    this.connecting = null;
     this.projects = [];
     this.selection = null;
     this.revisions = new Map();
@@ -40,16 +42,33 @@ export class PiExtensionsSettings {
 
   owns(section) { return isPiSection(section); }
   navGroups() { return piNavGroups(this.model); }
-  get machine() { return this.model.machine; }
   get project() { return this.projects.find(item => samePath(item.path, this.selection?.path)) ?? this.selection; }
   get hasProjects() { return PROJECT_OPS.every(op => this.model.supports(op)); }
   get id() { return this.view.section.startsWith("pi:") ? this.view.section.slice(3) : null; }
   get globalPage() { return this.id ? this.model.page(this.id) : null; }
-  get projectSlot() { return this.hasProjects && this.globalPage?.schema?.scopes?.includes("project") === true; }
+  get projectSlot() { return this.model.phase === "ready" && this.hasProjects && this.globalPage?.schema?.scopes?.includes("project") === true; }
   get editingProject() { return this.projectSlot && Boolean(this.selection); }
   get activeModel() { return this.editingProject ? this.projectModel : this.model; }
-  get currentPage() { return this.id ? this.activeModel.page(this.id) : null; }
-  get resetRows() { return this.currentPage?.status === "ready" ? this.activeModel.resettableRows(this.currentPage) : []; }
+  get currentPage() {
+    const id = this.id;
+    const model = this.activeModel;
+    return id && model.extensions.some(extension => extension.id === id) ? model.page(id) : null;
+  }
+  get resetRows() {
+    const model = this.activeModel;
+    const page = this.currentPage;
+    return model.phase === "ready" && page?.status === "ready" ? model.resettableRows(page) : [];
+  }
+  get feedback() {
+    if (this.activeModel.phase !== "ready") return null;
+    const write = this.activeModel.writeFeedback(this.currentPage);
+    if (!write) return null;
+    const { kind, label, scope } = write;
+    const project = scope === "project";
+    if (kind === "reset-page") return `${label} reset to ${project ? "Global" : "defaults"}.`;
+    if (kind === "reset-row") return `${label} reset to ${project ? "the global value" : "its default"}.`;
+    return `${label} saved ${project ? `for ${this.project.name}` : "in Global"}.`;
+  }
   get busy() { return [this.model, this.projectModel].some(m => [...m.pages.values()].some(p => p.pending.size > 0)); }
   get shortcut() {
     if (!this.projectSlot || this.origin?.machine !== this.machine) return null;
@@ -64,30 +83,48 @@ export class PiExtensionsSettings {
     const record = wanted ? terminals().find(terminal => terminal.address === wanted) : null;
     const located = locateTarget(record);
     this.origin = located.kind === "pi" ? located : null;
-    if (this.origin) this.accountTarget.choose(candidates({ terminals: [record] })[0], cx);
-    this.selectMachine(machineOf(wanted), cx);
+    this.accountChoice = this.origin ? candidates({ terminals: [record] })[0] : null;
+    this.machine = machineOf(wanted);
+    this.show(this.view.section, cx);
+  }
+
+  activateAccount(cx) {
+    const choice = this.accountChoice;
+    this.accountChoice = null;
+    if (choice && !this.accountTarget.model.choice) this.accountTarget.choose(choice, cx);
   }
 
   selectMachine(machine, cx) {
-    if (this.busy) return;
+    if (this.busy || this.machine === machine) return;
+    this.machine = machine;
+    this.connecting = null;
+    this.model.close();
+    this.model.reset();
     this.selection = null;
     this.fromFocusedPi = false;
     this.projects = [];
     this.registryError = null;
+    this.registryLoaded = false;
     this.registryRequest = null;
     this.revisions.clear();
     this.projectModel.close();
     this.controls.forget("pi:");
+    this.show(this.view.section, cx);
+    cx.notify();
+  }
+
+  connectMachine(cx) {
+    if (this.connecting) return;
+    const machine = this.machine;
     const choice = { id: `default:${machine ?? ""}`, kind: "default", machine, request: {} };
+    this.connecting = choice;
+    this.registryRequest = null;
     cx.spawn(async kx => {
+      if (this.connecting !== choice) return;
       await this.model.select(choice);
-      if (this.model.choice !== choice || !this.model.client) return;
-      if (this.view.section === PI_SECTION && this.model.extensions.length) {
-        this.view.showSection(piSection(this.model.extensions[0].id), kx);
-      } else {
-        await this.loadVisible(kx);
-      }
-      if (this.hasProjects) this.refreshProjects();
+      if (this.connecting !== choice) return;
+      this.connecting = null;
+      if (this.model.phase === "ready") this.show(this.view.section, kx);
       kx.notify();
     });
   }
@@ -113,13 +150,14 @@ export class PiExtensionsSettings {
   }
 
   async refreshProjects() {
-    if (!this.hasProjects) return;
+    if (this.model.phase !== "ready" || !this.hasProjects) return;
     if (this.registryRequest) return this.registryRequest;
     const choice = this.model.choice;
     const generation = this.model.generation;
     this.registryRequest = this.model.listProjects().then(({ projects }) => {
       if (this.model.generation !== generation) return;
       this.projects = projects;
+      this.registryLoaded = true;
       this.registryError = null;
     }, error => {
       if (this.model.generation === generation) this.registryError = errorText(error);
@@ -146,13 +184,14 @@ export class PiExtensionsSettings {
   }
 
   close() {
+    this.connecting = null;
     for (const m of [this.model, this.projectModel, this.accountTarget.model]) m.close();
   }
 
   tick(cx) {
     for (const m of [this.model, this.projectModel, this.accountTarget.model]) m.sweep();
     this.chrome.tick(cx);
-    this.refreshCounts();
+    if (this.editingProject) this.refreshCounts();
     if (this.owns(this.view.section) && Date.now() - this.listedAt >= RELIST_MS) {
       this.listedAt = Date.now();
       this.model.relist();
@@ -165,23 +204,34 @@ export class PiExtensionsSettings {
   }
 
   show(section, cx) {
-    if (section === PI_SECTION && this.model.phase === "ready" && this.model.extensions.length) {
+    if (!this.owns(section)) return;
+    if (this.model.phase === "idle") { this.connectMachine(cx); return; }
+    if (this.model.phase !== "ready") return;
+    if (section === PI_SECTION && this.model.extensions.length) {
       this.view.showSection(piSection(this.model.extensions[0].id), cx);
       return;
     }
-    if (section.startsWith("pi:")) cx.spawn(kx => this.loadVisible(kx));
+    if (section.startsWith("pi:")) {
+      const page = this.currentPage;
+      if (page) page.feedback = null;
+      cx.spawn(kx => this.loadVisible(kx));
+    }
   }
 
   async loadVisible(cx) {
     const id = this.id;
-    if (!id || this.model.phase !== "ready") return;
+    if (!id || this.model.phase !== "ready" || !this.model.extensions.some(extension => extension.id === id)) return;
     const machine = this.model.generation;
     // The Global schema tells the breadcrumb whether this page even has a project scope.
     if (!this.model.page(id)?.schema || !this.editingProject) await this.model.load(id);
     if (id !== this.id || machine !== this.model.generation) return;
+    if (this.projectSlot && !this.registryLoaded) this.refreshProjects();
     const target = this.activeModel;
     const generation = target.generation;
-    if (this.editingProject) await target.load(id);
+    if (this.editingProject) {
+      if (target.phase !== "ready" || !target.extensions.some(extension => extension.id === id)) return;
+      await target.load(id);
+    }
     if (id !== this.id || generation !== target.generation || target !== this.activeModel) return;
     const page = target.page(id);
     if (page) {
@@ -201,18 +251,22 @@ export class PiExtensionsSettings {
     return this.controls.message(t, missing ? "The settings service is not installed here" : "Could not reach the settings service",
       missing ? `Install Pierdr's settings host on ${machine}, then try again.` : m.error?.message,
       [this.controls.button(t, "pi-retry", "Try again", cx, (_e, kx) => m === this.projectModel
-        ? this.selectProject(this.selection, kx, { fromFocusedPi: this.fromFocusedPi, retry: true }) : this.selectMachine(this.machine, kx), { primary: true })]);
+        ? this.selectProject(this.selection, kx, { fromFocusedPi: this.fromFocusedPi, retry: true }) : this.connectMachine(kx), { primary: true })]);
   }
 
   render(t, section, cx) {
     const controls = this.controls;
     controls.begin(cx);
     const m = this.activeModel;
+    if (this.model.phase === "failed") return [this.failed(t, cx, this.model)];
     if (m.phase === "idle" || m.phase === "connecting") return [controls.message(t, "Connecting…", `Starting the settings service on ${machineLabel(this.machine)}.`)];
     if (m.phase === "failed") return [this.failed(t, cx, m)];
     if (section === PI_SECTION) return [controls.message(t, "Pi extensions", "No installed extensions on this machine publish settings that Herdr can draw.")];
     const extension = this.model.extensions.find(candidate => candidate.id === this.id);
     if (!extension) return [controls.message(t, "This extension is not available", "It is not installed or enabled for this Pi any more.")];
+    if (this.editingProject && !m.extensions.some(candidate => candidate.id === this.id)) {
+      return [controls.message(t, `${extension.title} is not available in this project`, "It is not installed or enabled for this project.")];
+    }
     const page = this.currentPage;
     // The project model reads both stores asynchronously. Never draw the Global controls under a project breadcrumb.
     if (!page || page.status === "loading" || (this.editingProject && page.scope !== "project" && page.status === "ready")) {

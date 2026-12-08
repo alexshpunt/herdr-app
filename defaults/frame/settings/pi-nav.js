@@ -21,6 +21,7 @@ export function piNavEntries(model) {
 /** The navigation groups: one heading over the Pi's extensions, and no heading at all when there is nothing under it
  *  (a Pi whose packages publish no settings). */
 export function piNavGroups(model) {
+  if (model.phase === "idle") return [{ entries: [{ id: PI_SECTION, title: "Pi extensions", icon: "package" }] }];
   const entries = piNavEntries(model);
   return entries.length ? [{ heading: "Pi extensions", entries }] : [];
 }
