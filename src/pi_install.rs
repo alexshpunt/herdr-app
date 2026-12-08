@@ -480,7 +480,7 @@ const NEVER_RECORDED_ENV: &[&str] = &[
     "AI_AGENT",
 ];
 
-fn recordable_env(name: &str) -> bool {
+pub(crate) fn recordable_env(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     RECOVERY_ENV.contains(&name)
         && !NEVER_RECORDED_ENV.contains(&name)

@@ -229,7 +229,7 @@ pub fn summary(address: &str, record: &Value, placement: Option<&Value>) -> Valu
     value
 }
 
-fn exact_address(address: &str) -> bool {
+pub(crate) fn exact_address(address: &str) -> bool {
     let id = address.split_once('/').map_or(
         address,
         |(machine, id)| if machine.is_empty() { "" } else { id },
@@ -429,7 +429,7 @@ fn ensure_send_time(deadline: u64) -> Result<(), String> {
     if now_ms() >= deadline { Err("The send deadline expired; no message was sent".into()) } else { Ok(()) }
 }
 
-fn validate_sleeping_identity(record: &Value, args: &Value) -> Result<Value, String> {
+pub(crate) fn validate_sleeping_identity(record: &Value, args: &Value) -> Result<Value, String> {
     if !sleeping_pi(record) {
         return Err("The agent is no longer asleep; inspect it again".into());
     }

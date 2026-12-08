@@ -161,7 +161,7 @@ function readOnlyRequest(wire) {
   return wire.ls === true
     // A snapshot only writes an inert file. It cannot launch Pi and is not
     // evidence of an admitted agent launch in the recovery journal.
-    || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.descendants', 'agent.history'].includes(wire.do)
+    || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.descendants', 'agent.history', 'agent.parked'].includes(wire.do)
     || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'doc.get'].includes(wire.args?.method));
 }
 
@@ -255,6 +255,10 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
         const error = new Error(typeof result.result.error === 'string' ? result.result.error : JSON.stringify(result.result.error));
         if (result.result.code === 'HERDR_RECEIPT_REFUSED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'storage', refusedRequestId: id });
         if (result.result.code === 'HERDR_DEADLINE_BEFORE_DISPATCH' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
+        // A park or restore the App refused changed nothing: report it as a refusal with its cause.
+        if (typeof result.result.code === 'string' && result.result.code.startsWith('HERDR_PARK_') && result.result.effect === 'not-applied') {
+          Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
+        }
         if (wire.do === 'agent.send' && result.result.code === 'HERDR_WAKE_FAILED' && result.result.effect === 'message-not-sent') Object.assign(error, { code: 'HERDR_WAKE_FAILED', effect: 'message-not-sent' });
         throw error;
       }
@@ -355,7 +359,7 @@ export class AppClient {
         // A completed direct send receipt can confirm that wake failed before
         // delivery; it does not claim that the wake had no lifecycle effect.
         const wakeFailed = operation === 'agent.send' && tracker.admittedMutation === 1 && error?.code === 'HERDR_WAKE_FAILED' && error.effect === 'message-not-sent';
-        const failure = { code: wakeFailed ? 'HERDR_WAKE_FAILED' : safe ? 'HERDR_NOT_SUBMITTED' : 'HERDR_OUTCOME_UNKNOWN', effect: wakeFailed ? 'message-not-sent' : safe ? 'not-applied' : 'unknown', ...(safe && error.reason ? { reason: error.reason } : {}), message: error?.message ?? String(error), requestId: id };
+        const failure = { code: wakeFailed ? 'HERDR_WAKE_FAILED' : safe ? 'HERDR_NOT_SUBMITTED' : 'HERDR_OUTCOME_UNKNOWN', effect: wakeFailed ? 'message-not-sent' : safe ? 'not-applied' : 'unknown', ...(safe && error.reason ? { reason: error.reason } : {}), ...(safe && error.refusal ? { refusal: error.refusal } : {}), message: error?.message ?? String(error), requestId: id };
         try {
           await this.journal.fail(id, failure);
           const saved = (await this.journal.list()).find(item => item.id === id);
@@ -455,7 +459,8 @@ export class AppClient {
   async command(name, args = {}) {
     const launch = ['space.new', 'tab.new', 'pane.split', 'terminal.open', 'workflow.snapshot'].includes(name);
     // Sending can include a sleeping Pi's wake and startup as well as delivery.
-    return this.app(['do', name, JSON.stringify(args)], { timeout: launch ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
+    // Restoring starts a Pi and waits for it to publish its session, like a launch.
+    return this.app(['do', name, JSON.stringify(args)], { timeout: launch || name === 'agent.restore' ? 100000 : name === 'agent.send' ? 70000 : name.startsWith('agent.') ? 35000 : 15000 });
   }
   async ownershipReport({ id, target, revision, report }) {
     const input = { id, target, revision, report, claimant: { pid: this.pid, session: this.session } };

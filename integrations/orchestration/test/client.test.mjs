@@ -598,6 +598,47 @@ test('a confirmed wake failure preserves the reason and message effect, but not 
   }
 });
 
+test('an App refusal of a park keeps its code and blocking items and counts as not applied', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'herdr-park-refusal-'));
+  const previous = process.env.HC_TERMINAL_ID;
+  const documents = new Map();
+  const data = { reason: 'pending', items: [{ kind: 'shell', summary: 'npm test' }] };
+  const mailbox = fixture({ refusal: { error: 'The helper has pending work', code: 'HERDR_PARK_WORKING', effect: 'not-applied', data } });
+  const core = { close() {}, async call(method, args) {
+    if (args.name?.startsWith('hr.')) {
+      if (method === 'doc.set') { documents.set(args.name, { version: 1, value: args.value }); return {}; }
+      if (method === 'doc.get') return documents.get(args.name) ?? { version: 0, value: null };
+    }
+    return mailbox.call(method, args);
+  } };
+  try {
+    process.env.HC_TERMINAL_ID = 't1';
+    const app = new AppClient(() => {}, 12, 'session-a', { recoveryRoot: root, coreFactory: () => core });
+    app.owner = async () => ({ labels: { 'herdr.app': JSON.stringify({ ...route, receipts: 1 }) } });
+    let failure;
+    try { await app.tracked('agent.park', null, () => app.command('agent.park', { terminal: 'workstation/t2', pid: 7, session: 's', revision: 0 })); }
+    catch (error) { failure = error; }
+    assert.equal(failure.code, 'HERDR_NOT_SUBMITTED');
+    assert.equal(failure.effect, 'not-applied');
+    assert.equal(failure.reason, 'refused');
+    assert.deepEqual(failure.refusal, { code: 'HERDR_PARK_WORKING', data });
+    const [entry] = await app.recoveryList();
+    assert.equal(entry.state, 'error');
+    assert.deepEqual(entry.error.refusal, { code: 'HERDR_PARK_WORKING', data });
+    await app.recoveryAck({ items: [{ id: entry.id, revision: entry.revision }] });
+    // The same refusal inside a composite call that already changed something stays unknown.
+    let composite;
+    try { await app.tracked('agent.subagent', null, () => {
+      app.tracking.getStore().admittedMutation = 1;
+      return app.command('agent.park', { terminal: 'workstation/t2', pid: 7, session: 's', revision: 0 });
+    }); } catch (error) { composite = error; }
+    assert.equal(composite.code, 'HERDR_OUTCOME_UNKNOWN');
+  } finally {
+    if (previous === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('tracked refusals retain the reason for a safe recovery action', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-tracked-reasons-'));
   try {

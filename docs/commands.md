@@ -673,6 +673,43 @@ Close the inspected Pi agent's dedicated single-pane tab, ending the agent if ne
 | `pid` | yes |
 | `session` | yes |
 
+## `agent.park`
+
+Close the caller's own idle sub-agent or replica for good and keep a bookmark of it, so its owner can restore it later on the same Pi session. Only the recorded owner at that revision may park; a claimed or user-started agent, an agent in a split tab, one with live descendants, running work, an open task or no reopenable Pi session is refused with its cause and the blocking items, and nothing is closed. Agents only: the user closes an agent from the App.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `pid` | yes |
+| `session` | yes |
+| `revision` | yes |
+
+## `agent.parked`
+
+List parked bookmarks: an agent sees its own; the user sees every owner's, or one owner session's with owner, and a bookmark whose owner has no live Pi is marked ownerClosed. Never returns the recovery command or environment.
+
+| Argument | Required |
+|---|---|
+| `owner` | no |
+
+## `agent.restore`
+
+Start a parked agent again from its bookmark on the same Pi session, in a new unfocused space named after it. An agent restores its own bookmark and owns the result with the bookmark's relation; the optional message is its first task, tagged with the sender. The user restores any bookmark as a user-owned agent; its owner can claim it with tame. Refused while any live terminal runs that session, when its machine, folder or session file is gone, or while another restore of it runs. A repeated requestId is the same restore.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `requestId` | no |
+| `message` | no |
+
+## `agent.parked.forget`
+
+Delete a parked bookmark for good (the Pi session file stays on disk). Refused while it is being restored.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
 ## `workflow.get`
 
 Read the persisted workflow profiles: each one's id, name, description of when to use it, primary model, startup-only fallback model, and thinking level.

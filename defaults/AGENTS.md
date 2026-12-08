@@ -1158,6 +1158,11 @@ The main ones:
   `agent.remove {terminal, pid, session}` closes that agent's dedicated single-pane tab, ending the agent if needed.
   If the matching Pi has finished and its tab is already gone, removal succeeds. Changed identities and tabs with
   sibling panes are rejected. Inspect again after an unknown outcome before retrying.
+  `agent.park {terminal, pid, session, revision}` is for an agent that closes its own idle sub-agent or replica and keeps a
+  bookmark of it (nothing is closed when it refuses, and the refusal names the blocking items). `agent.parked` lists the
+  bookmarks, `agent.restore {id, requestId?, message?}` starts the agent again on the same Pi session in a new unfocused
+  space, and `agent.parked.forget {id}` drops one. From `herdr-app do`, the user lists every owner's bookmarks and restores
+  one as a user-owned agent.
 - Workflow: `workflow.get` reads the persisted profile table (id, name, description of when to use it, models,
   thinking); `workflow.set {profile, model?, fallbackModel?, thinking?, name?, description?}` changes one profile
   atomically, keeping omitted fields. Use `provider/model` ids; pass fallbackModel null to disable it; description

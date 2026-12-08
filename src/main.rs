@@ -5,6 +5,7 @@ mod agents;
 mod app_mailbox;
 mod descendants;
 mod helper_relations;
+mod parked;
 mod ownership_transfer;
 mod apps;
 mod badge;
