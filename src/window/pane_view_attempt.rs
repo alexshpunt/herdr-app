@@ -276,7 +276,8 @@ fn destination_outcome(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Attempt, destination_outcome, reason};
+    use serde_json::{Value, json};
 
     fn attempt(view: &'static str) -> Attempt {
         Attempt {
