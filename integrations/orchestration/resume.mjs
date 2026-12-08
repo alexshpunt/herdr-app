@@ -15,13 +15,11 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreRpc, ownsTerminal } from './client.mjs';
-import { FALLBACK_READY, launchEnv, loginLaunchPrefix, supportsLoginFallback } from './recovery-record.mjs';
 import { watchShutdownSignals } from './interrupted-turn.mjs';
 
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
 export const RECOVERY_FEATURE = 'recovery_record';
-export { loginLaunchPrefix };
 function inShell(argv) {
   const launcher = readFileSync(new URL('./launch-shell.sh', import.meta.url), 'utf8');
   return ['sh', '-c', launcher, 'sh', ...argv];
@@ -61,11 +59,14 @@ const isConflict = error => error?.code === 'conflict' || /revision/i.test(error
 
 /**
  * Keep the core's recovery command in step with the session this Pi shows.
+ * `recoveryRecord` comes from the same statically loaded entry point that creates this instance.
  * `core(method, params)` reaches the terminal's core; tests replace it. It answers `hello`,
  * `terminal.get` and `terminal.keep`.
+ * @param {typeof import('./recovery-record.mjs')} recoveryRecord
  */
-export function createResume({ pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false,
+export function createResume(recoveryRecord, { pid = process.pid, env = process.env, argv = process.argv, execPath = process.execPath, processObject = process, core, shellHosted = false,
   debounceMs = 300, retryBaseMs = 1500, retryCapMs = 60000, report = /** @type {((error: unknown, failures: number) => void) | undefined} */ (undefined) } = {}) {
+  const { FALLBACK_READY, launchEnv, loginLaunchPrefix, matchesLoginLaunch, supportsLoginFallback } = recoveryRecord;
   const terminal = env.HC_TERMINAL_ID;
   const loginPrefix = loginLaunchPrefix(env);
   // One connection to the core serves hello and the record; it closes when idle.
@@ -133,7 +134,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
   async function applyRecord(call, { sessionFile, flags, started, model, thinking, folder }, owned, features) {
     const canRecoverLogin = supportsLoginFallback(features);
     for (let attempt = 0; attempt < 4; ++attempt) {
-      const prefix = canRecoverLogin && loginRoot(owned) ? loginPrefix : undefined;
+      const prefix = canRecoverLogin && owned.pid === pid && matchesLoginLaunch(loginPrefix, owned) ? loginPrefix : undefined;
       if (prefix && folder !== refreshedFolder) {
         await call('terminal.exit_fallback', { terminal });
         refreshedFolder = folder;

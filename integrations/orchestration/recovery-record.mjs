@@ -21,6 +21,13 @@ export function loginLaunchPrefix(env) {
     && typeof shell === 'string' && posix.isAbsolute(shell) ? ['/bin/sh', script, shell] : undefined;
 }
 
+/** A login wrapper may be stored only when it matches the kept root's launch. */
+export function matchesLoginLaunch(prefix, record) {
+  const argv = record?.argv;
+  return !!prefix && record?.exit_fallback?.env_policy === 'login'
+    && Array.isArray(argv) && prefix.every((part, index) => part === argv[index]);
+}
+
 /** Stable, non-secret launch variables the Pi extensions read at start. */
 export const LAUNCH_ENV = Object.freeze([
   'PI_CODING_AGENT_DIR',

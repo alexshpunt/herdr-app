@@ -11,6 +11,7 @@ import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, l
 import { collectPending } from './pending.mjs';
 import { isPaneHandoffBusy, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
+import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
@@ -115,8 +116,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   const loadResume = async () => {
     const url = new URL('./resume.mjs', import.meta.url); url.searchParams.set('load', randomUUID());
     const { createResume } = await importFresh(url.href) as typeof import('./resume.mjs');
+    // Pass static dependencies in from this graph: a fresh module can still see an older cached import.
     // A core that is not reachable is retried; say so only when it keeps failing.
-    return createResume({ shellHosted: pi.getFlag('herdr-shell-hosted') === true, report: (value: unknown, count: number) => {
+    return createResume(recoveryRecord, { shellHosted: pi.getFlag('herdr-shell-hosted') === true, report: (value: unknown, count: number) => {
       if (count >= 3) warnResume(value);
     } });
   };

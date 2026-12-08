@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createResume, resumeArgv } from '../resume.mjs';
+import { pathToFileURL } from 'node:url';
+import { createResume as makeResume, resumeArgv } from '../resume.mjs';
+import * as recoveryRecord from '../recovery-record.mjs';
 
+const createResume = options => makeResume(recoveryRecord, options);
 const env = { HC_TERMINAL_ID: 't7', HC_TERMINAL_SOCKET: '/sock' };
 const flags = { 'herdr-workflow-model': 'p/m', 'herdr-workflow-thinking': 'high', 'herdr-depth': undefined };
 function setup({ record = { pid: 42, keep: true }, processObject = new EventEmitter() } = {}) {
@@ -188,16 +191,56 @@ const interactiveEnv = {
   HERDR_PI_LOGIN_EXEC: "/agent/a 'quoted' revision/login-exec.sh", HERDR_PI_LOGIN_SHELL: '/bin/bash',
   LPT_LOGIN_ONLY: 'from-profile', PI_OFFLINE: '1',
 };
-const interactiveOwner = { pid: 42, keep: true, exit_fallback: { argv: ['/bin/bash', '-li'], env_policy: 'login' } };
+const interactiveOwner = {
+  pid: 42, keep: true, argv: ['/bin/sh', interactiveEnv.HERDR_PI_LOGIN_EXEC, '/bin/bash', '/node', '/pi/cli.js'],
+  exit_fallback: { argv: ['/bin/bash', '-li'], env_policy: 'login' },
+};
 
 const readinessFeatures = ['recovery_record', 'exit_fallback', 'exit_fallback_ready', 'exit_fallback_fenced_recovery'];
 const scopedLogin = { ...interactiveEnv, HC_SCOPE: 'this-launch' };
+
+test('fresh resume uses the entry point’s recovery policy even if Node cached the old policy file', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'herdr-resume-cache-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const name of ['client.mjs', 'interrupted-turn.mjs', 'recovery.mjs', 'resume.mjs', 'workflow-prompt.mjs']) {
+    await copyFile(new URL(`../${name}`, import.meta.url), join(dir, name));
+  }
+  const policyFile = join(dir, 'recovery-record.mjs');
+  await writeFile(policyFile, 'export const launchEnv = () => ({});');
+  const policyUrl = pathToFileURL(policyFile).href;
+  await import(policyUrl);
+  await copyFile(new URL('../recovery-record.mjs', import.meta.url), policyFile);
+
+  const resumeUrl = pathToFileURL(join(dir, 'resume.mjs'));
+  resumeUrl.searchParams.set('load', 'fresh');
+  const fresh = await import(resumeUrl.href);
+  const core = recordCore({ owner: interactiveOwner, features: readinessFeatures });
+  const session = fresh.createResume(recoveryRecord, {
+    pid: 42, env: { ...env, ...scopedLogin }, argv: ['/node', '/pi/cli.js'], execPath: '/node',
+    processObject: new EventEmitter(), core: core.core, debounceMs: 0,
+  });
+  await session.update(state());
+  await session.initialized();
+  assert.deepEqual(core.recovery.command, ['/bin/sh', interactiveEnv.HERDR_PI_LOGIN_EXEC, '/bin/bash', ...command()]);
+  assert.deepEqual(core.recovery.env, { PI_OFFLINE: '1' });
+  assert.ok(core.calls.some(([method]) => method === 'terminal.recovery_ready'));
+});
 
 test('a readiness-only Core gets the original recovery command even when Pi already has a shell fallback', async () => {
   const core = recordCore({ owner: interactiveOwner, features: readinessFeatures.slice(0, -1) });
   await recorded(core, { env: scopedLogin }).update(state());
   assert.deepEqual(core.recovery.command, command());
   assert.ok(core.calls.every(([method]) => method !== 'terminal.exit_fallback'));
+});
+
+test('an unconfirmed login wrapper is not recorded, but the owning Pi can still mark its fallback ready', async () => {
+  const core = recordCore({ owner: interactiveOwner, features: readinessFeatures });
+  const resume = recorded(core, { env: { ...scopedLogin, HERDR_PI_LOGIN_SHELL: '/bin/zsh' } });
+  await resume.update(state());
+  await resume.initialized();
+  assert.deepEqual(core.recovery.command, command());
+  assert.ok(core.calls.every(([method]) => method !== 'terminal.exit_fallback'));
+  assert.ok(core.calls.some(([method]) => method === 'terminal.recovery_ready'));
 });
 
 test('a recovery revision retry cannot carry a direct command to a replacement Core connection', {

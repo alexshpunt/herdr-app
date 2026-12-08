@@ -35,7 +35,7 @@ async function fixture(t) {
   let input;
   const ui = { onTerminalInput(listener) { input = listener; return () => { input = undefined; }; } };
 
-  async function listen(filename, { features = allFeatures, root = process.pid, policy = 'login', onPrepare } = {}) {
+  async function listen(filename, { features = allFeatures, root = process.pid, policy = 'login', argv = [...login, ...plain], onPrepare } = {}) {
     const calls = [];
     const peers = new Set();
     let next = 0;
@@ -49,7 +49,7 @@ async function fixture(t) {
         calls.push({ connection, method, params });
         let result;
         if (method === 'hello') result = { features };
-        else if (method === 'terminal.get') result = { address: 't1', pid: root, state: 'live', keep: true, exit_fallback: { env_policy: policy } };
+        else if (method === 'terminal.get') result = { address: 't1', pid: root, state: 'live', keep: true, argv, exit_fallback: { env_policy: policy } };
         else {
           assert.equal(method, 'terminal.input_fence');
           if (params.operation === 'prepare') {
@@ -113,6 +113,21 @@ for (const missing of allFeatures.slice(1)) {
   test(`an ordered-input Core lacking ${missing} gets only plain recovery argv`, async t => {
     const f = await fixture(t);
     const calls = await f.listen(f.sock, { features: allFeatures.filter(feature => feature !== missing) });
+    const fence = newFence(t, f.ui);
+    await fence.prepare();
+    await fence.commit(plain);
+    assert.deepEqual(calls.at(-1).params.recover, plain);
+  });
+}
+
+for (const [label, argv] of [
+  ['different launcher', ['/bin/sh', '/other/login-exec.sh', login[2], ...plain]],
+  ['different shell', ['/bin/sh', login[1], '/bin/zsh', ...plain]],
+  ['unreported launch argv', null],
+]) {
+  test(`the first handoff uses only plain recovery argv for a ${label}`, async t => {
+    const f = await fixture(t);
+    const calls = await f.listen(f.sock, { argv });
     const fence = newFence(t, f.ui);
     await fence.prepare();
     await fence.commit(plain);

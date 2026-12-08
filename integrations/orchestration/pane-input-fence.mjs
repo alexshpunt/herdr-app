@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { CoreRpc } from './client.mjs';
-import { loginLaunchPrefix, supportsLoginFallback } from './recovery-record.mjs';
+import { loginLaunchPrefix, matchesLoginLaunch, supportsLoginFallback } from './recovery-record.mjs';
 
 const TIMEOUT = 2500;
 const INPUT_FENCE = 'terminal_input_fence';
@@ -83,7 +83,7 @@ export function paneInputFence(ui) {
       // current kept root and its policy again on the same connection.
       const { features } = await core.ready;
       const record = await owner();
-      const login = prefix && supportsLoginFallback(features) && record.exit_fallback?.env_policy === 'login';
+      const login = supportsLoginFallback(features) && matchesLoginLaunch(prefix, record);
       return update('commit', login ? [...prefix, ...recover] : recover);
     },
     cancel() { return mayHaveReservation ? update('cancel') : undefined; },
