@@ -4,6 +4,7 @@ use super::*;
 
 const HANDOFF_WAIT: Duration = Duration::from_secs(8);
 const RETURN_WAIT: Duration = Duration::from_secs(16);
+const RECOVERY_BUTTON_BORDER: f32 = 2.;
 const NO_RENDERER: &str = "GUI v2 renderer unavailable";
 const NO_REPLY: &str = "GUI v2 did not respond to the TUI switch";
 const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
@@ -454,13 +455,14 @@ fn recovery_button(id: &'static str, label: &'static str) -> gpui_base::Button {
         .px(ui_scale::length(10.))
         .py(ui_scale::length(4.))
         .rounded(ui_scale::length(4.))
-        .border_1()
+        .border(ui_scale::length(RECOVERY_BUTTON_BORDER))
         .border_color(c("border"))
         .bg(c("raised"))
         .text_size(Text::Secondary.size())
         .text_color(c("foreground"))
         .hover(|style| style.bg(c("hover")))
-        .focus_visible(|style| style.border_color(c("accent")))
+        // Cancel receives programmatic focus even when opening with the pointer.
+        .focus(|style| style.border_color(c("accent")))
         .accessibility_label(label)
         .child(label)
 }
