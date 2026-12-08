@@ -776,7 +776,8 @@ export type TypographyRoleKey =
   | "composer.body" | "composer.meta" | "composer.section" | "composer.shell"
   | "code.inline" | "code.block" | "code.toolName" | "code.toolHint" | "terminal.grid"
   | "legacy.stereoChrome" | "legacy.stereoHistory" | "legacy.stereoPreview" | "legacy.stereoPreviewCode" | "legacy.stereoPreviewMeta"
-  | "legacy.pasteBody" | "legacy.pasteMeta" | "legacy.pasteShell" | "legacy.answerBody" | "legacy.answerMeta";
+  | "legacy.pasteBody" | "legacy.pasteMeta" | "legacy.pasteShell" | "legacy.pasteRpcBody" | "legacy.pasteRpcShell"
+  | "legacy.pasteAnswerMeta" | "legacy.answerBody" | "legacy.answerMeta";
 export interface TypographyRole {
   category: TypographyCategory;
   family: string;

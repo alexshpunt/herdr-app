@@ -425,16 +425,18 @@ fn semantic_roles(categories: &Categories) -> BTreeMap<&'static str, Role> {
 }
 
 // Compatibility values copied from the old consumers, not used by the semantic roles above.
-fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'static str, Role); 10] {
+fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'static str, Role); 13] {
     const STEREO_CHROME: f32 = 12.0;
     const STEREO_HISTORY_RANGE: std::ops::RangeInclusive<f32> = 9.0..=14.0;
-    const STEREO_HISTORY_LINE_RATIO: f32 = 1.32;
+    const STEREO_HISTORY_LINE_RATIO: f64 = 1.32;
     const STEREO_PREVIEW_META_DELTA: f32 = 2.0;
     const PASTE_BODY: f32 = 12.0;
     const PASTE_META: f32 = 11.0;
     const ANSWER_BODY: f32 = 14.0;
     const ANSWER_META: f32 = 13.0;
-    const LEGACY_PREVIEW_LEADING: f32 = 1.45;
+    const LEGACY_PREVIEW_LEADING: f64 = 1.45;
+    const PASTE_RPC: f32 = 14.0;
+    const WINDOWS_PASTE_FAMILY: &str = "Segoe UI";
 
     use Category::{Code, Interface, Terminal};
     let role = |category, family: &str, size_dip, weight, line_height_dip| Role {
@@ -450,16 +452,14 @@ fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'stati
     let history_size = s
         .font_size
         .clamp(*STEREO_HISTORY_RANGE.start(), *STEREO_HISTORY_RANGE.end());
-    let history_line = (history_size as f64
-        * STEREO_HISTORY_LINE_RATIO as f64
-        * s.terminal_line_height as f64
-        * 10.0)
-        .round() as f32
-        / 10.0;
+    let history_line =
+        (history_size as f64 * STEREO_HISTORY_LINE_RATIO * s.terminal_line_height as f64 * 10.0)
+            .round() as f32
+            / 10.0;
     let preview_size = s.ui_font_pixels();
-    let preview_line = (preview_size * LEGACY_PREVIEW_LEADING).ceil();
+    let preview_line = (preview_size as f64 * LEGACY_PREVIEW_LEADING).ceil() as f32;
     let paste_family = if windows {
-        "Segoe UI"
+        WINDOWS_PASTE_FAMILY
     } else if macos {
         ".SystemUIFont"
     } else {
@@ -523,12 +523,36 @@ fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'stati
             role(Code, &s.font_family, PASTE_BODY, WEIGHTS.body, None),
         ),
         (
+            "legacy.pasteRpcBody",
+            role(Interface, paste_family, PASTE_RPC, WEIGHTS.body, None),
+        ),
+        (
+            "legacy.pasteRpcShell",
+            role(Code, &s.font_family, PASTE_RPC, WEIGHTS.body, None),
+        ),
+        (
+            "legacy.pasteAnswerMeta",
+            role(Interface, paste_family, PASTE_BODY, WEIGHTS.body, None),
+        ),
+        (
             "legacy.answerBody",
-            role(Interface, "Segoe UI", ANSWER_BODY, WEIGHTS.body, None),
+            role(
+                Interface,
+                WINDOWS_PASTE_FAMILY,
+                ANSWER_BODY,
+                WEIGHTS.body,
+                None,
+            ),
         ),
         (
             "legacy.answerMeta",
-            role(Interface, "Segoe UI", ANSWER_META, WEIGHTS.body, None),
+            role(
+                Interface,
+                WINDOWS_PASTE_FAMILY,
+                ANSWER_META,
+                WEIGHTS.body,
+                None,
+            ),
         ),
     ]
 }

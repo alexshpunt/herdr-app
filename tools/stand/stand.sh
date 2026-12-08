@@ -7,7 +7,7 @@
 #   stand.sh install                              copy these scripts into the stand home (WSL and Windows side)
 #   stand.sh release EXE                          publish the App build under test (with its .sha256)
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
-#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings); RUN_ID is lowercase letters,
+#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography); RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
 #   stand.sh stop RUN_ID                          stop the run's desktop and fixture Core (for a run that was cut off)
 #
@@ -17,12 +17,17 @@
 set -euo pipefail
 
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
-wslhome=/home/user/.tmp/herdr-stand
-win=/mnt/c/Users/user/.tmp/herdr-stand
+stand=herdr-stand
+if [[ -n ${HERDR_STAND_INSTANCE:-} ]]; then
+    [[ $HERDR_STAND_INSTANCE =~ ^[a-z0-9][a-z0-9-]{0,20}$ ]] || { echo "Invalid HERDR_STAND_INSTANCE" >&2; exit 64; }
+    stand+=-$HERDR_STAND_INSTANCE
+fi
+wslhome=/home/user/.tmp/$stand
+win=/mnt/c/Users/user/.tmp/$stand
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/pi-agent-skills/src/skills/infra/windows-desktops/scripts/private-desktop.sh}
-files=(Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh)
-scenarios=(states settings)
+files=(Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js)
+scenarios=(states settings typography)
 
 die() { echo "stand: $*" >&2; exit 64; }
 
