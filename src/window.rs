@@ -952,7 +952,7 @@ impl AppWindow {
                 }
             }
         }));
-        Self::note_core(&w.core);
+        Self::note_core(&w.core, false);
         w.sync(window, cx);
         w.restore_focus(window, cx);
         // The first time the app opens: the frame's welcome (it sets
@@ -1020,7 +1020,7 @@ impl AppWindow {
     }
 
     /// Tells the updater which core this is and who owns it (off the UI thread).
-    fn note_core(core: &Arc<Core>) {
+    fn note_core(core: &Arc<Core>, reconnected: bool) {
         crate::app_mailbox::sweep_legacy_receipts(core.clone(), None);
         let core = core.clone();
         {
@@ -1032,6 +1032,7 @@ impl AppWindow {
             if let Ok(s) = core.call("server.status", json!({})) {
                 let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
                 crate::update::set_core(text("version").map(|v| v.trim_start_matches("hc ").to_owned()), text("installed_by"));
+                crate::update::set_connected_core(&core, reconnected);
             }
         });
     }
@@ -1053,7 +1054,7 @@ impl AppWindow {
             slot.pending = None;
             slot.blocked = false;
         }
-        Self::note_core(&core);
+        Self::note_core(&core, true);
         self.core = core.clone();
         self.publish(cx);
         for t in self.terms.values() {
@@ -6254,6 +6255,9 @@ impl AppWindow {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_documents(false, window, cx);
+        if let Some((title, body)) = crate::update::take_connected_core_notice() {
+            self.error_notice(&title, &body, window, cx);
+        }
         let ready = Self::update_label();
         if ready != self.update_ready {
             self.update_ready = ready;
