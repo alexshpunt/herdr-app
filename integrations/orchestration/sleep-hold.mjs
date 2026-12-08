@@ -1,14 +1,5 @@
 import { CoreRpc, ownsTerminal } from './client.mjs';
-
-// Snapshot the full publisher stream, not the bounded timeline: omitted work can
-// still require a hold, and retained completed entries do not.
-export function hasPendingWork(events) {
-  let pending = false;
-  events.emit('agent:pending-work', { version: 1, add(item) {
-    if (item && typeof item === 'object' && item.endedAt == null) pending = true;
-  } });
-  return pending;
-}
+import { hasPendingWork } from './pending.mjs';
 
 /**
  * Reconcile the terminal's durable hold with this Pi's current work.

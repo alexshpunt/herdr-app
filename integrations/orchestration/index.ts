@@ -9,9 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { isPaneHandoffBusy, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
-import { hasPendingWork } from './sleep-hold.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
 
 /** Commands pi-agent-herdr may send through the bridge. Launches go only through replicate and subagent. */
@@ -157,7 +156,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const [, action, token] = match;
     if (action === 'cancel') {
       if (rpcReturn?.token === token) rpcReturn = undefined;
-    } else if (switchingPane() || openPrompt || !ctx.isIdle() || ctx.hasPendingMessages() || hasPendingWork(pi.events)) {
+    } else if (switchingPane() || openPrompt || isPaneHandoffBusy(pi, ctx)) {
       ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
     } else if (ctx.sessionManager.getLeafId() !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
       ctx.ui.setStatus('herdr-rpc-fence', `branch:${token}`);
