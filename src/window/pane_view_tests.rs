@@ -240,6 +240,156 @@ export default class Probe extends View {
 }
 
 #[test]
+fn gui_v2_projection_agrees_with_the_command_for_refused_panes() {
+    in_own_process("gui_v2_pane_admission");
+}
+
+#[gpui::test]
+fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("gui_v2_pane_admission") {
+        return;
+    }
+    let (view, cx) = open_window(
+        cx,
+        "stereo-view",
+        "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}),
+    );
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("local-tab", "", "local-pane", "t1"));
+        this.model.add_space("peer", "peer", "/", super::Tab::new("peer-tab", "", "peer-pane", "peer/t1"));
+        let mut pi = json!({"version":1, "session":"chat", "pid":17, "rpcCapable":1, "rpcSaved":true});
+        let record = |address: &str, pi: &serde_json::Value| json!({
+            "address": address, "state":"live", "pid":17, "foreground":{"pid":pi["pid"]}, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string()}
+        });
+        let gui_v2 = |this: &super::AppWindow, pane: &str| this.pane_view_options(pane).into_iter()
+            .find(|option| option["id"] == "gui-v2").expect("GUI v2 option for a Pi pane");
+        let refused = |this: &mut super::AppWindow, pane: &str, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            let option = gui_v2(this, pane);
+            let result = this.run_as("pane.view", json!({"view":"gui-v2", "pane":pane}), false, window, cx);
+            assert_eq!(option["available"], false, "{option}");
+            assert_eq!(option["reason"], result["error"], "{option}, {result}");
+            result["error"].as_str().expect("refusal reason").to_owned()
+        };
+
+        this.live.insert("t1".into(), record("t1", &pi));
+        assert_eq!(gui_v2(this, "local-pane")["available"], true);
+
+        this.live.insert("t2".into(), record("t2", &pi));
+        this.swapped.insert("local-pane".into(), "t2".into());
+        refused(this, "local-pane", window, cx);
+        this.swapped.remove("local-pane");
+
+        let switching = "Starting this Pi in GUI v2…";
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!(switching);
+        assert_eq!(refused(this, "local-pane", window, cx), switching);
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("");
+        this.view_writes_in_flight.insert("t1".into());
+        refused(this, "local-pane", window, cx);
+        this.view_writes_in_flight.clear();
+
+        this.live.insert("peer/t1".into(), record("peer/t1", &pi));
+        let peer = refused(this, "peer-pane", window, cx);
+        assert!(peer.contains("TUI") && !peer.contains("Previous sessions"), "{peer}");
+
+        pi["pid"] = json!(18);
+        pi["rpcRefusal"] = json!("This Pi is running inside a shell and cannot use GUI v2. Use TUI.");
+        this.live.insert("t1".into(), record("t1", &pi));
+        let migration = refused(this, "local-pane", window, cx);
+        assert!(migration.contains("Previous sessions"), "{migration}");
+        assert!(migration.contains("save") && migration.contains("quit"), "{migration}");
+
+        pi["rpcRefusal"] = json!(migration);
+        this.live.insert("peer/t1".into(), record("peer/t1", &pi));
+        assert_eq!(refused(this, "peer-pane", window, cx), peer);
+    });
+}
+
+#[test]
+fn pane_view_toggle_uses_gui_v2_without_changing_the_legacy_default() {
+    in_own_process("pane_view_toggle_modes");
+}
+
+#[gpui::test]
+fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    if !running_alone("pane_view_toggle_modes") {
+        return;
+    }
+    let (exec, calls) = std::sync::mpsc::channel();
+    let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
+        Some("machine.exec") => {
+            let _ = exec.send(request["params"].clone());
+            Ok(json!({"code":0, "stdout":STANDARD.encode(r#"{"outcome":"switching"}"#)}))
+        }
+        _ => Ok(json!({})),
+    });
+    let probe = r#"import { View, div } from 'gpui-kit';
+import { nextCommand, setShared } from 'herdr';
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command?.startsWith('rpc-return:')) setShared('pane-view.return', command);
+      }
+    });
+  }
+  render() { return div().size_full(); }
+}
+"#;
+    let (view, cx) = open_window_on(cx, core, "stereo-view", probe,
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    let mut pi = json!({"version":1, "pid":17, "session":"chat", "inspect":1, "rpcCapable":1, "rpcSaved":true,
+        "node":"node", "request":"request.mjs", "hc":"hc", "socket":"/test/socket", "token":"test-token"});
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+        let default = this.person.default_pane_view;
+        let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
+        assert_eq!(result, json!({"ok":true}));
+        assert_eq!(this.person.default_pane_view, default);
+        assert!(!this.written_views.contains_key("t1"));
+    });
+    cx.run_until_parked();
+    let request = calls.try_recv().expect("toggle requests the GUI v2 handoff");
+    assert!(request["on"].is_null());
+    assert_eq!(request["argv"][2], "t1");
+    let input = STANDARD.decode(request["input"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), json!({"action":"pane-rpc"}));
+
+    pi["pid"] = json!(18);
+    pi["rpcOwner"] = json!(17);
+    view.update_in(cx, |this, window, cx| {
+        let record = this.live.get_mut("t1").unwrap();
+        record["labels"]["herdr.pi"] = json!(pi.to_string());
+        record["labels"]["herdr.rpc"] = json!(json!({"version":1, "owner":17, "pid":18, "session":"chat",
+            "socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string());
+        this.sync(window, cx);
+        assert_eq!(this.pane_view_mode("pane"), "gui-v2");
+        let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
+        assert_eq!(result, json!({"ok":true}));
+    });
+    cx.run_until_parked();
+    assert_eq!(crate::mods::shared("pane-view.return"), Some(json!("rpc-return:tui")));
+
+    view.update_in(cx, |this, window, cx| {
+        // A terminal without GUI v2 support uses the same legacy toggle and default.
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "labels":{"herdr.view":"tui"}}));
+        let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
+        assert_eq!(result, json!({"ok":true}));
+        assert_eq!(this.written_views["t1"], "gui");
+        assert_eq!(this.person.default_pane_view, Some(crate::settings::PaneView::Gui));
+    });
+}
+
+#[test]
 fn a_screen_the_gui_cannot_draw_shows_the_terminal_until_it_closes() {
     in_own_process("pane_view_hold");
 }

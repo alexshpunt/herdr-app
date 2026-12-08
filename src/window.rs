@@ -2206,14 +2206,30 @@ impl AppWindow {
                 else { None };
             json!({"id": view.id(), "label": view.reg.label, "available": reason.is_none(), "reason": reason})
         }));
-        if let Some(record) = self.pane_view_address(pane).and_then(|address| self.live.get(&address)) {
-            let label = crate::agents::pi_label(record);
-            if label.is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
-                let reason = gui_v2_unavailable(record, label.as_ref(), self.view_mod("stereo-view").is_some());
+        if let Some(address) = self.pane_view_address(pane)
+            && let Some(record) = self.live.get(&address)
+        {
+            if crate::agents::pi_label(record).is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
+                let reason = self.gui_v2_unavailable(pane, &address, record);
                 views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": reason.is_none(), "reason": reason}));
             }
         }
         views
+    }
+
+    /// The same admission check for the menu, the explicit command and the shortcut.
+    fn gui_v2_unavailable(&self, pane: &str, address: &str, record: &Value) -> Option<String> {
+        if let Some(reason) = gui_v2_transition(record) { return Some(reason.to_owned()); }
+        // Selecting the active view is a no-op, not a new handoff.
+        if crate::agents::rpc_pane(record).is_some() { return None; }
+        if self.swapped.contains_key(pane) || self.model.address_of(pane).as_deref() != Some(address) {
+            return Some("GUI v2 can switch only this Pi’s own pane.".into());
+        }
+        if self.view_writes_in_flight.contains(address) {
+            return Some("Wait for the current view change.".into());
+        }
+        let label = crate::agents::pi_label(record);
+        gui_v2_start_unavailable(address, record, label.as_ref(), self.view_mod("stereo-view").is_some()).map(str::to_owned)
     }
 
     /// The view the person chose for a pane, whether or not it can be shown now.
@@ -4747,8 +4763,8 @@ impl AppWindow {
                 };
                 if recover && requested != Some("tui") { return self.fail("recover requires view: tui"); }
                 let record = &self.live[&address];
-                if record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty()) {
-                    return self.fail("Pi is already switching view modes.");
+                if let Some(reason) = gui_v2_transition(record) {
+                    return self.fail(reason.to_owned());
                 }
                 if crate::agents::rpc_pane(record).is_some() {
                     let mode = match requested {
@@ -4768,17 +4784,18 @@ impl AppWindow {
                     return self.fail("The GUI v2 renderer is unavailable. Reinstall or reload Stereo View, or use Restart saved session in the pane.");
                 }
                 if recover { return self.fail("No current GUI v2 Pi in this pane."); }
-                if requested == Some("gui-v2") {
-                    if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
-                        return self.fail("GUI v2 can switch only this Pi’s own pane.");
+                let toggle_from_gui = requested == Some("toggle") && self.pane_view_mode(&pane) == "gui";
+                let wants_gui_v2 = requested == Some("gui-v2") || (requested == Some("toggle") && !toggle_from_gui);
+                let use_gui_v2 = if wants_gui_v2 {
+                    match self.gui_v2_unavailable(&pane, &address, record) {
+                        None => true,
+                        Some(reason) if requested == Some("gui-v2") => return self.fail(reason),
+                        Some(_) => false,
                     }
-                    if self.view_writes_in_flight.contains(&address) {
-                        return self.fail("Wait for the current view change.");
-                    }
-                    let label = crate::agents::pi_label(record);
-                    if let Some(reason) = gui_v2_unavailable(record, label.as_ref(), self.view_mod("stereo-view").is_some()) {
-                        return self.fail(reason.to_owned());
-                    }
+                } else {
+                    false
+                };
+                if use_gui_v2 {
                     let record = record.clone();
                     let core = self.core.clone();
                     cx.spawn_in(window, async move |this, cx| {
@@ -4793,7 +4810,7 @@ impl AppWindow {
                 let mode = match requested {
                     Some("gui") => "gui",
                     Some("tui") => "tui",
-                    Some("toggle") if self.pane_view_mode(&pane) == "gui" => "tui",
+                    Some("toggle") if toggle_from_gui => "tui",
                     Some("toggle") => "gui",
                     _ => return self.fail("pane.view view is gui, tui or toggle"),
                 };
@@ -8285,29 +8302,35 @@ fn foreground_pi(record: &Value) -> bool {
     orchestration || stereo || named_pi
 }
 
-fn gui_v2_unavailable<'a>(record: &'a Value, pi: Option<&'a Value>, renderer: bool) -> Option<&'a str> {
-    if let Some(transition) = record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty()) {
-        return Some(transition);
+fn gui_v2_transition(record: &Value) -> Option<&str> {
+    record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty())
+}
+
+fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Value>, renderer: bool) -> Option<&'a str> {
+    // Older panes lack the launch target label, but the App still knows their peer address.
+    if address.contains('/') || record["labels"]["herdr.launch-target"] == "ssh" {
+        return Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI.");
     }
     if !renderer {
         return Some("Install or reload Stereo View in the Herdr App to use GUI v2.");
     }
-    if crate::agents::rpc_pane(record).is_some() { return None; }
     let Some(pi) = pi else { return Some("Wait for Pi to start, or reload Pi to load the Herdr integration."); };
-    // The App knows the peer address even for panes opened before the launch
-    // target label was added. Do not surface an older extension's local advice.
-    if pi["pid"] != record["pid"] && record["address"].as_str().is_some_and(|address| address.contains('/')) {
-        return Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI.");
-    }
-    if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
+    let refusal = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty());
+    let shell_hosted = pi["pid"] != record["pid"];
+    // An older extension cannot distinguish unlabeled local launches from SSH.
+    if let Some(reason) = refusal
+        && !(shell_hosted && matches!(reason,
+            "This Pi is running inside a shell and cannot use GUI v2. Use TUI."
+            | "This Pi is running inside a shell. Update the local Herdr Core before quitting and reopening it from Previous sessions."))
+    {
         return Some(reason);
     }
     if record["state"] == "asleep" || record["state"] == "waking" {
         return Some("Wake Pi before switching to GUI v2.");
     }
     if record["keep"] != true { return Some("Open the saved session in a new Herdr pane to use GUI v2."); }
-    if pi["pid"] != record["pid"] {
-        return Some("This Pi is running inside a shell. Update Herdr Core on this machine before quitting and reopening it from Previous sessions.");
+    if shell_hosted {
+        return Some("This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions.");
     }
     if pi["rpcCapable"] != 1 {
         return Some("Reload this saved Pi with compatible GUI v2 extensions.");
@@ -9021,21 +9044,25 @@ mod tests {
         use serde_json::json;
         let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
         let mut pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":false});
-        assert!(super::gui_v2_unavailable(&record, Some(&pi), false).unwrap().contains("Stereo View"));
-        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("save the session"));
+        fn reason<'a>(record: &serde_json::Value, pi: &'a serde_json::Value, renderer: bool) -> Option<&'a str> {
+            super::gui_v2_start_unavailable("t1", record, Some(pi), renderer)
+        }
+        assert!(reason(&record, &pi, false).unwrap().contains("Stereo View"));
+        assert!(reason(&record, &pi, true).unwrap().contains("save the session"));
         pi["rpcSaved"] = json!(true);
         record["status"] = json!("working");
-        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("finish"));
+        assert!(reason(&record, &pi, true).unwrap().contains("finish"));
         pi["rpcDialog"] = json!(true);
-        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("open dialog"));
+        assert!(reason(&record, &pi, true).unwrap().contains("open dialog"));
         pi["rpcDialog"] = json!(false);
         record["status"] = json!("idle");
-        assert_eq!(super::gui_v2_unavailable(&record, Some(&pi), true), None);
+        assert_eq!(reason(&record, &pi, true), None);
         pi["pid"] = json!(18);
-        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("Previous sessions"));
-        record["address"] = json!("peer/t1");
-        pi["rpcRefusal"] = json!("Update Herdr Core and reopen from Previous sessions.");
-        assert_eq!(super::gui_v2_unavailable(&record, Some(&pi), true),
+        assert!(reason(&record, &pi, true).unwrap().contains("Previous sessions"));
+        pi["rpcRefusal"] = json!("GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.");
+        assert_eq!(reason(&record, &pi, true), pi["rpcRefusal"].as_str());
+        record["labels"] = json!({"herdr.launch-target": "ssh"});
+        assert_eq!(reason(&record, &pi, true),
             Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
     }
 
