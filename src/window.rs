@@ -10585,7 +10585,7 @@ export default class Stereo extends View {
             assert!(reply.get("error").is_none(), "the current renderer can enable confirmation: {reply}");
             source
         });
-        std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":3}"#).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
         reload(false, cx);
         let current_request = request(cx, 3);
         assert_ne!(previous_request, current_request);
