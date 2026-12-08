@@ -718,10 +718,18 @@ fn listing_and_forgetting_cannot_remove_a_park_in_progress() {
             if step == Step::WrittenAhead {
                 let live = world.live();
                 let listed = list(&world.core, Some(&OWNER), &json!({}), &live).unwrap();
-                let item = &listed["items"][0];
-                assert_eq!(item["state"], "closing");
-                let refused = forget(&world.core, Some(&OWNER), &json!({"id":item["id"]}), &live)
-                    .unwrap_err();
+                // A write-ahead entry isn't visible until the park commits.
+                assert_eq!(listed["items"], json!([]));
+                let items = world.items("owner-s");
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0]["state"], "closing");
+                let refused = forget(
+                    &world.core,
+                    Some(&OWNER),
+                    &json!({"id":items[0]["id"]}),
+                    &live,
+                )
+                .unwrap_err();
                 assert_eq!(refused.code, "HERDR_PARK_CONFLICT");
             }
             false
