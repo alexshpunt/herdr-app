@@ -10474,6 +10474,10 @@ export default class Stereo extends View {
             assert_eq!(this.model.active_tab().unwrap().id, "active");
         });
 
+        // The unversioned command cannot report a result. Let its CLI attempt
+        // retire as unknown before submitting a different switch.
+        cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT);
+        cx.run_until_parked();
         // Repair the script without replacing its copy. A v2 handoff can now
         // open a warning, but neither a stale reply nor that warning can
         // authorize returning another renderer generation to TUI.
@@ -10483,17 +10487,18 @@ export default class Stereo extends View {
             save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
             cx.run_until_parked();
         };
-        let request = |cx: &mut gpui::VisualTestContext| {
+        let request = |cx: &mut gpui::VisualTestContext, version: u32| {
             view.update_in(cx, |this, window, cx| {
                 let reply = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
                 assert!(reply.get("error").is_none(), "{reply}");
             });
             cx.run_until_parked();
-            crate::mods::shared("fixture.return").unwrap().as_str().unwrap()
-                .strip_prefix("rpc-return:tui:").expect("v2 request").to_owned()
+            let command = crate::mods::shared("fixture.return").unwrap();
+            let request = command.as_str().unwrap().strip_prefix("rpc-return:tui:").expect("correlated request");
+            if version == 3 { request.strip_suffix(":3").expect("v3 return command").to_owned() } else { request.to_owned() }
         };
         reload(true, cx);
-        let previous_request = request(cx);
+        let previous_request = request(cx, 2);
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
             let loaded = &this.copies["visible#view"];
             let view = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx);
@@ -10502,14 +10507,21 @@ export default class Stereo extends View {
             assert!(reply.get("error").is_none(), "the current renderer can enable confirmation: {reply}");
             source
         });
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":3}"#).unwrap();
         reload(false, cx);
-        let current_request = request(cx);
+        let current_request = request(cx, 3);
         assert_ne!(previous_request, current_request);
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.copies["visible#view"].id, copy);
             this.run_from_copy(copy, Some(old_generation), "pane.view_result", json!({"request":current_request,"outcome":"unavailable"}), window, cx);
+            assert!(this.pane_view_refusal("visible").is_none(), "a stale renderer cannot finish the current CLI attempt");
             let reply = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
             assert!(reply.get("error").is_some(), "confirmation and old replies cannot outlive a renderer: {reply}");
+
+            let loaded = &this.copies["visible#view"];
+            let generation = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx).application_generation_id();
+            this.run_from_copy(copy, generation, "pane.view_result", json!({"request":current_request,"outcome":"refused","reason":"busy"}), window, cx);
+            assert_eq!(this.pane_view_refusal("visible").unwrap()["code"], "busy");
         });
     }
 
