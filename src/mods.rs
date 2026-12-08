@@ -492,8 +492,10 @@ pub struct Hint {
 }
 
 fn read_additive_rpc_versions<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
-    // An invalid capability list must not erase the baseline or other mod hints.
-    Ok(serde_json::from_value(Value::deserialize(input)?).unwrap_or_default())
+    // Capture the JSON without converting numbers so an out-of-range value
+    // invalidates only this list, not the baseline or unrelated hints.
+    let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
 }
 
 impl Hint {
@@ -2463,14 +2465,14 @@ mod tests {
         let dir = root.join("stereo-view");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
-        for versions in [json!([2, 3, "other"]), json!(null), json!(3)] {
-            let manifest = json!({
+        for versions in [r#"[2,3,"other"]"#, "null", "3", "[2,3,1e309]"] {
+            let manifest = format!(r#"{{
                 "place": "none",
-                "pane_view": {"id":"gui-v2","label":"GUI v2","when":[{"label":"bridge"}]},
+                "pane_view": {{"id":"gui-v2","label":"GUI v2","when":[{{"label":"bridge"}}]}},
                 "rpc_return_result_version": 2,
-                "rpc_return_result_versions": versions,
-            });
-            std::fs::write(dir.join("mod.json"), manifest.to_string()).unwrap();
+                "rpc_return_result_versions": {versions}
+            }}"#);
+            std::fs::write(dir.join("mod.json"), &manifest).unwrap();
             let found = scan_dir(&root, "", &BTreeMap::new());
             let stereo = &found["stereo-view"];
             assert_eq!(stereo.hint.first_place(), "none", "{manifest}");
