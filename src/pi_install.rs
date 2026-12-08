@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+const FALLBACK_ZSH_RC: &str = include_str!("../integrations/orchestration/fallback-zsh-rc.sh");
 const FILES: &[(&str, &str)] = &[
     (
         "package.json",
@@ -90,6 +91,22 @@ const FILES: &[(&str, &str)] = &[
         "login-exec.sh",
         include_str!("../integrations/orchestration/login-exec.sh"),
     ),
+    (
+        "fallback-shell.sh",
+        include_str!("../integrations/orchestration/fallback-shell.sh"),
+    ),
+    (
+        "fallback-bash-env.sh",
+        include_str!("../integrations/orchestration/fallback-bash-env.sh"),
+    ),
+    (
+        "fallback-posix-env.sh",
+        include_str!("../integrations/orchestration/fallback-posix-env.sh"),
+    ),
+    (".zshenv", FALLBACK_ZSH_RC),
+    (".zprofile", FALLBACK_ZSH_RC),
+    (".zshrc", FALLBACK_ZSH_RC),
+    (".zlogin", FALLBACK_ZSH_RC),
 ];
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
@@ -190,8 +207,11 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
     const shell = configuredShell?.startsWith('/') ? configuredShell : '/bin/sh';
     try {
       await fs.access(shell, require('node:fs').constants.X_OK);
-      const option = /^(?:fish|sh|bash|zsh|dash|ksh)$/.test(path.basename(shell)) ? '-li' : '-i';
-      interactive = { launcher: path.join(snapshot, 'login-exec.sh'), shell, option };
+      interactive = {
+        launcher: path.join(snapshot, 'login-exec.sh'),
+        fallback: path.join(snapshot, 'fallback-shell.sh'),
+        shell,
+      };
     } catch { /* Leave the existing launcher in use when this shell is not executable. */ }
   }
   const entrypoint = `export { default } from "../../herdr-orchestration-revisions/${revision}/index.ts";\n`;
@@ -349,8 +369,8 @@ static LOGIN_LAUNCHES: OnceLock<Mutex<HashMap<Option<String>, Vec<LoginExec>>>> 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 struct LoginExec {
     launcher: String,
+    fallback: String,
     shell: String,
-    option: String,
 }
 
 impl LoginExec {
@@ -387,12 +407,12 @@ fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, suppor
 }
 
 /// Recognize only the login launcher selected on this target for a verified Pi.
-pub fn login_exit_shell(argv: &[String], on: Option<&str>) -> Option<[String; 2]> {
+pub fn login_exit_shell(argv: &[String], on: Option<&str>) -> Option<Vec<String>> {
     let launches = LOGIN_LAUNCHES.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let known = launches.get(&on.map(str::to_owned))?;
     let (prefix, command) = argv.split_at_checked(3)?;
     known.iter().find(|launch| prefix == launch.prefix() && is_direct_pi(command))
-        .map(|launch| [launch.shell.clone(), launch.option.clone()])
+        .map(|launch| vec!["/bin/sh".into(), launch.fallback.clone(), launch.shell.clone()])
 }
 pub(crate) fn remember_runtime(receipt: &Value) {
     if let Ok(argv) = runtime_argv(receipt) {
@@ -778,7 +798,7 @@ mod tests {
 
     #[test]
     fn embedded_unix_scripts_keep_lf_on_windows() {
-        for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh")) {
+        for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh") || name.starts_with(".z")) {
             assert!(!source.contains('\r'), "{name} must be shipped with LF line endings");
         }
     }
@@ -787,7 +807,7 @@ mod tests {
     fn interactive_launch_preserves_legacy_shells_and_uses_only_the_target_launcher() {
         let unix = json!({
             "launch":["/opt/node","/opt/pi.js"],
-            "interactive":{"launcher":"/target/revision/login-exec.sh","shell":"/bin/zsh","option":"-li"}
+            "interactive":{"launcher":"/target/revision/login-exec.sh","fallback":"/target/revision/fallback-shell.sh","shell":"/bin/zsh"}
         });
         let windows = json!({"launch":[r"C:\Tools\node.exe",r"C:\Pi\pi.js"]});
         let peer = Some("fixture-ssh");
@@ -802,7 +822,7 @@ mod tests {
             let remote = interactive_argv(&unix, peer, args.clone(), || Ok(true)).unwrap();
             assert_eq!(remote, ["/bin/sh", "/target/revision/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"]
                 .map(str::to_owned).into_iter().chain(args.clone()).collect::<Vec<_>>());
-            assert_eq!(login_exit_shell(&remote, peer), Some(["/bin/zsh".into(), "-li".into()]));
+            assert_eq!(login_exit_shell(&remote, peer), Some(vec!["/bin/sh".into(), "/target/revision/fallback-shell.sh".into(), "/bin/zsh".into()]));
             assert_eq!(login_exit_shell(&remote, None), None);
 
             let native = interactive_argv(&windows, None, args.clone(), || panic!("native Windows has no login launcher")).unwrap();

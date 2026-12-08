@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,22 +13,30 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const launcher = fileURLToPath(new URL('../login-exec.sh', import.meta.url));
 const legacyLauncher = new URL('../launch-shell.sh', import.meta.url);
+const fallbackScripts = ['fallback-shell.sh', 'fallback-bash-env.sh', 'fallback-posix-env.sh'];
+const zshStartup = ['.zshenv', '.zprofile', '.zshrc', '.zlogin'];
 const probe = `const fs = require('node:fs');
-const observed = JSON.stringify({
+const observed = {
   pid: process.pid, tty: process.stdin.isTTY === true,
   device: fs.readlinkSync('/proc/self/fd/0'), cwd: process.cwd(),
   home: process.env.HOME, path: process.env.PATH,
   login: process.env.TEST_LOGIN, interactive: process.env.TEST_INTERACTIVE,
   launcher: process.env.HERDR_PI_LOGIN_EXEC, shell: process.env.HERDR_PI_LOGIN_SHELL,
+  fallbackEnv: Object.keys(process.env).filter(key => key.startsWith('HERDR_FALLBACK_')),
+  launchOnly: process.env.TEST_PI_FINAL_DIR,
   argv: process.argv.slice(2),
-});
-const mode = process.argv[2];
+};
+const mode = process.argv.at(-1);
 if (mode === 'wait-for-exit' || mode === 'after-exit') {
+  if (mode === 'wait-for-exit' && process.env.TEST_PI_FINAL_DIR) {
+    process.chdir(process.env.TEST_PI_FINAL_DIR);
+    observed.exitCwd = process.cwd();
+  }
   const receipt = require('node:path').join(process.env.HOME, mode + '.json');
-  fs.writeFileSync(receipt + '.tmp', observed);
+  fs.writeFileSync(receipt + '.tmp', JSON.stringify(observed));
   fs.renameSync(receipt + '.tmp', receipt);
 }
-console.log('LAUNCH_PROBE ' + observed);
+console.log('LAUNCH_PROBE ' + JSON.stringify(observed));
 if (mode === 'wait-for-exit') process.stdin.once('data', () => process.exit(0));
 `;
 
@@ -82,15 +90,21 @@ function executable(command) {
 
 const shellProfiles = {
   bash: {
-    '.bash_profile': 'export TEST_LOGIN=loaded\n. "$HOME/.bashrc"\n',
-    '.bashrc': '[[ $- == *i* ]] || return\nexport TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\ncd "$HOME/profile folder"\n',
+    '.bash_profile': 'shopt -q login_shell && export TEST_LOGIN=loaded\n. "$HOME/.bashrc"\n',
+    '.bashrc': '[[ $- == *i* ]] || return\nexport TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\ncd "$HOME/profile folder"\nalias fallback-probe="test-node ./fallback-probe.cjs"\n',
+  },
+  dash: {
+    '.profile': 'export TEST_LOGIN=loaded\ncd "$HOME/profile folder"\n',
+    '.shrc': 'case $- in *i*) ;; *) return ;; esac\nexport TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\nalias fallback-probe="test-node ./fallback-probe.cjs"\n',
   },
   zsh: {
-    '.zprofile': 'export TEST_LOGIN=loaded\n',
-    '.zshrc': 'export TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\ncd "$HOME/profile folder"\n',
+    '.zshenv': 'export ZDOTDIR="$HOME/zsh config"\n',
+    'zsh config/.zprofile': '[[ -o login ]] && export TEST_LOGIN=loaded\n',
+    'zsh config/.zshrc': 'export TEST_INTERACTIVE=loaded\nexport PATH="$HOME/bin:$PATH"\nalias fallback-probe="test-node ./fallback-probe.cjs"\n',
+    'zsh config/.zlogin': 'cd "$HOME/profile folder"\n',
   },
   fish: {
-    '.config/fish/config.fish': 'status is-login; and set -gx TEST_LOGIN loaded\nstatus is-interactive; or return\nset -gx TEST_INTERACTIVE loaded\nset -gx PATH "$HOME/bin" $PATH\ncd "$HOME/profile folder"\n',
+    '.config/fish/config.fish': 'status is-login; and set -gx TEST_LOGIN loaded\nstatus is-interactive; or return\nset -gx TEST_INTERACTIVE loaded\nset -gx PATH "$HOME/bin" $PATH\ncd "$HOME/profile folder"\nfunction fallback-probe; test-node ./fallback-probe.cjs $argv; end\n',
   },
 };
 
@@ -100,18 +114,25 @@ async function fixture(t, name, shell) {
   const config = path.join(home, '.config');
   const moved = path.join(home, 'profile folder');
   const cwd = path.join(home, 'original folder');
+  const finalCwd = path.join(home, "Pi's last folder");
   const cli = path.join(home, 'Pi entrypoint.cjs');
   const bin = path.join(home, 'bin');
-  for (const dir of [path.join(config, 'fish'), moved, cwd, bin]) await mkdir(dir, { recursive: true });
-  for (const [file, contents] of Object.entries(shellProfiles[name])) await writeFile(path.join(home, file), contents);
+  for (const dir of [path.join(config, 'fish'), moved, cwd, finalCwd, bin]) await mkdir(dir, { recursive: true });
+  for (const [file, contents] of Object.entries(shellProfiles[name])) {
+    const target = path.join(home, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, contents);
+  }
   await writeFile(cli, probe);
   await symlink(process.execPath, path.join(bin, 'test-node'));
   await symlink(cli, path.join(moved, 'fallback-probe.cjs'));
+  await symlink(cli, path.join(finalCwd, 'fallback-probe.cjs'));
   const env = {
     HOME: home, SHELL: shell, TERM: 'xterm', PATH: '/usr/bin:/bin', LANG: 'C.UTF-8',
     XDG_CONFIG_HOME: config, XDG_DATA_HOME: path.join(home, 'data'), XDG_CACHE_HOME: path.join(home, 'cache'),
+    ...(name === 'dash' ? { ENV: path.join(home, '.shrc') } : {}),
   };
-  return { home, cwd, moved, cli, bin, env, shell };
+  return { home, cwd, moved, finalCwd, cli, bin, env, shell };
 }
 
 function launchArgv(fixture, args, node = process.execPath, cli = fixture.cli) {
@@ -239,53 +260,68 @@ for (const name of Object.keys(shellProfiles)) {
     }
   });
 
-  test(`${name}: Core starts a working login shell in the same PTY when Pi exits`, {
-    skip: shellSkip || (!coreBinary && 'set HERDR_LOGIN_TEST_CORE to a Linux Core with exit_fallback'),
-  }, async t => {
-    assert.ok(path.isAbsolute(coreBinary), 'HERDR_LOGIN_TEST_CORE must be an absolute path');
-    const f = await fixture(t, name, shell);
-    const runtime = path.join(f.home, 'run');
-    const session = path.basename(f.home);
-    await mkdir(runtime);
-    const env = {
-      ...f.env, XDG_RUNTIME_DIR: runtime, XDG_STATE_HOME: path.join(f.home, 'state'),
-      HC_SESSION: session, HC_SETTLE_MS: '0',
-    };
-    const hc = args => run(coreBinary, ['--json', ...args], { cwd: f.cwd, env, timeout: 5000 }).then(({ stdout }) => JSON.parse(stdout));
-    const socket = path.join(runtime, 'herdr-core', session + '.sock');
-    try {
-      await hc(['server', 'start']);
-      const root = await rpc(socket, 'terminal.run', {
-        argv: launchArgv(f, ['wait-for-exit']), cwd: f.cwd, keep: true, bg: true,
-        exit_fallback: { argv: [shell, '-li'], env_policy: 'login' },
-      });
-      const first = await eventually('Pi startup', () => receipt(f.home, 'wait-for-exit'));
-      assert.equal(first.pid, root.pid);
-      assert.equal(first.tty, true);
-      assert.equal(first.cwd, f.moved);
-      await rpc(socket, 'terminal.exit_fallback', { terminal: root.address });
-      await hc(['send', root.address, 'exit-now']);
-      const replacement = await eventually('Core shell fallback', async () => {
-        const record = await hc(['get', root.address]);
-        return record.exit_fallback_started && record;
-      });
-      assert.equal(replacement.address, root.address);
-      assert.notEqual(replacement.pid, root.pid);
-      assert.equal(replacement.state, 'live');
-      assert.deepEqual(replacement.exit_fallback_started, { previous_pid: root.pid, exit: { code: 0, signal: null } });
-      await hc(['send', root.address, 'test-node ./fallback-probe.cjs after-exit']);
-      const after = await eventually('typed command in the fallback shell', () => receipt(f.home, 'after-exit'));
-      assert.equal(after.tty, true);
-      assert.equal(after.device, first.device);
-      assert.equal(after.cwd, first.cwd);
-      assert.equal(after.home, first.home);
-      assert.equal(after.path.split(path.delimiter)[0], f.bin);
-      assert.equal(after.login, 'loaded');
-      assert.equal(after.interactive, 'loaded');
-      assert.equal(after.launcher, undefined);
-      assert.equal(after.shell, undefined);
-    } finally {
-      await hc(['server', 'stop']);
-    }
-  });
+  for (const saved of [false, true]) {
+    test(`${name}: Core starts a working login shell in the same PTY and folder when ${saved ? 'saved' : 'new'} Pi exits`, {
+      skip: shellSkip || (!coreBinary && 'set HERDR_LOGIN_TEST_CORE to a Linux Core with exit_fallback'),
+    }, async t => {
+      assert.ok(path.isAbsolute(coreBinary), 'HERDR_LOGIN_TEST_CORE must be an absolute path');
+      const f = await fixture(t, name, shell);
+      const args = saved ? ['--session', path.join(f.home, 'saved session.jsonl')] : [];
+      const runtime = path.join(f.home, 'run');
+      const session = path.basename(f.home);
+      await mkdir(runtime);
+      const revision = path.join(f.home, 'app $(printf revision)');
+      await mkdir(revision);
+      for (const script of fallbackScripts) {
+        await copyFile(new URL('../' + script, import.meta.url), path.join(revision, script));
+      }
+      for (const rc of zshStartup) {
+        await copyFile(new URL('../fallback-zsh-rc.sh', import.meta.url), path.join(revision, rc));
+      }
+      const env = {
+        ...f.env, XDG_RUNTIME_DIR: runtime, XDG_STATE_HOME: path.join(f.home, 'state'),
+        HC_SESSION: session, HC_SETTLE_MS: '0',
+      };
+      const hc = args => run(coreBinary, ['--json', ...args], { cwd: f.cwd, env, timeout: 5000 }).then(({ stdout }) => JSON.parse(stdout));
+      const socket = path.join(runtime, 'herdr-core', session + '.sock');
+      try {
+        await hc(['server', 'start']);
+        const root = await rpc(socket, 'terminal.run', {
+          argv: launchArgv(f, [...args, 'wait-for-exit']), cwd: f.cwd, keep: true, bg: true,
+          ...(saved ? { env: { TEST_PI_FINAL_DIR: f.finalCwd } } : {}),
+          exit_fallback: { argv: ['/bin/sh', path.join(revision, 'fallback-shell.sh'), shell], env_policy: 'login' },
+        });
+        const first = await eventually('Pi startup', () => receipt(f.home, 'wait-for-exit'));
+        assert.equal(first.pid, root.pid);
+        assert.equal(first.tty, true);
+        assert.equal(first.cwd, saved ? f.cwd : f.moved);
+        if (saved) assert.equal(first.exitCwd, f.finalCwd);
+        await rpc(socket, 'terminal.exit_fallback', { terminal: root.address });
+        await hc(['send', root.address, 'exit-now']);
+        const replacement = await eventually('Core shell fallback', async () => {
+          const record = await hc(['get', root.address]);
+          return record.exit_fallback_started && record;
+        });
+        assert.equal(replacement.address, root.address);
+        assert.notEqual(replacement.pid, root.pid);
+        assert.equal(replacement.state, 'live');
+        assert.deepEqual(replacement.exit_fallback_started, { previous_pid: root.pid, exit: { code: 0, signal: null } });
+        await hc(['send', root.address, 'fallback-probe after-exit']);
+        const after = await eventually('typed command in the fallback shell', () => receipt(f.home, 'after-exit'));
+        assert.equal(after.tty, true);
+        assert.equal(after.device, first.device);
+        assert.equal(after.cwd, saved ? f.finalCwd : f.moved);
+        assert.equal(after.home, first.home);
+        assert.equal(after.path.split(path.delimiter)[0], f.bin);
+        assert.equal(after.login, 'loaded');
+        assert.equal(after.interactive, 'loaded');
+        assert.equal(after.launcher, undefined);
+        assert.equal(after.shell, undefined);
+        assert.deepEqual(after.fallbackEnv, []);
+        assert.equal(after.launchOnly, undefined);
+      } finally {
+        await hc(['server', 'stop']);
+      }
+    });
+  }
 }

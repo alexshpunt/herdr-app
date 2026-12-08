@@ -16,6 +16,8 @@ On a Linux host with a Core that advertises both `exit_fallback` and `exit_fallb
 
 Core arms the shell when it creates the kept terminal. If a ready Pi quits or crashes, Core starts an interactive shell in the same terminal and consumes the recovery record. Loss of Core or the PTY holder instead uses Pi recovery. A recovered Pi confirms readiness after session startup. A deliberate quit also confirms readiness if it comes before that update; Pi does not clear a Core-owned fallback itself. The saved chat remains available in **Previous sessions** without treating the replacement shell as a live Pi.
 
+The replacement Bash, Zsh, Fish or POSIX shell keeps Pi’s last working directory after its login startup files load. A system startup file that redirects Zsh’s startup directory before user files load, or a POSIX login profile that replaces its `ENV` hook, takes precedence over that directory restoration.
+
 On older Linux cores, both fresh and reopened chats still use the shell-hosted launcher. Updating the App or reloading a running Pi does not change its launch shape. Update Core on the target machine first, then quit Pi and reopen the saved chat.
 
 ## Resume after a lost terminal

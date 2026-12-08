@@ -447,7 +447,7 @@ pub struct Relaunch {
     /// The Pi launch without its first task message and with `--herdr-workflow-recovery`.
     pub command: Option<Vec<String>>,
     /// The target's own interactive shell, armed before the first Pi starts.
-    pub exit_shell: Option<[String; 2]>,
+    pub exit_shell: Option<Vec<String>>,
 }
 
 impl Relaunch {
@@ -1497,7 +1497,7 @@ mod tests {
         let relaunch = Relaunch {
             name: None,
             command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
-            exit_shell: Some(["/bin/zsh".into(), "-li".into()]),
+            exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
         };
         let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), Some("remote"), None, json!({}), &relaunch).unwrap();
         assert_eq!(address, "remote/t3");
