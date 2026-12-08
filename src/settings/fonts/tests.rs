@@ -214,8 +214,8 @@ fn stale_noop_and_undo_do_not_write() {
     let mut editor = FontEditor::default();
     editor.apply(&path, &before, &draft).unwrap().unwrap();
 
-    // Even a representation-only change to a font value makes the receipt stale.
-    let changed = r#"{"ui_font_size":9.500,"ui_font_size_unit":"pt","zoom":1.1}"#;
+    // Detect a real change even when both sizes round to the same f32.
+    let changed = r#"{"ui_font_size":9.50000001,"ui_font_size_unit":"pt","zoom":1.1}"#;
     std::fs::write(&path, changed).unwrap();
     assert!(
         editor
@@ -233,6 +233,66 @@ fn stale_noop_and_undo_do_not_write() {
     );
     assert!(editor.apply(&path, &draft, &draft).unwrap().is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+}
+
+#[test]
+fn undo_accepts_json_reformatting_and_restores_original_font_bytes() {
+    let scratch = Scratch::new();
+    let path = scratch.path();
+    let original = r#"{"font_size":9e0,"font":"Consol\u0061s","ui_font_size_unit":"pt",
+        "typography":{"chat":{"size":1.2e1}}}"#;
+    std::fs::write(&path, original).unwrap();
+    let before = load_person_file(&path).unwrap().fonts;
+    let mut draft = before.clone();
+    draft.typography.chat.line_height = Some(1.5);
+    let mut editor = FontEditor::default();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
+
+    // Adding even a null nested key is a real presence change.
+    let rewritten = r#"{"font_size":9,"font":"Consolas","ui_font_size_unit":"pt",
+        "typography":{"chat":{"family":null,"line_height":1.5,"size":12}},
+        "sounds":{"enabled":false}}"#;
+    std::fs::write(&path, rewritten).unwrap();
+    assert!(editor.apply(&path, &draft, &before).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), rewritten);
+
+    // Reordering a record and normalizing numbers or string escapes is not.
+    std::fs::write(&path, rewritten.replace(r#""family":null,"#, "")).unwrap();
+    editor.apply(&path, &draft, &before).unwrap().unwrap();
+    let restored: RawFields =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let original: RawFields = serde_json::from_str(original).unwrap();
+    for (key, value) in original {
+        assert_eq!(restored[&key].get(), value.get(), "{key}");
+    }
+    assert_eq!(restored["sounds"].get(), r#"{"enabled":false}"#);
+}
+
+#[test]
+fn undo_keeps_the_unit_marker_added_by_reload_after_a_chat_only_apply() {
+    for original in [None, Some(r#"{"font_size":9e0}"#)] {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        if let Some(text) = original {
+            std::fs::write(&path, text).unwrap();
+        }
+        let before = parse_person(original.unwrap_or("{}")).unwrap().fonts;
+        let mut draft = before.clone();
+        draft.typography.chat.size = Some(12.0);
+        let mut editor = FontEditor::default();
+        editor.apply(&path, &before, &draft).unwrap().unwrap();
+        assert_eq!(load_person_file(&path).unwrap().fonts, draft);
+        editor.apply(&path, &draft, &before).unwrap().unwrap();
+
+        let restored: RawFields =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(restored["ui_font_size_unit"].get(), r#""pt""#);
+        assert!(!restored.contains_key("typography"));
+        assert_eq!(
+            restored.get("font_size").map(|v| v.get()),
+            original.map(|_| "9e0")
+        );
+    }
 }
 
 #[test]

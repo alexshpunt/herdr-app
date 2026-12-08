@@ -2167,7 +2167,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let value = serde_json::to_value(&*crate::ui_scale::typography()).map_err(|error| HostError::new(error.to_string()))?;
             Ok(to_host(&value))
         })
-        .async_function("fontSettings", move |a| {
+        .async_record_function("fontSettings", move |a| {
             if !font_editor {
                 return Err(HostError::new("fontSettings() is for the App Fonts editor"));
             }

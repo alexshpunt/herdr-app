@@ -60,38 +60,162 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     // Resolve symlinks so replacing the file does not replace the link itself.
     let target = crate::persist::resolve_target(path).map_err(|e| e.to_string())?;
-    let temp = target.with_file_name(format!(
-        ".herdr-app-write-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
+    let (staged, mut file) = StagedFile::create_sibling(&target).map_err(|e| e.to_string())?;
+    if expected.is_some() {
+        let permissions = std::fs::metadata(&target)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        file.set_permissions(permissions)
+            .map_err(|e| e.to_string())?;
+    }
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    drop(file);
+
+    if read(&target)?.as_deref() != expected {
+        return Err("The file changed while saving. Reload before saving.".into());
+    }
+    staged
+        .publish(&target, expected.is_some())
+        .map_err(|e| e.to_string())
+}
+
+/// Owns the sibling name only after exclusive creation. The open file is
+/// dropped first, including on an early return, so Windows can remove it.
+struct StagedFile {
+    path: std::path::PathBuf,
+    moved: bool,
+}
+
+impl StagedFile {
+    fn create(path: std::path::PathBuf) -> std::io::Result<(Self, std::fs::File)> {
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        if expected.is_some() {
-            f.set_permissions(std::fs::metadata(&target).map_err(|e| e.to_string())?.permissions())
-                .map_err(|e| e.to_string())?;
+            .open(&path)?;
+        Ok((Self { path, moved: false }, file))
+    }
+
+    fn create_sibling(target: &Path) -> std::io::Result<(Self, std::fs::File)> {
+        use std::{
+            sync::atomic::{AtomicU64, Ordering},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(std::io::Error::other)?;
+        let path = target.with_file_name(format!(
+            ".herdr-app-write-{}-{:x}-{:x}",
+            std::process::id(),
+            time.as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        Self::create(path)
+    }
+
+    fn publish(mut self, target: &Path, replace: bool) -> std::io::Result<()> {
+        if replace {
+            std::fs::rename(&self.path, target)?;
+        } else if !try_move_new(&self.path, target)? {
+            // Some filesystems lack an exclusive rename. A hard link can also
+            // publish without clobbering a file created after our final read.
+            return std::fs::hard_link(&self.path, target);
         }
-        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        drop(f);
-        if read(&target)?.as_deref() != expected {
-            return Err("The file changed while saving. Reload before saving.".into());
+        self.moved = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.moved
+            && let Err(error) = std::fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.path.display(), %error, "could not remove staged text file");
         }
-        if expected.is_some() {
-            std::fs::rename(&temp, &target).map_err(|e| e.to_string())
-        } else {
-            // Publish the completed file atomically without replacing a file
-            // created by another writer since the check above.
-            std::fs::hard_link(&temp, &target).map_err(|e| e.to_string())
-        }
-    })();
-    let _ = std::fs::remove_file(temp);
-    result
+    }
+}
+
+/// Returns false only when this platform or filesystem lacks exclusive rename.
+#[cfg(target_os = "linux")]
+fn try_move_new(source: &Path, target: &Path) -> std::io::Result<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    // Use the syscall so older libc versions can take the same fallback as
+    // older kernels. Both path pointers remain valid for the call.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn try_move_new(source: &Path, target: &Path) -> std::io::Result<bool> {
+    let source = windows_move_path(source)?;
+    let target = windows_move_path(target)?;
+    // Both paths name sibling files. Neither replacement nor a copy/delete
+    // across volumes is allowed. The null-terminated buffers live for this call.
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(source.as_ptr(), target.as_ptr(), 0)
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn windows_move_path(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        path::{Component, Prefix},
+    };
+    let path = std::path::absolute(path)?;
+    let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "File path contains a null character",
+        ));
+    }
+    // Preserve the long-path support of std::fs for drives and UNC shares.
+    const MAX_PATH: usize = 260;
+    if wide.len() >= MAX_PATH
+        && let Some(Component::Prefix(prefix)) = path.components().next()
+    {
+        match prefix.kind() {
+            Prefix::Disk(_) => {
+                wide.splice(..0, r"\\?\".encode_utf16());
+            }
+            Prefix::UNC(..) => {
+                wide.splice(..2, r"\\?\UNC\".encode_utf16());
+            }
+            _ => {}
+        };
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn try_move_new(_: &Path, _: &Path) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Reads off the UI thread: the text, or null when absent.
@@ -225,6 +349,69 @@ mod tests {
         write(&path, "- [x] Task\n", Some("- [ ] Task\n")).unwrap();
         assert!(write(&path, "stale", Some("- [ ] Task\n")).is_err());
         assert_eq!(read(&path).unwrap().unwrap(), "- [x] Task\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn test_directory(name: &str) -> std::path::PathBuf {
+        let root = crate::test_tmp().join(format!(
+            "herdr-app-files-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn first_publish_does_not_replace_a_file_created_after_the_final_read() {
+        let root = test_directory("publish-race");
+        let target = root.join("settings.json");
+        let (staged, mut file) = StagedFile::create_sibling(&target).unwrap();
+        let sibling = staged.path.clone();
+        file.write_all(b"our draft").unwrap();
+        drop(file);
+
+        assert_eq!(read(&target).unwrap(), None);
+        // Model the other process winning between the last read and publish.
+        std::fs::write(&target, "their draft").unwrap();
+        assert!(staged.publish(&target, false).is_err());
+        assert_eq!(read(&target).unwrap().as_deref(), Some("their draft"));
+        assert!(!sibling.try_exists().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_colliding_stage_name_remains_owned_by_its_creator() {
+        let root = test_directory("stage-collision");
+        let sibling = root.join(".herdr-app-write-occupied");
+        let (owner, mut file) = StagedFile::create(sibling.clone()).unwrap();
+        file.write_all(b"their draft").unwrap();
+        drop(file);
+
+        let error = StagedFile::create(sibling.clone())
+            .err()
+            .expect("exclusive creation must fail");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(read(&sibling).unwrap().as_deref(), Some("their draft"));
+        drop(owner);
+        assert!(!sibling.try_exists().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn creates_a_unicode_file_in_a_path_longer_than_win32_max_path() {
+        let root = test_directory("long-path");
+        let mut path = root.clone();
+        while path.as_os_str().len() <= 260 {
+            path.push("long-parent-directory");
+        }
+        path.push("Résumé.txt");
+        write(&path, "first", None).unwrap();
+        assert_eq!(read(&path).unwrap().as_deref(), Some("first"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

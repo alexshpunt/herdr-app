@@ -15,7 +15,8 @@ function Prepare-TypographyHome {
     $settings = Read-Json (Join-Path $appHome 'settings.json')
     $settings | Add-Member -NotePropertyMembers @{
         theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' });
-        zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9
+        zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9;
+        sounds=@{enabled=$true}
     } -Force
     Save-Json 'app/settings.json' $settings
     $settingsPath = Join-Path $appHome 'settings.json'
@@ -74,11 +75,12 @@ function Invoke-Scenario {
     $path = Join-Path $appHome 'settings.json'
     $hash = (Get-FileHash -LiteralPath $path).Hash
     $bad = Sample-Typography 'invalid' 'invalid-js'
-    Check 'host-invalid-values-rejected' ($bad.rejected.Count -eq 7 -and
+    Check 'host-invalid-values-rejected' ($bad.rejected.Count -eq 10 -and
         @($bad.rejected[0..2] -notmatch 'must be finite').Count -eq 0 -and
         $bad.rejected[3] -match 'cannot be null' -and
         $bad.rejected[4] -match 'Unknown font preference' -and $bad.rejected[5] -match 'unknown field' -and
-        $bad.rejected[6] -match 'cannot be an array')
+        $bad.rejected[6] -match 'cannot be an array' -and
+        @($bad.rejected[7..9] -notmatch 'must be plain objects').Count -eq 0)
     Check 'host-invalid-values-no-write' ((Get-FileHash -LiteralPath $path).Hash -eq $hash -and
         $bad.applied.revision -eq $mounted)
 
@@ -102,6 +104,26 @@ function Invoke-Scenario {
         $undo.applied.zoom -gt 1 -and [IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
     $null = Invoke-AppDo 'app.zoom_reset' @{}
     $initial = Sample-Typography 'sample' 'chat-after-zoom-reset'
+
+    $null = Sample-Typography 'chat' 'chat-draft-before-alerts'
+    $applied = Sample-Typography 'apply' 'chat-applied-before-alerts'
+    $null = Invoke-AppDo 'app.settings' @{section='alerts'}
+    $null = Wait-UiElement @{id='st-sounds'} 'stable' 4000
+    $null = Invoke-UiClick @{id='st-sounds'}
+    $null = Wait-For 'Alerts saved Play sounds off' {
+        $saved = Read-Json $path
+        $null -ne $saved.sounds.enabled -and $saved.sounds.enabled -eq $false
+    } 8
+    $duringAlerts = [IO.File]::ReadAllText($path)
+    Save-Json 'chat-after-alerts.json' @{fontSizeStayedExponential=($duringAlerts -match '"font_size"\s*:\s*9e0(?=\s*[,}])')}
+    $null = Invoke-AppDo 'app.settings' @{}
+    $undo = Sample-Typography 'undo' 'chat-undo-after-alerts'
+    Check 'undo-after-play-sounds-toggle' (
+        (Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
+        $undo.applied.revision -eq ($applied.applied.revision + 1) -and
+        (Read-Json $path).sounds.enabled -eq $false -and
+        [IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+    $initial = $undo
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
     $scales = [ordered]@{'100'=1.0; '125'=1.25; '150'=1.5; '175'=1.75}

@@ -295,6 +295,56 @@ fn raw_fonts(fields: &RawFields) -> RawFields {
         .collect()
 }
 
+/// A whole-file JSON writer can reformat a value without changing the preference.
+fn same_saved_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.get(key)
+                        .is_some_and(|other| same_saved_value(value, other))
+                })
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
+            let (float, integer) = if a.is_f64() { (a, b) } else { (b, a) };
+            let float = float.as_f64().expect("floating-point JSON number");
+            // Compare an exponent/decimal with an integer without rounding the integer.
+            let integer = integer
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| integer.as_u64().map(i128::from));
+            float.fract() == 0.0 && Some(float as i128) == integer
+        }
+        _ => a == b,
+    }
+}
+
+fn same_saved_fonts(
+    current: &RawFields,
+    applied: &RawFields,
+    has_interface_size: bool,
+) -> io::Result<bool> {
+    for &key in FONT_KEYS {
+        match (current.get(key), applied.get(key)) {
+            (None, None) => {}
+            (Some(current), Some(applied)) => {
+                let current = serde_json::from_str(current.get())?;
+                let applied = serde_json::from_str(applied.get())?;
+                if !same_saved_value(&current, &applied) {
+                    return Ok(false);
+                }
+            }
+            // Reload may add the unit marker without migrating an Interface size.
+            (Some(marker), None)
+                if key == super::UI_FONT_SIZE_UNIT
+                    && !has_interface_size
+                    && serde_json::from_str::<String>(marker.get())? == super::POINT_UNIT => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Default)]
 pub(crate) struct FontEditor {
     undo: Option<FontUndo>,
@@ -325,15 +375,12 @@ impl FontEditor {
         edit_person_file(path, |previous| {
             let previous = previous.unwrap_or("{}");
             let mut raw: RawFields = serde_json::from_str(previous)?;
-            if let Some(undo) = undo {
-                if !FONT_KEYS.iter().all(|&key| {
-                    raw.get(key).map(|value| value.get())
-                        == undo.applied_values.get(key).map(|value| value.get())
-                }) {
-                    return Err(io::Error::other(
-                        "Fonts changed since Apply; Undo was not saved",
-                    ));
-                }
+            if let Some(undo) = undo
+                && !same_saved_fonts(&raw, &undo.applied_values, before.ui_font_size.is_some())?
+            {
+                return Err(io::Error::other(
+                    "Fonts changed since Apply; Undo was not saved",
+                ));
             }
 
             let mut current = parse_person(previous).map_err(io::Error::other)?;
@@ -356,7 +403,12 @@ impl FontEditor {
             }
 
             if let Some(undo) = undo {
-                raw.retain(|key, _| !FONT_KEYS.contains(&key.as_str()));
+                let keep_reload_marker =
+                    !undo.applied_values.contains_key(super::UI_FONT_SIZE_UNIT);
+                raw.retain(|key, _| {
+                    !FONT_KEYS.contains(&key.as_str())
+                        || (keep_reload_marker && key == super::UI_FONT_SIZE_UNIT)
+                });
                 raw.extend(undo.previous_values.clone());
             } else {
                 draft.validate_edit(before).map_err(io::Error::other)?;

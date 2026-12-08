@@ -48,6 +48,8 @@ export default class TypographyProbe extends View {
               { typography: { chat: { size: -Infinity } } },
               { ui_font_size: null }, { font_szie: 12 }, { typography: { chat: { szie: 12 } } },
               { typography: { chat: [] } },
+              new Date(0), { typography: { chat: new Number(12) } },
+              Object.setPrototypeOf(new Date(0), Object.prototype),
             ]) {
               try {
                 await fontSettings({ action: "apply", before, draft });
