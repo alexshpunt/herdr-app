@@ -42,7 +42,7 @@ export const isOwnershipReply = reply => ['ready', 'observed', 'persisted', 'que
 
 /** @typedef {{kind: string, newOwner?: {terminal: string, session: string} | null, report?: {wake: boolean}}} OwnershipEvent */
 /** @typedef {(event: OwnershipEvent) => Promise<(cancelled: () => boolean) => unknown>} PrepareOwnership */
-export async function startAgentIpc({ pid, session, terminal = '', validate, submit, inspect, history, validateRename, rename, handoff, prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
+export async function startAgentIpc({ pid, session, terminal = '', validate, submit, submitFollowUp = /** @type {((message: string) => void) | undefined} */ (undefined), inspect, history, validateRename, rename, handoff, prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
   const directory = process.platform === 'win32' ? undefined : await mkdtemp(path.join(tmpdir(), 'herdr-agent-'));
   const socket = directory ? path.join(directory, 'agent.sock') : `\\\\.\\pipe\\herdr-agent-${pid}-${token}`;
@@ -133,19 +133,22 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
         } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }
         return;
       }
-      if (request.action !== undefined) { send({ error: 'Unsupported Pi request action' }); return; }
+      const followUp = request.action === 'rpc-send';
+      if (request.action !== undefined && !followUp) { send({ error: 'Unsupported Pi request action' }); return; }
+      const submitMessage = followUp ? submitFollowUp : submit;
+      if (!submitMessage) { send({ error: 'GUI v2 messaging is unavailable; reload this Pi with the updated Herdr integration' }); return; }
       if (typeof request.id !== 'string' || !request.id || request.id.length > 128 || typeof request.message !== 'string' || !request.message.trim()) {
         send({ error: 'A message request needs an ID and non-empty text' }); return;
       }
-      if (request.deadline !== undefined && (typeof request.deadline !== 'number' || !Number.isFinite(request.deadline))) {
+      if ((followUp || request.deadline !== undefined) && !Number.isFinite(request.deadline)) {
         send({ error: 'Invalid message deadline; no message was submitted' }); return;
       }
       for (const [id, entry] of ledger) if (entry.done && entry.expires < Date.now()) ledger.delete(id);
       let entry = ledger.get(request.id);
-      if (entry && entry.message !== request.message) { send({ error: 'This message ID already contains different text' }); return; }
+      if (entry && (entry.message !== request.message || entry.followUp !== followUp)) { send({ error: 'This message ID already contains a different request' }); return; }
       if (!entry) {
         if (ledger.size >= 256) { send({ error: 'The Pi message queue is full; no message was submitted' }); return; }
-        entry = { message: request.message, expires: Date.now() + 120000, done: false };
+        entry = { message: request.message, followUp, expires: Date.now() + 120000, done: false };
         // Claim before awaiting validation; concurrent identical requests share
         // the same result instead of submitting the follow-up a second time.
         ledger.set(request.id, entry);
@@ -155,7 +158,7 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
           if (request.deadline !== undefined && Date.now() >= request.deadline) throw new Error('The message deadline expired; no message was submitted');
           // submit is synchronous: Pi queues the follow-up in its own event
           // loop. Do not wait for the next model response before acknowledging.
-          submit(request.message);
+          submitMessage(request.message);
           return { outcome: 'submitted' };
         }).catch(error => ({ error: error instanceof Error ? error.message : String(error) })).finally(() => { entry.done = true; });
       }
