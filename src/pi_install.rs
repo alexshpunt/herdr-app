@@ -261,7 +261,7 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await fs.writeFile(entryStage, entrypoint, { mode: 0o600, flag: 'wx' });
       await fs.rename(entryStage, entry);
     }
-    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime }) + '\n');
+    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime, node: process.execPath }) + '\n');
   } finally {
     try {
       await fs.rm(stage, { recursive: true, force: true });
@@ -303,7 +303,7 @@ struct Install {
 enum State {
     #[default]
     Pending,
-    Installing,
+    Installing { recovery_node: Option<String> },
     Ready {
         features: Features,
         receipt: Value,
@@ -314,6 +314,15 @@ enum State {
         error: String,
         at: Instant,
     },
+}
+impl State {
+    fn recovery_node(&self) -> Option<&str> {
+        match self {
+            Self::Ready { receipt, .. } => receipt["node"].as_str().filter(|path| !path.is_empty()),
+            Self::Installing { recovery_node } => recovery_node.as_deref(),
+            _ => None,
+        }
+    }
 }
 static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLock::new();
 // Keep verified prefixes while a later disk refresh is in flight; otherwise a
@@ -350,10 +359,21 @@ pub fn status(on: Option<&str>) -> Value {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match &*state {
         State::Pending => json!({ "state": "pending" }),
-        State::Installing => json!({ "state": "installing" }),
+        State::Installing { .. } => json!({ "state": "installing" }),
         State::Ready { receipt, .. } => receipt.clone(),
         State::Failed { error, .. } => json!({ "state": "error", "error": error }),
     }
+}
+
+/// A Node path reported by the App's installer on the target machine. This
+/// also works when the installer could not find a Pi CLI on that machine.
+pub(crate) fn recovery_node(on: Option<&str>) -> Option<String> {
+    entry(on)
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .recovery_node()
+        .map(str::to_owned)
 }
 
 /// Begin installation when a local or configured remote core becomes available.
@@ -393,7 +413,7 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
     let desired = loop {
         let desired = features();
         match &*state {
-            State::Installing => {
+            State::Installing { .. } => {
                 state = install
                     .changed
                     .wait(state)
@@ -408,7 +428,8 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
             _ => break desired,
         }
     };
-    *state = State::Installing;
+    let recovery_node = state.recovery_node().map(str::to_owned);
+    *state = State::Installing { recovery_node };
     drop(state);
     let result = install_on(core, on, desired);
     let mut state = install

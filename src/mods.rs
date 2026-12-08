@@ -664,8 +664,8 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 /// What mods ask of the window.
 pub enum Request {
     Run { name: String, args: Value },
-    /// A mod's `run()` identifies the originating live copy, not merely its name.
-    RunFromCopy { copy: u64, name: String, args: Value },
+    /// A mod's `run()` identifies the copy and the generation that called it.
+    RunFromCopy { copy: u64, generation: Option<u64>, name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
     /// The OS window's title; `None` restores the default.
@@ -2082,7 +2082,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     tracing::warn!("final terminal.kill: {error:#}");
                 }
             } else {
-                request(Request::RunFromCopy { copy, name, args });
+                let generation = herdr_shell::current_application_generation_id();
+                request(Request::RunFromCopy { copy, generation, name, args });
             }
             Ok(HostValue::Null)
         })

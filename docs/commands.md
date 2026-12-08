@@ -303,7 +303,7 @@ Focus a pane (or the pane showing a terminal).
 
 ## `pane.view`
 
-Show a pane's view: "gui", "tui", "gui-v2" or "toggle". Target a pane or terminal; default: the focused pane. GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. With view "tui" and recover true, show the pane's native confirmation if GUI v2 cannot switch normally.
+Show a pane's view: "gui", "tui", "gui-v2" or "toggle". Target a pane or terminal; default: the focused pane. GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI. With view "tui" and recover true, open native confirmation if GUI v2 cannot switch normally.
 
 | Argument | Required |
 |---|---|

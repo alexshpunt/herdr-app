@@ -580,6 +580,7 @@ pub(crate) fn reload(
 
     view.update(cx, |view, cx| {
         view.replace_object(object);
+        cx.emit(crate::view::RenderHealthChanged);
         cx.notify();
     });
     window.refresh();

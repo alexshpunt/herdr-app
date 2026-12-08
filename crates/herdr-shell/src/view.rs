@@ -78,7 +78,7 @@ pub struct ScriptView {
     runtime: Rc<ShellRuntime>,
 }
 
-/// The script entered or left a failed render; the native host may update its chrome.
+/// The script entered or left a failed render, or reloaded and will rebuild.
 pub struct RenderHealthChanged;
 
 impl EventEmitter<RenderHealthChanged> for ScriptView {}
@@ -175,6 +175,13 @@ impl ScriptView {
     pub(crate) fn replace_object(&mut self, object: ViewObject) {
         self.object = object;
         self.dirty = true;
+        self.error = None;
+    }
+
+    /// The loaded application incarnation. Unlike the entity, this changes
+    /// when a reload succeeds and stays the same on a failed reload.
+    pub fn application_generation_id(&self) -> Option<u64> {
+        self.application_generation().map(|generation| generation.id())
     }
 
     /// The script state behind this view, for host code that needs to read it.

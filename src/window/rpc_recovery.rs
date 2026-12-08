@@ -15,15 +15,52 @@ pub(super) struct Target {
     route: Value,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RendererGeneration {
+    copy: u64,
+    generation: u64,
+}
+
+impl Copy {
+    fn renderer_generation(&self, cx: &App) -> Option<RendererGeneration> {
+        let view = self.root.as_ref()?.read(cx).script_view()?.read(cx);
+        Some(RendererGeneration {
+            copy: self.id,
+            generation: view.application_generation_id()?,
+        })
+    }
+
+    pub(super) fn read_rpc_return_contract(&self, dir: &std::path::Path) -> bool {
+        self.inst.props["view"] == "gui-v2"
+            && std::fs::read_to_string(dir.join("mod.json"))
+                .ok()
+                .and_then(|source| serde_json::from_str::<mods::Hint>(&source).ok())
+                .is_some_and(|hint| hint.supports_rpc_return_results())
+    }
+
+    pub(super) fn capture_rpc_return_contract(&mut self, supports_v2: bool, cx: &App) {
+        self.rpc_return_v2_generation = self
+            .renderer_generation(cx)
+            .filter(|_| supports_v2)
+            .map(|renderer| renderer.generation);
+    }
+}
+
 pub(super) struct Recovery {
     target: Target,
+    renderer: Option<RendererGeneration>,
     stage: Stage,
+}
+
+impl Recovery {
+    fn matches_renderer(&self, renderer: Option<RendererGeneration>) -> bool {
+        matches!(self.stage, Stage::Forcing | Stage::Failed(_)) || self.renderer == renderer
+    }
 }
 
 enum Stage {
     Graceful {
         request: String,
-        copy: u64,
     },
     Available(&'static str),
     Confirm {
@@ -46,28 +83,43 @@ impl AppWindow {
         self.rpc_recovery_target(pane).as_ref() == Some(target)
     }
 
-    fn rpc_recovery_stage(&self, pane: &str, target: &Target) -> Option<&Stage> {
+    fn rpc_renderer(&self, pane: &str, cx: &App) -> Option<RendererGeneration> {
+        self.copies
+            .get(&format!("{pane}#view"))?
+            .renderer_generation(cx)
+    }
+
+    fn rpc_recovery_stage(&self, pane: &str, target: &Target, cx: &App) -> Option<&Stage> {
         self.rpc_recovery
             .get(pane)
-            .filter(|entry| entry.target == *target)
+            .filter(|entry| {
+                entry.target == *target && entry.matches_renderer(self.rpc_renderer(pane, cx))
+            })
             .map(|entry| &entry.stage)
     }
 
-    pub(super) fn prune_rpc_recovery(&mut self) {
-        self.rpc_recovery.retain(|pane, entry| {
-            let address = self
-                .swapped
-                .get(pane)
-                .cloned()
-                .or_else(|| self.model.address_of(pane));
-            address.as_ref() == Some(&entry.target.address)
-                && self
-                    .live
-                    .get(&entry.target.address)
-                    .and_then(crate::agents::rpc_pane)
-                    .as_ref()
-                    == Some(&entry.target.route)
-        });
+    pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stale: Vec<String> = self
+            .rpc_recovery
+            .iter()
+            .filter_map(|(pane, entry)| {
+                (!self.rpc_recovery_current(pane, &entry.target)
+                    || !entry.matches_renderer(self.rpc_renderer(pane, cx))
+                    || (matches!(entry.stage, Stage::Confirm { .. })
+                        && !self.pane_in_shown_tab(pane)))
+                .then(|| pane.clone())
+            })
+            .collect();
+        for pane in stale {
+            if let Some(Recovery {
+                stage: Stage::Confirm { cancel, .. },
+                ..
+            }) = self.rpc_recovery.remove(&pane)
+                && cancel.is_focused(window)
+            {
+                self.restore_focus(window, cx);
+            }
+        }
     }
 
     pub(super) fn rpc_renderer_failed(&self, pane: &str, cx: &App) -> bool {
@@ -79,21 +131,13 @@ impl AppWindow {
     }
 
     fn rpc_recovery_reason(&self, pane: &str, target: &Target, cx: &App) -> Option<&'static str> {
-        match self.rpc_recovery_stage(pane, target) {
+        match self.rpc_recovery_stage(pane, target, cx) {
             Some(Stage::Available(reason)) => Some(*reason),
             Some(Stage::Confirm { reason, .. }) => Some(*reason),
             Some(Stage::Forcing | Stage::Failed(_)) => None,
             _ if self.rpc_renderer_failed(pane, cx) => Some(NO_RENDERER),
             _ => None,
         }
-    }
-
-    fn rpc_return_results_v2(&self, pane: &str, copy: u64) -> bool {
-        self.copies
-            .get(&format!("{pane}#view"))
-            .filter(|mounted| mounted.id == copy)
-            .and_then(|mounted| self.view_mod(&mounted.inst.name))
-            .is_some_and(|found| found.hint.supports_rpc_return_results())
     }
 
     pub(super) fn request_rpc_tui(
@@ -112,20 +156,14 @@ impl AppWindow {
             }
             return;
         }
-        if let Some(Stage::Graceful { copy, .. }) = self.rpc_recovery_stage(&pane, &target)
-            && !self.rpc_return_results_v2(&pane, *copy)
-        {
-            self.rpc_recovery.remove(&pane);
-        }
         if matches!(
-            self.rpc_recovery_stage(&pane, &target),
+            self.rpc_recovery_stage(&pane, &target, cx),
             Some(Stage::Graceful { .. } | Stage::Forcing | Stage::Confirm { .. })
         ) {
             return;
         }
         if self.rpc_recovery_reason(&pane, &target, cx).is_some() {
-            // The same pane-header TUI choice remains useful without its renderer.
-            // It can open the warning, but cannot authorize the force request.
+            // The header can open the warning, but cannot authorize a force request.
             self.offer_rpc_tui(&pane, &target, window, cx);
             return;
         }
@@ -135,35 +173,36 @@ impl AppWindow {
         let Some(copy) = self.copies.get(&format!("{pane}#view")) else {
             return;
         };
-        let copy_id = copy.id;
-        let request = self
-            .rpc_return_results_v2(&pane, copy_id)
-            .then(mods::new_overlay_id);
+        let renderer = copy.renderer_generation(cx);
+        // A legacy or independently reloaded renderer has no verified reply
+        // contract. Its silence cannot distinguish outage from an ordinary refusal.
+        let request = renderer
+            .filter(|renderer| copy.rpc_return_v2_generation == Some(renderer.generation))
+            .map(|_| mods::new_overlay_id());
         let command = match &request {
             Some(request) => format!("rpc-return:tui:{request}"),
             None => "rpc-return:tui".into(),
         };
-        if !mods::queue_command_to(copy_id, &command) {
+        if !mods::queue_command_to(copy.id, &command) {
             self.rpc_recovery.insert(
                 pane,
                 Recovery {
                     target,
+                    renderer,
                     stage: Stage::Available(NO_RENDERER),
                 },
             );
             cx.notify();
             return;
         }
-        // A legacy renderer has no reply contract. Silence cannot distinguish
-        // a real outage from an ordinary refusal, so don't arm recovery on it.
         let Some(request) = request else { return };
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
                 target: target.clone(),
+                renderer,
                 stage: Stage::Graceful {
                     request: request.clone(),
-                    copy: copy_id,
                 },
             },
         );
@@ -182,36 +221,21 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let Some(Stage::Graceful {
-                    request: pending,
-                    copy,
-                }) = this.rpc_recovery_stage(&pane, &target)
-                else {
-                    return;
-                };
-                if *pending != request || !this.rpc_recovery_current(&pane, &target) {
-                    return;
+                if this.rpc_recovery_current(&pane, &target)
+                    && matches!(this.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Graceful { request: pending }) if *pending == request)
+                    && let Some(entry) = this.rpc_recovery.get_mut(&pane)
+                {
+                    entry.stage = Stage::Available(NO_REPLY);
+                    cx.notify();
                 }
-                if this.rpc_return_results_v2(&pane, *copy) {
-                    this.rpc_recovery.insert(
-                        pane,
-                        Recovery {
-                            target,
-                            stage: Stage::Available(NO_REPLY),
-                        },
-                    );
-                } else {
-                    this.rpc_recovery.remove(&pane);
-                }
-                cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn rpc_view_result(
         &mut self,
         copy: u64,
+        generation: u64,
         args: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -221,60 +245,36 @@ impl AppWindow {
         else {
             return;
         };
-        let Some((pane, target)) = self
-            .rpc_recovery
-            .iter()
-            .find_map(|(pane, entry)| match &entry.stage {
-                Stage::Graceful {
-                    request: pending,
-                    copy: source,
-                } if request == pending && copy == *source => {
-                    Some((pane.clone(), entry.target.clone()))
-                }
-                _ => None,
-            })
-        else {
+        let renderer = Some(RendererGeneration { copy, generation });
+        let Some((pane, target)) = self.rpc_recovery.iter().find_map(|(pane, entry)| {
+            (entry.renderer == renderer && matches!(&entry.stage, Stage::Graceful { request: pending } if request == pending)
+                && self.rpc_renderer(pane, cx) == renderer)
+                .then(|| (pane.clone(), entry.target.clone()))
+        }) else {
             return;
         };
-        if !self.rpc_recovery_current(&pane, &target) || !self.rpc_return_results_v2(&pane, copy) {
+        if !self.rpc_recovery_current(&pane, &target) {
             return;
         }
+        let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
+            return;
+        };
         match outcome {
             "refused" if Self::arg(args, "reason") == Some("warming") => {
-                // A locally queued handoff expired before it could reach Pi.
-                // Repeated clicks may recover a stalled view, but a normal refusal may not.
-                self.rpc_recovery.insert(
-                    pane,
-                    Recovery {
-                        target,
-                        stage: Stage::Available(WARMING_EXPIRED),
-                    },
-                );
+                // The renderer's queue expired before the handoff could reach Pi.
+                entry.stage = Stage::Available(WARMING_EXPIRED);
             }
             "refused" => {
                 self.rpc_recovery.remove(&pane);
             }
             "unavailable" => {
-                self.rpc_recovery.insert(
-                    pane,
-                    Recovery {
-                        target,
-                        stage: Stage::Available(NO_REPLY),
-                    },
-                );
+                entry.stage = Stage::Available(NO_REPLY);
             }
             "switching" => {
                 let request = mods::new_overlay_id();
-                self.rpc_recovery.insert(
-                    pane.clone(),
-                    Recovery {
-                        target: target.clone(),
-                        stage: Stage::Graceful {
-                            request: request.clone(),
-                            copy,
-                        },
-                    },
-                );
+                entry.stage = Stage::Graceful {
+                    request: request.clone(),
+                };
                 self.watch_rpc_handoff(pane, target, request, RETURN_WAIT, window, cx);
             }
             _ => return,
@@ -293,7 +293,7 @@ impl AppWindow {
             return false;
         }
         if matches!(
-            self.rpc_recovery_stage(pane, target),
+            self.rpc_recovery_stage(pane, target, cx),
             Some(Stage::Confirm { .. })
         ) {
             return true;
@@ -303,10 +303,12 @@ impl AppWindow {
         };
         let cancel = cx.focus_handle().tab_stop(true);
         let previous = window.focused(cx).map(|focus| focus.downgrade());
+        let renderer = self.rpc_renderer(pane, cx);
         self.rpc_recovery.insert(
             pane.to_owned(),
             Recovery {
                 target: target.clone(),
+                renderer,
                 stage: Stage::Confirm {
                     reason,
                     cancel: cancel.clone(),
@@ -323,28 +325,32 @@ impl AppWindow {
         &mut self,
         pane: &str,
         target: &Target,
+        expected: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(Stage::Confirm {
-            reason, previous, ..
-        }) = self.rpc_recovery_stage(pane, target)
+            reason,
+            cancel,
+            previous,
+        }) = self.rpc_recovery_stage(pane, target, cx)
         else {
             return;
         };
+        if cancel != expected {
+            return;
+        }
         let (reason, previous) = (
             *reason,
             previous.as_ref().and_then(WeakFocusHandle::upgrade),
         );
-        self.rpc_recovery.insert(
-            pane.to_owned(),
-            Recovery {
-                target: target.clone(),
-                stage: Stage::Available(reason),
-            },
-        );
+        if let Some(entry) = self.rpc_recovery.get_mut(pane) {
+            entry.stage = Stage::Available(reason);
+        }
         if let Some(previous) = previous {
             previous.focus(window, cx);
+        } else {
+            self.restore_focus(window, cx);
         }
         cx.notify();
     }
@@ -353,24 +359,20 @@ impl AppWindow {
         &mut self,
         pane: String,
         target: Target,
+        expected: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.rpc_recovery_current(&pane, &target)
-            || !matches!(
-                self.rpc_recovery_stage(&pane, &target),
-                Some(Stage::Confirm { .. })
-            )
+        if !self.pane_in_shown_tab(&pane)
+            || !self.rpc_recovery_current(&pane, &target)
+            || !matches!(self.rpc_recovery_stage(&pane, &target, cx), Some(Stage::Confirm { cancel, .. }) if cancel == expected)
         {
             return;
         }
-        self.rpc_recovery.insert(
-            pane.clone(),
-            Recovery {
-                target: target.clone(),
-                stage: Stage::Forcing,
-            },
-        );
+        let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
+            return;
+        };
+        entry.stage = Stage::Forcing;
         cx.notify();
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -384,8 +386,11 @@ impl AppWindow {
                 }
             };
             let _ = this.update_in(cx, |this, _, cx| {
-                if this.rpc_recovery_current(&pane, &target) && matches!(this.rpc_recovery_stage(&pane, &target), Some(Stage::Forcing)) {
-                    this.rpc_recovery.insert(pane, Recovery { target, stage: Stage::Failed(failure) });
+                if this.rpc_recovery_current(&pane, &target)
+                    && let Some(entry) = this.rpc_recovery.get_mut(&pane)
+                    && entry.target == target && matches!(entry.stage, Stage::Forcing)
+                {
+                    entry.stage = Stage::Failed(failure);
                     cx.notify();
                 }
             });
@@ -415,32 +420,33 @@ impl AppWindow {
                 .text_color(c("muted"))
                 .child(text)
         };
-        Some(match self.rpc_recovery_stage(&pane, &target) {
+        Some(match self.rpc_recovery_stage(&pane, &target, cx) {
             Some(Stage::Confirm { reason: _, cancel, .. }) => {
-                let escape = (pane.clone(), target.clone());
-                let dismiss = (pane.clone(), target.clone());
+                let escape = (pane.clone(), target.clone(), cancel.clone());
+                let dismiss = (pane.clone(), target.clone(), cancel.clone());
+                let confirm = cancel.clone();
                 section.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.cancel_rpc_tui(&escape.0, &escape.1, window, cx);
+                        this.cancel_rpc_tui(&escape.0, &escape.1, &escape.2, window, cx);
                         cx.stop_propagation();
                     }
                 }))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Force Pi back to TUI?"))
+                    .child(div().font_weight(Text::Heading.weight()).child("Force Pi back to TUI?"))
                     .child(notice("This discards the GUI v2 draft and pending attachments and interrupts the current turn. Pi will reopen the same saved session.".into()))
                     .child(div().flex().flex_wrap().gap(ui_scale::length(8.))
                         .child(recovery_button("rpc-force-cancel", "Cancel").track_focus(cancel)
-                            .on_click(cx.listener(move |this, _, window, cx| this.cancel_rpc_tui(&dismiss.0, &dismiss.1, window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.cancel_rpc_tui(&dismiss.0, &dismiss.1, &dismiss.2, window, cx))))
                         .child(recovery_button("rpc-force-confirm", "Force TUI")
-                            .on_click(cx.listener(move |this, _, window, cx| this.confirm_rpc_tui(pane.clone(), target.clone(), window, cx)))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.confirm_rpc_tui(pane.clone(), target.clone(), &confirm, window, cx)))))
             }
             Some(Stage::Forcing) => section.child("Returning to TUI…"),
             Some(Stage::Failed(error)) => section
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Force TUI failed"))
+                .child(div().font_weight(Text::Heading.weight()).child("Force TUI failed"))
                 .child(notice(error.clone().into())),
             _ => {
                 let reason = self.rpc_recovery_reason(&pane, &target, cx)?;
                 section
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    .child(div().font_weight(Text::Heading.weight()).child(reason))
                     .child(notice("Choose TUI to recover this pane.".into()))
             }
         }.into_any_element())

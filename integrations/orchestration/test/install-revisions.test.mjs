@@ -47,6 +47,7 @@ test('installer leaves legacy imports intact and gives every new module graph it
 
   const v2 = install(agent, fixture(2));
   assert.equal(v2.changed, true);
+  assert.equal(v2.node, process.execPath);
   assert.equal((await oldPi()).value, 1, 'a legacy Pi fresh-imports the old graph after updating');
   assert.deepEqual(await readdir(path.join(agent, 'extensions')), ['herdr-orchestration']);
   const reloadedPi = await load(entry);

@@ -1,7 +1,7 @@
 //! One UI type scale for native chrome, Base components and JavaScript mods.
 
 use crate::settings;
-use gpui::{Pixels, px};
+use gpui::{FontWeight, Pixels, px};
 
 /// Chrome dimensions expressed in design pixels keep their size at this setting.
 const REFERENCE: f32 = 14.0;
@@ -23,6 +23,13 @@ impl Text {
             Self::Body => 1.0,
             Self::Heading => 1.125,
             Self::Title => 1.375,
+        }
+    }
+
+    pub(crate) fn weight(self) -> FontWeight {
+        match self {
+            Self::Heading | Self::Title => FontWeight::SEMIBOLD,
+            Self::Body | Self::Secondary | Self::Caption => FontWeight::NORMAL,
         }
     }
 
