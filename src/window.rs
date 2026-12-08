@@ -10575,8 +10575,13 @@ export default class Stereo extends View {
 
         // Both v2 timeout branches must finish the original CLI request before
         // recovery is offered. A reservation starts a new timer, not a new attempt.
-        for reserved in [false, true] {
+        for (reserved, malformed) in [(false, false), (true, false), (false, true)] {
             reload(false, cx);
+            if malformed {
+                std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3,"invalid"]}"#).unwrap();
+                save_notified(&view, vec!["mods/stereo-view/mod.json".into()], cx);
+                cx.run_until_parked();
+            }
             let final_result = control_attempt(cx, "tui");
             cx.run_until_parked();
             let command = crate::mods::shared("fixture.return").unwrap();

@@ -272,7 +272,7 @@ test('pane handoff distinguishes a legacy IPC refusal from a lost reply', async 
   const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
   const socket = process.platform === 'win32' ? `\\\\.\\pipe\\herdr-${path.basename(cwd)}` : path.join(cwd, 'pi.sock');
   const label = { version: 1, pid: 7, session: 'saved', socket,
-    token: 'fixture-token', node: process.execPath, request: cli, hc: process.execPath };
+    token: 'fixture-token', node: process.execPath, request: path.join(cwd, 'published-203', 'request.mjs'), hc: process.execPath };
   const record = { address: 't1', pid: label.pid, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
   await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
   let reply = true;

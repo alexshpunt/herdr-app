@@ -484,11 +484,16 @@ pub struct Hint {
     #[serde(default)]
     pub rpc_return_result_version: Option<u32>,
     /// Additional return protocols. Version 3 verifies the replacement writer.
-    #[serde(default)]
-    pub rpc_return_result_versions: Vec<u32>,
+    #[serde(default, deserialize_with = "read_additive_rpc_versions")]
+    rpc_return_result_versions: Vec<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,
+}
+
+fn read_additive_rpc_versions<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
+    // An invalid capability list must not erase the baseline or other mod hints.
+    Ok(serde_json::from_value(Value::deserialize(input)?).unwrap_or_default())
 }
 
 impl Hint {
@@ -2450,6 +2455,29 @@ mod tests {
             let hint: Hint = serde_json::from_str(manifest).unwrap();
             assert_eq!(hint.rpc_return_results(), expected, "{manifest}");
         }
+    }
+
+    #[test]
+    fn malformed_additive_rpc_versions_keep_the_discovered_view_and_v2() {
+        let root = crate::test_tmp().join(format!("herdr-rpc-manifest-{}", std::process::id()));
+        let dir = root.join("stereo-view");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        for versions in [json!([2, 3, "other"]), json!(null), json!(3)] {
+            let manifest = json!({
+                "place": "none",
+                "pane_view": {"id":"gui-v2","label":"GUI v2","when":[{"label":"bridge"}]},
+                "rpc_return_result_version": 2,
+                "rpc_return_result_versions": versions,
+            });
+            std::fs::write(dir.join("mod.json"), manifest.to_string()).unwrap();
+            let found = scan_dir(&root, "", &BTreeMap::new());
+            let stereo = &found["stereo-view"];
+            assert_eq!(stereo.hint.first_place(), "none", "{manifest}");
+            assert_eq!(stereo.pane_views[0].id(), "gui-v2", "{manifest}");
+            assert_eq!(stereo.hint.rpc_return_results(), Some(2), "{manifest}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
