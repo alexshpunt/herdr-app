@@ -19,6 +19,7 @@ pub(super) struct Attempt {
 pub(super) struct Refusal {
     attempt: Attempt,
     code: String,
+    legacy_reason: Option<String>,
 }
 
 fn reason(code: &str) -> (&str, &'static str) {
@@ -28,6 +29,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "draft" => "Send or clear the current draft before switching.",
         "dialog" => "Answer or close Pi’s open dialog before switching.",
         "switching" => "Wait for the current pane switch to finish.",
+        "legacy-refusal" => "Pi refused to switch. Check the current pane state before retrying.",
         "hidden-pane" => "Show this pane before switching it to TUI.",
         "wrong-pane" => "GUI v2 can switch only this Pi’s own pane.",
         "terminal-starting" => "Wait for the remote terminal to start before switching.",
@@ -86,12 +88,61 @@ impl AppWindow {
         address: &str,
         view: &'static str,
         code: &str,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.begin_view_attempt(pane, address, view, false, window, cx) {
-            self.finish_view_attempt(pane, &id, "refused", Some(code), cx);
+        let id = attempt_id();
+        let pending = self.pane_view_attempts.contains_key(pane);
+        let (code, message) = reason(if pending { "switching" } else { code });
+        self.reply = Some(json!({"outcome":"refused", "attemptId":id, "view":view,
+            "code":code, "reason":message}));
+        // A preflight refusal is a result even if the pane has not published
+        // a saved session. Only the persistent hint needs that identity.
+        if !pending && let Some(attempt) = self.view_attempt(id, pane, address, view, false, cx) {
+            self.pane_view_refusals.insert(
+                pane.to_owned(),
+                Refusal {
+                    attempt,
+                    code: code.to_owned(),
+                    legacy_reason: None,
+                },
+            );
+            self.refresh_snapshot_mods(cx);
+            cx.notify();
         }
+    }
+
+    fn view_attempt(
+        &self,
+        id: String,
+        pane: &str,
+        address: &str,
+        view: &'static str,
+        exact: bool,
+        cx: &App,
+    ) -> Option<Attempt> {
+        let session = self
+            .live
+            .get(address)
+            .and_then(crate::agents::pi_label)
+            .and_then(|label| Self::owned(&label, "session"))?;
+        let gui_proof = view == "gui-v2"
+            && self
+                .view_mod("stereo-view")
+                .is_some_and(|view| view.hint.rpc_return_results() == Some(3));
+        let source_rpc = self
+            .rpc_recovery_target(pane)
+            .map(|target| (target, self.rpc_renderer(pane, cx)));
+        Some(Attempt {
+            id,
+            address: address.to_owned(),
+            session,
+            view,
+            generation: self.core_generation,
+            exact,
+            gui_proof,
+            source_rpc,
+            reply: None,
+        })
     }
 
     pub(super) fn begin_view_attempt(
@@ -104,44 +155,16 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         if self.pane_view_attempts.contains_key(pane) {
-            self.reply = Some(
-                json!({"outcome":"refused", "attemptId":attempt_id(), "view":view,
-                "code":"switching", "reason":reason("switching").1}),
-            );
+            self.refuse_view_attempt(pane, address, view, "switching", cx);
             return None;
         }
-        let session = self
-            .live
-            .get(address)
-            .and_then(crate::agents::pi_label)
-            .and_then(|label| Self::owned(&label, "session"));
-        let Some(session) = session else {
+        let id = attempt_id();
+        let Some(attempt) = self.view_attempt(id.clone(), pane, address, view, exact, cx) else {
             self.fail("The pane does not have a saved Pi session.");
             return None;
         };
-        let id = attempt_id();
-        let gui_proof = view == "gui-v2"
-            && self
-                .view_mod("stereo-view")
-                .is_some_and(|view| view.hint.rpc_return_results() == Some(3));
-        let source_rpc = self
-            .rpc_recovery_target(pane)
-            .map(|target| (target, self.rpc_renderer(pane, cx)));
         self.pane_view_refusals.remove(pane);
-        self.pane_view_attempts.insert(
-            pane.to_owned(),
-            Attempt {
-                id: id.clone(),
-                address: address.to_owned(),
-                session,
-                view,
-                generation: self.core_generation,
-                exact,
-                gui_proof,
-                source_rpc,
-                reply: None,
-            },
-        );
+        self.pane_view_attempts.insert(pane.to_owned(), attempt);
         self.reply = Some(json!({"outcome":"switching", "attemptId":id}));
         let pane = pane.to_owned();
         let watched = id.clone();
@@ -157,12 +180,69 @@ impl AppWindow {
         Some(id)
     }
 
+    pub(super) fn retire_view_attempt(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .pane_view_attempts
+            .get(pane)
+            .map(|attempt| attempt.id.clone())
+        {
+            self.finish_view_attempt(pane, &id, "unknown", None, cx);
+        }
+    }
+
+    pub(super) fn retire_renderer_bound_view_attempt(
+        &mut self,
+        pane: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .pane_view_attempts
+            .get(pane)
+            .is_some_and(|attempt| attempt.source_rpc.is_some())
+        {
+            self.retire_view_attempt(pane, cx);
+        }
+    }
+
+    pub(super) fn finish_legacy_view_refusal(
+        &mut self,
+        pane: &str,
+        id: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
+        let message: String = message
+            .chars()
+            .take(500)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let message = message.trim();
+        self.complete_view_attempt(
+            pane,
+            id,
+            ("refused", Some("legacy-refusal")),
+            (!message.is_empty()).then_some(message),
+            cx,
+        )
+    }
+
     pub(super) fn finish_view_attempt(
         &mut self,
         pane: &str,
         id: &str,
         outcome: &'static str,
         code: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
+        self.complete_view_attempt(pane, id, (outcome, code), None, cx)
+    }
+
+    fn complete_view_attempt(
+        &mut self,
+        pane: &str,
+        id: &str,
+        (outcome, code): (&str, Option<&str>),
+        legacy_reason: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         if self
@@ -181,12 +261,13 @@ impl AppWindow {
         if outcome == "refused" {
             let (code, message) = reason(code.unwrap_or("refused"));
             result["code"] = json!(code);
-            result["reason"] = json!(message);
+            result["reason"] = json!(legacy_reason.unwrap_or(message));
             self.pane_view_refusals.insert(
                 pane.to_owned(),
                 Refusal {
                     attempt,
                     code: code.to_owned(),
+                    legacy_reason: legacy_reason.map(str::to_owned),
                 },
             );
         } else if outcome == "failed" {
@@ -232,7 +313,9 @@ impl AppWindow {
             return None;
         }
         let (code, message) = reason(&refusal.code);
-        Some(json!({"view":attempt.view, "code":code, "reason":message}))
+        Some(
+            json!({"view":attempt.view, "code":code, "reason":refusal.legacy_reason.as_deref().unwrap_or(message)}),
+        )
     }
 
     pub(super) fn observe_view_attempts(&mut self, cx: &mut Context<Self>) {
@@ -270,8 +353,7 @@ impl AppWindow {
         if let (Some(target), Some((source, renderer))) = (&target, &attempt.source_rpc) {
             // A real TUI destination may temporarily have no renderer while detaching.
             // Retire only while a GUI v2 route still exists.
-            if source != target
-                || (attempt.view != "gui-v2" && self.rpc_renderer(pane, cx) != *renderer)
+            if source != target || (renderer.is_some() && self.rpc_renderer(pane, cx) != *renderer)
             {
                 return Some(("unknown", None));
             }

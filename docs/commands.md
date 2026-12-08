@@ -309,7 +309,7 @@ For a switch into or out of GUI v2, the CLI waits for a final result with `attem
 
 The App waits at most 44 seconds to verify a switch. A version 2 Stereo View return to TUI can end earlier: after 8 seconds with no reply, or after 16 seconds from its reservation if the return has not completed. That ends the attempt as `unknown` before Force TUI becomes available. Force TUI always requires native confirmation.
 
-With an older Stereo View that cannot confirm its renderer, the real switch into GUI v2 still runs, but the CLI returns `unknown` when the GUI v2 route attaches. A return to TUI can still report `committed` if the App verifies the destination.
+With an older Stereo View that cannot confirm its renderer, the real switch into GUI v2 still runs, but the CLI returns `unknown` when the GUI v2 route attaches. An interactive attach does not show a failure toast for an unconfirmed legacy renderer. A return to TUI can still report `committed` if the App verifies the destination.
 
 | Argument | Required |
 |---|---|

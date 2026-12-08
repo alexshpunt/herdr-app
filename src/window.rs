@@ -4783,7 +4783,7 @@ impl AppWindow {
                         Some("toggle") => "gui",
                         _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
                     };
-                    return self.refuse_view_attempt(&pane, &address, view, "switching", window, cx);
+                    return self.refuse_view_attempt(&pane, &address, view, "switching", cx);
                 }
                 if rpc {
                     let mode = match requested {
@@ -4799,20 +4799,20 @@ impl AppWindow {
                         _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
                     };
                     if mode == "tui" && !self.pane_in_shown_tab(&pane) {
-                        return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", window, cx);
+                        return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", cx);
                     }
                     return self.request_rpc_return(pane, mode, recover, window, cx);
                 }
                 if recover { return self.fail("No current GUI v2 Pi in this pane."); }
                 if requested == Some("gui-v2") {
                     if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "wrong-pane", window, cx);
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "wrong-pane", cx);
                     }
                     if self.view_writes_in_flight.contains(&address) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "switching", window, cx);
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "switching", cx);
                     }
                     if !self.pane_view_options(&pane).iter().any(|option| option["id"] == "gui-v2" && option["available"] == true) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "unavailable", window, cx);
+                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "unavailable", cx);
                     }
                     let record = record.clone();
                     let exact = self.view_mod("stereo-view").is_some_and(|view| view.hint.rpc_return_results() == Some(3));
@@ -4829,6 +4829,7 @@ impl AppWindow {
                         let _ = this.update_in(cx, |this, window, cx| {
                             if let Ok(value) = result {
                                 let completed = match value["outcome"].as_str() {
+                                    Some("legacy-refused") => this.finish_legacy_view_refusal(&pane, &id, value["reason"].as_str().unwrap_or_default(), cx),
                                     Some("refused") => this.finish_view_attempt(&pane, &id, "refused", value["code"].as_str(), cx),
                                     Some("failed") => this.finish_view_attempt(&pane, &id, "failed", None, cx),
                                     // A source reservation or lost reply does not prove whether the destination attached.
@@ -6540,7 +6541,8 @@ impl AppWindow {
             }
         }
         let mut exhausted = BTreeSet::new();
-        for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
+        let mut failed_renderers = Vec::new();
+        for (slot, copy) in self.copies.iter_mut().filter(|(_, c)| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
             let Some(root) = &copy.root else { continue };
             let revision = self.folders.get(&copy.inst.name).and_then(|folder| self.file_events.as_ref()?.revision(&folder.dir));
             // An explicit open can load the saved files before their queued
@@ -6564,8 +6566,14 @@ impl AppWindow {
             let error = error.map(|e| format!("{e:#}"));
             if let Some(e) = &error {
                 tracing::warn!("mod reload failed: {e}");
+                if let Some(pane) = slot.strip_suffix("#view") {
+                    failed_renderers.push(pane.to_owned());
+                }
             }
             copy.error = error;
+        }
+        for pane in failed_renderers {
+            self.retire_failed_rpc_reload(&pane, cx);
         }
         self.prune_rpc_recovery(window, cx);
         if !exhausted.is_empty() {
@@ -10450,19 +10458,26 @@ export default class TestSettings extends Settings {
 import { View, div } from "gpui-kit";
 import { nextCommand, run, setShared } from "herdr";
 const reportUnavailable = false;
+const failOnReturn = false;
 export default class Stereo extends View {
     init(_, cx) {
-        cx.spawn(async () => {
+        cx.spawn(async next => {
             for (;;) {
                 const command = await nextCommand();
-                if (command.startsWith("rpc-return:")) setShared("fixture.return", command);
+                if (command.startsWith("rpc-return:")) {
+                    setShared("fixture.return", command);
+                    if (failOnReturn) { this.failed = true; next.notify(); }
+                }
                 if (reportUnavailable && command.startsWith("rpc-return:tui:")) {
                     run("pane.view_result", { request: command.split(":")[2], outcome: "unavailable" });
                 }
             }
         });
     }
-    render() { return div().child("Live Stereo"); }
+    render() {
+        if (this.failed) throw new Error("test same-generation render failure");
+        return div().child("Live Stereo");
+    }
 }
 "#;
         let (view, cx) = open_window(cx, "stereo-view", script, json!({
@@ -10506,6 +10521,17 @@ export default class Stereo extends View {
             assert!(reply["attemptId"].is_string());
             assert_eq!(reply["view"], "tui");
             assert_eq!(this.model.active_tab().unwrap().id, "active");
+        });
+
+        view.update_in(cx, |this, window, cx| {
+            let record = this.live.get_mut("t2").unwrap();
+            let original = record.clone();
+            record["labels"] = json!({"herdr.rpc.transition":"Returning to Pi…"});
+            let reply = this.run_as("pane.view", json!({"pane":"other","view":"tui"}), false, window, cx);
+            assert_eq!(reply["outcome"], "refused");
+            assert_eq!(reply["code"], "switching");
+            assert!(reply["attemptId"].is_string());
+            this.live.insert("t2".into(), original);
         });
 
         // The unversioned command cannot report a result. Let its CLI attempt
@@ -10575,6 +10601,43 @@ export default class Stereo extends View {
             });
         }
 
+        // A renderer can fail without changing generation. Recovery must
+        // close the original caller even when no v2-style stage was installed.
+        for manifest in [r#"{"place":"none"}"#, r#"{"place":"none","rpc_return_result_version":2}"#] {
+            std::fs::write(folder.join("mod.json"), manifest).unwrap();
+            std::fs::write(folder.join("main.js"), script.replace("failOnReturn = false", "failOnReturn = true")).unwrap();
+            save_notified(&view, vec!["mods/stereo-view/main.js".into(), "mods/stereo-view/mod.json".into()], cx);
+            cx.run_until_parked();
+            let generation = view.update_in(cx, |this, _, cx| {
+                assert!(!this.pane_view_attempts.contains_key("visible"));
+                this.rpc_renderer("visible", cx).expect("live renderer")
+            });
+            let graceful = control_attempt(cx, "tui");
+            let id = view.update_in(cx, |this, _, _| this.pane_view_attempts["visible"].id.clone());
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.rpc_renderer_failed("visible", cx));
+                assert!(this.rpc_renderer("visible", cx) == Some(generation), "render failure must retain the JS generation");
+                assert!(matches!(graceful.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+                let confirmation = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert!(confirmation.get("error").is_none(), "{confirmation}");
+                let result = graceful.try_recv().expect("offering native recovery retires the CLI caller");
+                assert_eq!(result["outcome"], "unknown");
+                assert_eq!(result["attemptId"], id);
+                assert!(!this.pane_view_attempts.contains_key("visible"));
+                // The observer can now see a TUI writer, as after native Force,
+                // but there must be no original caller left to receive success.
+                let saved = this.live.insert("t1".into(), json!({"address":"t1","state":"live","pid":101,"labels":{
+                    "herdr.pi":json!({"version":1,"pid":101,"session":"saved"}).to_string(),
+                    "herdr.view":"tui"
+                }})).unwrap();
+                this.observe_view_attempts(cx);
+                assert!(matches!(graceful.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+                this.live.insert("t1".into(), saved);
+            });
+        }
+
         reload(true, cx);
         let previous_request = request(cx, 2);
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
@@ -10622,6 +10685,21 @@ export default class Stereo extends View {
         });
         report(cx, json!({"request":retry,"outcome":"refused","reason":"busy"}));
 
+        let interrupted = control_attempt(cx, "tui");
+        cx.run_until_parked();
+        let id = view.update_in(cx, |this, _, _| this.pane_view_attempts["visible"].id.clone());
+        std::fs::write(folder.join("main.js"), "throw new Error('transactional reload failed');").unwrap();
+        save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+        cx.run_until_parked();
+        let result = interrupted.try_recv().expect("a failed reload also retires a return");
+        assert_eq!(result["outcome"], "unknown");
+        assert_eq!(result["attemptId"], id);
+        reload(false, cx);
+
+        let verification = control_attempt(cx, "gui-v2");
+        reload(true, cx);
+        assert_eq!(verification.try_recv().expect("replacing the renderer retires verification")["outcome"], "unknown");
+
         // The already-RPC path still waits for a connected render of this
         // copy on this route, and a disconnected or broken renderer cannot commit.
         cx.refresh().unwrap();
@@ -10639,9 +10717,8 @@ export default class Stereo extends View {
         std::fs::write(folder.join("main.js"), "throw new Error('test renderer fails');").unwrap();
         save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
         cx.run_until_parked();
-        let result = gui.try_recv().expect("failed renderer cannot commit the RPC route");
-        assert_eq!(result["outcome"], "refused");
-        assert_eq!(result["code"], "unavailable");
+        let result = gui.try_recv().expect("a failed reload also retires verification");
+        assert_eq!(result["outcome"], "unknown");
         let result = control_attempt(cx, "gui-v2").try_recv().unwrap();
         assert_eq!(result["outcome"], "refused");
         assert_eq!(result["code"], "unavailable");

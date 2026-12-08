@@ -110,6 +110,11 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   try { result = await requestAgentMessage(route, request); }
   catch { throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending'); }
   const outcome = handingOff ? 'switching' : renaming ? 'renamed' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
+  // Only a reply from Pi can be a refusal; route or transport failures still exit nonzero.
+  if (handingOff && envelope.resultVersion === 3 && typeof result?.error === 'string') {
+    process.stdout.write(`${JSON.stringify({ outcome: 'legacy-refused', reason: result.error })}\n`);
+    return;
+  }
   const typedHandoffError = handingOff && envelope.resultVersion === 3 && ['refused', 'failed'].includes(result?.outcome);
   if (result?.outcome !== outcome && !typedHandoffError) throw new Error(result?.error || 'The Pi session did not confirm the request');
   process.stdout.write(`${JSON.stringify(result)}\n`);

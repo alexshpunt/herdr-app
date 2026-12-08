@@ -243,7 +243,7 @@ impl AppWindow {
             self.rpc_recovery_stage(&pane, &target, cx),
             Some(Stage::Graceful { .. } | Stage::Forcing | Stage::Confirm { .. })
         ) {
-            return self.refuse_view_attempt(&pane, &target.address, mode, "switching", window, cx);
+            return self.refuse_view_attempt(&pane, &target.address, mode, "switching", cx);
         }
         if mode == "tui" && self.rpc_recovery_reason(&pane, &target, cx).is_some() {
             // The header can open the warning, but cannot authorize a force request.
@@ -253,19 +253,11 @@ impl AppWindow {
                 &target.address,
                 mode,
                 "recovery-confirmation",
-                window,
                 cx,
             );
         }
         if self.rpc_renderer_failed(&pane, cx) {
-            return self.refuse_view_attempt(
-                &pane,
-                &target.address,
-                mode,
-                "unavailable",
-                window,
-                cx,
-            );
+            return self.refuse_view_attempt(&pane, &target.address, mode, "unavailable", cx);
         }
         let Some(copy) = self.copies.get(&format!("{pane}#view")) else {
             return;
@@ -436,6 +428,19 @@ impl AppWindow {
         cx.notify();
     }
 
+    pub(super) fn retire_failed_rpc_reload(&mut self, pane: &str, cx: &mut Context<Self>) {
+        // A transactional reload keeps the old JS generation alive on failure,
+        // but the old relay streams have already been closed.
+        self.retire_renderer_bound_view_attempt(pane, cx);
+        if self
+            .rpc_recovery
+            .get(pane)
+            .is_some_and(|entry| matches!(entry.stage, Stage::Graceful { .. }))
+        {
+            self.rpc_recovery.remove(pane);
+        }
+    }
+
     fn offer_rpc_tui(
         &mut self,
         pane: &str,
@@ -450,11 +455,15 @@ impl AppWindow {
             self.rpc_recovery_stage(pane, target, cx),
             Some(Stage::Confirm { .. })
         ) {
+            self.retire_view_attempt(pane, cx);
             return true;
         }
         let Some(reason) = self.rpc_recovery_reason(pane, target, cx) else {
             return false;
         };
+        // Force is a separate operation. Neither a graceful timer nor a loaded
+        // reply protocol is required for a CLI caller to be waiting here.
+        self.retire_view_attempt(pane, cx);
         let cancel = cx.focus_handle().tab_stop(true);
         let previous = window.focused(cx).map(|focus| focus.downgrade());
         let renderer = self.rpc_renderer(pane, cx);
