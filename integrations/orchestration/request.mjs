@@ -103,14 +103,15 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
-  const request = handingOff ? { ...identity, action: 'pane-rpc' } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: localDeadline }
+  const request = handingOff ? { ...identity, action: 'pane-rpc', ...(envelope.resultVersion === 3 && { resultVersion: 3, attemptId: envelope.attemptId }) } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: localDeadline }
     : reading ? { ...envelope, ...identity }
     : { ...identity, ...(followUp ? { action: 'rpc-send' } : {}), id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
   let result;
   try { result = await requestAgentMessage(route, request); }
   catch { throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending'); }
   const outcome = handingOff ? 'switching' : renaming ? 'renamed' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
-  if (result?.outcome !== outcome) throw new Error(result?.error || 'The Pi session did not confirm the request');
+  const typedHandoffError = handingOff && envelope.resultVersion === 3 && ['refused', 'failed'].includes(result?.outcome);
+  if (result?.outcome !== outcome && !typedHandoffError) throw new Error(result?.error || 'The Pi session did not confirm the request');
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 

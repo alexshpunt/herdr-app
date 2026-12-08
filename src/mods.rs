@@ -481,7 +481,7 @@ pub struct Hint {
     #[serde(default)]
     pub pane_view: Value,
     /// Correlated return protocol version. Version 2 distinguishes a warming
-    /// timeout from an unavailable renderer; older manifests may omit it.
+    /// timeout from an unavailable renderer. Version 3 correlates the replacement writer.
     #[serde(default)]
     pub rpc_return_result_version: Option<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
@@ -490,8 +490,8 @@ pub struct Hint {
 }
 
 impl Hint {
-    pub fn supports_rpc_return_results(&self) -> bool {
-        self.rpc_return_result_version == Some(2)
+    pub fn rpc_return_results(&self) -> Option<u32> {
+        self.rpc_return_result_version.filter(|version| matches!(*version, 2 | 3))
     }
 
     /// Where its first copy goes: a side panel section shows in the panel
@@ -2430,16 +2430,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpc_tui_results_require_the_warming_aware_contract() {
+    fn rpc_return_results_preserve_the_supported_version() {
         for (manifest, expected) in [
-            ("{}", false),
-            (r#"{"rpc_return_result":true}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+            ("{}", None),
+            (r#"{"rpc_return_result":true}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, Some(2)),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, Some(3)),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":4}"#, None),
         ] {
             let hint: Hint = serde_json::from_str(manifest).unwrap();
-            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+            assert_eq!(hint.rpc_return_results(), expected, "{manifest}");
         }
     }
 
