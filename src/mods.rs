@@ -480,6 +480,9 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
+    /// This GUI v2 renderer reports the outcome of correlated return commands.
+    #[serde(default)]
+    pub rpc_return_result: bool,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,

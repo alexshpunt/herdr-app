@@ -24,7 +24,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AnyElement, Context, EntityId, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
@@ -77,6 +77,11 @@ pub struct ScriptView {
     ownership: ViewOwnership,
     runtime: Rc<ShellRuntime>,
 }
+
+/// The script entered or left a failed render; the native host may update its chrome.
+pub struct RenderHealthChanged;
+
+impl EventEmitter<RenderHealthChanged> for ScriptView {}
 
 /// Which cleanup boundary this view owns.
 #[derive(Clone, Copy)]
@@ -208,6 +213,10 @@ impl ScriptView {
         self.object.application_generation()
     }
 
+    pub fn render_failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub fn is_dirty(&self) -> bool {
         !self.retired && self.dirty
     }
@@ -240,6 +249,7 @@ impl ScriptView {
         let policy = self.policy.clone();
         let entity = cx.entity();
 
+        let failed = self.render_failed();
         match runtime.build_snapshot(&object, Some(entity), policy, window, cx) {
             Ok(snapshot) => {
                 // Measured here rather than anywhere else because this is the
@@ -261,6 +271,9 @@ impl ScriptView {
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
+        }
+        if failed != self.render_failed() {
+            cx.emit(RenderHealthChanged);
         }
     }
 }

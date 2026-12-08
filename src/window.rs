@@ -14,6 +14,7 @@ mod editor_groups;
 pub(crate) use pane_drag::{group_dock_component, tab_dock_component};
 mod app_tabs;
 mod pane_size;
+mod rpc_recovery;
 mod side_panel;
 mod titlebar;
 
@@ -453,6 +454,7 @@ struct Copy {
     /// Native notifications already reflected in this copy's last load attempt.
     source_revision: Option<u64>,
     _watch: Option<Watcher>,
+    _render_health: Option<Subscription>,
     error: Option<String>,
 }
 
@@ -557,6 +559,7 @@ pub struct AppWindow {
     /// mutability: `pane_view_mode` is asked from `&self` paths and starts a gate.
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
+    rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
     /// Not saved; it ends with the mod copy that asked (see `remove_copy`).
@@ -730,6 +733,7 @@ impl AppWindow {
             written_views: HashMap::new(),
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
+            rpc_recovery: HashMap::new(),
             focused_view_mode: None,
             header_heights: HashMap::new(),
             footer_heights: HashMap::new(),
@@ -1041,6 +1045,7 @@ impl AppWindow {
         tracing::info!("reconnected to the core");
         crate::pi_install::start(core.clone(), None);
         self.core_generation += 1;
+        self.rpc_recovery.clear();
         self.app_mailbox.reconnected();
         mods::set_relation_core(None);
         mods::publish_parked_capabilities(None, &Value::Null);
@@ -2442,7 +2447,7 @@ impl AppWindow {
     }
 
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, _watch: None, error: None };
+        let mut copy = Copy { inst, id: 0, root: None, source_revision: None, _watch: None, _render_health: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
@@ -2454,6 +2459,9 @@ impl AppWindow {
             Ok(root) => {
                 if self.file_events.is_none() {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
+                }
+                if copy.inst.props["view"] == "gui-v2" && let Some(view) = root.read(cx).script_view().cloned() {
+                    copy._render_health = Some(cx.subscribe(&view, |_, _, _: &herdr_shell::view::RenderHealthChanged, cx| cx.notify()));
                 }
                 copy.root = Some(root);
             }
@@ -2970,6 +2978,7 @@ impl AppWindow {
             mods::parked_agents_changed();
         }
         self.live = live;
+        self.prune_rpc_recovery();
         self.written_views.retain(|addr, view| self.live.get(addr).is_some_and(|r| self.view_writes_in_flight.contains(addr) || r.pointer("/labels/herdr.view").and_then(Value::as_str) != Some(view.as_str())));
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
@@ -4030,6 +4039,7 @@ impl AppWindow {
 
     /// A frame mod's height request belongs to its own slot, including a footer.
     fn run_from_copy(&mut self, copy: u64, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "pane.view_result" { return self.rpc_view_result(copy, &args, window, cx); }
         if name != "pane.header_height" { return self.run(name, args, window, cx); }
         let Some(slot) = self.copies.iter().find_map(|(slot, c)| (c.id == copy).then(|| slot.clone())) else { return };
         let Some(pane) = slot.strip_suffix("#footer") else { return self.run(name, args, window, cx) };
@@ -4725,6 +4735,12 @@ impl AppWindow {
                 let Some(pane) = target else { return self.fail("no such terminal pane") };
                 let Some(address) = self.pane_view_address(&pane).filter(|a| self.live.contains_key(a)) else { return self.fail("no running terminal in pane") };
                 let requested = Self::arg(a, "view");
+                let recover = match a.get("recover") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(value)) => *value,
+                    _ => return self.fail("recover must be a boolean"),
+                };
+                if recover && requested != Some("tui") { return self.fail("recover requires view: tui"); }
                 let record = &self.live[&address];
                 if record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty()) {
                     return self.fail("Pi is already switching view modes.");
@@ -4736,10 +4752,12 @@ impl AppWindow {
                         Some("tui" | "toggle") => "tui",
                         _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
                     };
+                    if mode == "tui" { return self.request_rpc_tui(pane, recover, window, cx); }
                     if let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|copy| copy.root.is_some())
-                        && mods::queue_command_to(copy.id, &format!("rpc-return:{mode}")) { return; }
+                        && mods::queue_command_to(copy.id, "rpc-return:gui") { return; }
                     return self.fail("The GUI v2 renderer is unavailable. Reinstall or reload Stereo View, or use Restart saved session in the pane.");
                 }
+                if recover { return self.fail("No current GUI v2 Pi in this pane."); }
                 if requested == Some("gui-v2") {
                     if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
                         return self.fail("GUI v2 can switch only this Pi’s own pane.");
@@ -6917,10 +6935,12 @@ impl AppWindow {
     fn rpc_view_recovery(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
         let address = self.pane_view_address(pane);
         let restartable = address.as_ref().and_then(|a| self.live.get(a)).is_some_and(|r| r["restartable"] == true);
+        let recovery = self.render_rpc_recovery(pane, cx);
         div().size_full().flex().items_center().justify_center()
-            .child(div().max_w(settings::z(420.0)).p(settings::z(16.0)).flex().flex_col().gap(settings::z(8.0))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("GUI v2 renderer unavailable"))
-                .child(div().text_color(c("muted")).child("Pi is still running. Reload Stereo View to reconnect without interrupting it."))
+            .child(div().max_w(ui_scale::length(440.)).p(ui_scale::length(12.)).flex().flex_col().gap(ui_scale::length(8.))
+                .children(recovery)
+                .child(div().px(ui_scale::length(12.)).text_size(Text::Secondary.size()).text_color(c("muted"))
+                    .child("Reload Stereo View to reconnect without interrupting Pi."))
                 .when(restartable, |d| {
                     let address = address.expect("restartable pane has an address");
                     d.child(div().id("rpc-restart-saved").self_start().cursor_pointer()
@@ -6942,8 +6962,15 @@ impl AppWindow {
             Content::Terminal { .. } if self.pane_view_mode(&n.id) != "tui" => {
                 let id = n.id.clone();
                 let slot = format!("{id}#view");
-                let body = if self.pane_view_mode(&id) == "gui-v2" && !self.copies.get(&slot).is_some_and(|copy| copy.root.is_some()) {
+                let body = if self.pane_view_mode(&id) != "gui-v2" {
+                    self.render_slot(&slot, cx)
+                } else if !self.copies.get(&slot).is_some_and(|copy| copy.root.is_some()) {
                     self.rpc_view_recovery(&id, cx)
+                } else if let Some(recovery) = self.render_rpc_recovery(&id, cx) {
+                    div().size_full().flex().flex_col()
+                        .child(div().flex_none().w_full().bg(c("raised")).border_b_1().border_color(c("border")).child(recovery))
+                        .child(div().flex_1().min_h_0().w_full().child(self.render_slot(&slot, cx)))
+                        .into_any_element()
                 } else {
                     self.render_slot(&slot, cx)
                 };
