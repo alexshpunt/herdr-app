@@ -1,6 +1,8 @@
 import { test, expect } from "bun:test";
+import { win32 } from "node:path";
+import { runInNewContext } from "node:vm";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
-import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
+import { PAGE_RESET, PiSettingsModel, errorText, fitsSegmented, projectRemovalSummary } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
 import { piNavGroups } from "../defaults/frame/settings/pi-nav.js";
 import { describeValue, extensionIcon, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
@@ -27,28 +29,33 @@ function service() {
     problems: [] as object[],
     extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }] as object[],
     silent: false,
+    ops: [] as string[],
+    schema,
+    respond: null as null | ((op: string, params: Record<string, unknown>) => object | undefined),
     seen: [] as any[],
-    exit: null as null | ((exit: unknown) => void),
   };
   let lines: (line: string) => void = () => {};
-  let exits: ((exit: any) => void)[] = [];
+  const exits: ((exit: unknown) => void)[] = [];
+  const exit = (report: unknown) => { for (const handler of exits) handler(report); };
   let counter = 0;
   const reply = (id: unknown, body: object) => lines(JSON.stringify({ v: 1, id, ...body }));
   const stream = {
     onLine(handler: (line: string) => void) { lines = handler; return () => {}; },
-    onExit(handler: (exit: any) => void) { exits.push(handler); return () => {}; },
-    kill() { for (const handler of exits) handler({ code: null, signal: null, stderr: "", killed: true }); },
+    onExit(handler: (report: unknown) => void) { exits.push(handler); return () => {}; },
+    kill() { exit({ code: null, signal: null, stderr: "", killed: true }); },
     write(text: string) {
       const request = JSON.parse(text);
       state.seen.push(request);
       if (state.silent) return;
       const { id, op, params } = request;
+      const scripted = state.respond?.(op, params);
+      if (scripted) return reply(id, scripted);
       if (state.fail && op.startsWith("settings.set")) { reply(id, { ok: false, error: { code: state.fail.code, message: state.fail.message ?? "refused", retryable: state.fail.retryable ?? false, details: state.fail.details } }); return; }
       switch (op) {
-        case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: [] } });
+        case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: state.ops } });
         case "target.resolve": return reply(id, { ok: true, result: { target: { agentDir: "/a", projectRoot: "/p", scopes: ["global", "project"], projectWritable: true }, targetId: "t1:x" } });
         case "settings.list": return reply(id, { ok: true, result: { extensions: state.extensions, problems: state.problems } });
-        case "settings.describe": return reply(id, { ok: true, result: { schema } });
+        case "settings.describe": return reply(id, { ok: true, result: { schema: state.schema } });
         case "settings.read": return reply(id, { ok: true, result: { scope: params.scope, ...state.stores[params.scope as "global"] } });
         case "settings.set":
         case "settings.reset": {
@@ -61,7 +68,7 @@ function service() {
       }
     },
   };
-  return { state, stream, open: () => stream };
+  return { state, stream, open: () => stream, exit };
 }
 
 function rig() {
@@ -72,10 +79,31 @@ function rig() {
 }
 const choice = { id: "default:", kind: "default", machine: null, title: "Default Pi", request: {} };
 
-test("the host command runs the installed host, or the one named by PIERDR_SETTINGS_HOST", () => {
-  expect(HOST_COMMAND[0]).toBe("sh");
-  expect(HOST_COMMAND.join(" ")).toContain("PIERDR_SETTINGS_HOST");
-  expect(HOST_COMMAND.join(" ")).toContain(".pierdr/settings-host/bin/pierdr-settings-host.mjs");
+function windowsLauncherProbe(override?: string) {
+  const profile = String.raw`C:\Users\Profile`;
+  const process = { env: { HOME: String.raw`C:\Other\Home`, PIERDR_SETTINGS_HOST: override }, exitCode: undefined };
+  const stderr: string[] = [];
+  let checkedPath: string | undefined;
+  runInNewContext(HOST_COMMAND[2], {
+    process,
+    console: { error: (line: string) => stderr.push(line) },
+    require(name: string) {
+      switch (name) {
+        case "node:path": return win32;
+        case "node:os": return { homedir: () => profile };
+        case "node:fs": return { statSync: (path: string) => { checkedPath = path; return undefined; } };
+        default: throw new Error(`Unexpected launcher dependency: ${name}`);
+      }
+    },
+  });
+  return { checkedPath, code: process.exitCode, stderr: stderr.join("\n") };
+}
+
+test("the Windows launcher uses the OS profile unless explicitly overridden", () => {
+  expect(HOST_COMMAND.slice(0, 2)).toEqual(["node", "-e"]);
+  expect(windowsLauncherProbe().checkedPath).toBe(String.raw`C:\Users\Profile\.pierdr\settings-host\bin\pierdr-settings-host.mjs`);
+  const override = String.raw`C:\Other\host.mjs`;
+  expect(windowsLauncherProbe(override).checkedPath).toBe(override);
 });
 
 test("select negotiates, resolves, lists, and the page loads schema and values", async () => {
@@ -99,6 +127,229 @@ test("scope controls follow what the extension and the target both have", async 
   expect(model.scopes(page)).toEqual(["global", "project"]);
   model.resolved.scopes = ["global"]; // a target without a project folder, though the extension offers project
   expect(model.scopes(page)).toEqual(["global"]);
+});
+
+test("project operations run on the selected machine, without sending the selected Pi target", async () => {
+  const local = service(), remote = service();
+  const ops = ["projects.browse", "projects.list", "projects.add", "projects.remove"];
+  const path = "/team/project";
+  const project = { path, name: "project", overrideCount: 2, revision: "r1:project" };
+  const results: Record<string, object> = {
+    "projects.browse": { path, parent: "/team", breadcrumbs: [{ path, name: "project" }], folders: [] },
+    "projects.list": { projects: [project] },
+    "projects.add": { project },
+    "projects.remove": { removed: true },
+  };
+  remote.state.ops = ops;
+  remote.state.respond = op => op in results ? { ok: true, result: results[op] } : undefined;
+  const model = new PiSettingsModel({ open: machine => (machine === "remote" ? remote : local).stream, changed: () => {} });
+  await model.select(choice);
+  expect(model.supports("projects.list")).toBe(false);
+  await expect(model.listProjects()).rejects.toBeInstanceOf(Error);
+  await model.select({ ...choice, machine: "remote", request: { projectRoot: path } });
+  expect(ops.every(op => model.supports(op))).toBe(true);
+  expect(await model.browseProjects()).toEqual(results["projects.browse"]);
+  expect(await model.browseProjects(path)).toEqual(results["projects.browse"]);
+  expect(await model.listProjects()).toEqual(results["projects.list"]);
+  expect(await model.addProject(path)).toEqual(results["projects.add"]);
+  expect(await model.removeProject(path, project.revision)).toEqual(results["projects.remove"]);
+  expect(local.state.seen.map(request => request.op)).toEqual(["hello", "target.resolve", "settings.list"]);
+  expect(remote.state.seen.filter(request => ops.includes(request.op)).map(({ op, params }) => [op, params])).toEqual([
+    ["projects.browse", {}], ["projects.browse", { path }], ["projects.list", {}],
+    ["projects.add", { path }], ["projects.remove", { path, expectedRevision: project.revision }],
+  ]);
+});
+
+test("a project's Global-only rows show the saved Global value without offering edits or resets", async () => {
+  const { fake, model } = rig();
+  fake.state.stores.global.values.size = { value: 7, origin: "global", overridden: true };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const size = schema.sections[0].rows[1];
+  model.setScope(page, "project");
+  expect(model.rowState(page, size)).toMatchObject({ value: 7, origin: "global", locked: true, globalOnly: true, overridden: false });
+  const before = fake.state.seen.length;
+  await model.set(page, size.id, 4);
+  await model.resetRow(page, size.id);
+  expect(fake.state.seen).toHaveLength(before);
+});
+
+test("reset targets are writable overrides: Global excludes default values, Project counts explicit equal values", async () => {
+  const { fake, model } = rig();
+  const section = schema.sections[0];
+  fake.state.schema = { ...schema, sections: [{ ...section, rows: section.rows.map(row => row.id === "size" ? { ...row, readOnly: true } : row) }] };
+  // This value was saved before the row became read-only.
+  fake.state.stores.global.values.size = { value: 8, origin: "global", overridden: true };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "flag", false);
+  await model.set(page, "keys", ["tab"]);
+  expect(model.resettableRows(page)).toEqual([]);
+  await model.set(page, "keys", ["right", "tab"]);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["keys"]);
+  expect(model.supports("settings.resetPage")).toBe(false);
+  const before = fake.state.seen.length;
+  await model.resetPage(page);
+  expect(fake.state.seen).toHaveLength(before);
+  expect(page.rowErrors[PAGE_RESET]).toBeTruthy();
+  await model.resetRow(page, "keys"); // old hosts still offer row resets
+  expect(model.resettableRows(page)).toEqual([]);
+  model.setScope(page, "project");
+  await model.set(page, "flag", false);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["flag"]);
+  model.resolved.projectWritable = false;
+  expect(model.resettableRows(page)).toEqual([]);
+});
+
+test("the footer records only acknowledged changes in the current scope", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  expect(model.writeFeedback(page)).toBeNull();
+
+  const saving = model.set(page, "flag", true);
+  expect(model.writeFeedback(page)).toBeNull();
+  await saving;
+  expect(model.writeFeedback(page)).toEqual({ kind: "set", scope: "global", label: "Flag" });
+
+  model.setScope(page, "project");
+  expect(model.writeFeedback(page)).toBeNull();
+  await model.set(page, "flag", true);
+  expect(model.writeFeedback(page)).toEqual({ kind: "set", scope: "project", label: "Flag" });
+
+  fake.state.fail = { code: "INVALID_VALUE" };
+  await model.set(page, "flag", false);
+  expect(page.rowErrors.flag).toBeTruthy();
+  expect(model.writeFeedback(page)).toBeNull();
+  fake.state.fail = null;
+  await model.resetRow(page, "flag");
+  expect(model.writeFeedback(page)).toEqual({ kind: "reset-row", scope: "project", label: "Flag" });
+
+  await model.select({ ...choice, machine: "remote" });
+  await model.load("demo");
+  expect(model.writeFeedback(model.page("demo"))).toBeNull();
+});
+
+test("reset sends one current-scope request, rereads both stores and leaves unrelated reload notices", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select({ ...choice, request: { projectRoot: "/p" } });
+  await model.load("demo");
+  const page = model.page("demo");
+  fake.state.reload = "reload";
+  await model.set(page, "keys", ["right"]);
+  model.setScope(page, "project");
+  await model.set(page, "flag", true);
+  const { revision } = model.store(page);
+  fake.state.respond = op => {
+    if (op !== "settings.resetPage") return;
+    const values = { flag: { value: false, origin: "global", overridden: false } };
+    fake.state.stores.project = { revision: "r1:reset", values };
+    return { ok: true, result: { revision: "r1:reset", values, reload: "live", atomic: true } };
+  };
+  const before = fake.state.seen.length;
+  const writing = model.resetPage(page, revision);
+  expect(page.pending.has(PAGE_RESET)).toBe(true);
+  await model.resetPage(page, revision); // another click while the first is pending
+  await writing;
+  expect(fake.state.seen.slice(before).map(({ op, params }) => [op, params])).toEqual([
+    ["settings.resetPage", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "project", expectedRevision: revision }],
+    ["settings.read", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "global" }],
+    ["settings.read", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "project" }],
+  ]);
+  expect(model.rowState(page, schema.sections[0].rows[0])).toMatchObject({ value: false, overridden: false });
+  expect(model.resettableRows(page)).toEqual([]);
+  expect(page.pending.has(PAGE_RESET)).toBe(false);
+  expect(page.rowErrors[PAGE_RESET]).toBeUndefined();
+  expect(model.writeFeedback(page)).toEqual({ kind: "reset-page", scope: "project", label: "Demo" });
+  expect(model.reloadNotice(page)).toBe("Reload Pi (/reload) to apply: Keys.");
+});
+
+test("after a reset, the Project store still refreshes when the Global read fails", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  model.setScope(page, "project");
+  await model.set(page, "flag", true);
+  fake.state.respond = (op, params) => {
+    if (op === "settings.read" && params.scope === "global") {
+      return { ok: false, error: { code: "STORE_INVALID", message: "Could not read Global.", retryable: true } };
+    }
+    if (op !== "settings.resetPage") return;
+    const flag = { value: false, origin: "global", overridden: false };
+    fake.state.stores.project = { revision: "r1:after-reset", values: { flag } };
+    // A second process can save after Reset and before the next read.
+    return { ok: true, result: { revision: "r1:reset", values: { flag }, reload: "live", atomic: true } };
+  };
+  await model.resetPage(page);
+  expect(model.store(page).revision).toBe("r1:after-reset");
+  expect(page.status).toBe("stale");
+});
+
+test("a reset confirmation cannot reset newer values that were loaded afterwards", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "size", 4);
+  const shown = model.store(page).revision;
+  await model.set(page, "size", 8);
+  fake.state.respond = op => op === "settings.resetPage" ? { ok: false, error: { code: "STALE_REVISION", message: "stale", retryable: true } } : undefined;
+  await model.resetPage(page, shown);
+  const request = fake.state.seen.find(request => request.op === "settings.resetPage");
+  expect(request.params.expectedRevision).toBe(shown);
+  expect(model.rowState(page, schema.sections[0].rows[1]).value).toBe(8);
+  expect(page.rowErrors[PAGE_RESET]).toBe(errorText({ code: "STALE_REVISION" }));
+});
+
+test("a partial reset shows what changed while preserving the remaining override", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "keys", ["right"]);
+  await model.set(page, "size", 8);
+  fake.state.respond = op => {
+    if (op !== "settings.resetPage") return;
+    fake.state.stores.global.revision = "r1:partial";
+    Object.assign(fake.state.stores.global.values, { keys: { value: ["tab"], origin: "default", overridden: false } });
+    return { ok: false, error: { code: "WRITE_FAILED", message: "refused", retryable: true, details: { partial: true, reset: ["keys"], failedRow: "size", revision: "r1:partial" } } };
+  };
+  const before = fake.state.seen.length;
+  await model.resetPage(page);
+  expect(fake.state.seen.slice(before).map(({ op, params }) => [op, params.scope])).toEqual([
+    ["settings.resetPage", "global"], ["settings.read", "global"], ["settings.read", "project"],
+  ]);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["size"]);
+  expect(model.store(page).revision).toBe("r1:partial");
+  expect(page.rowErrors[PAGE_RESET]).not.toBe(errorText({ code: "WRITE_FAILED" }));
+  expect(page.rowErrors[PAGE_RESET]).toContain("Keys");
+  expect(page.rowErrors[PAGE_RESET]).toContain("Size");
+  expect(model.writeFeedback(page)).toBeNull();
+  expect(model.reloadNotice(page)).toBe("Reload Pi (/reload) to apply: Keys.");
+});
+
+test("writes queued on one machine cannot reach the settings service on a different machine", async () => {
+  const original = service(), next = service();
+  const model = new PiSettingsModel({ open: machine => (machine === "other" ? next : original).stream, changed: () => {} });
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  original.state.silent = true;
+  const active = model.set(page, "size", 5);
+  await Promise.resolve();
+  const queued = model.set(page, "flag", true);
+  await model.select({ ...choice, machine: "other" });
+  await Promise.all([active, queued]);
+  expect(original.state.seen.filter(request => request.op === "settings.set")).toHaveLength(1);
+  expect(next.state.seen.map(request => request.op)).toEqual(["hello", "target.resolve", "settings.list"]);
 });
 
 test("set waits for the service; the shown value changes only when it confirms", async () => {
@@ -167,23 +418,119 @@ test("a request nobody answers is an unknown outcome: the page reads again after
   expect(model.rowState(page, schema.sections[0].rows[1]).error).toContain("may or may not be saved");
 });
 
-test("a host that stops is reported as such, and a missing one as not installed", async () => {
-  const missing = new PiSettingsModel({ changed: () => {}, open: () => {
-    let onExit: any;
-    return { onLine: () => () => {}, onExit: (h: any) => { onExit = h; queueMicrotask(() => onExit({ code: 127, signal: null, stderr: "sh: node: not found", killed: false })); return () => {}; }, write: () => {}, kill: () => {} };
-  } });
-  await missing.select(choice);
-  expect(missing.phase).toBe("failed");
-  expect(missing.error.code).toBe("HOST_NOT_INSTALLED");
-});
+function earlyExit(report: object, stdinClosed = false) {
+  return {
+    onLine: () => () => {},
+    onExit: (handler: (report: object) => void) => { queueMicrotask(() => handler(report)); return () => {}; },
+    write: () => { if (stdinClosed) throw new Error("this stream has ended"); },
+    kill: () => {},
+  };
+}
 
-test("a program that could not start is reported as not installed", async () => {
+test("a missing installed host or Node receives the installation error", async () => {
+  for (const report of [
+    windowsLauncherProbe(),
+    { code: 127, stderr: "sh: node: not found" },
+  ]) {
+    for (const stdinClosed of [false, true]) {
+      const model = new PiSettingsModel({ changed: () => {}, open: () => earlyExit(report, stdinClosed) });
+      await model.select(choice);
+      expect(model.phase).toBe("failed");
+      expect(model.error?.code).toBe("HOST_NOT_INSTALLED");
+    }
+  }
+
   const model = new PiSettingsModel({ changed: () => {}, open: () => {
-    let onExit: any;
-    return { onLine: () => () => {}, onExit: (h: any) => { onExit = h; queueMicrotask(() => onExit({ code: null, signal: null, stderr: "", killed: false, error: "cannot start sh" })); return () => {}; }, write: () => {}, kill: () => {} };
+    throw Object.assign(new Error("spawn node ENOENT"), { code: "ENOENT", path: "node" });
   } });
   await model.select(choice);
+  expect(model.phase).toBe("failed");
   expect(model.error?.code).toBe("HOST_NOT_INSTALLED");
+});
+
+test("a transport failure or broken host is not reported as missing", async () => {
+  for (const report of [
+    { code: null, error: "lost the connection to the core" },
+    { code: 1, stderr: "Cannot find module './internal.mjs' imported by the host" },
+    { code: 127, stderr: "a host dependency stopped with code 127" },
+  ]) {
+    const model = new PiSettingsModel({ changed: () => {}, open: () => earlyExit(report) });
+    await model.select(choice);
+    expect(model.phase).toBe("failed");
+    expect(model.error?.code).toBe("HOST_UNAVAILABLE");
+  }
+  const model = new PiSettingsModel({ changed: () => {}, open: () => { throw new Error("transport not available"); } });
+  await model.select(choice);
+  expect(model.error?.code).toBe("HOST_UNAVAILABLE");
+});
+
+test("a disconnected idle page stops being ready and retries the same target", async () => {
+  const original = service(), restarted = service();
+  let active = original;
+  const phases: (string | undefined)[] = [];
+  const model = new PiSettingsModel({ open: () => active.stream, changed: () => { phases.push(model.phase); } });
+  await model.select(choice);
+  await model.load("demo");
+  expect(model.page("demo").status).toBe("ready");
+  expect(model.client?.busy).toBe(false);
+
+  const disconnect = { code: null, error: "lost the connection to the core" };
+  original.exit(disconnect);
+  original.exit(disconnect);
+  expect(model.phase).toBe("failed");
+  expect(model.page("demo").status).toBe("failed");
+  expect(model.error?.code).toBe("HOST_UNAVAILABLE");
+  expect(phases.filter(phase => phase === "failed")).toHaveLength(1);
+  expect(model.choice).toBe(choice);
+  await model.set(model.page("demo"), "flag", true);
+  expect(original.state.seen.some(request => request.op === "settings.set")).toBe(false);
+
+  active = restarted;
+  await model.select(model.choice);
+  await model.load("demo");
+  original.exit(disconnect);
+  expect(model.phase).toBe("ready");
+  expect(model.page("demo").status).toBe("ready");
+  expect(restarted.state.seen.map(request => request.op)).toEqual([
+    "hello", "target.resolve", "settings.list", "settings.describe", "settings.read", "settings.read",
+  ]);
+  model.close();
+  expect(phases.filter(phase => phase === "failed")).toHaveLength(1);
+});
+
+test("an interrupted write is not replayed after reconnecting", async () => {
+  const original = service(), restarted = service();
+  let active = original;
+  const model = new PiSettingsModel({ open: () => active.stream, changed: () => {} });
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  original.state.silent = true;
+  const writing = model.set(page, "flag", true);
+  await Promise.resolve();
+  original.exit({ code: null, error: "lost the connection to the core" });
+  await writing;
+  expect(original.state.seen.filter(request => request.op === "settings.set")).toHaveLength(1);
+  expect(model.phase).toBe("failed");
+  expect(page.pending.size).toBe(0);
+  expect(model.writeFeedback(page)).toBeNull();
+
+  active = restarted;
+  await model.select(choice);
+  await model.load("demo");
+  expect(model.rowState(model.page("demo"), schema.sections[0].rows[0]).value).toBe(false);
+  expect(restarted.state.seen.some(request => request.op === "settings.set")).toBe(false);
+});
+
+test("an exit after the final startup reply does not leave a ready page", async () => {
+  const { fake, model } = rig();
+  fake.state.respond = op => {
+    if (op === "settings.list") queueMicrotask(() => fake.exit({ code: 0 }));
+    return undefined;
+  };
+  await model.select(choice);
+  expect(model.phase).toBe("failed");
+  expect(model.error?.code).toBe("HOST_UNAVAILABLE");
 });
 
 test("a segmented control is for 2-3 short choices that fit on one line; anything else is a dropdown", () => {
@@ -429,6 +776,16 @@ test("the Pi's session reaches the target from its label, only as absolute paths
   expect(entry.request).toMatchObject({ sessionFile: "/s.jsonl", sessionLeaf: "l", pi: { pid: 4242 } });
 });
 
+test("the focused Pi can report a native Windows project folder", () => {
+  const agentDir = String.raw`C:\Users\fixture\.pi\agent`;
+  const cwd = String.raw`D:\Work Trees\example`;
+  const terminal = { address: "windows/t4", state: "live", pid: 4242, labels: { "pierdr.target": label({ agentDir, cwd }) } };
+  const result = locateTarget(terminal);
+  expect(result).toMatchObject({ kind: "pi", machine: "windows", target: { agentDir, projectRoot: cwd } });
+  expect(candidates({ terminals: [terminal] })[0].folder).toBe(cwd);
+  expect(locateTarget({ ...terminal, labels: { "pierdr.target": label({ agentDir: "C:relative" }) } }).kind).toBe("none");
+});
+
 test("the service's problems stay on the model for the page list, beside the extensions that work", async () => {
   const { fake, model } = rig();
   fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service. Update Pierdr on this machine." }];
@@ -506,17 +863,73 @@ test("listing again shows a package that was installed or broke since Settings o
   expect(model.extensions[0]).toMatchObject({ id: "demo", icon: "bell" });
   expect(notified()).toBeGreaterThan(before);
 });
+
+test("an adapter without declared project stores is readable but has no project writes", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  fake.state.extensions = [{ id: "demo", title: "Demo", enabled: true, projectWritable: false }];
+  fake.state.stores.project.values.flag = { value: true, overridden: true, origin: "project" };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo")!;
+  model.setScope(page, "project");
+
+  expect(model.locked(page)).toMatchObject({ kind: "project-read-only", body: expect.stringContaining("does not declare") });
+  expect(model.rowState(page, schema.sections[0].rows[0])).toMatchObject({ value: true, overridden: true, origin: "project" });
+  expect(model.resettableRows(page)).toEqual([]);
+  const before = fake.state.seen.length;
+  await model.set(page, "flag", false);
+  await model.resetRow(page, "flag");
+  await model.resetSection(page, "main");
+  await model.resetPage(page);
+  expect(fake.state.seen).toHaveLength(before);
+
+  model.setScope(page, "global");
+  expect(model.locked(page)).toBeNull();
+  await model.set(page, "flag", true);
+  expect(fake.state.seen.slice(before)).toContainEqual(expect.objectContaining({
+    op: "settings.set", params: expect.objectContaining({ scope: "global", rowId: "flag", value: true }),
+  }));
+});
+
+test("project removal does not claim discovery found every override", () => {
+  for (const [overrideCount, found] of [[0, "found no overrides it can remove"], [1, "1 override it found"], [2, "2 overrides it found"]] as const) {
+    const notice = projectRemovalSummary({ overrideCount });
+    expect(notice).toContain(found);
+    expect(notice).toContain("may stay on disk");
+    for (const cleanupPartial of [false, true]) {
+      const entry = { overrideCount, cleanupPartial };
+      expect(projectRemovalSummary(entry)).toBe(notice);
+    }
+  }
+  const error = "The store overlap check failed.";
+  expect(projectRemovalSummary({ overrideCount: null, error })).toBe(error);
+});
+
+test("the unavailable Pi extensions group has no placeholder extension page", async () => {
+  const { fake, model } = rig();
+  await model.select(choice);
+  expect(piNavGroups(model)[0].entries.map(entry => entry.id)).toEqual(["pi:demo"]);
+  fake.exit({ code: null, error: "connection lost" });
+  expect(model.phase).toBe("failed");
+  expect(piNavGroups(model)).toEqual([
+    { entries: [{ id: "pi", title: "Pi extensions", icon: "package", status: "Unavailable" }] },
+  ]);
+});
+
 test("the navigation has a Pi extensions heading only when something is under it", async () => {
   const { fake, model } = rig();
-  expect(piNavGroups(model)).toEqual([{ heading: "Pi extensions", entries: [{ id: "pi", title: "Choose a Pi", icon: "package" }] }]);
+  expect(piNavGroups(model)).toEqual([{ entries: [{ id: "pi", title: "Pi extensions", icon: "package" }] }]);
   fake.state.extensions = [];
-  await model.select(choice);
+  const connecting = model.select(choice);
+  expect(piNavGroups(model)).toEqual([{ heading: "Pi extensions", entries: [{ id: "pi", title: "Connecting…", icon: "package" }] }]);
+  await connecting;
   expect(model.phase).toBe("ready");
   expect(piNavGroups(model)).toEqual([]); // a Pi whose packages publish no settings: no bare heading
   fake.state.problems = [{ package: "broken-notes", code: "ADAPTER_INCOMPATIBLE", message: "broken-notes needs a newer settings service." }];
   await model.relist();
   const [group] = piNavGroups(model);
-  expect(group.heading).toBe("Pi extensions");
+  expect(group).toHaveProperty("heading", "Pi extensions");
   expect(group.entries).toEqual([{ id: "pi-problem:broken-notes", title: "broken-notes", icon: "package", disabled: true, hint: "broken-notes needs a newer settings service." }]);
   fake.state.extensions = [{ id: "demo", title: "Demo", icon: "shield", scopes: ["global"], enabled: true }];
   await model.relist();

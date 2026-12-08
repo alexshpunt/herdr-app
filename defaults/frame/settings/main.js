@@ -6,7 +6,7 @@ import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry,
 
 import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
-import { PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
+import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 
@@ -32,9 +32,9 @@ const APPEARANCES = [
 
 // Match the original pixel sizes at the default 13 px rem.
 
-// Below this width (in unscaled pixels) the navigation column shrinks from 190 to 148. It is the LPT-2231 mockup's
-// narrow breakpoint (`@container product (max-width: 590px)`); a 760 px window never reaches it at the default zoom.
-const NAV_NARROW_BELOW = 590;
+const SETTINGS_WIDTH = 920;
+const COMPACT_BELOW = 700;
+const HORIZONTAL_NAV_BELOW = 590;
 
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
@@ -127,6 +127,7 @@ export default class Settings extends View {
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
+    this.sectionHandle = cx.focus_handle();
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
     if (this.section === "workflow") this.workflow.refresh(cx);
@@ -135,15 +136,14 @@ export default class Settings extends View {
     this.controls = new SchemaControls(this);
     this.controls.start(cx);
     this.pi = new PiExtensionsSettings(this, this.controls);
-    // Account follows the Pi chosen above: its machine's credentials, through the same settings service. Its entry
-    // sits in the main navigation, so it comes before the groups with a heading.
-    this.account = new AccountSettings(this, this.pi);
+    this.account = new AccountSettings(this, this.pi.accountTarget);
     this.mods = new ModSettings(this, this.controls);
     this.providers = [this.account, this.mods, this.pi];
-    // The Pi that has the keyboard (the opener's `origin` terminal, else the focused pane) is the one Pi extensions edit.
+    // The focused pane supplies a machine and optional project shortcut, not an editing scope.
     this.pi.start(cx, props()?.origin);
     this.mods.start(cx);
     this.account.start(cx);
+    if (isAccountSection(this.section)) this.pi.activateAccount(cx);
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines(cx);
@@ -1396,6 +1396,7 @@ export default class Settings extends View {
   showSection(section, cx) {
     if (this.section === section) return;
     if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
+    this.pi.chrome.pageChanged();
     this.section = section;
     this.picking = null;
     this.machineEdit = null;
@@ -1405,6 +1406,7 @@ export default class Settings extends View {
       else this.workflow.refresh(cx);
     }
     if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    if (isAccountSection(section)) this.pi.activateAccount(cx);
     this.owner(section)?.show(section, cx);
     cx.notify();
   }
@@ -1414,70 +1416,105 @@ export default class Settings extends View {
     return this.providers.find((source) => source.owns(section));
   }
 
+  focusSection(cx) {
+    // The nav button has no focus handle in the frame that still contains the modal.
+    cx.spawn(async kx => {
+      if (this.section === "pi" || !this.sectionHandle) this.handle.focus();
+      else this.sectionHandle.focus();
+      kx.notify();
+    });
+  }
+
+  navigation(t, waiting, compact, narrow, modal) {
+    const entries = [...SECTIONS, ...this.providers.flatMap(source => source.navGroups().flatMap(group => [
+      ...(group.heading ? [{ heading: group.heading }] : []), ...group.entries,
+    ]))];
+    const nav = narrow ? h_flex().items_center().p(uiSize(6)).gap(uiSize(2)) : v_flex().min_h_full().p(uiSize(10)).gap(uiSize(2));
+    nav.children(entries.map(s => {
+      if (s.heading) return div().flex_none().px(uiSize(10)).pt(uiSize(narrow ? 0 : 14)).pb(uiSize(narrow ? 0 : 4))
+        .text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
+      if (s.disabled) return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_start().rounded(uiSize(7))
+        .when(narrow, el => el.flex_none().whitespace_nowrap()).tooltip(s.hint ?? s.title)
+        .child(div().mt(uiSize(2)).flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(t.dim)))
+        .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
+          .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
+          .when(Boolean(s.hint) && !narrow, el => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
+      const on = s.id === this.section || Boolean(s.status && s.id === PI_SECTION && isPiSection(this.section));
+      const label = s.status ? `${s.title}, ${s.status}` : s.title;
+      const title = div().min_w(0).text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title);
+      const caption = s.status ? v_flex().min_w(0).gap(uiSize(2)).when(!narrow, el => el.flex_1())
+        .child(title.when(!narrow, el => el.truncate())).child(div().text_size(uiText.secondary).text_color(t.muted).child(s.status))
+        : title.when(!narrow, el => el.flex_1().truncate());
+      return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_center().rounded(uiSize(7))
+        .when(narrow, el => el.flex_none().whitespace_nowrap())
+        .cursor_pointer().bg(on ? t.raised : "#00000000").hover(st => st.bg(t.hover))
+        .role("button").selected(on).accessibility_label(label)
+        .when(on && !modal, el => el.track_focus(this.sectionHandle).tab_stop(true).focus_visible(st => st.bg(t.hover)))
+        .on_click((_e, cx) => { if (!on) this.showSection(s.id, cx); }).tooltip(label)
+        .child(div().flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim)))
+        .child(caption)
+        .when(s.id === "updates" && waiting, el => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
+    }));
+    return div().id("st-nav").flex_none().min_h(0).border_color(t.border).bg(t.surface)
+      .when(narrow, el => el.w_full().overflow_x_scroll().border_b(1))
+      .when(!narrow, el => el.w(uiSize(compact ? 148 : 190)).h_full().border_r(1).overflow_y_scrollbar())
+      .child(nav.when(!narrow, el => el.child(div().flex_1())).child(
+        this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).flex_none().whitespace_nowrap(),
+      ));
+  }
+
   render(cx) {
     const t = theme();
     const u = updates();
     const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
-    const compact = viewport.width / zoom < 700;
-    // The navigation keeps its full 190 column down to the mockup's narrow breakpoint (590) so every label reads in
-    // full at 760 px; only below it does the column shrink and long labels end in an ellipsis (full name on hover).
-    const narrowNav = viewport.width / zoom < NAV_NARROW_BELOW;
+    const available = viewport.width / zoom / uiPixels(1);
+    const expectedWidth = Math.min(SETTINGS_WIDTH, available - (available <= HORIZONTAL_NAV_BELOW + 16 ? 16 : 32));
+    const width = Math.max(1, this.panelWidth ? this.panelWidth / zoom / uiPixels(1) : expectedWidth);
+    const compact = width <= COMPACT_BELOW;
+    const narrow = width <= HORIZONTAL_NAV_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
+    const owner = this.owner(this.section);
+    const chrome = this.pi.chrome;
+    const feedback = this.pi.feedback;
+    const accountModal = isAccountSection(this.section) && this.account.pageSheetOpen;
+    const title = chrome.title(t, { width, compact, narrow, accountModal });
     const page = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
-      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight, cx)
-      : this.owner(this.section) ? this.owner(this.section).render(t, this.section, cx)
+      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
+      : owner ? owner.render(t, this.section, cx)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
         : this.section === "alerts" ? this.alerts(t)
         : this.section === "privacy" ? this.privacy(t)
         : this.updates(t)];
-    const nav = v_flex()
-      .min_h_full()
-      .p(uiSize(10))
-      .gap(uiSize(2))
-      .child(div().px(uiSize(10)).pt(uiSize(6)).pb(uiSize(12)).text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Settings"))
-      .children(
-        [...SECTIONS, ...this.providers.flatMap((source) => source.navGroups().flatMap((group) => [...(group.heading ? [{ heading: group.heading }] : []), ...group.entries]))].map((s) => {
-          if (s.heading) return div().px(uiSize(10)).pt(uiSize(14)).pb(uiSize(4)).text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
-          // An entry that cannot be opened (an extension the service could not read): muted, with why under its name.
-          if (s.disabled) {
-            return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_start().rounded(uiSize(7)).tooltip(s.hint ?? s.title)
-              .child(div().mt(uiSize(2)).flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(t.dim)))
-              .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
-                .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
-                .when(Boolean(s.hint), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
-          }
-          const on = s.id === this.section;
-          return h_flex()
-            .id(`st-s-${s.id}`)
-            .gap(uiSize(10))
-            .px(uiSize(10))
-            .py(uiSize(7))
-            .items_center()
-            .rounded(uiSize(7))
-            .cursor_pointer()
-            .bg(on ? t.raised : "#00000000")
-            .hover((st) => st.bg(t.hover))
-            .on_click((_e, cx) => this.showSection(s.id, cx))
-            // A title cut short in the narrow column is still readable on hover.
-            .tooltip(s.title)
-            // The icon never shrinks away; a long title is cut with an ellipsis instead.
-            .child(div().flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(on ? t.accent : t.dim)))
-            .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().flex_none().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.accent)));
-        }),
-      );
-    const sheet = isAccountSection(this.section) ? this.account.overlay(t, cx) : null;
-    return h_flex()
-      .id("settings")
-      .relative()
-      .track_focus(this.handle)
-      .when(Boolean(this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || this.owner(this.section)?.escapable?.()), (el) => el.on_action("overlay.close", (_e, cx) => {
+    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account.overlay(t, cx) : null);
+    const body = (narrow ? v_flex() : h_flex()).flex_1().min_h(0).min_w(0).w_full()
+      .child(this.navigation(t, waiting, compact, narrow, Boolean(sheet)))
+      .child(v_flex().flex_1().min_h(0).min_w(0).when(!narrow, el => el.h_full()).when(narrow, el => el.w_full())
+        .child(div().relative().flex_1().min_h(0).w_full()
+          .child(v_flex().id("st-body").size_full().overflow_y_scroll().track_scroll(this.bodyScroll)
+            // Padding scrolls with the content.
+            .children(page.map((item, index) => div().flex_none().px(uiSize(compact ? 14 : 28))
+              .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
+              .when(index === page.length - 1, el => el.pb(uiSize(compact ? 16 : 22))).child(item))))
+          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()))
+        .when(Boolean(feedback), el => el.child(div().id("pi-page-feedback").role("status").accessibility_label(feedback)
+          .flex_none().px(uiSize(compact ? 14 : 28)).py(uiSize(8)).bg(t.surface).border_t(1).border_color(t.border)
+          .text_size(uiText.body).text_color(t.muted).child(feedback)))
+        .when(Boolean(chrome.actionError), el => el.child(div().id("pi-project-action-error").role("alert").px(uiSize(14)).py(uiSize(8))
+          .border_t(1).border_color(t.border).text_size(uiText.body).text_color(t.blocked).child(chrome.actionError))));
+    return v_flex().id("settings").relative().track_focus(this.handle).w_full().h(dialogHeight).min_h(0).bg(t.background)
+      .on_size_change(({ width }, kx) => {
+        if (this.panelWidth === width) return;
+        this.panelWidth = width;
+        kx.notify();
+      })
+      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
+        if (chrome.keyDown({ key: "escape" }, cx)) return;
         if (this.numberEdit) this.cancelNumber(cx);
-        else if (this.owner(this.section)?.escapable?.()) this.owner(this.section).keyDown({ key: "escape" }, cx);
+        else if (owner?.escapable?.()) owner.keyDown({ key: "escape" }, cx);
         else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
         else {
           this.picking = null;
@@ -1486,12 +1523,9 @@ export default class Settings extends View {
         }
         cx.stop_propagation();
       }))
-      .w_full()
-      .h(dialogHeight)
-      .min_h(0)
-      .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (chrome.keyDown(e, cx)) return;
         if (this.section === "workflow") {
           if (k === "escape" && this.workflow.canCancel()) {
             this.workflow.cancel(cx);
@@ -1505,8 +1539,8 @@ export default class Settings extends View {
           cx.stop_propagation();
           return;
         }
-        if (this.owner(this.section)?.keyDown(e, cx)) return;
-        if (k === "tab" && !this.picking && !this.machineEdit && (this.section === "look" || this.section === "machines" || this.owner(this.section))) {
+        if (owner?.keyDown(e, cx)) return;
+        if (k === "tab" && !this.picking && !this.machineEdit) {
           if (e.modifiers.shift) globalThis.window.focus_prev();
           else globalThis.window.focus_next();
           cx.stop_propagation();
@@ -1528,46 +1562,6 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(div()
-        .id("st-nav")
-        .flex_none()
-        .w(uiSize(narrowNav ? 148 : 190))
-        .h_full()
-        .min_h(0)
-        .border_r(1)
-        .border_color(t.border)
-        .overflow_y_scrollbar()
-        .child(nav.child(div().flex_1()).child(
-          this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).whitespace_nowrap(),
-        )))
-      .child(
-        // A bar that always shows: the pages are taller than the dialog and
-        // people should see that they scroll.
-        div()
-          .relative()
-          .flex_1()
-          .min_w(0)
-          .h_full()
-          .child(
-            div()
-              .id("st-body")
-              .size_full()
-              .flex()
-              .flex_col()
-              .overflow_y_scroll()
-              .track_scroll(this.bodyScroll)
-              // Padding belongs to the content and counts towards its height.
-              .children(page.map((item, index) => div()
-                .flex_none()
-                .px(uiSize(compact ? 14 : 28))
-                .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
-                .when(index === page.length - 1, el => el.pb(uiSize(compact ? 16 : 22)))
-                .child(item))),
-
-          )
-          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
-      )
-      // A sheet of an Account page covers the whole window, navigation included.
-      .when(Boolean(sheet), (el) => el.child(sheet));
+      .child(title).child(body).when(Boolean(sheet), el => el.child(sheet));
   }
 }

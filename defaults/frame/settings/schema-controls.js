@@ -8,6 +8,8 @@ import { uiText, uiSize } from "herdr";
 import { describeValue, fieldText, fitsSegmented, isRadio, neighbour, parseList, sameList, sectionsInScope } from "./schema.js";
 
 const I = name => `frame/settings/${name}.svg`;
+const isPiPage = page => page.key.startsWith("pi:");
+const atDefault = (row, value) => row.type === "list" ? sameList(row.default, value) : value === row.default;
 
 // Sizes, in design pixels (uiSize scales them with the interface font).
 const CONTROL_HEIGHT = 28; // text fields
@@ -473,10 +475,15 @@ export class SchemaControls {
 
   // The reset icon: active only while this scope holds its own value.
   resetButton(t, page, row, state, cx) {
-    const mark = svg(I("refresh")).size(uiSize(ICON)).text_color(state.overridden ? t.muted : t.dim);
+    const pi = isPiPage(page);
+    const active = pi ? this.piResetIds?.has(row.id) : state.overridden;
+    // Keep the control column and focus order stable, without drawing a disabled reset.
+    if (pi && !active) { this.handle(); return div().w(uiSize(HIT)).h(uiSize(HIT)); }
+    const mark = svg(I("refresh")).size(uiSize(ICON)).text_color(pi ? t.accent : active ? t.muted : t.dim);
     const box = div().w(uiSize(HIT)).h(uiSize(HIT)).flex().items_center().justify_center().rounded(uiSize(7)).child(mark);
     const id = `schema-${slug(page.key)}-${row.id}-reset`;
-    if (!state.overridden || state.pending) {
+    if (state.pending && pi) { this.handle(); return box.id(id).opacity(0.5).disabled(true); }
+    if (!active || state.pending) {
       return box.id(id).opacity(0.5).tooltip(page.scope === "project" ? "Already using the global value" : "Already using the default");
     }
     return this.focusable(t, box, id, cx, (_e, kx) => {
@@ -485,7 +492,7 @@ export class SchemaControls {
       if (!(result && typeof result.then === "function")) kx.notify();
     })
       .role("button")
-      .accessibility_label(`Reset ${row.label}`)
+      .accessibility_label(pi ? `${page.scope === "project" ? "Reset to global" : "Reset to default"}: ${row.label}` : `Reset ${row.label}`)
       .cursor_pointer()
       .hover(s => s.bg(t.hover))
       .tooltip(`Reset ${row.label} to ${page.scope === "project" ? "the global value" : "its default"}`);
@@ -496,6 +503,20 @@ export class SchemaControls {
   /** Whether the line "Default: …" shows under a row. A source may say no (a page whose rows already show it). */
   showsDefault(page, row) { return page.defaultLine ? page.defaultLine(row) : true; }
 
+  scopeStatus(t, page, row, state, id) {
+    if (!isPiPage(page) || state.unreadable) return [];
+    const override = page.scope === "project" && state.overridden;
+    const label = state.globalOnly ? "Global only"
+      : override ? "Overridden here"
+      : state.origin === "environment" ? "Set by the environment"
+      : state.origin === "session" ? "Set by this session"
+      : page.scope === "project" ? "Inherited from Global"
+      : atDefault(row, state.value) ? null : "Changed from default";
+    return label ? [h_flex().id(`${id}-scope-status`).gap(uiSize(6)).mt(uiSize(2)).items_center()
+      .when(override, el => el.child(div().flex_none().w(uiSize(5)).h(uiSize(5)).rounded(uiSize(3)).bg(t.muted)))
+      .child(div().text_size(uiText.secondary).text_color(t.muted).child(label))] : [];
+  }
+
   row(t, page, row, cx, section) {
     const state = this.rowState(page, row);
     const id = `schema-${slug(page.key)}-${row.id}`;
@@ -503,8 +524,9 @@ export class SchemaControls {
     const lines = [
       ...(row.description ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(row.description)] : []),
       // A radio row's choices already mark the default; in a project it still says what the global value is.
-      ...(this.showsDefault(page, row) && (!isRadio(row) || page.scope === "project") ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
+      ...(!isPiPage(page) && this.showsDefault(page, row) && (!isRadio(row) || page.scope === "project") ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
         .child(`${state.fallback.label}: ${describeValue(row, state.fallback.value)}`)] : []),
+      ...this.scopeStatus(t, page, row, state, id),
       // What the adapter says about the row beyond its value, as plain text ("Effective: off. Disabled in Global.").
       ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(state.note)] : []),
       ...(state.error ? [div().id(`${id}-error`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(state.error)] : []),
@@ -575,9 +597,11 @@ export class SchemaControls {
   /** The groups of a page: a heading, a card of rows, the section's description under it. */
   groups(t, page, cx) {
     this.page = page;
-    // Only the rows the scope offers: a row that exists only globally is not shown (or offered) in a project, and a
-    // section left without rows is not drawn.
-    return sectionsInScope(page.schema, page.scope).map(({ section, rows }) => this.group(t, page, section, cx, rows).mb(uiSize(SECTION_GAP)));
+    const pi = isPiPage(page);
+    this.piResetIds = pi ? new Set(page.source.resettableRows(page).map(row => row.id)) : null;
+    // Pi shows the Global-only rows alongside inherited or overridden rows; they are read-only in a project.
+    const groups = pi && page.scope === "project" ? page.schema.sections.map(section => ({ section, rows: section.rows })) : sectionsInScope(page.schema, page.scope);
+    return groups.map(({ section, rows }) => this.group(t, page, section, cx, rows).mb(uiSize(SECTION_GAP)));
   }
 
   group(t, page, section, cx, shown = section.rows) {

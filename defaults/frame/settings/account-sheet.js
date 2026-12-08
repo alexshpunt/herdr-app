@@ -37,16 +37,17 @@ export class AccountSheet {
   /**
    * The sheet: scrim, panel, header (icon, title, close button), body and a right-aligned row of actions.
    * @param t the theme
-   * @param {{ id: string, title: string, icon?: string, body: unknown[], actions?: unknown[], onClose: (kx: object) => void }} sheet
+   * @param {{ id: string, title: string, icon?: string, body: unknown[], actions?: unknown[], dialog?: boolean, width?: number, onClose: (kx: object) => void }} sheet
    *   `id` names the sheet's elements; `body` and `actions` are the elements to draw; `onClose` runs for the close button.
    */
-  render(t, { id, title, icon = null, body, actions = [], onClose }) {
+  render(t, { id, title, icon = null, body, actions = [], onClose, dialog = false, width = SHEET_WIDTH }) {
     const close = this.controls.iconButton(t, `${id}-close`, "x", "Close", (_e, kx) => onClose(kx), { behind: false });
     const header = h_flex().w_full().px(uiSize(PAD)).py(uiSize(10)).gap(uiSize(8)).items_center().border_b(1).border_color(t.border)
       .when(Boolean(icon), el => el.child(svg(I(icon)).size(uiSize(ICON)).flex_none().text_color(t.muted)))
-      .child(div().flex_1().min_w(0).truncate().text_size(uiText.body).font_semibold().text_color(t.foreground).child(title))
+      .child(div().flex_1().min_w(0).when(!dialog, el => el.truncate()).text_size(uiText.body).font_semibold().text_color(t.foreground).child(title))
       .child(close);
-    const panel = v_flex().id(`${id}-panel`).w_full().max_w(uiSize(SHEET_WIDTH)).mx(uiSize(EDGE))
+    const panel = v_flex().id(`${id}-panel`).w_full().max_w(uiSize(width)).mx(uiSize(EDGE))
+      .when(dialog, el => el.role("dialog").accessibility_label(title))
       .rounded(uiSize(11)).border_1().border_color(t.border).bg(t.background).shadow_md()
       .on_mouse_down("left", absorb)
       .child(header)

@@ -808,7 +808,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only). `pi` opens the Pi extensions page of the focused Pi; `pi:<extension id>` opens one extension. `account` opens Account (the credentials of the focused Pi's machine), `account:<page>` one of its pages. `mod:<mod name>` opens the page of a running mod that declares settings (for the sidebar, `mod:project-spaces`).
+Open Settings. Sections are look, machines, integrations, workflow, alerts, updates, privacy, and keyboard (macOS only). `pi` opens Pi extensions; `pi:<extension id>` opens one extension. Pi extensions starts in Global on the focused pane's machine, or on this computer when no pane is focused. `account` opens Account (the credentials of the focused Pi's machine), `account:<page>` one of its pages. `mod:<mod name>` opens the page of a running mod that declares settings (for the sidebar, `mod:project-spaces`).
 
 | Argument | Required |
 |---|---|

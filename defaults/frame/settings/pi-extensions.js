@@ -1,248 +1,317 @@
-// Settings → Pi extensions: the settings of the Pi extensions (Stereo View, ...) of one chosen Pi, drawn from the schema
-// each extension publishes through the Pierdr settings service. Nothing here knows an extension: the rows are drawn by
-// the shared schema controls (schema-controls.js), and every value, default, rule and file belongs to the extension's
-// adapter. This file is the Pi flow around them: finding the Pi, the picker, the scope switch and the service's states.
+// The Pi settings target has two independent scopes: the machine's default Pi and an explicitly selected folder.
+// Keep the machine connection while viewing a project: navigation, registry calls and Global-only pages use it.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spawnStream, terminals, spaces, machines, focused, uiText, uiSize } from "herdr";
+import { spawnStream, terminals, focused, uiText, uiSize } from "herdr";
 import { HOST_COMMAND } from "./pi-host.js";
-import { PiSettingsModel } from "./pi-model.js";
-import { locateTarget, candidates } from "./pi-target.js";
+import { PiSettingsModel, errorText, PAGE_RESET, projectOverrideCountText } from "./pi-model.js";
+import { locateTarget, candidates, machineOf, machineLabel, lastSegment } from "./pi-target.js";
+import { PiProjectControls } from "./pi-project-controls.js";
 import { SECTION_GAP, INTRO_GAP } from "./schema-controls.js";
 import { reloadSummary, extensionIcon } from "./schema.js";
-import { PI_SECTION, piSection, isPiSection, piNavEntries, piNavGroups } from "./pi-nav.js";
-
-const COPY_GAP = 2; // between the lines of a row's text (the mockup's 2)
-const RELIST_MS = 5000; // how often a shown Pi page lists the extensions again
+import { PI_SECTION, piSection, isPiSection, piNavGroups } from "./pi-nav.js";
 
 export { PI_SECTION, piSection, isPiSection };
+const RELIST_MS = 5000;
+const PROJECT_OPS = ["projects.list", "projects.browse", "projects.add", "projects.remove"];
+const samePath = (a, b) => a === b || (a && b && /^[A-Za-z]:|^\\\\/.test(a)
+  && a.replaceAll("\\", "/").toLowerCase() === b.replaceAll("\\", "/").toLowerCase());
 
 export class PiExtensionsSettings {
   constructor(view, controls) {
     this.view = view;
     this.controls = controls;
-    this.cx = null;
-    this.dirty = false;
-    this.model = new PiSettingsModel({
+    const model = () => new PiSettingsModel({
       open: machine => spawnStream(HOST_COMMAND[0], HOST_COMMAND.slice(1), { on: machine ?? "" }),
-      // The window's timer repaints what changed (a stored context may not be able to notify after its turn).
       changed: () => { this.dirty = true; },
     });
-    this.origin = null; // the Pi that had the keyboard when Settings opened, or why none did
-    this.choosing = false; // the picker is open although a Pi is chosen
-    this.confirmReset = null;
+    this.model = model(); // Global, also the source of the project registry
+    this.projectModel = model();
+    this.accountTarget = {
+      model: model(),
+      choose: (choice, cx) => { if (choice) cx.spawn(async kx => { await this.accountTarget.model.select(choice); kx.notify(); }); },
+    };
+    this.chrome = new PiProjectControls(this);
+    this.machine = null;
+    this.connecting = null;
+    this.projects = [];
+    this.selection = null;
+    this.revisions = new Map();
     this.listedAt = Date.now();
   }
 
-  /** The section is one of this source's pages. */
   owns(section) { return isPiSection(section); }
-
-  // Start ---------------------------------------------------------------
-
-  /** Settings opened: pick up the Pi in the focused pane, if there is one. `address` comes from the opener, else focused(). */
-  start(cx, address) {
-    this.cx = cx;
-    let found = { kind: "none", reason: "no-pane" };
-    const wanted = address ?? focused()?.terminal ?? null;
-    if (wanted) {
-      const record = terminals().find(terminal => terminal.address === wanted);
-      found = record ? locateTarget(record) : { kind: "none", reason: "terminal-gone" };
-    }
-    this.origin = found;
-    if (found.kind !== "pi") return;
-    const [entry] = candidates({ terminals: terminals().filter(terminal => terminal.address === found.terminal) });
-    this.choose(entry, cx);
+  navGroups() { return piNavGroups(this.model); }
+  get project() { return this.projects.find(item => samePath(item.path, this.selection?.path)) ?? this.selection; }
+  get hasProjects() { return PROJECT_OPS.every(op => this.model.supports(op)); }
+  get id() { return this.view.section.startsWith("pi:") ? this.view.section.slice(3) : null; }
+  get globalPage() { return this.id ? this.model.page(this.id) : null; }
+  get projectSlot() { return this.model.phase === "ready" && this.hasProjects && this.globalPage?.schema?.scopes?.includes("project") === true; }
+  get editingProject() { return this.projectSlot && Boolean(this.selection); }
+  get projectCountPending() {
+    const page = this.currentPage;
+    if (!page) return false;
+    const revision = this.projectModel.store(page, "project")?.revision;
+    return revision !== undefined && (Boolean(this.registryRequest) || this.revisions.get(this.id) !== revision);
+  }
+  get activeModel() { return this.editingProject ? this.projectModel : this.model; }
+  get currentPage() {
+    const id = this.id;
+    const model = this.activeModel;
+    return id && model.extensions.some(extension => extension.id === id) ? model.page(id) : null;
+  }
+  get resetRows() {
+    const model = this.activeModel;
+    const page = this.currentPage;
+    const scope = this.editingProject ? "project" : "global";
+    return model.phase === "ready" && page?.status === "ready" && page.scope === scope ? model.resettableRows(page) : [];
+  }
+  get feedback() {
+    if (this.activeModel.phase !== "ready") return null;
+    const write = this.activeModel.writeFeedback(this.currentPage);
+    if (!write) return null;
+    const { kind, label, scope } = write;
+    const project = scope === "project";
+    if (kind === "reset-page") return `${label} reset to ${project ? "Global" : "defaults"}.`;
+    if (kind === "reset-row") return `${label} reset to ${project ? "the global value" : "its default"}.`;
+    return `${label} saved ${project ? `for ${this.project.name}` : "in Global"}.`;
+  }
+  get busy() { return [this.model, this.projectModel].some(m => [...m.pages.values()].some(p => p.pending.size > 0)); }
+  get shortcut() {
+    if (!this.projectSlot || this.origin?.machine !== this.machine) return null;
+    const path = this.origin.target.projectRoot;
+    if (!path || samePath(path, this.selection?.path) || (this.editingProject && this.fromFocusedPi)) return null;
+    return this.projects.find(item => samePath(item.path, path)) ?? { path, name: lastSegment(path) };
   }
 
-  choose(choice, cx) {
-    if (!choice) return;
-    this.cx = cx;
-    this.choosing = false;
+  start(cx, address) {
+    this.chrome.start(cx);
+    const wanted = address ?? focused()?.terminal ?? null;
+    const record = wanted ? terminals().find(terminal => terminal.address === wanted) : null;
+    const located = locateTarget(record);
+    this.origin = located.kind === "pi" ? located : null;
+    this.accountChoice = this.origin ? candidates({ terminals: [record] })[0] : null;
+    this.machine = machineOf(wanted);
+    this.show(this.view.section, cx);
+  }
+
+  activateAccount(cx) {
+    const choice = this.accountChoice;
+    this.accountChoice = null;
+    if (choice && !this.accountTarget.model.choice) this.accountTarget.choose(choice, cx);
+  }
+
+  selectMachine(machine, cx) {
+    if (this.busy || this.machine === machine) return;
+    this.machine = machine;
+    this.connecting = null;
+    this.model.close();
+    this.model.reset();
+    this.selection = null;
+    this.fromFocusedPi = false;
+    this.projects = [];
+    this.registryError = null;
+    this.registryLoaded = false;
+    this.registryRequest = null;
+    this.revisions.clear();
+    this.projectModel.close();
     this.controls.forget("pi:");
-    cx.spawn(async cx => {
-      this.cx = cx;
+    this.show(this.view.section, cx);
+    cx.notify();
+  }
+
+  connectMachine(cx) {
+    if (this.connecting) return;
+    const machine = this.machine;
+    const choice = { id: `default:${machine ?? ""}`, kind: "default", machine, request: {} };
+    this.connecting = choice;
+    this.registryRequest = null;
+    cx.spawn(async kx => {
+      if (this.connecting !== choice) return;
       await this.model.select(choice);
-      // Opened onto "the Pi extensions" with a Pi found: show its first extension rather than the picker.
-      if (this.view.section === PI_SECTION && !this.choosing && this.model.phase === "ready" && this.model.extensions.length) {
-        this.view.section = piSection(this.model.extensions[0].id);
-      }
-      // Settings may have been opened straight onto one extension's page.
-      if (this.view.section.startsWith("pi:")) {
-        await this.model.load(this.view.section.slice(3));
-        this.prepare(this.view.section.slice(3));
-      }
-      cx.notify();
+      if (this.connecting !== choice) return;
+      this.connecting = null;
+      if (this.model.phase === "ready") this.show(this.view.section, kx);
+      kx.notify();
     });
   }
 
-  /** The window closes or reloads: stop the host process. */
-  close() { this.model.close(); }
+  selectProject(project, cx, { fromFocusedPi = false, retry = false } = {}) {
+    if (this.busy) return;
+    this.fromFocusedPi = fromFocusedPi;
+    if (!retry && samePath(project?.path, this.selection?.path)) { cx.notify(); return; }
+    this.selection = project;
+    this.controls.forget("pi:");
+    this.revisions.clear();
+    if (!project) {
+      this.projectModel.close();
+      this.show(this.view.section, cx);
+      return;
+    }
+    const choice = { id: project.path, kind: "default", machine: this.machine, request: { projectRoot: project.path } };
+    cx.spawn(async kx => {
+      await this.projectModel.select(choice);
+      if (this.projectModel.choice === choice && this.selection?.path === project.path) await this.loadVisible(kx);
+      kx.notify();
+    });
+  }
 
-  /** The window's timer: time out unanswered requests and repaint what the service changed. */
+  async refreshProjects() {
+    if (this.model.phase !== "ready" || !this.hasProjects) return;
+    if (this.registryRequest) return this.registryRequest;
+    const choice = this.model.choice;
+    const generation = this.model.generation;
+    this.registryRequest = this.model.listProjects().then(({ projects }) => {
+      if (this.model.generation !== generation) return;
+      this.projects = projects;
+      this.registryLoaded = true;
+      this.registryError = null;
+    }, error => {
+      if (this.model.generation === generation) this.registryError = errorText(error);
+    }).finally(() => {
+      if (this.model.choice !== choice) return;
+      this.registryRequest = null;
+      this.dirty = true;
+    });
+    return this.registryRequest;
+  }
+
+  // Registry counts cover every extension, not just this page. Reread them after a confirmed project write.
+  refreshCounts() {
+    if (!this.selection || this.registryRequest) return;
+    let changed = false;
+    for (const page of this.projectModel.pages.values()) {
+      const revision = this.projectModel.store(page, "project")?.revision;
+      if (revision !== undefined && this.revisions.get(page.id) !== revision) {
+        this.revisions.set(page.id, revision);
+        changed = true;
+      }
+    }
+    if (changed) this.refreshProjects();
+  }
+
+  close() {
+    this.connecting = null;
+    for (const m of [this.model, this.projectModel, this.accountTarget.model]) m.close();
+  }
+
   tick(cx) {
-    this.model.sweep();
-    // Looked at: while a Pi page or the picker is shown, a package installed or broken since Settings opened appears
-    // within a few seconds (the listing is one cheap call, and a quiet one when nothing changed).
-    if (this.owns(this.view.section) && Date.now() - this.listedAt >= RELIST_MS) { this.listedAt = Date.now(); this.model.relist(); }
+    for (const m of [this.model, this.projectModel, this.accountTarget.model]) m.sweep();
+    this.chrome.tick(cx);
+    if (this.editingProject) this.refreshCounts();
+    if (this.owns(this.view.section) && Date.now() - this.listedAt >= RELIST_MS) {
+      this.listedAt = Date.now();
+      this.model.relist();
+      if (this.view.section === PI_SECTION && this.model.extensions.length) this.view.showSection(piSection(this.model.extensions[0].id), cx);
+    }
     if (this.dirty && cx) {
       this.dirty = false;
       cx.notify();
     }
   }
 
-  // What the navigation needs ----------------------------------------------
-
-  navEntries() { return piNavEntries(this.model); }
-
-  /** The navigation groups this source adds: one heading over the Pi's extensions, none when it would be empty. */
-  navGroups() { return piNavGroups(this.model); }
-
-  /** The section was shown: load its page. */
   show(section, cx) {
-    this.cx = cx;
-    this.confirmReset = null;
-    this.choosing = section === PI_SECTION && this.model.choice != null;
-    if (this.model.phase === "ready") { this.listedAt = Date.now(); this.model.relist(); }
-    if (!section.startsWith("pi:") || this.model.phase !== "ready") return;
-    const id = section.slice(3);
-    this.refreshSession();
-    cx.spawn(async cx => {
-      this.cx = cx;
-      await this.model.load(id);
-      this.prepare(id);
-      cx.notify();
-    });
+    if (!this.owns(section)) return;
+    if (this.model.phase === "idle") { this.connectMachine(cx); return; }
+    if (this.model.phase !== "ready") return;
+    if (section === PI_SECTION && this.model.extensions.length) {
+      this.view.showSection(piSection(this.model.extensions[0].id), cx);
+      return;
+    }
+    if (section.startsWith("pi:")) {
+      const page = this.currentPage;
+      if (page) page.feedback = null;
+      cx.spawn(kx => this.loadVisible(kx));
+    }
   }
 
-  /** The Pi may have started another session since this one was chosen (/new, /resume); its label says which one it is
-   *  in now. Pages that show what only the session overrides read it with the next request. */
-  refreshSession() {
-    const choice = this.model.choice;
-    if (choice?.kind !== "pi") return;
-    const record = terminals().find(terminal => terminal.address === choice.terminal);
-    const located = record ? locateTarget(record) : null;
-    if (located?.kind === "pi" && located.target.pi.pid === choice.request.pi?.pid) choice.request = located.target;
+  async loadVisible(cx) {
+    const id = this.id;
+    if (!id || this.model.phase !== "ready" || !this.model.extensions.some(extension => extension.id === id)) return;
+    const machine = this.model.generation;
+    // The Global schema tells the breadcrumb whether this page even has a project scope.
+    if (!this.model.page(id)?.schema || !this.editingProject) await this.model.load(id);
+    if (id !== this.id || machine !== this.model.generation) return;
+    if (this.projectSlot && !this.registryLoaded) this.refreshProjects();
+    const target = this.activeModel;
+    const generation = target.generation;
+    if (this.editingProject) {
+      if (target.phase !== "ready" || !target.extensions.some(extension => extension.id === id)) return;
+      await target.load(id);
+    }
+    if (id !== this.id || generation !== target.generation || target !== this.activeModel) return;
+    const page = target.page(id);
+    const scope = target === this.projectModel ? "project" : "global";
+    if (page && scope === "project") target.setScope(page, scope);
+    if (page?.scope === scope) this.controls.prepare(page, cx);
+    cx.notify();
   }
 
-  /** Make the input states of a page's number and text rows once its schema has arrived. */
-  prepare(pageId, cx = this.cx) {
-    this.controls.prepare(this.model.page(pageId), cx);
-  }
-
-  /** Keys while a dropdown is open. */
   keyDown(event, kx) { return this.controls.keyDown(event, kx); }
-
-  /** True while Escape has something to give up (see SchemaControls.escapable). */
   escapable() { return this.controls.escapable(); }
 
-  // Pieces ----------------------------------------------------------------
-
-  /** Which Pi is edited, and the way to change it. */
-  targetHeader(t, cx) {
-    const m = this.model;
-    const choice = m.choice;
-    const detail = [choice.machine ?? "This computer", m.resolved?.agentDir, m.resolved?.projectRoot ? `project ${m.resolved.projectRoot}` : null].filter(Boolean).join(" · ");
-    return h_flex().w_full().gap(uiSize(12)).items_center().flex_wrap().px(uiSize(16)).py(uiSize(10)).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface)
-      .child(v_flex().flex_grow(1).flex_basis(160).min_w(0).gap(uiSize(2))
-        .child(div().text_size(uiText.body).font_medium().text_color(t.foreground).truncate().child(`Editing ${choice.title}`))
-        .child(div().id("pi-target-detail").text_size(uiText.secondary).text_color(t.muted).truncate().tooltip(detail).child(detail)))
-      .child(this.controls.button(t, "pi-change", "Change…", cx, (_e, kx) => { this.cx = kx; this.view.showSection(PI_SECTION, kx); }));
-  }
-
-  // The picker: every Pi that reports itself, then each machine's default Pi. Never a silent guess.
-  picker(t, cx) {
-    const m = this.model;
-    const entries = candidates({ terminals: terminals(), spaces: spaces(), machines: machines() });
-    const row = entry => {
-      const current = m.choice?.id === entry.id;
-      return h_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(10)).gap(uiSize(12)).items_center().flex_wrap()
-        .child(v_flex().flex_grow(1).flex_basis(160).min_w(0).gap(uiSize(COPY_GAP))
-          .child(div().text_size(uiText.body).text_color(t.foreground).truncate().child(entry.title))
-          .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().child(entry.detail)))
-        .child(current
-          ? div().text_size(uiText.secondary).text_color(t.muted).child("Editing")
-          : this.controls.button(t, `pi-pick-${entry.id}`, "Edit", cx, (_e, kx) => this.choose(entry, kx)));
-    };
-    const running = entries.filter(entry => entry.kind === "pi").map(row);
-    const defaults = entries.filter(entry => entry.kind === "default").map(row);
-    return v_flex().w_full().gap(uiSize(SECTION_GAP))
-      .child(this.controls.title(t, "Pi extensions", "Choose which Pi these settings belong to. Settings follow the Pi of the pane you opened them from; with none in focus, choose one here."))
-      .when(m.phase === "failed", el => el.child(this.failed(t, cx)))
-      .child(this.view.group(t, "Running Pis", running.length ? running
-        : [this.view.row(t, "No Pi reports its settings", "A Pi appears here when it runs the Pierdr target extension (Pi 1.8.0 or newer).", div())]))
-      .child(this.view.group(t, "Default Pi of a machine", defaults, "Edits the global settings of the machine's default agent folder. Project folders come from your open spaces."))
-      .when(m.problems.length > 0, el => el.child(this.view.group(t, "Extensions that could not be read",
-        m.problems.map(problem => this.view.row(t, problem.package, problem.message, div())))));
-  }
-
-  failed(t, cx) {
-    const m = this.model;
-    const machine = m.choice?.machine ?? "this computer";
-    const missing = m.error?.code === "HOST_NOT_INSTALLED";
-    // The service answered, but speaks another version: trying again cannot help, updating Pierdr there can.
+  failed(t, cx, m) {
+    const machine = machineLabel(this.machine);
     if (m.error?.code === "UNSUPPORTED_VERSION") return this.controls.message(t, `Update Pierdr on ${machine}`, m.error.message);
+    const missing = m.error?.code === "HOST_NOT_INSTALLED";
     return this.controls.message(t, missing ? "The settings service is not installed here" : "Could not reach the settings service",
-      missing ? `${m.error.message} Run the Pierdr installer on ${machine} (node settings-host/scripts/install.mjs in the Pierdr repository), then try again.` : m.error?.message,
-      [this.controls.button(t, "pi-retry", "Try again", cx, (_e, kx) => this.choose(m.choice, kx), { primary: true })]);
+      missing ? `Install Pierdr's settings host on ${machine}, then try again.` : m.error?.message,
+      [this.controls.button(t, "pi-retry", "Try again", cx, (_e, kx) => m === this.projectModel
+        ? this.selectProject(this.selection, kx, { fromFocusedPi: this.fromFocusedPi, retry: true }) : this.connectMachine(kx), { primary: true })]);
   }
 
-  // Pages -----------------------------------------------------------------
-
-  /** The page items of the section; main.js wraps each in the body's padding. */
   render(t, section, cx) {
-    this.cx = cx;
-    this.controls.begin(cx);
     const controls = this.controls;
-    const m = this.model;
-    if (section === PI_SECTION || !m.choice || this.choosing) return [this.picker(t, cx)];
-    const header = this.targetHeader(t, cx).mb(uiSize(INTRO_GAP));
-    if (m.phase === "connecting") return [header, controls.message(t, "Connecting…", `Starting the settings service on ${m.choice.machine ?? "this computer"}.`)];
-    if (m.phase === "failed") return [header, this.failed(t, cx)];
-    const id = section.slice(3);
-    const extension = m.extensions.find(candidate => candidate.id === id);
-    if (!extension) return [header, controls.message(t, "This extension is not available", "It is not installed or enabled for this Pi any more.")];
-    const page = m.page(id);
-    if (!page || page.status === "loading") return [header, controls.message(t, `Loading ${extension.title}…`, null)];
-    if (page.status === "failed") {
-      return [header, controls.message(t, `Could not load ${extension.title}`, page.error, [controls.button(t, "pi-reload", "Try again", cx, (_e, kx) => this.show(section, kx), { primary: true })])];
+    controls.begin(cx);
+    const m = this.activeModel;
+    if (this.model.phase === "failed") return [this.failed(t, cx, this.model)];
+    if (m.phase === "idle" || m.phase === "connecting") return [controls.message(t, "Connecting…", `Starting the settings service on ${machineLabel(this.machine)}.`)];
+    if (m.phase === "failed") return [this.failed(t, cx, m)];
+    if (section === PI_SECTION) return [controls.message(t, "Pi extensions", "No installed extensions on this machine publish settings that Herdr can draw.")];
+    const extension = this.model.extensions.find(candidate => candidate.id === this.id);
+    if (!extension) return [controls.message(t, "This extension is not available", "It is not installed or enabled for this Pi any more.")];
+    if (this.editingProject && !m.extensions.some(candidate => candidate.id === this.id)) {
+      return [controls.message(t, `${extension.title} is not available in this project`, "It is not installed or enabled for this project.")];
+    }
+    const page = this.currentPage;
+    if (page?.status === "failed") {
+      return [controls.message(t, `Could not load ${extension.title}`, page.error, [controls.button(t, "pi-reload", "Try again", cx, (_e, kx) => this.show(section, kx), { primary: true })])];
+    }
+    if (this.editingProject && page?.schema && !m.scopes(page).includes("project")) {
+      return [controls.message(t, `${extension.title} is not available in this project`, "It only offers Global settings here.")];
+    }
+    // While the model loads the selected scope, nothing from Global should appear under the Project breadcrumb.
+    if (!page || page.status === "loading" || (this.editingProject && page.scope !== "project")) {
+      return [controls.message(t, `Loading ${extension.title}…`, null)];
     }
     const schema = page.schema;
-    const scopes = m.scopes(page);
-    const resetLabel = page.scope === "project" ? "Clear project overrides" : "Reset section";
-    const sectionIds = schema.sections.map(candidate => candidate.id);
-    const actions = h_flex().gap(uiSize(8)).items_center().flex_wrap()
-      .when(scopes.length > 1, el => el.child(controls.segmented(t, `pi-${id}-scope`,
-        scopes.map(scope => ({ value: scope, label: scope === "global" ? "Global" : "Project" })), page.scope, cx, scope => m.setScope(page, scope))))
-      .child(this.confirmReset === id
-        ? h_flex().gap(uiSize(8)).items_center()
-          .child(controls.button(t, "pi-reset-confirm", resetLabel, cx, (_e, kx) => { this.cx = kx; this.confirmReset = null; this.resetAll(page, sectionIds); }, { primary: true }))
-          .child(controls.button(t, "pi-reset-cancel", "Cancel", cx, (_e, kx) => { this.confirmReset = null; kx.notify(); }))
-        : controls.button(t, "pi-reset-page", resetLabel, cx, (_e, kx) => { this.confirmReset = id; kx.notify(); }, { enabled: m.anyOverridden(page) && !m.locked(page) }));
-    const intro = controls.pageHeader(t, { text: schema.extension.title, about: schema.extension.description, icon: extensionIcon(extension.icon ?? schema.extension.icon), actions });
-    const items = [header, intro];
+    const project = this.editingProject ? this.project : null;
     const lock = m.locked(page);
+    const explanation = project ? "Project settings override Global." + (lock ? "" : " Only what you change here is saved for this project.")
+      : `Global settings apply to every project on ${machineLabel(this.machine)}${this.projectSlot ? " unless a project overrides them" : ""}.`;
+    // The row changes as soon as its write is confirmed; the cross-extension total is a separate read.
+    const counting = project && this.projectCountPending;
+    const count = counting || this.registryError ? null : project?.overrideCount;
+    const overrideSummary = counting ? "Updating override count…" : projectOverrideCountText(count);
+    const intro = v_flex().id("pi-page-intro").gap(uiSize(4)).mb(uiSize(INTRO_GAP))
+      .child(controls.titleLine(t, schema.extension.title, extensionIcon(extension.icon ?? schema.extension.icon)))
+      .child(controls.about(t, schema.extension.description))
+      .child(div().id("pi-scope-explanation").mt(uiSize(4)).child(controls.about(t, explanation)))
+      .when(Boolean(project), el => el.child(h_flex().id("pi-project-summary").mt(uiSize(4)).gap(uiSize(8)).items_center().flex_wrap()
+        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(project.name))
+        .child(div().id("pi-project-count").role("label").accessibility_label(overrideSummary).child(controls.about(t, overrideSummary)))))
+      .when(Boolean(project) && count === 0 && !lock, el => el.child(controls.about(t,
+        "The settings host found no managed overrides. Change a value to override Global.")));
+    const items = [intro];
     if (page.status === "stale") {
-      // With no read that ever worked there are no "last values": say so, and the rows below stay unchanged-able.
       const title = lock?.kind === "unreadable" ? lock.title : "Showing the last values read";
       items.push(controls.message(t, title, page.error, [controls.button(t, "pi-refresh", "Reload", cx, (_e, kx) => this.show(section, kx))]).mb(uiSize(SECTION_GAP)));
     }
-    // A project that is not trusted in Pi can be read here, never changed: one notice instead of an error per click.
-    if (lock?.kind === "untrusted") items.push(controls.message(t, lock.title, lock.body).mb(uiSize(SECTION_GAP)));
+    if (lock?.kind === "untrusted" || lock?.kind === "project-read-only") items.push(controls.message(t, lock.title, lock.body).mb(uiSize(SECTION_GAP)));
+    if (page.rowErrors[PAGE_RESET]) items.push(controls.message(t, "Could not reset settings", page.rowErrors[PAGE_RESET]).mb(uiSize(SECTION_GAP)));
     items.push(...controls.groups(t, page, cx));
-    // When changes apply comes from the rows' own reload levels; what the service said a write still needs follows it.
-    const footer = [schema.extension.storage ? `Saved in ${schema.extension.storage}.` : null,
-      page.scope === "project" ? "Project values take priority." : null, reloadSummary(schema, page.scope), m.reloadNotice(page)].filter(Boolean).join(" ");
-    items.push(div().px(uiSize(2)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(footer));
+    const footer = [schema.extension.storage ? `Saved in ${schema.extension.storage}.` : null, reloadSummary(schema, page.scope), m.reloadNotice(page)].filter(Boolean).join(" ");
+    if (footer) items.push(controls.about(t, footer));
     return items;
-  }
-
-  /** "Reset section": each group in turn, so the service resets every group in one step. */
-  resetAll(page, sectionIds) {
-    const m = this.model;
-    const store = m.store(page);
-    const rows = new Map(page.schema.sections.map(section => [section.id, section.rows]));
-    for (const id of sectionIds) {
-      if (rows.get(id).some(row => store.values[row.id]?.overridden)) m.resetSection(page, id);
-    }
   }
 }
