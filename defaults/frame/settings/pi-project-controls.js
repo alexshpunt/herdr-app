@@ -493,7 +493,7 @@ export class PiProjectControls {
       : `Remove ${flow.entry.name} from ${machine}?`;
     const consequence = isReset ? (flow.project
       ? `${count === 1 ? "One override is" : `${count} overrides are`} removed. ${count === 1 ? "This setting follows" : "These settings follow"} Global again. The project stays in the list; other extensions keep their overrides.`
-      : `${count === 1 ? "One changed setting goes back to its default" : `${count} changed settings go back to their defaults`}. Other extensions and projects stay as they are.`)
+      : `${count === 1 ? "One changed setting goes back to its default" : `${count} changed settings go back to their defaults`}. Projects inherit the reset values unless they override them. Other extensions are unchanged.`)
       : `${projectRemovalSummary(flow.entry)} Global and other projects stay as they are. The folder and its files are not deleted.`;
     const cancel = this.confirmButton(t, `${id}-cancel`, "Cancel", (_e, kx) => this.closeFlow(kx), { enabled: !flow.busy });
     const confirm = this.confirmButton(t, `${id}-confirm`, isReset ? "Reset" : "Remove project", (_e, kx) => this.submit(flow, kx, async sx => {
