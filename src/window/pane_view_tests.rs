@@ -1,3 +1,123 @@
+const PEEK_STEREO: &str = r#"
+import { View, div } from "gpui-kit";
+export default class Stereo extends View {
+    render() { return div().child("Stereo"); }
+}
+"#;
+
+#[test]
+fn sidebar_peek_mounts_only_a_validated_gui_v2_route_and_drops_it_on_close() {
+    in_own_process("sidebar_peek_gui_v2");
+}
+
+#[gpui::test]
+fn sidebar_peek_gui_v2(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_gui_v2") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        let pane = open_sidebar_peek(this, terminal, window, cx);
+        let slot = format!("{pane}#view");
+        let copy = &this.copies[&slot];
+        assert!(copy.root.is_some(), "{:?}", copy.error);
+        assert_eq!(copy.inst.props, json!({
+            "pane":pane, "terminal":terminal, "view":"gui-v2", "overlay":"terminal-peek",
+            "rpcSocket":"/tmp/pi-rpc-preview-Abc123/s", "rpcOwner":101,
+            "rpcSession":"saved", "rpcMachine":"machine"
+        }));
+        assert!(this.terms.contains_key(&pane));
+        assert_eq!(this.pane_view_mode(&pane), "gui-v2");
+        assert!(this.model.pane_of(terminal).is_none());
+        this.bounds.borrow_mut().insert(pane.clone(), gpui::Bounds::default());
+
+        this.close_overlay("terminal-peek", window, cx);
+        assert!(!this.copies.contains_key(&slot));
+        assert!(!this.terms.contains_key(&pane));
+        assert!(!this.bounds.borrow().contains_key(&pane));
+        let reopened = open_sidebar_peek(this, terminal, window, cx);
+        assert_ne!(reopened, pane, "a reopened peek is a different recovery target");
+        assert!(this.copies.contains_key(&format!("{reopened}#view")));
+
+        // The live label changes after returning to TUI. Even if the user's
+        // legacy view is GUI, the open peek returns to its terminal.
+        this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc"] = json!("stale route");
+        this.sync(window, cx);
+        assert!(!this.copies.contains_key(&format!("{reopened}#view")));
+        assert_eq!(this.pane_view_mode(&reopened), "tui");
+        assert!(this.terms[&reopened].focus.is_focused(window));
+    });
+}
+
+fn parked_rpc_terminal(terminal: &str) -> serde_json::Value {
+    use serde_json::json;
+    json!({
+        "address": terminal, "state":"live", "keep":false, "pid":101, "labels":{
+            "herdr.pi":json!({"version":1,"pid":102,"session":"saved","rpcOwner":101}).to_string(),
+            "herdr.rpc":json!({"version":1,"pid":102,"owner":101,"session":"saved",
+                "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string(),
+            "herdr.view":"gui"
+        }
+    })
+}
+
+fn open_sidebar_peek(
+    this: &mut super::AppWindow,
+    terminal: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<super::AppWindow>,
+) -> String {
+    use serde_json::json;
+    let reply = this.run_as("terminal.peek", json!({"terminal":terminal}), false, window, cx);
+    assert!(reply.get("error").is_none(), "{reply}");
+    this.overlays.iter().find(|o| o.id == "terminal-peek").unwrap()
+        .layout.as_ref().unwrap().visible_blocks().into_iter()
+        .find(|n| matches!(n.content(), Some(super::Content::Terminal { .. }))).unwrap().id.clone()
+}
+
+#[test]
+fn sidebar_peek_recovery_is_scoped_to_the_current_mount() {
+    in_own_process("sidebar_peek_recovery");
+}
+
+#[gpui::test]
+fn sidebar_peek_recovery(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_recovery") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "stereo-view", "throw new Error('test unavailable');", json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let pane = view.update_in(cx, |this, window, cx| {
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        let pane = open_sidebar_peek(this, terminal, window, cx);
+        assert!(this.rpc_renderer_failed(&pane, cx));
+        this.request_rpc_tui(pane.clone(), true, window, cx);
+        assert!(this.rpc_recovery.contains_key(&pane), "the shown peek can open confirmation");
+        pane
+    });
+
+    std::fs::write(crate::mods::app_dir().join("mods/stereo-view/main.js"), PEEK_STEREO).unwrap();
+    save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert!(!this.rpc_renderer_failed(&pane, cx), "the reloaded renderer is healthy");
+        assert!(!this.rpc_recovery.contains_key(&pane), "confirmation cannot outlive the renderer");
+        this.close_overlay("terminal-peek", window, cx);
+        let reopened = open_sidebar_peek(this, terminal, window, cx);
+        this.request_rpc_tui(pane.clone(), true, window, cx);
+        assert!(!this.rpc_recovery.contains_key(&pane));
+        assert!(!this.rpc_recovery.contains_key(&reopened));
+    });
+}
+
 #[test]
 fn pane_views_keep_their_copies_and_keyboard_across_switches() {
     in_own_process("pane_view_switching");
