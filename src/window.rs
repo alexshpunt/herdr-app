@@ -6113,14 +6113,16 @@ impl AppWindow {
         }).detach();
     }
 
-    // The sidebar starts a bare Pi in a visible tab or the first tab of a
-    // space. CLI and orchestration requests do not go through the person path.
+    // A visible chat starts a fresh Pi or reopens one from Previous sessions.
+    // CLI and orchestration requests do not go through the person path.
     fn is_interactive_chat(name: &str, args: &Value) -> bool {
         matches!(name, "tab.new" | "space.new")
             && Self::focus(args) == Some(true)
             && Self::arg(args, "task").is_none()
             && args["profile"].is_null()
-            && Self::argv(args).is_some_and(|argv| argv.len() == 1)
+            && Self::argv(args).is_some_and(|argv| {
+                argv.len() == 1 || matches!(argv.as_slice(), [_, flag, file] if flag == "--session" && !file.is_empty())
+            })
     }
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -6130,7 +6132,9 @@ impl AppWindow {
             let cli_args = Self::argv(&args).unwrap_or_default();
             let result = cx.background_executor().spawn(async move {
                 let target = machine.as_deref();
-                if interactive_chat { return crate::pi_install::launch_interactive(&core, target); }
+                if interactive_chat {
+                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect());
+                }
                 let mut runtime = crate::pi_install::launch(&core, target)?;
                 if let Some(profile) = profile {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
@@ -8977,11 +8981,13 @@ mod tests {
         }
     }
     #[test]
-    fn sidebar_chat_only_hosts_a_visible_bare_pi_in_a_tab_or_space() {
+    fn interactive_chat_covers_visible_tabs_and_reopened_sessions() {
         use serde_json::json;
         let chat = json!({"argv": ["pi"], "folder": "/work"});
+        let previous = json!({"argv": ["pi", "--session", "/s/a.jsonl"], "folder": "/work"});
         for name in ["tab.new", "space.new"] {
             assert!(super::AppWindow::is_interactive_chat(name, &chat));
+            assert!(super::AppWindow::is_interactive_chat(name, &previous));
         }
         for name in ["terminal.open", "pane.split"] {
             assert!(!super::AppWindow::is_interactive_chat(name, &chat));
@@ -8990,11 +8996,30 @@ mod tests {
             json!({"argv": ["pi"], "focus": false}),
             json!({"argv": ["pi"], "task": "Start work"}),
             json!({"argv": ["pi", "--print"]}),
-            json!({"argv": ["pi", "--session", "/s/a.jsonl"]}),
+            json!({"argv": ["pi", "--session", "/s/a.jsonl", "--print"]}),
             json!({"folder": "/work"}),
         ] {
             assert!(!super::AppWindow::is_interactive_chat("tab.new", &args), "{args}");
         }
+    }
+
+    #[test]
+    fn gui_v2_explains_what_prevents_a_switch_and_clears_the_reason_afterward() {
+        use serde_json::json;
+        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
+        let mut pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":false});
+        assert!(super::gui_v2_unavailable(&record, Some(&pi), false).unwrap().contains("Stereo View"));
+        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("save the session"));
+        pi["rpcSaved"] = json!(true);
+        record["status"] = json!("working");
+        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("finish"));
+        pi["rpcDialog"] = json!(true);
+        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("open dialog"));
+        pi["rpcDialog"] = json!(false);
+        record["status"] = json!("idle");
+        assert_eq!(super::gui_v2_unavailable(&record, Some(&pi), true), None);
+        pi["pid"] = json!(18);
+        assert!(super::gui_v2_unavailable(&record, Some(&pi), true).unwrap().contains("Previous sessions"));
     }
 
     #[test]

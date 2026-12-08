@@ -358,9 +358,11 @@ impl LoginExec {
 }
 
 /// Use the target's own immutable launcher and shell; never forward the viewer's env.
-pub fn launch_interactive(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
+pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> Result<Vec<String>, String> {
     let receipt = ensure(core, on)?;
     let mut argv = runtime_argv(&receipt)?;
+    let fresh = args.is_empty();
+    argv.extend(args);
     if let Ok(launch) = serde_json::from_value::<LoginExec>(receipt["interactive"].clone())
         && core.target_supports(on, crate::hc::EXIT_FALLBACK).map_err(|error| format!("{error:#}"))?
     {
@@ -371,7 +373,7 @@ pub fn launch_interactive(core: &Core, on: Option<&str>) -> Result<Vec<String>, 
         if !target.contains(&launch) { target.push(launch); }
         return Ok(command);
     }
-    if argv[0].starts_with('/') {
+    if fresh && argv[0].starts_with('/') {
         argv.push("--herdr-shell-hosted".into());
         argv = crate::remote_shell::launch(argv);
     }

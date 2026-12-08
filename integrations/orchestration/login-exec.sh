@@ -5,13 +5,12 @@ shell=$1
 shift
 
 # A profile can change directory on a new chat, as it did under the old shell.
-# Recovery must instead reopen the already saved folder, after loading that profile.
+# Reopening a saved session must instead start in its chosen folder after loading the profile.
 recovery_cwd=
 for arg do
-  if [ "$arg" = --herdr-workflow-recovery ]; then
-    recovery_cwd=$PWD
-    break
-  fi
+  case "$arg" in
+    --session|--herdr-workflow-recovery) recovery_cwd=$PWD; break ;;
+  esac
 done
 
 case "${shell##*/}" in

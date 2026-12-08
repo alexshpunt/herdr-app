@@ -440,7 +440,14 @@ impl Relaunch {
     /// with it (see `pi_install::recovery_env`); another machine's core has its own.
     fn record(&self, folder: &Option<String>, on: Option<&str>) -> Option<Value> {
         let command = self.command.as_ref().filter(|command| !command.is_empty())?;
-        let mut record = json!({"command": command, "env": crate::pi_install::recovery_env(on, std::env::vars())});
+        // The target's login launcher reconstructs its own environment, even
+        // when this App calls a WSL Core its local machine.
+        let env = if self.exit_shell.is_some() {
+            json!({})
+        } else {
+            crate::pi_install::recovery_env(on, std::env::vars())
+        };
+        let mut record = json!({"command": command, "env": env});
         if let Some(folder) = folder.as_deref().filter(|folder| !folder.is_empty()) { record["folder"] = json!(folder); }
         Some(record)
     }
