@@ -85,12 +85,14 @@ function Invoke-Scenario {
     $chatDraft = Sample-Typography 'chat' 'chat-draft'
     Check 'chat-only-draft-isolated' ($chatDraft.applied.revision -eq $mounted -and
         (Get-FileHash -LiteralPath $path).Hash -eq $hash)
-    $applied = Sample-Typography 'apply' 'chat-applied'
-    $role = $applied.applied.roles.'chat.body'
+    $role = $chatDraft.draft.snapshot.roles.'chat.body'
     $chatDip = ([double]$role.sizeDip).ToString('F2', [Globalization.CultureInfo]::InvariantCulture)
-    $observerLabel = "Observer r$($applied.applied.revision) (mounted r$mounted) $chatDip DIP"
-    $null = Wait-UiElement @{label=$observerLabel} 'stable' 4000
-    Check 'read-only-observer-updates' ($chatDip -ne $initialChat -and $applied.applied.revision -eq ($mounted + 1))
+    $observerLabel = "Observer r$($mounted + 1) (mounted r$mounted) $chatDip DIP"
+    $null = Invoke-UiClick @{id='typography-apply-silent'}
+    $null = Wait-UiElement @{id='typography-observer'; label=$observerLabel} 'stable' 4000
+    Check 'read-only-observer-updates' ($chatDip -ne $initialChat)
+    # Only now read the usual specimen record, which asks all mods to refresh.
+    $applied = Sample-Typography 'sample' 'chat-applied'
     Check-Size 'chat-applied-interface-unchanged' $applied 10
 
     $null = Invoke-AppDo 'app.zoom_in' @{}

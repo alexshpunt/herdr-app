@@ -59,6 +59,11 @@ export default class TypographyProbe extends View {
             this.rejected = rejected;
             break;
           }
+          case "apply-silent":
+            // No setShared (which requests a global refresh) or cx.notify here.
+            // The separate observer must react to the App's Apply invalidation.
+            await fontSettings({ action: "apply", before: this.saved, draft: this.draft.preferences });
+            return;
           case "apply":
             await fontSettings({ action: "apply", before: this.saved, draft: this.draft.preferences });
             break;
@@ -88,6 +93,7 @@ export default class TypographyProbe extends View {
       .child(button("draft", "Draft 9.5 pt"))
       .child(button("chat", "Draft Chat only"))
       .child(button("invalid", "Try invalid font edits"))
+      .when(!!this.draft, el => el.child(button("apply-silent", "Apply without notifying")))
       .when(!!this.draft, el => el.child(button("apply", "Apply font draft")).child(button("undo", "Undo font apply")));
   }
 }
