@@ -109,6 +109,27 @@ function Invoke-Scenario {
         $legacy.applied.categories.code.size -eq 12 -and $legacy.applied.categories.code.provenance.size.source -eq 'layout')
     Check-Size 'layout' $legacy 10
     $null = Save-StandShot "$namedAppearance-layout"
+    # A rejected settings file can show 10 pt on disk while the last good revision is still 9.5 pt.
+    # This is a positive control for the two values in the audit, not a claim about the live home.
+    $path = Join-Path $appHome 'settings.json'
+    $lastGood = [IO.File]::ReadAllBytes($path)
+    try {
+        $applied = Sample-Typography 'apply' 'mismatch-last-good'
+        $invalid = Read-Json $path
+        $invalid.ui_font_size = 10
+        $invalid.appearance = 'fixture-invalid'
+        Save-Json 'app/settings.json' $invalid
+        $null = Wait-For 'App rejected invalid settings' { (Get-AppStatus).errors -like 'settings.json was not applied:*' }
+        $mismatch = Sample-Typography 'sample' 'mismatch-rejected-file'
+        $disk = Read-Json $path
+        Check 'mismatch-disk-vs-last-good' ($disk.ui_font_size -eq 10 -and $disk.ui_font_size_unit -eq 'pt' -and
+            $mismatch.applied.revision -eq $applied.applied.revision -and (Get-AppStatus).ui_font_size -eq 12.67)
+    } finally {
+        [IO.File]::WriteAllBytes($path, $lastGood)
+    }
+    $null = Wait-For 'App restored valid settings' { (Get-AppStatus).ui_font_size -eq 13.33 -and
+        !( (Get-AppStatus).errors -like 'settings.json was not applied:*' ) }
+
     Save-Json 'checks.json' $script:Checks
     $failed = @($script:Checks.GetEnumerator() | Where-Object { !$_.Value })
     if ($failed.Count -gt 0) { throw "Typography checks failed: $($failed.Name -join ', ')" }

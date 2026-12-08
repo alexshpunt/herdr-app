@@ -1094,7 +1094,7 @@ pub fn fonts_added() -> u64 {
 /// the platform's own fallback is proportional and breaks the grid.
 pub fn terminal_font() -> String {
     let family = get().font_family.clone();
-    with_family_support(|exists| if exists(&family) { family.clone() } else { DEFAULT_FONT.into() })
+    if with_family_support(|exists| exists(&family)) { family } else { DEFAULT_FONT.into() }
 }
 
 /// Resolve all roles against one catalogue, so a parent and its followers see the same fonts.
