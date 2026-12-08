@@ -6,6 +6,7 @@ const HANDOFF_WAIT: Duration = Duration::from_secs(8);
 const RETURN_WAIT: Duration = Duration::from_secs(16);
 const NO_RENDERER: &str = "GUI v2 renderer unavailable";
 const NO_REPLY: &str = "GUI v2 did not respond to the TUI switch";
+const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Target {
@@ -212,6 +213,17 @@ impl AppWindow {
             return;
         }
         match outcome {
+            "refused" if Self::arg(args, "reason") == Some("warming") => {
+                // A locally queued handoff expired before it could reach Pi.
+                // Repeated clicks may recover a stalled view, but a normal refusal may not.
+                self.rpc_recovery.insert(
+                    pane,
+                    Recovery {
+                        target,
+                        stage: Stage::Available(WARMING_EXPIRED),
+                    },
+                );
+            }
             "refused" => {
                 self.rpc_recovery.remove(&pane);
             }
