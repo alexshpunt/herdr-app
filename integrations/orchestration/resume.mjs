@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CoreRpc, runJson, resolveHc, ownsTerminal } from './client.mjs';
 import { launchEnv } from './recovery-record.mjs';
+import { watchShutdownSignals } from './interrupted-turn.mjs';
 
 import { HERDR_SESSION_FLAGS } from './workflow-prompt.mjs';
 const SHELL_HOSTED = '--herdr-shell-hosted';
@@ -46,29 +47,6 @@ export function resumeArgv({ execPath, script, sessionFile, flags = {}, started 
   }
   const argv = [execPath, script, '--session', sessionFile, ...startup, ...herdr];
   return shellHosted ? inShell([...argv, SHELL_HOSTED]) : argv;
-}
-
-// Pi ends the same way on SIGTERM/SIGHUP as on /quit (session_shutdown with
-// reason "quit"). A signal comes from a shutdown or a closed terminal, not from
-// the user leaving Pi, so it must not forget the recovery command. Listeners
-// stay registered once per process across extension reloads.
-const SIGNALLED = Symbol.for('herdr-orchestration.resume.signalled');
-function watchSignals(processObject) {
-  if (processObject[SIGNALLED]) return processObject[SIGNALLED];
-  const state = { signalled: false };
-  processObject[SIGNALLED] = state;
-  for (const signal of ['SIGTERM', 'SIGHUP']) {
-    // First, so the flag is set before Pi's own handler starts its shutdown.
-    // Alone, it would swallow the signal: then let the default action end the process.
-    const listener = () => {
-      state.signalled = true;
-      if (processObject.listenerCount(signal) > 1) return;
-      processObject.removeListener(signal, listener);
-      processObject.kill(processObject.pid, signal);
-    };
-    try { processObject.prependListener(signal, listener); } catch { /* Not supported on this platform. */ }
-  }
-  return state;
 }
 
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -109,7 +87,7 @@ export function createResume({ pid = process.pid, env = process.env, argv = proc
     const args = ['keep', params.terminal, '--json', ...(params.recover.length ? ['--', ...params.recover] : ['--no-recover'])];
     return runJson(hc, args, options);
   });
-  const signals = watchSignals(processObject);
+  const signals = watchShutdownSignals(processObject);
   // Sleep retains recover while it launches the same command again. Pi can
   // quit before it has published a fresh recovery command for that session.
   const inherited = shellHosted && argv[2] === '--session' && argv.at(-1) === SHELL_HOSTED

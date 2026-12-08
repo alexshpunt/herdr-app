@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
-import { interruptedTurn, RESUME_TURN_PROMPT } from './interrupted-turn.mjs';
+import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
 import { paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
@@ -206,22 +206,53 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     try { await (await resume)?.settled(2000); }
     catch { /* The record is retried in the background. */ }
   });
-  // A recovered Pi continues the turn the loss cut off and otherwise waits. Only the session file
-  // tells, so nothing is recorded per turn. A session that never got a first answer keeps its own
-  // handling below (startup 'interrupted'): its first task is not silently replayed.
-  // The terminal and the GUI v2 child (`--mode rpc`, behind the Stereo broker) are gated the same way:
-  // the recovery flag. The broker passes it only when the Core's recovery command started the pane, so
-  // a headless RPC helper, a fresh GUI v2 switch and a reload never get the prompt.
+  const signals = process.env.HC_TERMINAL_ID ? watchShutdownSignals() : undefined;
+  const shuttingDown = (ctx: ExtensionContext) => signals?.signalled || (managedRpc(ctx) && process.stdin.readableEnded);
+  let streamAbort: { message: unknown; source: 'shutdown' | 'user' } | undefined;
+
+  pi.on('message_end', (event, ctx) => {
+    if (event.message.role !== 'assistant' || event.message.stopReason !== 'aborted') return;
+    // A user stop may have produced its abort before a later shutdown signal.
+    streamAbort = { message: event.message, source: shuttingDown(ctx) ? 'shutdown' : 'user' };
+  });
+  pi.on('agent_settled', (event, ctx) => {
+    const abort = streamAbort;
+    streamAbort = undefined;
+    if (!signals || !ctx.hasUI || !event.aborted || switchingPane()) return;
+    const branch = ctx.sessionManager.getBranch();
+    const last = lastTurnMessage(branch);
+    if (!last || abortSourceOf(branch)) return;
+    // message_end runs before the transcript append. By settlement the message
+    // has an ID, and shutdown still awaits session.abort() before losing the writer.
+    const source = abort?.message === last.message ? abort?.source
+      : awaitingResponse(last.message) ? (shuttingDown(ctx) ? 'shutdown' : 'user') : undefined;
+    if (source) pi.appendEntry(ABORT_SOURCE_ENTRY, { messageId: last.id, source });
+  });
+
+  // Preserve the first-task guard for crash or ambiguous transcripts. A saved
+  // shutdown abort is direct evidence that even a first task was already sent.
+  const canContinue = (ctx: ExtensionContext) => {
+    const branch = ctx.sessionManager.getBranch();
+    return interruptedTurn(branch) && (hasStarted(ctx) || abortSourceOf(branch) === 'shutdown');
+  };
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryScheduled = false;
   pi.on('session_start', async (event, ctx) => {
-    if (event.reason !== 'startup' || !pi.getFlag('herdr-workflow-recovery') || !process.env.HC_TERMINAL_ID || !ctx.hasUI || !hasStarted(ctx)) return;
-    if (!interruptedTurn(ctx.sessionManager.getBranch())) return;
-    // Pi finishes its own start first; the core staggers recovered Pis, and Pi retries provider errors itself.
-    setTimeout(() => {
+    // The GUI v2 broker adds the flag only on recovery; switching to it does not.
+    if (event.reason !== 'startup' || recoveryScheduled || !pi.getFlag('herdr-workflow-recovery')
+      || !process.env.HC_TERMINAL_ID || !ctx.hasUI || !canContinue(ctx)) return;
+    recoveryScheduled = true;
+    const leaf = ctx.sessionManager.getLeafId();
+    // Let Pi finish starting first. Do not send if the user already changed the turn.
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined;
+      if (shuttingDown(ctx) || !ctx.isIdle() || ctx.sessionManager.getLeafId() !== leaf) return;
       try { pi.sendUserMessage(RESUME_TURN_PROMPT); }
       catch (value) { ctx.ui.notify(`Herdr agents: could not continue the interrupted turn: ${value instanceof Error ? value.message : String(value)}`, 'warning'); }
     }, 500).unref();
   });
   pi.on('session_shutdown', async event => {
+    clearTimeout(recoveryTimer);
     try { if (!switchingPane()) await (await resume)?.shutdown(event.reason); }
     catch { /* The next loss then reopens it once. */ }
   });
@@ -522,7 +553,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       report: (value: unknown) => report(ctx, value),
     });
     service = new Orchestrator(client, path.join(getAgentDir(), 'herdr-orchestration', 'requests'));
-    if (startup !== 'started' && pi.getFlag('herdr-workflow-recovery')) {
+    if (startup !== 'started' && pi.getFlag('herdr-workflow-recovery') && abortSourceOf(ctx.sessionManager.getBranch()) !== 'shutdown') {
       // The first task may not have been saved. Do not silently replay it or
       // launch a fallback after the original process was lost.
       startup = 'interrupted';

@@ -55,7 +55,7 @@ const ui = notices => ({
   ...Object.fromEntries(['select', 'confirm', 'input', 'onTerminalInput', 'setStatus', 'setWorkingMessage', 'setWidget', 'setFooter', 'setHeader', 'setTitle', 'setEditorText', 'setEditorComponent', 'custom'].map(name => [name, () => undefined])),
 });
 
-async function run(messages, { recovered, mode }) {
+async function run(messages, { recovered, mode, abortSource }) {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-resume-wiring-'));
   const log = path.join(root, 'events.jsonl');
   const prior = new Map(['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'PI_CODING_AGENT_DIR'].map(key => [key, process.env[key]]));
@@ -82,6 +82,7 @@ async function run(messages, { recovered, mode }) {
     await loader.reload();
     const sessionManager = SessionManager.inMemory();
     for (const message of messages) sessionManager.appendMessage(message);
+    if (abortSource) sessionManager.appendCustomEntry('herdr:abort-source', { messageId: sessionManager.getLeafId(), source: abortSource });
     ({ session } = await createAgentSession({ cwd: root, agentDir: root, resourceLoader: loader, settingsManager: settings, sessionManager }));
     if (recovered) session.extensionRunner.setFlagValue('herdr-workflow-recovery', true);
     await session.bindExtensions({ uiContext: ui(notices), onError: error => errors.push(error), ...(mode ? { mode } : {}) });
@@ -127,6 +128,31 @@ test('a recovered Pi continues the turn that was cut off, once, in the terminal 
       const inputs = await inputsOf(wiring);
       assert.equal(inputs.length, 1, `${mode}: ${label}`);
       assert.equal(inputs[0][1], RESUME_TURN_PROMPT, `${mode}: ${label}`);
+    } finally { await wiring.cleanup(); }
+  }
+});
+
+test('a proven first-turn shutdown continues without sending the original launch task again', { timeout: 30000 }, async () => {
+  for (const mode of ['tui', 'rpc']) {
+    const task = 'Fixture launch task';
+    const wiring = await run([user(task), assistant('aborted')], { recovered: true, mode, abortSource: 'shutdown' });
+    try {
+      for (let waited = 0; waited < 3000 && !(await inputsOf(wiring)).length; waited += 50) await delay(50);
+      assert.deepEqual((await inputsOf(wiring)).map(([, text]) => text), [RESUME_TURN_PROMPT]);
+      const tasks = wiring.session.sessionManager.getBranch().filter(entry => entry.type === 'message' && entry.message.role === 'user');
+      assert.deepEqual(tasks.map(entry => entry.message.content), [task]);
+    } finally { await wiring.cleanup(); }
+  }
+});
+
+test('switching or reloading while recovery is scheduled cancels its continuation', { timeout: 30000 }, async () => {
+  for (const reason of ['reload', 'new', 'resume']) {
+    const wiring = await run([user('First'), assistant('aborted')], { recovered: true, abortSource: 'shutdown' });
+    try {
+      await wiring.session.extensionRunner.emit({ type: 'session_shutdown', reason });
+      await wiring.session.extensionRunner.emit({ type: 'session_start', reason });
+      await delay(700);
+      assert.deepEqual(await inputsOf(wiring), [], reason);
     } finally { await wiring.cleanup(); }
   }
 });

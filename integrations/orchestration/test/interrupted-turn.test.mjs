@@ -4,6 +4,23 @@ import { interruptedTurn } from '../interrupted-turn.mjs';
 
 const message = (role, extra = {}) => ({ type: 'message', message: { role, ...extra } });
 const note = { type: 'custom', customType: 'herdr:workflow-prompt', data: 'x' };
+const aborted = { ...message('assistant', { stopReason: 'aborted' }), id: 'aborted' };
+const source = (messageId, source) => ({ type: 'custom', customType: 'herdr:abort-source', data: { messageId, source } });
+
+test('only shutdown provenance attached to the current abort allows continuation', () => {
+  assert.equal(interruptedTurn([message('user'), aborted, source('aborted', 'shutdown'), note]), true);
+  assert.equal(interruptedTurn([message('user'), aborted, source('aborted', 'user')]), false);
+  assert.equal(interruptedTurn([message('user'), aborted, source('other', 'shutdown')]), false);
+  assert.equal(interruptedTurn([message('user'), aborted, source('aborted', 'unknown')]), false);
+  assert.equal(interruptedTurn([message('user'), aborted, source('aborted', 'shutdown'), { ...aborted, id: 'next-abort' }]), false);
+  assert.equal(interruptedTurn([message('user'), aborted, source('aborted', 'shutdown'), message('user'), message('assistant', { stopReason: 'stop' })]), false);
+});
+
+test('an explicit stop while tools are running also prevents continuation', () => {
+  const result = { ...message('toolResult'), id: 'result' };
+  assert.equal(interruptedTurn([message('user'), result, source('result', 'user')]), false);
+  assert.equal(interruptedTurn([message('user'), result, source('result', 'shutdown')]), true);
+});
 
 test('a prompt nobody answered, a tool result nobody answered and a pending tool call are interrupted turns', () => {
   assert.equal(interruptedTurn([message('user')]), true);

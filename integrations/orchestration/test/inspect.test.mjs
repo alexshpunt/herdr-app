@@ -7,6 +7,25 @@ const text = value => ({ type: 'text', text: value });
 const call = (id, args = { command: 'echo fixture\nsecond line' }) => ({ type: 'toolCall', id, name: 'bash', arguments: args });
 const setup = branch => createInspection({ isIdle: () => true, sessionManager: { getBranch: () => branch } });
 
+test('inspection identifies only the abort on the current turn', () => {
+  const abort = { ...entry('assistant', [], { stopReason: 'aborted' }), id: 'abort' };
+  const branch = [entry('user', [text('Start')]), abort];
+  const inspection = setup(branch);
+  assert.equal(inspection.timeline().aborted, true);
+  assert.equal(inspection.timeline().abortSource, undefined);
+  branch.push({ type: 'custom', customType: 'herdr:abort-source', data: { messageId: 'abort', source: 'shutdown' } });
+  assert.equal(inspection.timeline().abortSource, 'shutdown');
+  inspection.event({ type: 'before_agent_start' });
+  assert.equal(inspection.timeline().aborted, false);
+  assert.equal(inspection.timeline().abortSource, undefined);
+  branch.push(entry('user', [text('Different turn')]), { ...abort, id: 'second' });
+  const reopened = setup(branch);
+  assert.equal(reopened.timeline().aborted, true);
+  assert.equal(reopened.timeline().abortSource, undefined);
+  branch.push({ type: 'custom', customType: 'herdr:abort-source', data: { messageId: 'second', source: 'user' } });
+  assert.equal(reopened.timeline().abortSource, 'user');
+});
+
 test('a launch task stays bound to its first Pi session through reload and replacement', () => {
   const labels = { 'herdr.launch-assignment': 'Build the fixture' };
   const withPi = (session, extra) => ({ ...labels, 'herdr.pi': JSON.stringify({ version: 1, session, ...extra }) });
