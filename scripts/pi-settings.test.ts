@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { HostClient, HOST_COMMAND } from "../defaults/frame/settings/pi-host.js";
-import { PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
+import { PAGE_RESET, PiSettingsModel, errorText, fitsSegmented } from "../defaults/frame/settings/pi-model.js";
 import { locateTarget, candidates, machineOf } from "../defaults/frame/settings/pi-target.js";
 import { piNavGroups } from "../defaults/frame/settings/pi-nav.js";
 import { describeValue, extensionIcon, fieldText, fitsRow, formatList, neighbour, parseList, reloadSummary, sameList, sectionsInScope, validateSchema } from "../defaults/frame/settings/schema.js";
@@ -27,6 +27,9 @@ function service() {
     problems: [] as object[],
     extensions: [{ id: "demo", title: "Demo", scopes: ["global", "project"], enabled: true }] as object[],
     silent: false,
+    ops: [] as string[],
+    schema,
+    respond: null as null | ((op: string, params: Record<string, unknown>) => object | undefined),
     seen: [] as any[],
     exit: null as null | ((exit: unknown) => void),
   };
@@ -43,12 +46,14 @@ function service() {
       state.seen.push(request);
       if (state.silent) return;
       const { id, op, params } = request;
+      const scripted = state.respond?.(op, params);
+      if (scripted) return reply(id, scripted);
       if (state.fail && op.startsWith("settings.set")) { reply(id, { ok: false, error: { code: state.fail.code, message: state.fail.message ?? "refused", retryable: state.fail.retryable ?? false, details: state.fail.details } }); return; }
       switch (op) {
-        case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: [] } });
+        case "hello": return reply(id, { ok: true, result: { version: 1, supported: [1], host: { name: "fake" }, ops: state.ops } });
         case "target.resolve": return reply(id, { ok: true, result: { target: { agentDir: "/a", projectRoot: "/p", scopes: ["global", "project"], projectWritable: true }, targetId: "t1:x" } });
         case "settings.list": return reply(id, { ok: true, result: { extensions: state.extensions, problems: state.problems } });
-        case "settings.describe": return reply(id, { ok: true, result: { schema } });
+        case "settings.describe": return reply(id, { ok: true, result: { schema: state.schema } });
         case "settings.read": return reply(id, { ok: true, result: { scope: params.scope, ...state.stores[params.scope as "global"] } });
         case "settings.set":
         case "settings.reset": {
@@ -73,9 +78,9 @@ function rig() {
 const choice = { id: "default:", kind: "default", machine: null, title: "Default Pi", request: {} };
 
 test("the host command runs the installed host, or the one named by PIERDR_SETTINGS_HOST", () => {
-  expect(HOST_COMMAND[0]).toBe("sh");
-  expect(HOST_COMMAND.join(" ")).toContain("PIERDR_SETTINGS_HOST");
-  expect(HOST_COMMAND.join(" ")).toContain(".pierdr/settings-host/bin/pierdr-settings-host.mjs");
+  expect(HOST_COMMAND.slice(0, 2)).toEqual(["node", "-e"]); // works on Windows without a POSIX shell
+  expect(HOST_COMMAND[2]).toContain("PIERDR_SETTINGS_HOST");
+  expect(HOST_COMMAND[2]).toContain("'.pierdr', 'settings-host', 'bin', 'pierdr-settings-host.mjs'");
 });
 
 test("select negotiates, resolves, lists, and the page loads schema and values", async () => {
@@ -99,6 +104,197 @@ test("scope controls follow what the extension and the target both have", async 
   expect(model.scopes(page)).toEqual(["global", "project"]);
   model.resolved.scopes = ["global"]; // a target without a project folder, though the extension offers project
   expect(model.scopes(page)).toEqual(["global"]);
+});
+
+test("project operations run on the selected machine, without sending the selected Pi target", async () => {
+  const local = service(), remote = service();
+  const ops = ["projects.browse", "projects.list", "projects.add", "projects.remove"];
+  const path = "/team/project";
+  const project = { path, name: "project", overrideCount: 2, revision: "r1:project" };
+  const results: Record<string, object> = {
+    "projects.browse": { path, parent: "/team", breadcrumbs: [{ path, name: "project" }], folders: [] },
+    "projects.list": { projects: [project] },
+    "projects.add": { project },
+    "projects.remove": { removed: true },
+  };
+  remote.state.ops = ops;
+  remote.state.respond = op => op in results ? { ok: true, result: results[op] } : undefined;
+  const model = new PiSettingsModel({ open: machine => (machine === "remote" ? remote : local).stream, changed: () => {} });
+  await model.select(choice);
+  expect(model.supports("projects.list")).toBe(false);
+  await expect(model.listProjects()).rejects.toBeInstanceOf(Error);
+  await model.select({ ...choice, machine: "remote", request: { projectRoot: path } });
+  expect(ops.every(op => model.supports(op))).toBe(true);
+  expect(await model.browseProjects()).toEqual(results["projects.browse"]);
+  expect(await model.browseProjects(path)).toEqual(results["projects.browse"]);
+  expect(await model.listProjects()).toEqual(results["projects.list"]);
+  expect(await model.addProject(path)).toEqual(results["projects.add"]);
+  expect(await model.removeProject(path, project.revision)).toEqual(results["projects.remove"]);
+  expect(local.state.seen.map(request => request.op)).toEqual(["hello", "target.resolve", "settings.list"]);
+  expect(remote.state.seen.filter(request => ops.includes(request.op)).map(({ op, params }) => [op, params])).toEqual([
+    ["projects.browse", {}], ["projects.browse", { path }], ["projects.list", {}],
+    ["projects.add", { path }], ["projects.remove", { path, expectedRevision: project.revision }],
+  ]);
+});
+
+test("a project's Global-only rows show the saved Global value without offering edits or resets", async () => {
+  const { fake, model } = rig();
+  fake.state.stores.global.values.size = { value: 7, origin: "global", overridden: true };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  const size = schema.sections[0].rows[1];
+  model.setScope(page, "project");
+  expect(model.rowState(page, size)).toMatchObject({ value: 7, origin: "global", locked: true, globalOnly: true, overridden: false });
+  const before = fake.state.seen.length;
+  await model.set(page, size.id, 4);
+  await model.resetRow(page, size.id);
+  expect(fake.state.seen).toHaveLength(before);
+});
+
+test("reset targets are writable overrides: Global excludes default values, Project counts explicit equal values", async () => {
+  const { fake, model } = rig();
+  const section = schema.sections[0];
+  fake.state.schema = { ...schema, sections: [{ ...section, rows: section.rows.map(row => row.id === "size" ? { ...row, readOnly: true } : row) }] };
+  // This value was saved before the row became read-only.
+  fake.state.stores.global.values.size = { value: 8, origin: "global", overridden: true };
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "flag", false);
+  await model.set(page, "keys", ["tab"]);
+  expect(model.resettableRows(page)).toEqual([]);
+  await model.set(page, "keys", ["right", "tab"]);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["keys"]);
+  expect(model.supports("settings.resetPage")).toBe(false);
+  const before = fake.state.seen.length;
+  await model.resetPage(page);
+  expect(fake.state.seen).toHaveLength(before);
+  expect(page.rowErrors[PAGE_RESET]).toBeTruthy();
+  await model.resetRow(page, "keys"); // old hosts still offer row resets
+  expect(model.resettableRows(page)).toEqual([]);
+  model.setScope(page, "project");
+  await model.set(page, "flag", false);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["flag"]);
+  model.resolved.projectWritable = false;
+  expect(model.resettableRows(page)).toEqual([]);
+});
+
+test("reset sends one current-scope request, rereads both stores and leaves unrelated reload notices", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select({ ...choice, request: { projectRoot: "/p" } });
+  await model.load("demo");
+  const page = model.page("demo");
+  fake.state.reload = "reload";
+  await model.set(page, "keys", ["right"]);
+  model.setScope(page, "project");
+  await model.set(page, "flag", true);
+  const { revision } = model.store(page);
+  fake.state.respond = op => {
+    if (op !== "settings.resetPage") return;
+    const values = { flag: { value: false, origin: "global", overridden: false } };
+    fake.state.stores.project = { revision: "r1:reset", values };
+    return { ok: true, result: { revision: "r1:reset", values, reload: "live", atomic: true } };
+  };
+  const before = fake.state.seen.length;
+  const writing = model.resetPage(page, revision);
+  expect(page.pending.has(PAGE_RESET)).toBe(true);
+  await model.resetPage(page, revision); // another click while the first is pending
+  await writing;
+  expect(fake.state.seen.slice(before).map(({ op, params }) => [op, params])).toEqual([
+    ["settings.resetPage", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "project", expectedRevision: revision }],
+    ["settings.read", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "global" }],
+    ["settings.read", { target: { projectRoot: "/p" }, extensionId: "demo", scope: "project" }],
+  ]);
+  expect(model.rowState(page, schema.sections[0].rows[0])).toMatchObject({ value: false, overridden: false });
+  expect(model.resettableRows(page)).toEqual([]);
+  expect(page.pending.has(PAGE_RESET)).toBe(false);
+  expect(page.rowErrors[PAGE_RESET]).toBeUndefined();
+  expect(model.reloadNotice(page)).toBe("Reload Pi (/reload) to apply: Keys.");
+});
+
+test("after a reset, the Project store still refreshes when the Global read fails", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  model.setScope(page, "project");
+  await model.set(page, "flag", true);
+  fake.state.respond = (op, params) => {
+    if (op === "settings.read" && params.scope === "global") {
+      return { ok: false, error: { code: "STORE_INVALID", message: "Could not read Global.", retryable: true } };
+    }
+    if (op !== "settings.resetPage") return;
+    const flag = { value: false, origin: "global", overridden: false };
+    fake.state.stores.project = { revision: "r1:after-reset", values: { flag } };
+    // A second process can save after Reset and before the next read.
+    return { ok: true, result: { revision: "r1:reset", values: { flag }, reload: "live", atomic: true } };
+  };
+  await model.resetPage(page);
+  expect(model.store(page).revision).toBe("r1:after-reset");
+  expect(page.status).toBe("stale");
+});
+
+test("a reset confirmation cannot reset newer values that were loaded afterwards", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "size", 4);
+  const shown = model.store(page).revision;
+  await model.set(page, "size", 8);
+  fake.state.respond = op => op === "settings.resetPage" ? { ok: false, error: { code: "STALE_REVISION", message: "stale", retryable: true } } : undefined;
+  await model.resetPage(page, shown);
+  const request = fake.state.seen.find(request => request.op === "settings.resetPage");
+  expect(request.params.expectedRevision).toBe(shown);
+  expect(model.rowState(page, schema.sections[0].rows[1]).value).toBe(8);
+  expect(page.rowErrors[PAGE_RESET]).toBe(errorText({ code: "STALE_REVISION" }));
+});
+
+test("a partial reset shows what changed while preserving the remaining override", async () => {
+  const { fake, model } = rig();
+  fake.state.ops = ["settings.resetPage"];
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  await model.set(page, "keys", ["right"]);
+  await model.set(page, "size", 8);
+  fake.state.respond = op => {
+    if (op !== "settings.resetPage") return;
+    fake.state.stores.global.revision = "r1:partial";
+    Object.assign(fake.state.stores.global.values, { keys: { value: ["tab"], origin: "default", overridden: false } });
+    return { ok: false, error: { code: "WRITE_FAILED", message: "refused", retryable: true, details: { partial: true, reset: ["keys"], failedRow: "size", revision: "r1:partial" } } };
+  };
+  const before = fake.state.seen.length;
+  await model.resetPage(page);
+  expect(fake.state.seen.slice(before).map(({ op, params }) => [op, params.scope])).toEqual([
+    ["settings.resetPage", "global"], ["settings.read", "global"], ["settings.read", "project"],
+  ]);
+  expect(model.resettableRows(page).map((row: { id: string }) => row.id)).toEqual(["size"]);
+  expect(model.store(page).revision).toBe("r1:partial");
+  expect(page.rowErrors[PAGE_RESET]).not.toBe(errorText({ code: "WRITE_FAILED" }));
+  expect(page.rowErrors[PAGE_RESET]).toContain("Keys");
+  expect(page.rowErrors[PAGE_RESET]).toContain("Size");
+  expect(model.reloadNotice(page)).toBe("Reload Pi (/reload) to apply: Keys.");
+});
+
+test("writes queued on one machine cannot reach the settings service on a different machine", async () => {
+  const original = service(), next = service();
+  const model = new PiSettingsModel({ open: machine => (machine === "other" ? next : original).stream, changed: () => {} });
+  await model.select(choice);
+  await model.load("demo");
+  const page = model.page("demo");
+  original.state.silent = true;
+  const active = model.set(page, "size", 5);
+  await Promise.resolve();
+  const queued = model.set(page, "flag", true);
+  await model.select({ ...choice, machine: "other" });
+  await Promise.all([active, queued]);
+  expect(original.state.seen.filter(request => request.op === "settings.set")).toHaveLength(1);
+  expect(next.state.seen.map(request => request.op)).toEqual(["hello", "target.resolve", "settings.list"]);
 });
 
 test("set waits for the service; the shown value changes only when it confirms", async () => {
@@ -508,7 +704,7 @@ test("listing again shows a package that was installed or broke since Settings o
 });
 test("the navigation has a Pi extensions heading only when something is under it", async () => {
   const { fake, model } = rig();
-  expect(piNavGroups(model)).toEqual([{ heading: "Pi extensions", entries: [{ id: "pi", title: "Choose a Pi", icon: "package" }] }]);
+  expect(piNavGroups(model)).toEqual([{ heading: "Pi extensions", entries: [{ id: "pi", title: "Connecting…", icon: "package" }] }]);
   fake.state.extensions = [];
   await model.select(choice);
   expect(model.phase).toBe("ready");

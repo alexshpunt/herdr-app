@@ -5073,7 +5073,7 @@ impl AppWindow {
                     self.close_overlay("settings", window, cx);
                 }
                 if !open || section.is_some() {
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": { "section": section } });
+                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 920, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -7259,7 +7259,11 @@ impl AppWindow {
             }
             let id = o.id.clone();
             let text_chrome = o.layout.is_none();
-            let w = overlay_span(o.size.width, viewport.width, text_chrome);
+            let mut w = overlay_span(o.size.width, viewport.width, text_chrome);
+            if o.id == "settings" {
+                let edge = if viewport.width <= ui_scale::length(606.0) { gap } else { inset };
+                w = w.min((viewport.width - edge * 2.0).max(px(1.0)));
+            }
             let h = overlay_span(o.size.height, viewport.height, text_chrome);
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
@@ -7308,7 +7312,7 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                        .bg(hsla(0.0, 0.0, 0.0, if o.id == "settings" { 0.5 } else { 0.35 }))
                         .occlude()
                         .flex()
                         .items_center()

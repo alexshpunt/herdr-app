@@ -4,7 +4,12 @@
 
 export const CONTRACT_VERSION = 1;
 // Where Pierdr installs the host on a machine. A machine may override it with $PIERDR_SETTINGS_HOST.
-export const HOST_COMMAND = ["sh", "-c", 'exec node "${PIERDR_SETTINGS_HOST:-$HOME/.pierdr/settings-host/bin/pierdr-settings-host.mjs}"'];
+// Resolve the entry point on the host machine, without requiring a POSIX shell on Windows.
+export const HOST_COMMAND = ["node", "-e", [
+  "const { resolve, join } = require('node:path');",
+  "const file = resolve(process.env.PIERDR_SETTINGS_HOST || join(process.env.HOME || require('node:os').homedir(), '.pierdr', 'settings-host', 'bin', 'pierdr-settings-host.mjs'));",
+  "import(require('node:url').pathToFileURL(file).href).catch(error => { console.error(error.message); process.exitCode = 1; });",
+].join(" ")];
 // A request that gets no answer within this many milliseconds has an unknown outcome.
 export const REQUEST_TIMEOUT_MS = 20000;
 

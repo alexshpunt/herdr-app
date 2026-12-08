@@ -16,7 +16,10 @@ export const machineOf = address => {
   return at < 0 ? null : address.slice(0, at);
 };
 
-const absolutePath = value => typeof value === "string" && value.length > 1 && value.startsWith("/") && !value.includes("\0");
+export const machineLabel = machine => machine ?? "This computer";
+
+const absolutePath = value => typeof value === "string" && value.length > 1 && !value.includes("\0")
+  && (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value));
 
 /**
  * @param {{address?: string, state?: string, pid?: number, foreground?: {pid?: number}, labels?: Record<string, string>}} terminal
@@ -49,7 +52,7 @@ export function locateTarget(terminal) {
   };
 }
 
-const lastSegment = path => String(path ?? "").replace(/\/+$/, "").split("/").pop() || String(path ?? "");
+export const lastSegment = path => String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path ?? "");
 
 /**
  * What Settings can edit, for the picker: every Pi that reports a target, then each machine's default Pi (the host
