@@ -79,6 +79,8 @@ function Check-LookReturn([string]$stamp) {
 function Check-MenuAndResets([string]$stamp, [string]$hash) {
     Click-Font 'chat-family'
     $null = Wait-Font 'family-menu'
+    $null = Wait-Font 'family-group-monospace'
+    $null = Save-StandShot "$stamp-family-monospace"
     $hover = @{id='fonts-family-option-1'; role='list_box_option'}
     $null = Wait-UiElement $hover 'stable' 4000
     $null = Invoke-UiHover $hover
@@ -106,7 +108,10 @@ function Check-MenuAndResets([string]$stamp, [string]$hash) {
     $options = @(Find-UiElements @{role='list_box_option'})
     Check "$stamp-menu-search-filters" ($options.Count -lt 3 -and ($options.label -contains 'Consolas'))
     Check "$stamp-menu-search-no-write" ((Get-SettingsHash) -ceq $hash)
-    Send-StandKeys 'down enter' 0
+    $null = Save-StandShot "$stamp-family-search-filtered"
+    Send-StandKeys 'down' 0
+    $null = Save-StandShot "$stamp-family-search-keyboard-highlight"
+    Send-StandKeys 'enter' 0
     $null = Wait-Font 'family-menu' 'absent'
     $null = Wait-Font 'chat-reset-family'
     Check "$stamp-menu-search-keyboard-choice" ((Find-Font 'chat-family').label -clike '*Consolas*')
@@ -200,6 +205,14 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     Click-Font 'fit'
     Check "$stamp-fit-selected" ((Wait-Font 'fit').element.selected -eq $true)
     $null = Save-StandShot "$stamp-dirty"
+    $null = Invoke-UiHover @{id='fonts-apply'}
+    $null = Save-StandShot "$stamp-apply-hover"
+    $null = Invoke-UiHover @{id='fonts-preview-terminal'}
+    # Starting at the last clicked control, traverse the actual tab order without activating it.
+    $focusable = @(Find-UiElements @{role='button'}).Count + @(Find-UiElements @{role='default_button'}).Count + @(Find-UiElements @{role='text_field'}).Count
+    for ($i = 0; $i -le $focusable -and !(Find-Font 'apply').focused; $i++) { Send-StandKeys 'tab' 0 }
+    Check "$stamp-apply-keyboard-focus" ((Find-Font 'apply').focused -eq $true)
+    $null = Save-StandShot "$stamp-apply-focus"
 
     $before = Read-Json $settingsPath
     # Allow readers but deny the final atomic replacement. This is a real
@@ -228,6 +241,7 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     $staged = "$settingsPath.stand-edit"
     [IO.File]::WriteAllText($staged, $changed, $utf8)
     [IO.File]::Replace($staged, $settingsPath, [NullString]::Value)
+    $null = Save-StandShot "$stamp-undo-before"
     Click-Font 'apply-undo'
     $null = Wait-For 'Undo restored exact Terminal font size' {
         [IO.File]::ReadAllText($settingsPath) -cmatch '"font_size"\s*:\s*9e0(?=\s*[,}])'
@@ -236,6 +250,7 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     Check "$stamp-undo-keeps-unrelated-edit" ($restored.copy_on_select -eq $nextCopyOnSelect)
     Check "$stamp-undo-restores-fonts" (Same-SettingsExcept $before $restored 'copy_on_select')
     Check "$stamp-undo-restores-live-grid" (Same-Grid $initialGrid (Get-GridPitch))
+    $null = Save-StandShot "$stamp-undo-after"
 }
 
 function Same-SettingsExcept($before, $after, [string]$except) {
@@ -315,10 +330,14 @@ function Invoke-Scenario {
             Open-Look
             $window = Get-StandWindow
             $null = Save-StandShot "$stamp-look" @{window=$window}
+            $null = Invoke-UiHover @{id='fonts-entry'}
+            $null = Save-StandShot "$stamp-look-entry-hover"
             Open-Fonts
             $activity = (Wait-Font 'activity-header').element
             Check "$stamp-long-family-summary" ($activity.label -clike "*$script:LongFamily*11 pt*1.65*")
             $null = Save-StandShot "$stamp-clean"
+            $null = Invoke-UiHover @{id='fonts-chat-family'}
+            $null = Save-StandShot "$stamp-family-control-hover"
             Check-MenuAndResets $stamp $hash
             Click-Font 'cancel'
             Check-LookReturn "$stamp-clean-close"
