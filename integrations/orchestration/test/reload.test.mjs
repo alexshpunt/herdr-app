@@ -115,6 +115,9 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
     assert.deepEqual(await switchPane(route.session), { error: 'This launch does not support GUI v2.' });
     assert.deepEqual(await viewLabels(), { 'herdr.view': 'tui', 'herdr.rpc.error': '' });
   }
+  assert.deepEqual(await requestAgentMessage(route, {
+    action: 'pane-rpc', resultVersion: 3, attemptId: 'native-test', pid: route.pid, session: route.session,
+  }), { outcome: 'refused', code: 'unavailable' });
   assert.equal((await label()).startup,'started');
   await session.extensionRunner.emit({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'later quota'}});
   await session.extensionRunner.emit({type:'agent_settled',aborted:false});

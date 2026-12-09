@@ -1,20 +1,34 @@
 // Sleep and handoff need the full publisher stream, not the bounded timeline.
-function hasUnfinishedWork(events, blocks) {
-  let pending = false;
-  events.emit('agent:pending-work', { version: 1, add(item) {
-    if (item && typeof item === 'object' && item.endedAt == null && blocks(item)) pending = true;
+function unfinishedWork(events, read, purpose) {
+  events.emit('agent:pending-work', { version: 1, ...(purpose && { purpose }), add(item) {
+    if (item && typeof item === 'object' && item.endedAt == null) read(item);
   } });
-  return pending;
 }
 
 export function hasPendingWork(events) {
-  return hasUnfinishedWork(events, () => true);
+  let pending = false;
+  unfinishedWork(events, () => { pending = true; });
+  return pending;
 }
 
-export function hasPaneHandoffWork(events) {
-  // A publisher may opt in only if the next Pi restores the work from this
-  // same saved session. Older entries and unknown values still block.
-  return hasUnfinishedWork(events, item => item.paneHandoff !== 'restore-from-session');
+/** Map publisher state to codes, not user content such as commands or questions. */
+export function paneHandoffBlocker(events) {
+  let code;
+  unfinishedWork(events, item => {
+    // Older entries and unknown marker values still block.
+    if (item.paneHandoff === 'restore-from-session') return;
+    if (item.kind === 'shell') {
+      code = item.state === 'starting' ? 'terminal-starting' : item.state === 'delivering'
+        ? 'terminal-delivering' : 'terminal-running';
+    } else if (item.kind === 'agent wait') {
+      code ??= 'background-wait';
+    } else if (item.kind === 'web search') {
+      code ??= 'web-search';
+    } else {
+      code ??= 'pending-work';
+    }
+  }, 'pane-handoff');
+  return code;
 }
 
 // Each publisher contributes a fresh snapshot synchronously. Keep only the

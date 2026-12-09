@@ -29,7 +29,7 @@ fn sidebar_peek_gui_v2(cx: &mut gpui::TestAppContext) {
         assert_eq!(copy.inst.props, json!({
             "pane":pane, "terminal":terminal, "view":"gui-v2", "overlay":"terminal-peek",
             "rpcSocket":"/tmp/pi-rpc-preview-Abc123/s", "rpcOwner":101,
-            "rpcSession":"saved", "rpcMachine":"machine"
+            "rpcSession":"saved", "rpcMachine":"machine", "rpcViewResults":3
         }));
         assert!(this.terms.contains_key(&pane));
         assert_eq!(this.pane_view_mode(&pane), "gui-v2");
@@ -119,10 +119,15 @@ fn sidebar_peek_broker_loss(cx: &mut gpui::TestAppContext) {
             json!({"view":"tui"}),
         ] {
             let reply = this.run_as("pane.view", args, true, window, cx);
-            assert_eq!(reply["error"],
-                "pane.view only switches tab panes. Open the helper as a tab to recover it.");
+            assert_eq!(reply["outcome"], "refused");
+            assert_eq!(reply["code"], "unsupported-peek");
+            assert_eq!(reply["view"], "tui");
+            assert_eq!(reply["reason"], "Open the helper as a tab to recover it.");
+            assert!(reply["attemptId"].as_str().is_some_and(|id| !id.is_empty()));
         }
         assert!(this.rpc_recovery.is_empty(), "neither peek nor backdrop can start switching");
+        assert!(this.pane_view_attempts.is_empty());
+        assert!(this.pane_view_refusals.is_empty(), "the backdrop tab must not get a refusal hint");
         assert_eq!(this.model.focused_pane().as_deref(), Some("under"));
         assert_eq!(this.pane_view_mode("under"), "gui-v2");
     });
