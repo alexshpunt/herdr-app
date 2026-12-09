@@ -27,6 +27,7 @@ test('native styles reject direct literals and scoped aliases, but not measureme
     '   div().inline_code_style(user_style);',
     '}',
     '#[cfg(test)] mod tests { fn fixture() { div().font_semibold(); } }',
+    'use gpui::{px, relative};',
   ].join('\n'));
   expect(rules(findings)).toEqual(all);
   expect(findings.map(({ line }) => line)).toEqual([5, 5, 5, 5]);
@@ -40,6 +41,7 @@ test('native aliases follow conditional outputs and forward constants without co
     '    div().text_size(px(size)).line_height(leading);',
     '}',
     'const SMALL: f32 = 12.;',
+    'use gpui::px;',
   ].join('\n'));
   expect(rules(findings)).toEqual(['font-size']);
   expect(findings[0].line).toBe(4);
@@ -97,6 +99,28 @@ test('imported conversion wrappers must wrap a proven role', () => {
   expect(findings.map(({ line }) => line)).toEqual([3]);
 });
 
+test('unhandled JavaScript expression kinds fail closed at style sinks', () => {
+  const findings = scan('defaults/fake/main.js', [
+    'div().text_size(14 | 0);',
+    'div().text_size(~~14);',
+    'div().text_size(void unknownValue);',
+  ].join('\n'));
+  expect(findings.map(({ line, rule }) => [line, rule])).toEqual([
+    [1, 'font-size'], [2, 'font-size'], [3, 'font-size'],
+  ]);
+});
+
+test('nullable role projections ignore only the null branch', () => {
+  const findings = scan('defaults/fake/main.js', [
+    'import { typography } from "herdr";',
+    'const role = choice ? typography("code.block") : null;',
+    'div().text_size(role.sizeDip);',
+    'const bad = choice ? { sizeDip: 14 } : null;',
+    'div().text_size(bad.sizeDip);',
+  ].join('\n'));
+  expect(findings.map(({ line }) => line)).toEqual([5]);
+});
+
 test('object styles and CSS substitutions reject unproven typography', () => {
   const findings = scan('defaults/fake/main.js', [
     'import { SIZE } from "./values.js";',
@@ -131,6 +155,7 @@ test('table renderer follows its sole caller rather than trusting its size param
   const source = [
     'fn render_table(x: X, text_size: Pixels) { div().text_size(text_size); }',
     'fn render() { let size = px(14.); Self::render_table(x, size); }',
+    'use gpui::px;',
   ].join('\n');
   const findings = scan(file, source);
   expect(findings.map(({ evidence }) => evidence)).toEqual(['14.']);

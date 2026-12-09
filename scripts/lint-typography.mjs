@@ -79,7 +79,7 @@ export function checkTypography() {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const findings = checkTypography();
   for (const { file, line, column, rule, site, evidence } of findings) {
-    console.error(`${file}:${line}${column ? `:${column}` : ''} [${rule}] ${guidance[rule]}\n  ${site}${evidence ? ` (${evidence})` : ''}`);
+    console.error(`${file}:${line}${column ? `:${column}` : ''} [${rule}] ${guidance[rule]}\n  ${site}${evidence ? ` (${evidence})` : ''}\n  Define missing App roles in src/ui_scale/typography.rs or native Kit tokens in vendor/gpui-kit/crates/base/src/theme_tokens.rs.`);
   }
   if (findings.length) process.exitCode = 1;
   else console.log('Typography lint passed (empty baseline).');

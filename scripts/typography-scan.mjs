@@ -175,6 +175,12 @@ function literals(node, rule, checker, trail = new Set(), strict = false) {
         const field = value.properties.find(property => nameOf(property.name) === memberOf(node));
         return field && ts.isPropertyAssignment(field) ? find(field.initializer) : strict ? [node] : [];
       }
+      if (value && ts.isConditionalExpression(value)) {
+        // Projecting a property from null throws before the style sink runs; it
+        // cannot supply a typography value. Audit every non-null branch.
+        const branches = [value.whenTrue, value.whenFalse].filter(branch => branch.kind !== K.NullKeyword);
+        if (branches.length) return branches.flatMap(find);
+      }
       if (value) return find(value);
       return strict ? [node] : [];
     }
@@ -185,7 +191,9 @@ function literals(node, rule, checker, trail = new Set(), strict = false) {
     if (rule === 'font-family' ? /[\p{L}\p{N}]/u.test(staticText) : /\d/.test(staticText)) return [node];
     return node.templateSpans.flatMap(span => find(span.expression));
   }
-  return [];
+  // Unknown syntax cannot establish that the resulting style is a role or a
+  // runtime measurement. Report the expression instead of silently passing it.
+  return strict ? [node] : [];
 }
 
 function isSettingsMember(node) {
@@ -293,7 +301,13 @@ export function scanTypography(files) {
           }
         }
       } else if (ts.isPropertyAssignment(node)) {
-        check(fieldRule(nameOf(node.name)), node.name, node, node.initializer, true, true);
+        // LOOK_NUMBERS describes editable settings and validation bounds, not
+        // a rendered style. Do not exempt nested properties or other objects.
+        const owner = node.parent?.parent;
+        const settingsSchema = file === 'defaults/frame/settings/main.js'
+          && ts.isVariableDeclaration(owner) && nameOf(owner.name) === 'LOOK_NUMBERS'
+          && ts.isObjectLiteralExpression(node.initializer);
+        if (!settingsSchema) check(fieldRule(nameOf(node.name)), node.name, node, node.initializer, true, true);
       } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === K.EqualsToken && memberOf(node.left)) {
         if (!layoutFontAdapter(file, node, source.text)) check(fieldRule(memberOf(node.left)), node.left, node, node.right, true, true);
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {

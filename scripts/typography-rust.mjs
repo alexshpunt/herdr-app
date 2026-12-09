@@ -5,7 +5,7 @@ import { fieldRule, fixedMethods, scanCssDeclarations, styleMethods } from './ty
 const tokenPattern = /\/\/[^\n]*|\/\*|(?:b|c)?r(#+)?\"[\s\S]*?\"\1|(?:b|c)?\"(?:\\[\s\S]|[^\"\\])*\"|(?:b)?'(?:\\.|[^'\n\\])'|(?:\d[\d_]*\.(?!\.)[\d_]*|\d[\d_]*)(?:[eE][+-]?\d+)?(?:[fiu](?:8|16|32|64|128|size))?|[a-zA-Z_]\w*|::|=>|->|\S/g;
 const pairs = { '(': ')', '[': ']', '{': '}' };
 const fixedWeights = /^(?:THIN|EXTRA_LIGHT|LIGHT|NORMAL|MEDIUM|SEMIBOLD|BOLD|EXTRA_BOLD|BLACK)$/;
-const wrappers = new Set(['px', 'rems', 'relative', 'AbsoluteLength', 'DefiniteLength', 'FontWeight', 'Some', 'from', 'new', 'z']);
+const wrappers = new Set(['px', 'rems', 'relative', 'AbsoluteLength', 'DefiniteLength', 'FontWeight', 'Some']);
 const identifier = /^[a-zA-Z_]\w*$/;
 
 function lex(source) {
@@ -133,6 +133,35 @@ function inScope(token, scope) {
   return false;
 }
 
+// Only initializer fields are sinks. Exclude struct/enum definitions and
+// function parameters; their `name: Type` syntax does not set a value.
+function isFieldInitializer(tokens, index) {
+  const scope = tokens[index].scope;
+  if (!scope) return false;
+  const open = tokens.indexOf(scope);
+  const after = tokens[scope.close + 1]?.value;
+  if (['=>', 'in', '='].includes(after) || (after === ')' && ['=>', '='].includes(tokens[scope.close + 2]?.value))) return false;
+  for (let j = open + 1; j < index; j++) {
+    if (tokens[j].value === '(' && tokens[j].close >= index) return false;
+  }
+  for (let ancestor = scope; ancestor; ancestor = ancestor.scope) {
+    const at = tokens.indexOf(ancestor);
+    const prefix = tokens.slice(Math.max(0, at - 5), at).map(token => token.value);
+    if (prefix.includes('struct') || prefix.includes('enum') || prefix.includes('trait')) return false;
+  }
+  // A generic struct literal has a turbofish (`Type::<T> { ... }`); a
+  // function body with a generic return type does not.
+  if (tokens[open - 1]?.value === '>') {
+    let depth = 1;
+    for (let j = open - 2; j >= 0; j--) {
+      if (tokens[j].value === '>') depth++;
+      if (tokens[j].value === '<' && --depth === 0) return tokens[j - 1]?.value === '::';
+    }
+    return false;
+  }
+  return identifier.test(tokens[open - 1]?.value ?? '');
+}
+
 function nativeThemeAlias(tokens, index, names, central) {
   if (!central.has('__native_theme_bindings')) return false;
   const token = tokens[index];
@@ -154,6 +183,12 @@ function literal(tokens, start, end, names, rule, depth = 0, strict = false, cen
     const string = /^(?:(?:b|c)?r#*|b|c)?\"/.test(t.value);
     if ((rule === 'font-family' && string) || (rule !== 'font-family' && /^\d/.test(t.value))) return t;
     if (rule === 'font-weight' && t.value === 'FontWeight' && next === '::' && fixedWeights.test(tokens[i + 2]?.value)) return t;
+    if (strict && next === '(' && wrappers.has(t.value)) {
+      const qualified = previous === '::';
+      const trustedPath = qualified && tokens[i - 2]?.value === 'gpui' && !central.has('__shadowed_gpui');
+      const trustedName = !qualified && (t.value === 'Some' || central.has(`__trusted_${t.value}`));
+      if (central.has(`__shadowed_${t.value}`) || (!trustedPath && !trustedName)) return t;
+    }
     if (strict && identifier.test(t.value) && next === '::' && previous !== '::') {
       let last = i;
       while (tokens[last + 1]?.value === '::' && identifier.test(tokens[last + 2]?.value ?? '')) last += 2;
@@ -184,6 +219,9 @@ function literal(tokens, start, end, names, rule, depth = 0, strict = false, cen
         }
       }
     } else if (t.value === '{' && t.close !== undefined) {
+      // A block is a value expression, not a harmless grouping. We do not
+      // resolve its local control flow, so require a central token instead.
+      if (strict) return t;
       i = t.close;
     } else if (next === '(' && !wrappers.has(t.value)) {
       const close = tokens[i + 1].close;
@@ -233,6 +271,10 @@ function literal(tokens, start, end, names, rule, depth = 0, strict = false, cen
       } else if (strict && !central.has(t.value) && !['true', 'false', 'None', 'Some', 'self'].includes(t.value)) {
         return t;
       }
+    } else if (strict && !identifier.test(t.value)
+        && !['(', ')', ',', '.', '::', '*', '/', '+', '-', '?', '&'].includes(t.value)) {
+      // Unknown token-tree forms are not evidence of a resolved role.
+      return t;
     }
   }
 }
@@ -255,7 +297,7 @@ function runtimeAdapter(file, site, evidence, source) {
     'crates/herdr-shell/src/style.rs|font_weight(font_weight(number!(), name)?)|number',
     'crates/herdr-shell/src/style.rs|line_height(line_height(first()?, name)?)|first',
     'src/terminal.rs|font_metrics(id)|id', // font-system query, not a style setter
-    'vendor/gpui-kit/crates/base/src/styled.rs|font_weight(gpui::FontWeight::$weight)|weight', // macro parameter
+    'vendor/gpui-kit/crates/base/src/styled.rs|font_weight(gpui::FontWeight::$weight)|$', // macro parameter
     'vendor/gpui-kit/crates/base/src/text/inline.rs|font_size(font_size, rem_size)|font_size', // unit conversion
     'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|font_size(font_size, rem_size)|text_style', // measured font conversion
     'vendor/gpui-kit/crates/base/src/plot/axis.rs|font_size(label.font_size)|label', // forwards caller-configured label
@@ -263,10 +305,61 @@ function runtimeAdapter(file, site, evidence, source) {
     'vendor/gpui-kit/crates/base/src/text/inline_object.rs|line_height(self.metrics.size.height)|self', // measured object height
   ]);
   if (direct.has(key)) return true;
+  // These exact sites forward live roles, authored highlight metadata or
+  // measured renderer metrics; changing an expression requires re-review.
+  const compact = `${file}|${site.replace(/\s+/g, '')}|${evidence}`;
+  const forwarding = new Set([
+    'crates/herdr-shell/src/engine/quickjs/theme_api.rs|line_height=gpui::px(line_height)|line_height',
+    'crates/herdr-shell/src/entities.rs|font_family:options.font_family|options',
+    'crates/herdr-shell/src/entities.rs|font_size:options.font_size|options',
+    'crates/herdr-shell/src/materialize.rs|font_family=Some(role.family.clone())|role',
+    'crates/herdr-shell/src/materialize.rs|font_size=Some(scaled_px(role.size_dip).into())|role',
+    'crates/herdr-shell/src/materialize.rs|font_weight=Some(role.weight)|role',
+    'crates/herdr-shell/src/materialize.rs|line_height=Some(scaled_px(height).into())|height',
+    'crates/herdr-shell/src/materialize.rs|font_size=behavior.static_code_font_size.map(Into::into).or(refinement.text.font_size)|behavior',
+    'crates/herdr-shell/src/syntax.rs|font_weight:style.font_style.contains(FontStyle::BOLD).then_some(gpui::FontWeight::BOLD)|style',
+    'src/layout_sync.rs|font_size=n.look.font_size|n',
+    'src/layout_sync.rs|font_size=Some(font_size)|font_size',
+    'src/layout_sync.rs|font_size=f.look.font_size|f',
+    'vendor/gpui-kit/crates/base/src/input/base/element.rs|line_height:last_layout.line_height|last_layout',
+    'vendor/gpui-kit/crates/base/src/input/base/tab_stops.rs|font_size:layout.font_size|layout',
+    'vendor/gpui-kit/crates/base/src/plot/axis.rs|font_size:TEXT_SIZE.into()|TEXT_SIZE',
+    'vendor/gpui-kit/crates/base/src/plot/axis.rs|font_size=font_size.into()|font_size',
+    'vendor/gpui-kit/crates/base/src/plot/label.rs|font_size:TEXT_SIZE.into()|TEXT_SIZE',
+    'vendor/gpui-kit/crates/base/src/plot/label.rs|font_size=font_size.into()|font_size',
+    'vendor/gpui-kit/crates/base/src/plot/label.rs|font_weight=font_weight|font_weight',
+    'vendor/gpui-kit/crates/base/src/text/editor_host.rs|line_height:layout.line_height()|layout',
+    'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|line_height:window.line_height()|window',
+    'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|font_size=font_size.into()|font_size',
+    'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|line_height=(fragment_size.height-insets.top-insets.bottom).into()|fragment_size',
+    'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|font_size:segment_font_size|text_style',
+    'vendor/gpui-kit/crates/base/src/text/inline_object.rs|line_height:bounds.size.height|bounds',
+    'vendor/gpui-kit/crates/base/src/text/inline.rs|font_family=other.font_family.clone()|other',
+    'vendor/gpui-kit/crates/base/src/text/inline.rs|line_height:layout.line_height()|layout',
+    'vendor/gpui-kit/crates/base/src/text/inline.rs|line_height:window.line_height()|window',
+    'vendor/gpui-kit/crates/base/src/text/node.rs|font_weight=Some(weight)|weight',
+    'vendor/gpui-kit/crates/base/src/text/node.rs|font_weight=Some(node_cx.style.strong_weight().unwrap_or(crate::theme_tokens::LEGACY_STRONG_WEIGHT),)|node_cx',
+    'vendor/gpui-kit/crates/base/src/text/node.rs|font_weight:ifmark.bold&&node_cx.style.strong_weight().is_some(){node_cx.style.code_emphasis_weight().or(highlight.font_weight)}else{style.text.font_weight}|node_cx',
+    'crates/herdr-shell/src/engine/quickjs/mod.rs|AnsiRowsSpec{line_height}|line_height',
+    'crates/herdr-shell/src/syntax.rs|HighlightStyle{font_weight}|matches',
+    'vendor/gpui-kit/crates/base/src/input/base/element.rs|LastLayout{line_height}|window',
+    'vendor/gpui-kit/crates/base/src/input/base/element.rs|LongestLineKey{text_size}|style',
+    'vendor/gpui-kit/crates/base/src/input/base/state.rs|Self{line_height}|line_height',
+    'vendor/gpui-kit/crates/base/src/input/base/token_presentation.rs|InlineTokenContext{line_height}|line_height',
+    'vendor/gpui-kit/crates/base/src/text/inline_element.rs|Self{font_size}|font_size',
+    'vendor/gpui-kit/crates/base/src/text/inline_element.rs|Self{line_height}|line_height',
+    'vendor/gpui-kit/crates/base/src/text/inline_flow.rs|Text{font_size}|text_style',
+    'vendor/gpui-kit/crates/base/src/text/inline_object.rs|Self{font_size}|style',
+  ]);
+  if (forwarding.has(compact)) return true;
   const normalized = source.replace(/\s+/g, ' ');
+  if (compact === 'vendor/gpui-kit/crates/base/src/text/node.rs|font_size:Some(text_size.into())|text_size'
+      && normalized.includes('let text_size = if node_cx.style.unified_typography() { body_size } else { body_size * crate::theme_tokens::LEGACY_TABLE_TEXT_SCALE };')
+      && normalized.includes('let body_size = body_font_size(node_cx, window);')) return true;
   const aliases = new Map([
     ['crates/herdr-shell/src/materialize/ansi_rows.rs|text_size(font_size)|spec', 'let font_size = scaled_px(spec.font.size_dip);'],
     ['crates/herdr-shell/src/materialize/ansi_rows.rs|line_height(line_height)|spec', 'let line_height = scaled_px(spec.line_height);'],
+    ['crates/herdr-shell/src/materialize/ansi_rows.rs|ClippedRows { line_height }|spec', 'let line_height = scaled_px(spec.line_height);'],
     ['crates/herdr-shell/src/materialize/components/editor.rs|font_family(font_family)|font_family', 'let font_family = font_family .map(Into::into) .unwrap_or_else(|| typography.mono.clone());'],
     ['crates/herdr-shell/src/materialize/components/editor.rs|text_size(font_size)|font_size', 'let font_size = font_size .map(crate::value::scaled_px) .unwrap_or(typography.mono_md.size);'],
   ]);
@@ -281,6 +374,25 @@ export function scanRust(file, source) {
   // FPS typography is defined centrally in this crate, not in its consumers.
   const central = new Set(file === 'vendor/gpui-kit/crates/fps/src/monitor.rs'
     ? ['DEFAULT_FONT', 'FIGURE_SIZE', 'HEADLINE_LINE', 'TEXT_SIZE'] : []);
+  for (const name of wrappers) if (names.has(name)) central.add(`__shadowed_${name}`);
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (tokens[i].value === 'fn' && wrappers.has(tokens[i + 1].value)) central.add(`__shadowed_${tokens[i + 1].value}`);
+    if (wrappers.has(tokens[i].value) && tokens[i + 1].value === ':'
+        && ['(', ',', '|'].includes(tokens[i - 1]?.value)) central.add(`__shadowed_${tokens[i].value}`);
+    if (tokens[i].value === 'mod' && tokens[i + 1].value === 'gpui') central.add('__shadowed_gpui');
+    if (tokens[i].value !== 'use') continue;
+    const end = boundary(tokens, i + 1, new Set([';']));
+    const parts = tokens.slice(i + 1, end).map(token => token.value);
+    const trusted = parts[0] === 'gpui';
+    if (!trusted && parts.includes('gpui')) central.add('__shadowed_gpui');
+    for (const name of wrappers) {
+      const pos = parts.indexOf(name);
+      if (pos < 0 || parts[pos + 1] === 'as') continue;
+      central.add(`__${trusted ? 'trusted' : 'shadowed'}_${name}`);
+    }
+    if (trusted && parts.includes('*')) for (const name of wrappers) central.add(`__trusted_${name}`);
+    i = end;
+  }
   if (['crates/herdr-shell/src/materialize/components/tooltip.rs', 'crates/herdr-shell/src/root.rs'].includes(file)) {
     central.add('__native_theme_bindings');
   }
@@ -348,11 +460,19 @@ export function scanRust(file, source) {
       }
     }
     const rule = fieldRule(token.value);
-    if (rule && (next?.value === ':' || next?.value === '=')) {
+    if (rule && [',', '}'].includes(next?.value) && ['{', ','].includes(previous) && isFieldInitializer(tokens, i)) {
+      const evidence = literal(tokens, i, i + 1, names, rule, 0, true, central);
+      const scopeOpen = tokens.indexOf(token.scope);
+      const site = `${tokens[scopeOpen - 1]?.value} { ${token.value} }`;
+      if (evidence && !runtimeAdapter(file, site, evidence.value, source)) report(rule, token.at, site, evidence.value);
+    }
+    if (rule && (next?.value === ':' || (next?.value === '=' && tokens[i + 2]?.value !== '='))) {
       const start = i + 2;
       const end = boundary(tokens, start, new Set([',', ';', '}', ')']));
-      const evidence = literal(tokens, start, end, names, rule);
-      if (evidence) report(rule, token.at, source.slice(token.at, tokens[end - 1]?.end ?? token.end), evidence.value);
+      const strict = next.value === ':' ? isFieldInitializer(tokens, i) : previous === '.';
+      const evidence = literal(tokens, start, end, names, rule, 0, strict, central);
+      const site = source.slice(token.at, tokens[end - 1]?.end ?? token.end);
+      if (evidence && !runtimeAdapter(file, site, evidence.value, source)) report(rule, token.at, site, evidence.value);
     }
     // Embedded Rust HTML and CSS are opaque data to the Rust lexer.
     const raw = /^(?:r(#*)\"([\s\S]*)\"\1|\"([\s\S]*)\")$/.exec(token.value);
