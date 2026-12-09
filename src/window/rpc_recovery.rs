@@ -718,7 +718,7 @@ impl AppWindow {
                 .child(text)
         };
         if self.is_peek_pane(&pane) {
-            let reason = if self.rpc_renderer_failed(&pane, cx) {
+            let reason = if self.rpc_mount_failed(&pane, &target, cx) {
                 NO_RENDERER
             } else if self.live[&target.address]["labels"]["herdr.rpc.error"]
                 .as_str()
