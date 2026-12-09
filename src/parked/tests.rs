@@ -452,6 +452,10 @@ fn park_refuses_a_split_tab() {
 #[test]
 fn park_refuses_while_a_descendant_runs_but_not_a_finished_one() {
     let world = world();
+    world.state.lock().unwrap().snapshot = Some(json!({
+        "busy": false, "events": [], "pendingOmitted": 0,
+        "pending": [{"kind": "task", "summary": "LPT-1", "state": "open", "wakes": false, "startedAt": 1}]
+    }));
     let mut helper = child();
     helper["address"] = json!("t6");
     helper["labels"]["herdr.pi"] = json!(pi(8, "grand-s"));
@@ -499,9 +503,15 @@ fn park_refuses_a_child_that_is_not_idle() {
     let world = self::world();
     world.state.lock().unwrap().snapshot = Some(
         json!({"busy": false, "events": [], "pendingOmitted": 0,
-        "pending": [{"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1}]}),
+        "pending": [
+            {"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1},
+            {"kind": "shell", "summary": "npm test", "state": "running", "wakes": true, "startedAt": 2}
+        ]}),
     );
-    assert_eq!(reasons(&world).data["items"][0]["kind"], "task");
+    world.edit("t5", |record| record["hold"] = json!(true));
+    let refused = reasons(&world);
+    assert_eq!(refused.data["reason"], "pending");
+    assert_eq!(refused.data["items"][0]["kind"], "shell");
     let world = self::world();
     world.edit("t5", |record| record["hold"] = json!(true));
     assert_eq!(reasons(&world).data["reason"], "hold");
@@ -512,6 +522,28 @@ fn park_refuses_a_child_that_is_not_idle() {
         "pending": [{"kind": "shell", "summary": "done", "state": "exited", "wakes": false, "startedAt": 1, "endedAt": 2}]}),
     );
     world.park(args()).unwrap();
+}
+
+#[test]
+fn park_allows_an_idle_bound_task() {
+    let world = world();
+    world.state.lock().unwrap().snapshot = Some(json!({
+        "busy": false, "events": [], "pendingOmitted": 0,
+        "pending": [{"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1}]
+    }));
+    world.park(args()).unwrap();
+}
+
+#[test]
+fn park_refuses_task_items_that_might_wake() {
+    for wakes in [json!(true), Value::Null] {
+        let world = world();
+        world.state.lock().unwrap().snapshot = Some(json!({
+            "busy": false, "events": [], "pendingOmitted": 0,
+            "pending": [{"kind": "task", "summary": "work", "state": "open", "wakes": wakes, "startedAt": 1}]
+        }));
+        assert_eq!(world.park(args()).unwrap_err().data["reason"], "pending");
+    }
 }
 
 #[test]
