@@ -58,8 +58,13 @@ function Save-ControlsShot([string]$stamp) {
         $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
         Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
         $null = Save-StandShot "$stamp-controls"
+    } catch {
+        Save-Json "$stamp-controls-error.json" @{status=(Get-AppStatus); window=(Get-StandWindow)}
+        throw
     } finally {
-        $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
+        if ((Get-AppStatus).overlays.id -contains 'mod-typography-controls') {
+            $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
+        }
     }
 }
 
@@ -99,8 +104,8 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
 
 function Invoke-Scenario {
     Prepare-TypographyHome
-    $null = Start-FixtureApp 'typography'
     Install-ControlsFixture
+    $null = Start-FixtureApp 'typography'
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
     $initial = Sample-Typography 'sample' 'initial'
