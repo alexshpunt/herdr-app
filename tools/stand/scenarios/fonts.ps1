@@ -64,7 +64,11 @@ function Open-Look {
     $null = Wait-Font 'entry'
 }
 function Open-Fonts {
-    Click-Font 'entry'
+    Save-Json 'fonts-entry-before-click.json' @{
+        entry=(Find-Font 'entry'); tree=(Invoke-AppDo 'ui.tree' @{})
+    }
+    $click = Invoke-UiClick @{id='fonts-entry'}
+    Save-Json 'fonts-entry-click.json' @{click=$click; status=(Get-AppStatus); tree=(Invoke-AppDo 'ui.tree' @{})}
     $null = Wait-Font 'preview-chat'
     $null = Wait-Font 'chat-family'
     Wait-Apply $false
@@ -330,6 +334,7 @@ function Invoke-Scenario {
             Open-Look
             $window = Get-StandWindow
             $null = Save-StandShot "$stamp-look" @{window=$window}
+            Save-Json "$stamp-look-tree.json" (Invoke-AppDo 'ui.tree' @{})
             $null = Invoke-UiHover @{id='fonts-entry'}
             $null = Save-StandShot "$stamp-look-entry-hover"
             Open-Fonts
@@ -353,6 +358,10 @@ function Invoke-Scenario {
     } finally {
         Save-Json 'checks.json' $script:Checks
         Save-Json 'fonts-evidence.json' $script:Evidence
+        if ($script:Stand.Process -and !$script:Stand.Process.HasExited) {
+            try { $null = Save-StandShot 'fonts-failure-or-final'; Save-Json 'fonts-final-tree.json' (Invoke-AppDo 'ui.tree' @{}) }
+            catch { Save-Json 'fonts-final-capture-error.json' @{error="$($_ | Out-String)"} }
+        }
         if ($script:Stand.Process -and !$script:Stand.Process.HasExited) {
             try { Save-Json 'fonts-last-status.json' (Get-AppStatus) }
             catch { Save-Json 'fonts-last-status-error.json' @{error="$($_ | Out-String)"} }
