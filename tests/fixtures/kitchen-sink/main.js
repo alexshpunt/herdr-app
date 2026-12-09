@@ -265,7 +265,6 @@ export default class KitchenSink extends View {
     this.scrollHandle = ScrollHandle.new();
     this.vListHandle = VirtualListScrollHandle.new();
     this.textViewHandle = TextViewScrollHandle.new();
-    this.textViewHandle.scroll("home");
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
     this.scrollHandle.scroll_to_item(0);
@@ -996,7 +995,8 @@ export default class KitchenSink extends View {
           .child(
             TextView.markdown("ks-md", "**bold** `inline` [link](https://example.com)")
               .selectable(true)
-              .scrollable(false)
+              .scrollable(true)
+              .w(200)
               .scroll_handle(this.textViewHandle)
               .raw_html(false)
               .static_code(true, 12)
@@ -1006,6 +1006,7 @@ export default class KitchenSink extends View {
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
+          .child(Button.new("ks-md-scroll").on_click(() => this.textViewHandle.scroll("end")).child("End"))
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
           .child(
             h_flex().gap(4).children([

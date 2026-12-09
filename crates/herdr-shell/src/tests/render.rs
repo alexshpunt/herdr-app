@@ -279,6 +279,88 @@ export default class RichText extends View {
 }
 
 #[gpui::test]
+fn text_view_scroll_handle_moves_a_rendered_document_from_script(cx: &mut TestAppContext) {
+    let source = r##"
+import { View, div } from "gpui-kit";
+import { TextView, TextViewScrollHandle, h_flex, v_flex } from "gpui-base";
+export default class ScrollDocument extends View {
+  init() {
+    this.handle = TextViewScrollHandle.new();
+    this.visible = true;
+    this.result = "initial";
+    this.markdown = "`top-marker-long`\n\n" + "middle paragraph\n\n".repeat(200) + "`end`";
+  }
+  run(command, cx) {
+    if (command === "detach") { this.visible = false; this.result = "detached"; }
+    else if (command === "attach") { this.visible = true; this.result = "attached"; }
+    else if (command === "release") {
+      this.handle.release();
+      this.visible = false;
+      try { this.handle.scroll("end"); this.result = "released-accepted"; }
+      catch { this.result = "released-rejected"; }
+    } else this.result = `${command}:${this.handle.scroll(command)}`;
+    cx.notify();
+  }
+  render() {
+    const commands = ["up", "down", "page_up", "page_down", "home", "end", "detach", "attach", "release"];
+    const controls = h_flex().h(24).children(commands.map(command =>
+      div().id(command).w(60).h(24).on_click((_, cx) => this.run(command, cx)).child(command)));
+    const root = v_flex().child(controls).child(div().h(24).child(this.result));
+    if (this.visible) root.child(div().w(500).h(120).child(
+      TextView.markdown("document", this.markdown).scrollable(true)
+        .inline_code_style("#234567", 0).scroll_handle(this.handle)));
+    return root;
+  }
+}
+"##;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    let press = |index: usize, context: &mut VisualTestContext| {
+        context.simulate_click(point(px(index as f32 * 60. + 10.), px(10.)), Modifiers::default());
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let result = |context: &mut VisualTestContext| {
+        context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree())
+    };
+    let marker = |context: &mut VisualTestContext| {
+        context.update(|window, _| {
+            let background: gpui::Background = gpui::rgb(0x234567).into();
+            window.painted_quads().iter().find(|quad| quad.background == background).map(|quad| quad.bounds)
+        })
+    };
+
+    let top = marker(&mut context).expect("first marker is initially visible");
+    press(1, &mut context); // down
+    assert!(result(&mut context).contains("down:true"));
+    assert!(marker(&mut context).is_none_or(|bounds| bounds.origin.y < top.origin.y));
+    press(3, &mut context); // page_down
+    assert!(result(&mut context).contains("page_down:true"));
+    assert!(marker(&mut context).is_none(), "page down leaves the first marker");
+    press(5, &mut context); // end
+    assert!(result(&mut context).contains("end:true"));
+    let bottom = marker(&mut context).expect("last marker is visible at end");
+    assert!(bottom.size.width < top.size.width, "end shows the short last marker");
+    press(0, &mut context); // up
+    assert!(result(&mut context).contains("up:true"));
+    assert!(marker(&mut context).is_none_or(|bounds| bounds.origin.y > bottom.origin.y));
+    press(2, &mut context); // page_up
+    assert!(result(&mut context).contains("page_up:true"));
+    assert!(marker(&mut context).is_none(), "page up leaves the last marker");
+    press(4, &mut context); // home
+    assert!(result(&mut context).contains("home:true"));
+    let home = marker(&mut context).expect("first marker is visible at home");
+    assert_eq!(home.size.width, top.size.width);
+    press(6, &mut context); // detach
+    press(5, &mut context);
+    assert!(result(&mut context).contains("end:false"));
+    press(7, &mut context); // attach again
+    press(5, &mut context);
+    assert!(result(&mut context).contains("end:true"));
+    press(8, &mut context); // release
+    assert!(result(&mut context).contains("released-rejected"));
+}
+
+#[gpui::test]
 fn ansi_rows_bridge_inspects_rows_and_builds_a_native_element(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");

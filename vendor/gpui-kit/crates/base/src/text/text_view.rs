@@ -349,6 +349,11 @@ impl TextViewScrollHandle {
     }
 }
 
+// NamedInteger stores the static name and numeric id inline; layout creates no key string.
+fn scroll_lease_id(id: gpui::EntityId) -> ElementId {
+    ("text-view-scroll-lease", id).into()
+}
+
 fn scroll_text_view(list: &gpui::ListState, command: TextViewScrollCommand, line_height: Pixels) {
     use TextViewScrollCommand::*;
     let page = list.viewport_bounds().size.height;
@@ -1129,7 +1134,7 @@ impl Element for TextView {
             // A keyed lease dies when this element leaves the rendered tree, even
             // when the document state is separately retained by its owner.
             let lease = window.use_keyed_state(
-                SharedString::from(format!("{}/scroll-handle", self.id)),
+                scroll_lease_id(state.entity_id()),
                 cx,
                 |_, _| (),
             );
@@ -1148,6 +1153,17 @@ impl Element for TextView {
                 // Registered on the wrapper, it runs after the list (and after
                 // a scrolling code block) in the bubble phase.
                 this.size_full()
+                    .when(!self.selectable, |this| {
+                        this.tab_stop(true).on_mouse_down(gpui::MouseButton::Left, {
+                            let focus_handle = focus_handle.clone();
+                            move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                                // Descendants handle the event first and retain their focus.
+                                if !focus_handle.contains_focused(window, cx) {
+                                    focus_handle.focus(window, cx);
+                                }
+                            }
+                        })
+                    })
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .on_key_down({
                         let state = state.clone();
@@ -2153,6 +2169,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn scroll_lease_keys_reuse_static_name_on_repeated_layouts(cx: &mut TestAppContext) {
+        let state = cx.new(|cx| TextViewState::markdown("text", cx));
+        let id = state.entity_id();
+        for _ in 0..1000 {
+            match super::scroll_lease_id(id) {
+                gpui::ElementId::NamedInteger(name, number) => {
+                    assert_eq!(name.as_ptr(), "text-view-scroll-lease".as_ptr());
+                    assert_eq!(number, id.as_u64());
+                }
+                other => panic!("lease key must use the allocation-free variant: {other:?}"),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn nonselectable_scrollable_document_gets_focus_on_click(cx: &mut TestAppContext) {
+        struct Root(Entity<TextViewState>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).child(
+                    TextView::new(&self.0).scrollable(true).selectable(false),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let document = document_of(100, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(
+            cx.new(|cx| TextViewState::markdown(&document, cx)),
+        ));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = root.read_with(cx, |root, _| root.0.clone());
+        let before = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(state.read(cx).focus_handle().is_focused(window));
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_ne!(state.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before);
+    }
+
+    #[gpui::test]
     fn focused_descendant_keeps_navigation_keys(cx: &mut TestAppContext) {
         struct Root {
             text: Entity<TextViewState>,
@@ -2164,8 +2225,10 @@ mod tests {
                 div().w(px(400.)).h(px(200.)).child(
                     TextView::new(&self.text)
                         .scrollable(true)
+                        .selectable(false)
                         .code_block_actions(move |_, _, _| {
-                            crate::input::Input::new(&input)
+                            div().debug_selector(|| "focus-edit".into()).w(px(120.)).h(px(32.))
+                                .child(crate::input::Input::new(&input))
                         }),
                 )
             }
@@ -2178,12 +2241,10 @@ mod tests {
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let input = root.read(cx).input.clone();
-            input.update(cx, |input, cx| input.focus(window, cx));
-            window.draw(cx).clear(cx);
-        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let input_bounds = cx.debug_bounds("focus-edit").expect("input is visible");
+        cx.simulate_click(input_bounds.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let state = root.read_with(cx, |root, _| root.text.clone());
         let before = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
         cx.simulate_keystrokes("down pagedown end home up pageup");

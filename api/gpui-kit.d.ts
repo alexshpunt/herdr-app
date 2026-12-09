@@ -20814,7 +20814,10 @@ declare module "gpui-base" {
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
-  /** Controls one scrollable TextView after it has been rendered. */
+  /**
+   * Controls one scrollable TextView after it has been rendered.
+   * Mods supporting older App versions must feature-detect this export before using it.
+   */
   export interface TextViewScrollHandle {
     /** Scroll by a line, a viewport, or to an edge. Returns false if the view is not attached or scrollable. */
     scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
