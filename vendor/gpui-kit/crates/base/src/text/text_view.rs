@@ -1109,6 +1109,10 @@ impl Element for TextView {
             state.hover_cursor = self.style.mouse_cursor;
             state.selection_format = self.selection_format;
             state.scrollable = self.scrollable;
+            let keyboard_focusable = self.scrollable && !self.selectable;
+            if state.focus_handle.tab_stop != keyboard_focusable {
+                state.focus_handle = state.focus_handle.clone().tab_stop(keyboard_focusable);
+            }
             state.max_lines = max_lines;
             if let Some(text_view_style) = text_view_style {
                 state.text_view_style = text_view_style;
@@ -1153,17 +1157,6 @@ impl Element for TextView {
                 // Registered on the wrapper, it runs after the list (and after
                 // a scrolling code block) in the bubble phase.
                 this.size_full()
-                    .when(!self.selectable, |this| {
-                        this.tab_stop(true).capture_any_mouse_down({
-                            let focus_handle = focus_handle.clone();
-                            move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-                                // Focus the document first; a child can then take focus in the bubble phase.
-                                if event.button == gpui::MouseButton::Left {
-                                    focus_handle.focus(window, cx);
-                                }
-                            }
-                        })
-                    })
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .on_key_down({
                         let state = state.clone();
@@ -2217,6 +2210,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_navigates_to_and_from_nonselectable_scrollable_document(cx: &mut TestAppContext) {
+        struct Root {
+            text: Entity<TextViewState>,
+            before: gpui::FocusHandle,
+            after: gpui::FocusHandle,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().flex_col().w(px(400.)).h(px(300.))
+                    .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "tab" {
+                            if event.keystroke.modifiers.shift { window.focus_prev(cx); }
+                            else { window.focus_next(cx); }
+                        }
+                    })
+                    .child(div().id("before").track_focus(&self.before).h(px(30.)).child("Before"))
+                    .child(div().h(px(200.)).child(TextView::new(&self.text).scrollable(true).selectable(false)))
+                    .child(div().id("after").track_focus(&self.after).h(px(30.)).child("After"))
+            }
+        }
+        cx.update(crate::init);
+        let document = document_of(100, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&document, cx)),
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            root.read(cx).before.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        let text = root.read_with(cx, |root, _| root.text.clone());
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert!(text.read(cx).focus_handle().is_focused(window), "Tab enters document");
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert!(root.read(cx).after.is_focused(window), "Tab leaves document");
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| {
+            assert!(text.read(cx).focus_handle().is_focused(window), "Shift-Tab returns to document");
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(root.read(cx).before.is_focused(window), "Shift-Tab leaves document"));
+    }
+
+    #[gpui::test]
     fn focused_descendant_keeps_navigation_keys(cx: &mut TestAppContext) {
         struct Root {
             text: Entity<TextViewState>,
@@ -2257,6 +2305,19 @@ mod tests {
         cx.simulate_keystrokes("x");
         let value = root.read_with(cx, |root, cx| root.input.read(cx).value().to_string());
         assert!(value.contains('x'), "input retained focus: {value}");
+        use gpui::EntityInputHandler as _;
+        let input = root.read_with(cx, |root, _| root.input.clone());
+        cx.update(|window, cx| input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
+            assert!(input.marked_text_range(window, cx).is_some());
+        }));
+        for _ in 0..2 {
+            cx.simulate_click(input_bounds.center(), Modifiers::default());
+            cx.update(|window, cx| input.update(cx, |input, cx| {
+                assert!(input.focus_handle().is_focused(window), "input keeps focus on repeated click");
+                assert!(input.marked_text_range(window, cx).is_some(), "click must not interrupt composition");
+            }));
+        }
         cx.simulate_click(point(px(20.), px(170.)), Modifiers::default());
         cx.update(|window, cx| {
             assert!(state.read(cx).focus_handle().is_focused(window), "clicking the document returns focus");
