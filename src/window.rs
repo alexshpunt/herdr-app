@@ -954,7 +954,7 @@ impl AppWindow {
                 };
                 if this.update_in(cx, |this, window, cx| {
                     if let Some(id) = &notice { this.close_overlay(id, window, cx); }
-                    this.reconnected(fresh, cx);
+                    this.reconnected(fresh, window, cx);
                 }).is_err() {
                     break;
                 }
@@ -1045,11 +1045,11 @@ impl AppWindow {
         });
     }
 
-    fn reconnected(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+    fn reconnected(&mut self, core: Arc<Core>, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!("reconnected to the core");
         crate::pi_install::start(core.clone(), None);
         self.core_generation += 1;
-        self.rpc_recovery.clear();
+        self.rpc_core_reconnected(window, cx);
         self.app_mailbox.reconnected();
         mods::set_relation_core(None);
         mods::publish_parked_capabilities(None, &Value::Null);

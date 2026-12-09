@@ -72,10 +72,19 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    fn matches_renderer(&self, renderer: Option<RendererGeneration>) -> bool {
+    fn force_started(&self) -> bool {
         matches!(self.stage, Stage::Forcing { .. } | Stage::Failed { .. })
-            || self.renderer == renderer
     }
+
+    fn matches_renderer(&self, renderer: Option<RendererGeneration>) -> bool {
+        self.force_started() || self.renderer == renderer
+    }
+}
+
+fn reset_after_core_reconnect(recovery: &mut HashMap<String, Recovery>) {
+    // Drop old handoffs and confirmations. Reconnecting to Core says nothing
+    // about an escape request Pi might still apply to this same terminal.
+    recovery.retain(|_, entry| entry.force_started());
 }
 
 enum Stage {
@@ -97,6 +106,14 @@ enum Stage {
 }
 
 impl AppWindow {
+    pub(super) fn rpc_core_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        reset_after_core_reconnect(&mut self.rpc_recovery);
+        if matches!(self.rpc_overlay, Some(Overlay::Menu(_))) {
+            self.close_rpc_overlay(false, window, cx);
+        }
+        self.prune_rpc_overlay(window, cx);
+    }
+
     fn rpc_recovery_target(&self, pane: &str) -> Option<Target> {
         let address = self.pane_view_address(pane)?;
         let route = crate::agents::rpc_pane(self.live.get(&address)?)?;
@@ -127,7 +144,7 @@ impl AppWindow {
             .rpc_recovery
             .iter()
             .filter_map(|(pane, entry)| {
-                let committed = matches!(entry.stage, Stage::Forcing { .. } | Stage::Failed { .. });
+                let committed = entry.force_started();
                 let shown = self.pane_in_shown_tab(pane);
                 let acknowledged = matches!(
                     entry.stage,
@@ -518,8 +535,48 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::Target;
+    use super::{ForceTuiFailure, Recovery, Stage, Target, reset_after_core_reconnect};
     use serde_json::{Value, json};
+
+    #[test]
+    fn rpc_tui_core_reconnect_cannot_rearm_an_unconfirmed_attempt() {
+        let target = Target {
+            address: "fixture/t1".into(),
+            route: json!({"owner": 42, "pid": 43, "session": "saved"}),
+        };
+        let build = |stage| Recovery {
+            target: target.clone(),
+            renderer: None,
+            stage,
+        };
+        let mut recovery = [
+            ("confirm".into(), build(Stage::Confirm("fixture"))),
+            (
+                "graceful".into(),
+                build(Stage::Graceful {
+                    request: "request".into(),
+                }),
+            ),
+            (
+                "failed".into(),
+                build(Stage::Failed {
+                    reason: "fixture",
+                    error: ForceTuiFailure::Unconfirmed("fixture"),
+                    acknowledged: false,
+                }),
+            ),
+        ]
+        .into();
+        reset_after_core_reconnect(&mut recovery);
+
+        assert!(!recovery.contains_key("confirm"));
+        assert!(!recovery.contains_key("graceful"));
+        let failed = recovery
+            .get("failed")
+            .expect("Pi may still apply the earlier attempt");
+        assert_eq!(failed.target, target);
+        assert!(matches!(&failed.stage, Stage::Failed { error, .. } if !error.can_retry()));
+    }
 
     #[test]
     fn rpc_tui_success_requires_the_same_live_session_after_the_handoff() {
