@@ -453,7 +453,7 @@ fn park_refuses_a_split_tab() {
 fn park_refuses_while_a_descendant_runs_but_not_a_finished_one() {
     let world = world();
     world.state.lock().unwrap().snapshot = Some(json!({
-        "busy": false, "pendingOmitted": 0,
+        "busy": false, "events": [], "pendingOmitted": 0,
         "pending": [{"kind": "task", "summary": "LPT-1", "state": "open", "wakes": false, "startedAt": 1}]
     }));
     let mut helper = child();
@@ -528,7 +528,7 @@ fn park_refuses_a_child_that_is_not_idle() {
 fn park_allows_an_idle_bound_task() {
     let world = world();
     world.state.lock().unwrap().snapshot = Some(json!({
-        "busy": false, "pendingOmitted": 0,
+        "busy": false, "events": [], "pendingOmitted": 0,
         "pending": [{"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1}]
     }));
     world.park(args()).unwrap();
@@ -539,7 +539,7 @@ fn park_refuses_task_items_that_might_wake() {
     for wakes in [json!(true), Value::Null] {
         let world = world();
         world.state.lock().unwrap().snapshot = Some(json!({
-            "busy": false, "pendingOmitted": 0,
+            "busy": false, "events": [], "pendingOmitted": 0,
             "pending": [{"kind": "task", "summary": "work", "state": "open", "wakes": wakes, "startedAt": 1}]
         }));
         assert_eq!(world.park(args()).unwrap_err().data["reason"], "pending");
