@@ -7572,13 +7572,16 @@ impl AppWindow {
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
-        // A recovery success must leave Pi's bottom status and input rows visible.
+        // Keep the recovery notice below the window controls and pane header,
+        // without covering Pi's bottom status and input rows.
         let recovery_notice = self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.id.starts_with("rpc-tui-success-"));
+        let recovery_top = inset + ui_scale::length(HEADER_HEIGHT * 3.0);
+        let stack_top = if recovery_notice { recovery_top } else { inset };
         windows.push(
             div().absolute().right(inset)
-                .when(recovery_notice, |d| d.top(inset))
+                .when(recovery_notice, |d| d.top(recovery_top))
                 .when(!recovery_notice, |d| d.bottom(inset))
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
+                .max_h((viewport.height - stack_top - inset).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
