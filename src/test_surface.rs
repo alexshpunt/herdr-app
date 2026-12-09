@@ -148,7 +148,7 @@ const STABLE_MS: u64 = 100;
 /// How often `ui.wait` looks at the tree.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 const DEFAULT_WAIT_MS: u64 = 3000;
-const MAX_WAIT_MS: u64 = 30_000;
+pub(crate) const MAX_WAIT_MS: u64 = 30_000;
 
 fn selector(args: &Value, name: &str) -> Result<Selector, String> {
     let nth = match number(args, "nth")? {

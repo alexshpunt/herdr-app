@@ -25,8 +25,10 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("terminal.restart") => 20,
         // A queued request waits for its predecessor, then gets its own verification window.
         _ if is_pane_view_command(cmd) => return crate::commands::PANE_VIEW_TIMEOUT * 2 + Duration::from_secs(6),
+        // Allow the full test-surface wait plus time for dispatch and reply.
+        Some("ui.wait") => return Duration::from_millis(crate::test_surface::MAX_WAIT_MS) + Duration::from_secs(5),
         // Test input waits a frame per event and up to its own settle time.
-        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
+        Some("ui.pointer" | "ui.key" | "ui.find" | "ui.click" | "ui.hover" | "ui.tree" | "window.resize" | "app.test_scale") => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
         Some("agent.restore") => 90,
         Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
@@ -63,10 +65,16 @@ mod request_timeout_tests {
             request_timeout(&json!({"do":"workflow.get"})),
             Duration::from_secs(5)
         );
-        assert_eq!(
-            request_timeout(&json!({"do":"ui.pointer"})),
-            Duration::from_secs(30)
-        );
+        for command in ["ui.pointer", "ui.find", "ui.click", "ui.hover", "ui.tree"] {
+            assert_eq!(request_timeout(&json!({"do":command})), Duration::from_secs(30));
+        }
+        for timeout_ms in [None, Some(1), Some(30_000)] {
+            let mut cmd = json!({"do":"ui.wait"});
+            if let Some(ms) = timeout_ms {
+                cmd["timeout_ms"] = json!(ms);
+            }
+            assert_eq!(request_timeout(&cmd), Duration::from_secs(35));
+        }
         assert_eq!(
             request_timeout(&json!({"shot":"proof.png"})),
             Duration::from_secs(30)
