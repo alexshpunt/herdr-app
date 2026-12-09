@@ -18,6 +18,7 @@ const fixture = version => [
     export default () => import(new URL('./inspect.mjs?load=' + Math.random(), import.meta.url).href);`],
   ['inspect.mjs', `export { ${version === 1 ? 'state' : 'newState'} as value } from './state.mjs';`],
   ['state.mjs', version === 1 ? 'export const state = 1;' : `export const state = 1, newState = ${version};`],
+  ['request.mjs', `export const revision = ${version};`],
 ];
 function install(agent, files) {
   const script = installer
@@ -25,7 +26,7 @@ function install(agent, files) {
     .replace('__HERDR_FEATURES_JSON__', '{"usage":false,"workflow":true}');
   const result = spawnSync(process.execPath, ['-'], {
     input: script, encoding: 'utf8', timeout: 10_000,
-    env: { ...process.env, HOME: agent, USERPROFILE: agent, PI_CODING_AGENT_DIR: agent },
+    env: { ...process.env, HOME: agent, USERPROFILE: agent, PI_CODING_AGENT_DIR: agent, SHELL: '/bin/sh' },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -48,6 +49,16 @@ test('installer leaves legacy imports intact and gives every new module graph it
   const v2 = install(agent, fixture(2));
   assert.equal(v2.changed, true);
   assert.equal(v2.node, process.execPath);
+  const snapshot = path.join(agent, 'herdr-orchestration-revisions', v2.revision);
+  assert.equal(v2.request, path.join(snapshot, 'request.mjs'));
+  assert.equal(await readFile(v2.request, 'utf8'), fixture(2).find(([name]) => name === 'request.mjs')[1]);
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    assert.deepEqual(v2.interactive, {
+      launcher: path.join(snapshot, 'login-exec.sh'),
+      fallback: path.join(snapshot, 'fallback-shell.sh'),
+      shell: '/bin/sh',
+    });
+  }
   assert.equal((await oldPi()).value, 1, 'a legacy Pi fresh-imports the old graph after updating');
   assert.deepEqual(await readdir(path.join(agent, 'extensions')), ['herdr-orchestration']);
   const reloadedPi = await load(entry);

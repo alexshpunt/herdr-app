@@ -4,19 +4,35 @@ Settings → Integrations → Workflow controls registration and the panel. Off 
 
 Herdr App installs this extension on each connected machine. Pi discovers the managed entry point in `extensions/herdr-orchestration`. An App update switches that entry point to a complete revision under `herdr-orchestration-revisions` in Pi's agent directory. Running Pis keep using their original module files and IPC request script; `/reload` switches to the newly installed revision. Do not remove older revisions or the flat files from older installations while a Pi may still use them. No runtime dependency installation is needed.
 
-Herdr resolves the target machine's Pi npm entrypoint and starts it directly with Node. This preserves the first task's quotes and newlines and lets the core verify Pi's actual PID. An ordinary Pi exit remains finished; core keep-mode restores a shell only after program loss. A standalone binary or shell alias that cannot be resolved safely produces a launch error instead of guessing another command.
+Herdr resolves the target machine's Pi npm entrypoint and starts it directly with Node. This preserves the first task's quotes and newlines and lets the core verify Pi's actual PID. Agents started with a task finish as before; interactive chats can leave their pane open as a shell. A standalone binary or shell alias that cannot be resolved safely produces a launch error instead of guessing another command.
 
 Three tools start agents. Use `agent`, from this extension, only when the user explicitly asks for a separate independent agent; the user owns it. Use `replicate` and `subagent`, from `pi-agent-herdr`, to delegate work whose result the caller needs. `replicate` copies the caller's conversation; `subagent` starts fresh. The caller follows and closes its helpers.
 
 `agent` uses Pi's native deferred exposure in the `Herdr` namespace. Discover it through `tool_search` to start independent user-owned agents in visible App tabs. It takes a workflow profile ID; agents read `herdr:profiles` for the current profiles and their descriptions. Use the `pi-agent-herdr` extension's `read`, `search` and `write` on `herdr:` resources to find, inspect and message them, and its deferred `wait_for_agents` in the same `Herdr` namespace to wait until they stop working. `delete` on `herdr:<terminal>` closes an agent the caller started for itself or one the user asked it to close; other agents stay with the user in the App's UI or CLI.
 
+## Interactive chats
+
+When the App is connected directly to a Linux or WSL Core that advertises `exit_fallback`, `exit_fallback_ready`, and `exit_fallback_fenced_recovery`, a new App chat loads the target's interactive login profile, then replaces its launcher with Pi. The profile supplies PATH and toolchain managers. A first launch and a recovery before a session is saved both honor a profile's working-directory change. A chat reopened from **Previous sessions**, or recovered with a saved session, restores its configured working folder after loading the profile.
+
+Core arms the shell when it creates the kept terminal. If a ready Pi quits or crashes, Core starts an interactive shell in the same terminal and consumes the recovery record. Loss of Core or the PTY holder instead uses Pi recovery. A recovered Pi confirms readiness after session startup. A deliberate quit also confirms readiness if it comes before that update; Pi does not clear a Core-owned fallback itself. The saved chat remains available in **Previous sessions** without treating the replacement shell as a live Pi.
+
+The replacement Bash, Dash or Fish shell keeps Pi’s last working directory after loading its login startup files. That includes `sh` when it runs Dash. Zsh runs as a native interactive login shell without changing `ZDOTDIR`, `ENV` or startup options. It starts in Pi’s last working directory, but its login files can choose another directory.
+
+On older Linux Cores and on SSH peers, fresh and reopened chats still use the shell-hosted launcher.
+
+## Switching an interactive chat to GUI v2
+
+In a supported pane, use **GUI v2** in the pane header to switch the saved chat, and **TUI** to return to the same session and pane. A disabled control explains what is missing or what must finish first. Save a new chat by sending a message before switching. Finish the current turn, answer any open dialog and send or clear a draft before changing views.
+
+Running shell-hosted chats are not converted by an App restart or `/reload`. After updating the local Core, save the chat, quit Pi and reopen it from **Previous sessions**. SSH chats still use the shell-hosted launcher and can continue in TUI.
+
 ## Resume after a lost terminal
 
-A Pi that owns a kept App terminal tells the core how to reopen it, never with its first task message. After the terminal's program is lost to a reboot, a stopped core or a lost holder, the core reopens that session in the terminal's folder. A plain New chat started from the sidebar on Unix uses a shell that stays in the same terminal when Pi exits, including after a restart or wake. This runs whether or not Workflow is on.
+A Pi that owns a kept App terminal tells the core how to reopen it, never with its first task message. After the terminal's program is lost to a reboot, a stopped core or a lost holder, the core reopens that session in the terminal's folder. This works whether or not Workflow is on.
 
 **With the core feature `recovery_record`** (hello feature, herdr-core LPT-2248) the Pi keeps a durable record with `terminal.keep {recover: {command, folder, env}, expect_revision}`:
 
-- `command` is `node <pi cli> --session <session file> --model <id> --thinking <level>`, the Herdr launch flags (workflow model and thinking, depth, the role prompt snapshot reference) and `--herdr-workflow-recovery`. A sidebar chat keeps its shell wrapper around it.
+- `command` is `node <pi cli> --session <session file> --model <id> --thinking <level>`, the Herdr launch flags (workflow model and thinking, depth, the role prompt snapshot reference) and `--herdr-workflow-recovery`. For a new interactive chat, an installed login launcher prefixes the command; on an older Core, a shell-hosted chat still uses the original shell wrapper.
 - `folder` is the session's working folder, so a teleport moves it together with the session file.
 - `env` holds only the launch variables listed in `recovery-record.mjs` (`PI_CODING_AGENT_DIR`, `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`, `PI_TELEMETRY`, `HERDR_APP_BIN`, `HERDR_WINDOWS_POWERSHELL`, `HERDR_PLANNOTATOR_MODE`) that are set in the Pi's own environment. Per-process and secret values never go in: the pane runtime's markers, the Plannotator socket, token and session, and any name that looks like a credential. A test checks the record against that deny list, and the App's copy of the list in `src/pi_install.rs` against this one.
 - The record is sent when the session starts, before the first model call, and again when the session file, the folder, the model, the thinking level or the profile changes. Changes are debounced by 300 ms and compare-and-set on the record's revision. A core that cannot be reached is retried with the core's own backoff (1.5 s doubling to 60 s), with one warning when it keeps failing. A state the core already holds is not sent again, so a turn's end costs no call.
@@ -26,7 +42,7 @@ A Pi that owns a kept App terminal tells the core how to reopen it, never with i
 
 **Without it** the Pi sets the old one-shot `recover` argv (`terminal.keep` with `recover`, a herdr-core fork feature) as before: `node <pi cli> --session <session file>` plus its Herdr launch flags, set on session start and refreshed after each turn, run once by the core after a loss. The resumed Pi waits for the user: nothing is sent to it.
 
-The command follows the session the Pi shows, so `/new`, `/resume` and forks move it, and a Pi started from a shell sets it once the core sees it in the foreground. A deliberate quit (`/quit`, Ctrl+D) forgets it, so a closed Pi stays closed; a reload, a session switch and a SIGTERM or SIGHUP from a shutdown or a closed terminal keep it. A nested Pi, a terminal the App does not keep and a Pi outside Herdr leave it alone. A core without either feature leaves terminals as plain shells after a loss, and the Pi shows one warning.
+The command follows the session the Pi shows, so `/new`, `/resume` and forks move it, and a Pi started from a shell sets it once the core sees it in the foreground. A deliberate quit (`/quit`, Ctrl+D) forgets it, or lets Core consume it when it starts the armed shell, so a closed Pi stays closed; a reload, a session switch and a SIGTERM or SIGHUP from a shutdown or a closed terminal keep it. A nested Pi, a terminal the App does not keep and a Pi outside Herdr leave it alone. A core without either feature leaves terminals as plain shells after a loss, and the Pi shows one warning.
 
 The App also gives every agent and helper it starts a terminal `name` (a-z, 0-9, `-`, `_`, `.`; a taken name gets `-2`, `-3`, and at last none), so a recovered agent keeps the name its parent and the user know it by.
 

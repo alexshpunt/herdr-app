@@ -564,7 +564,9 @@ pub struct AppWindow {
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
+    rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
+    pane_view_intents: HashMap<String, pane_view_attempt::QueuedView>,
     pane_view_refusals: HashMap<String, pane_view_attempt::Refusal>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
@@ -741,7 +743,9 @@ impl AppWindow {
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
+            rpc_ready_probe: None,
             pane_view_attempts: HashMap::new(),
+            pane_view_intents: HashMap::new(),
             pane_view_refusals: HashMap::new(),
             focused_view_mode: None,
             header_heights: HashMap::new(),
@@ -1742,7 +1746,7 @@ impl AppWindow {
     /// tab) and overlays stay.
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone: Vec<_> = self.copies.keys().filter(|s| {
-            self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
+            s.as_str() != rpc_recovery::PROBE_SLOT && self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
         }).cloned().collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
@@ -2031,7 +2035,7 @@ impl AppWindow {
         // inactive stack child, a hidden column, a pane in another tab), so it
         // keeps its place; only shown slots start a copy. Gone or changed: dropped.
         let owned = self.owned_mods();
-        let gone: Vec<_> = self.copies.iter().filter(|(slot, copy)| owned.get(*slot).is_none_or(|inst| *inst != copy.inst)).map(|(slot, _)| slot.clone()).collect();
+        let gone: Vec<_> = self.copies.iter().filter(|(slot, copy)| slot.as_str() != rpc_recovery::PROBE_SLOT && owned.get(*slot).is_none_or(|inst| *inst != copy.inst)).map(|(slot, _)| slot.clone()).collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
         }
@@ -2048,6 +2052,7 @@ impl AppWindow {
                 self.copies.insert(slot, copy);
             }
         }
+        self.sync_rpc_probe(window, cx);
         self.prune_rpc_recovery(window, cx);
         // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
         // that starts it (on the first show of its pane there is no copy before).
@@ -2228,7 +2233,7 @@ impl AppWindow {
         Some(Instance { name: view.name, props: json!({ "pane": n.id, "terminal": terminal, "view": "gui" }) })
     }
 
-    fn pane_view_options(&self, pane: &str) -> Vec<Value> {
+    fn pane_view_options(&self, pane: &str, cx: &App) -> Vec<Value> {
         let mut views = vec![json!({"id": "tui", "label": "TUI", "available": true, "reason": null})];
         views.extend(self.pane_views_for(pane).into_iter().map(|(view, matches)| {
             let failed = view.id() == "gui" && self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
@@ -2245,26 +2250,36 @@ impl AppWindow {
                 else { None };
             json!({"id": view.id(), "label": view.reg.label, "available": reason.is_none(), "reason": reason})
         }));
-        if self.view_mod("stereo-view").is_some() && self.model.address_of(pane).is_some() {
-            if let Some(record) = self.pane_view_address(pane).and_then(|address| self.live.get(&address)) {
-                if let Some(pi) = crate::agents::pi_label(record) {
-                    let transition = record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty());
-                    let available = transition.is_none() && (crate::agents::rpc_pane(record).is_some() ||
-                        (crate::agents::current_pi(record) && record["keep"] == true && pi["pid"] == record["pid"] && pi["rpcCapable"] == 1));
-                    let reason = transition.or_else(|| (!available).then(|| {
-                        pi["rpcRefusal"].as_str().unwrap_or_else(|| {
-                            if record["keep"] != true || pi["pid"] != record["pid"] {
-                                "GUI v2 needs a Pi launched directly by Herdr in a kept pane."
-                            } else {
-                                "Reload this saved Pi with compatible GUI v2 extensions."
-                            }
-                        })
-                    }));
-                    views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": available, "reason": reason}));
-                }
+        if let Some(address) = self.pane_view_address(pane)
+            && let Some(record) = self.live.get(&address)
+        {
+            if crate::agents::pi_label(record).is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
+                let reason = if self.can_queue_pane_view(pane, cx) { None }
+                    else { self.gui_v2_unavailable(pane, &address, record, cx).map(|(_, reason)| reason) };
+                views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": reason.is_none(), "reason": reason}));
             }
         }
         views
+    }
+
+    /// The same admission check for the menu, the explicit command and the shortcut.
+    fn gui_v2_unavailable(&self, pane: &str, address: &str, record: &Value, cx: &App) -> Option<(&'static str, String)> {
+        if self.pane_view_attempts.contains_key(pane) {
+            return Some(("switching", pane_view_attempt::SWITCHING_REASON.into()));
+        }
+        if let Some(reason) = gui_v2_transition(record) { return Some(("switching", reason.to_owned())); }
+        // Selecting the active view is a no-op, not a new handoff.
+        if crate::agents::rpc_pane(record).is_some() { return None; }
+        if self.swapped.contains_key(pane) || self.model.address_of(pane).as_deref() != Some(address) {
+            return Some(("wrong-pane", "GUI v2 can switch only this Pi’s own pane.".into()));
+        }
+        if self.view_writes_in_flight.contains(address) {
+            return Some(("switching", "Wait for the current view change.".into()));
+        }
+        let label = crate::agents::pi_label(record);
+        let renderer = self.rpc_probe_ready(cx);
+        gui_v2_start_unavailable(address, record, label.as_ref(), renderer)
+            .map(|(code, reason)| (code, reason.to_owned()))
     }
 
     /// The view the person chose for a pane, whether or not it can be shown now.
@@ -2359,7 +2374,7 @@ impl AppWindow {
     fn pane_view_ready(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
         let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(); gate.ready = true; waiting });
         if preparing { self.sync(window, cx); }
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
     }
 
     /// Why a pane that would show its GUI shows the terminal for now: the program
@@ -2501,7 +2516,8 @@ impl AppWindow {
         let return_version = copy.read_rpc_return_contract(&folder.dir);
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
-                if self.file_events.is_none() {
+                let probe = copy.inst.name == "stereo-view" && copy.inst.props["rpcProbe"] == true;
+                if self.file_events.is_none() && !probe {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
                 if copy.inst.props["view"] == "gui-v2" && let Some(view) = root.read(cx).script_view().cloned() {
@@ -2568,7 +2584,7 @@ impl AppWindow {
     /// The global settings the mods running in this window declare (`modSettings()`): a mod that is not
     /// loaded has no page in Settings, so a setting never shows for something that cannot read it.
     fn mod_settings_snapshot(&self) -> Value {
-        let loaded: BTreeSet<&str> = self.copies.values().filter(|copy| copy.root.is_some()).map(|copy| copy.inst.name.as_str()).collect();
+        let loaded: BTreeSet<&str> = self.copies.iter().filter(|(slot, copy)| slot.as_str() != rpc_recovery::PROBE_SLOT && copy.root.is_some()).map(|(_, copy)| copy.inst.name.as_str()).collect();
         mods::mod_settings_declarations(self.folders.iter().filter(|(id, _)| loaded.contains(id.as_str())).map(|(id, found)| (id.as_str(), &found.hint)))
     }
 
@@ -2631,8 +2647,8 @@ impl AppWindow {
                         "status": m.status(addr).filter(|_| exit.is_none()), "app": a.and_then(|a| a.app.clone()),
                         "program": self.program(addr), "pi_session": exit.map(|e| &e.session),
                         "focused": focused, "zoomed": zoomed, "movable": false,
-                        "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
-                        "view_refusal": self.pane_view_refusal(&p.id),
+                        "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id, cx),
+                        "view_refusal": self.pane_view_refusal(&p.id), "pending_view": self.pending_pane_view(&p.id),
                     }));
                     if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
@@ -2660,8 +2676,8 @@ impl AppWindow {
             let cwd = (if self.shows_agent() { self.shown_agent() } else { m.address_of(&pane) }).and_then(|a| self.cwds.get(&a).cloned());
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.focused_agent(), "cwd": cwd,
-                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane),
-                "view_refusal": self.pane_view_refusal(&pane) }))
+                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane, cx),
+                "view_refusal": self.pane_view_refusal(&pane), "pending_view": self.pending_pane_view(&pane) }))
         });
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
@@ -3003,6 +3019,7 @@ impl AppWindow {
         let mut list = v.get("terminals").cloned().unwrap_or(Value::Array(vec![]));
         let mut live = HashMap::new();
         for t in list.as_array_mut().into_iter().flatten() {
+            crate::agents::project_exit_fallback(t);
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
             let word = crate::hc::status_word(&report).clone();
@@ -3573,18 +3590,20 @@ impl AppWindow {
     fn relaunch(argv: Option<&Vec<String>>, on: Option<&str>, name: Option<&str>) -> crate::hc::Relaunch {
         let Some(argv) = argv.filter(|argv| !argv.is_empty()) else { return crate::hc::Relaunch::default() };
         let name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+        let exit_shell = crate::pi_install::login_exit_shell(argv, on);
         let command = Self::agent_argv(Some(argv.clone()), None, on)
-            .filter(|cmd| crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
+            .filter(|cmd| exit_shell.is_some() || crate::pi_install::is_direct_pi(cmd) || crate::remote_shell::launched_command(cmd).is_some_and(crate::pi_install::is_direct_pi))
             .map(|mut cmd| {
                 // A restored agent's recorded command already carries the flag.
                 if !cmd.iter().any(|part| part == "--herdr-workflow-recovery") { cmd.push("--herdr-workflow-recovery".into()); }
                 cmd
             });
-        crate::hc::Relaunch { name, command }
+        crate::hc::Relaunch { name, command, exit_shell }
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        labels["herdr.launch-target"] = json!(if on.is_some() { "ssh" } else { "local" });
         if let Some(owner) = owner {
             // `assignment` only carries a restored agent's original task to the launch label.
             let mut bound = owner.clone();
@@ -3609,7 +3628,7 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), command: None };
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), ..Default::default() };
                 self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
@@ -3630,13 +3649,14 @@ impl AppWindow {
         vec!["powershell.exe".into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(cmd)]
     }
 
-    /// A verified Pi runs directly unless the interactive launch already chose a shell.
-    /// A kept terminal recovers program loss, not ordinary exits.
+    /// A verified Pi runs directly, or through the interactive launcher chosen
+    /// on the machine that runs it. Other programs use the ordinary agent shell.
     fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
             if crate::pi_install::is_direct_pi(&cmd)
+                || crate::pi_install::login_exit_shell(&cmd, on).is_some()
                 || crate::remote_shell::launched_command(&cmd).is_some_and(crate::pi_install::is_direct_pi)
             { return cmd; }
             if on.is_some() {
@@ -4116,7 +4136,7 @@ impl AppWindow {
     }
 
     fn show_command_failure(&mut self, name: &str, result: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let typed_failure = name == "pane.view"
+        let typed_failure = name.split(':').next() == Some("pane.view")
             && matches!(result["outcome"].as_str(), Some("refused" | "failed"))
             && result["code"] != "recovery-confirmation";
         let error = result["error"].as_str().or_else(|| if typed_failure { result["reason"].as_str() } else { None });
@@ -4789,105 +4809,7 @@ impl AppWindow {
                 }
                 self.peek_terminal(t, window, cx);
             }
-            "pane.view" => {
-                let target = Self::owned(a, "pane")
-                    .or_else(|| Self::arg(a, "terminal").and_then(|t| {
-                        self.swapped.iter().find_map(|(pane, shown)| (shown == t).then(|| pane.clone()))
-                            .or_else(|| self.model.pane_of(t))
-                    }))
-                    .or_else(|| if Self::arg(a, "terminal").is_none() { self.model.focused_pane() } else { None });
-                let Some(pane) = target else { return self.fail("no such terminal pane") };
-                let Some(address) = self.pane_view_address(&pane).filter(|a| self.live.contains_key(a)) else { return self.fail("no running terminal in pane") };
-                let requested = Self::arg(a, "view");
-                let recover = match a.get("recover") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(value)) => *value,
-                    _ => return self.fail("recover must be a boolean"),
-                };
-                if recover && requested != Some("tui") { return self.fail("recover requires view: tui"); }
-                let record = &self.live[&address];
-                let rpc = crate::agents::rpc_pane(record).is_some();
-                if record["labels"]["herdr.rpc.transition"].as_str().is_some_and(|s| !s.is_empty()) {
-                    let view = match requested {
-                        Some("gui-v2") => "gui-v2",
-                        Some("tui") => "tui",
-                        Some("gui") => "gui",
-                        Some("toggle") if rpc || self.pane_view_mode(&pane) == "gui" => "tui",
-                        Some("toggle") => "gui",
-                        _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
-                    };
-                    return self.refuse_view_attempt(&pane, &address, view, "switching", cx);
-                }
-                if rpc {
-                    let mode = match requested {
-                        Some("gui-v2") => {
-                            // No new handoff: verify the current route's renderer before replying.
-                            if self.begin_view_attempt(&pane, &address, "gui-v2", false, window, cx).is_some() {
-                                self.observe_view_attempts(cx);
-                            }
-                            return;
-                        }
-                        Some("gui") => "gui",
-                        Some("tui" | "toggle") => "tui",
-                        _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
-                    };
-                    if mode == "tui" && !self.pane_in_shown_tab(&pane) {
-                        return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", cx);
-                    }
-                    return self.request_rpc_return(pane, mode, recover, window, cx);
-                }
-                if recover { return self.fail("No current GUI v2 Pi in this pane."); }
-                if requested == Some("gui-v2") {
-                    if self.swapped.contains_key(&pane) || self.model.address_of(&pane).as_deref() != Some(&address) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "wrong-pane", cx);
-                    }
-                    if self.view_writes_in_flight.contains(&address) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "switching", cx);
-                    }
-                    if !self.pane_view_options(&pane).iter().any(|option| option["id"] == "gui-v2" && option["available"] == true) {
-                        return self.refuse_view_attempt(&pane, &address, "gui-v2", "unavailable", cx);
-                    }
-                    let record = record.clone();
-                    let exact = self.view_mod("stereo-view").is_some_and(|view| view.hint.rpc_return_results() == Some(3));
-                    let Some(id) = self.begin_view_attempt(&pane, &address, "gui-v2", exact, window, cx) else { return };
-                    let core = self.core.clone();
-                    let mut wire = json!({"action":"pane-rpc", "resultVersion":3});
-                    if exact {
-                        wire["attemptId"] = json!(id);
-                    }
-                    cx.spawn_in(window, async move |this, cx| {
-                        let result = cx.background_executor().spawn(async move {
-                            crate::agents::pi_request(&core, &address, &record, wire)
-                        }).await;
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            if let Ok(value) = result {
-                                let completed = match value["outcome"].as_str() {
-                                    Some("legacy-refused") => this.finish_legacy_view_refusal(&pane, &id, value["reason"].as_str().unwrap_or_default(), cx),
-                                    Some("refused") => this.finish_view_attempt(&pane, &id, "refused", value["code"].as_str(), cx),
-                                    Some("failed") => this.finish_view_attempt(&pane, &id, "failed", None, cx),
-                                    // A source reservation or lost reply does not prove whether the destination attached.
-                                    _ => { this.observe_view_attempts(cx); None }
-                                };
-                                if person && let Some(result) = completed {
-                                    this.show_command_failure("pane.view", &result, window, cx);
-                                }
-                            }
-                        });
-                    }).detach();
-                    return;
-                }
-                let mode = match requested {
-                    Some("gui") => "gui",
-                    Some("tui") => "tui",
-                    Some("toggle") if self.pane_view_mode(&pane) == "gui" => "tui",
-                    Some("toggle") => "gui",
-                    _ => return self.fail("pane.view view is gui, tui or toggle"),
-                };
-                let choice = if mode == "gui" { settings::PaneView::Gui } else { settings::PaneView::Tui };
-                self.write_person(|person| person.default_pane_view = Some(choice), window, cx);
-                self.written_views.insert(address.clone(), mode.to_owned());
-                self.write_pane_view(address, window, cx);
-            }
+            "pane.view" => return self.switch_pane_view(a, person, None, window, cx),
             "terminal.show" => {
                 let pane = Self::owned(a, "pane").or_else(|| self.model.focused_pane());
                 let target = Self::arg(a, "terminal").filter(|t| self.live.contains_key(*t)).map(str::to_owned);
@@ -6200,40 +6122,40 @@ impl AppWindow {
         }).detach();
     }
 
-    // The sidebar starts a bare Pi in a visible tab or the first tab of a
-    // space. CLI and orchestration requests do not go through the person path.
+    // A visible chat starts a fresh Pi or reopens one from Previous sessions.
+    // CLI and orchestration requests do not go through the person path.
     fn is_interactive_chat(name: &str, args: &Value) -> bool {
         matches!(name, "tab.new" | "space.new")
             && Self::focus(args) == Some(true)
             && Self::arg(args, "task").is_none()
             && args["profile"].is_null()
-            && Self::argv(args).is_some_and(|argv| argv.len() == 1)
+            && Self::argv(args).is_some_and(|argv| {
+                argv.len() == 1 || matches!(argv.as_slice(), [_, flag, file] if flag == "--session" && !file.is_empty())
+            })
     }
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let profile = Self::owned(&args, "profile");
+            let cli_args = Self::argv(&args).unwrap_or_default();
             let result = cx.background_executor().spawn(async move {
                 let target = machine.as_deref();
+                if interactive_chat {
+                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect());
+                }
                 let mut runtime = crate::pi_install::launch(&core, target)?;
                 if let Some(profile) = profile {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
                 }
-                Ok::<_, String>(runtime)
+                runtime.extend(cli_args.into_iter().skip(1));
+                Ok(runtime)
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let response = match result {
-                    Ok(mut runtime) => {
+                    Ok(runtime) => {
                         let mut args = args;
                         if let Some(fields) = args.as_object_mut() { fields.remove("profile"); }
-                        if let Some(argv) = Self::argv(&args) { runtime.extend(argv.into_iter().skip(1)); }
-                        // These paths came from the target's Node installer, not the
-                        // viewer. Leave native Windows on its existing direct route.
-                        if interactive_chat && runtime[0].starts_with('/') {
-                            runtime.push("--herdr-shell-hosted".into());
-                            runtime = crate::remote_shell::launch(runtime);
-                        }
                         args["argv"] = json!(runtime);
                         this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
                     }
@@ -6327,12 +6249,10 @@ impl AppWindow {
                         return;
                     }
                 }
-                let pane_view = cmd["do"] == "pane.view";
+                let pane_view = crate::control::is_pane_view_command(&cmd);
                 let result = self.control(cmd, window, cx);
-                if pane_view && result["outcome"] == "switching"
-                    && let Some(attempt) = self.pane_view_attempts.values_mut().find(|attempt| result["attemptId"] == attempt.id)
-                {
-                    attempt.reply = Some(reply);
+                if pane_view {
+                    self.reply_to_pane_view(result, reply);
                 } else {
                     let _ = reply.send(result);
                 }
@@ -6609,9 +6529,12 @@ impl AppWindow {
             copy.error = error;
         }
         for pane in failed_renderers {
-            self.retire_failed_rpc_reload(&pane, cx);
+            self.retire_failed_rpc_reload(&pane, window, cx);
         }
         self.prune_rpc_recovery(window, cx);
+        if edited.contains("stereo-view") {
+            self.publish_model(cx);
+        }
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
@@ -6702,6 +6625,7 @@ impl AppWindow {
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
+        self.refresh_unwatched_rpc_probe(window, cx);
         if added || removed || view_changed {
             self.option_projection_dirty = true;
         }
@@ -6739,7 +6663,8 @@ impl AppWindow {
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
+        let probe_changed = self.sync_rpc_probe(window, cx);
+        if probe_changed || !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -8390,6 +8315,48 @@ fn foreground_pi(record: &Value) -> bool {
     orchestration || stereo || named_pi
 }
 
+fn gui_v2_transition(record: &Value) -> Option<&str> {
+    record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty())
+}
+
+fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Value>, renderer: bool) -> Option<(&'static str, &'a str)> {
+    // Older panes lack the launch target label, but the App still knows their peer address.
+    if address.contains('/') || record["labels"]["herdr.launch-target"] == "ssh" {
+        return Some(("unavailable", "SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
+    }
+    if matches!(record["state"].as_str(), Some("asleep" | "waking")) {
+        return Some(("unavailable", "Wake Pi before switching to GUI v2."));
+    }
+    const STARTING: (&str, &str) = ("unavailable", "Wait for Pi to start, or reload Pi to load the Herdr integration.");
+    let Some(pi) = pi else { return Some(STARTING); };
+    let (Some(pid), Some(root)) = (pi["pid"].as_u64(), record["pid"].as_u64()) else { return Some(STARTING); };
+    if pid != root {
+        // A kept restart can retain the old label and foreground sample. Core
+        // clears its report until the new process starts reporting.
+        if record["state"] == "live" && record["reported"] != false
+            && record["foreground"]["pid"].as_u64() == Some(pid) {
+            return Some(("unavailable", "This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions."));
+        }
+        return Some(STARTING);
+    }
+    if !renderer {
+        return Some(("unavailable", "Update or install Stereo View in the Herdr App to use GUI v2."));
+    }
+    if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
+        return Some(("unavailable", reason));
+    }
+    if record["keep"] != true { return Some(("unavailable", "Open the saved session in a new Herdr pane to use GUI v2.")); }
+    if pi["rpcCapable"] != 1 {
+        return Some(("unavailable", "Reload this saved Pi with compatible GUI v2 extensions."));
+    }
+    if pi["rpcDialog"] == true || record["status"] == "blocked" {
+        return Some(("dialog", "Answer Pi’s open dialog before switching."));
+    }
+    if record["status"] == "working" { return Some(("busy", "Wait for Pi to finish before switching.")); }
+    if pi["rpcSaved"] == false { return Some(("unsaved-session", "Send a message to save the session before switching to GUI v2.")); }
+    None
+}
+
 // A program can clear its report while stopping for sleep. Keep the pane in the
 // agent list so the sidebar can show its lifecycle state from the terminal record.
 fn pane_agent_status(status: Option<&'static str>, terminal: Option<&Value>) -> Option<&'static str> {
@@ -8750,6 +8717,13 @@ mod tests {
             assert_eq!(labels["herdr.relation"], relation);
         }
     }
+    #[test]
+    fn chat_launch_labels_tell_pi_whether_it_was_opened_over_ssh() {
+        for (target, expected) in [(None, "local"), (Some("peer"), "ssh")] {
+            let labels = super::AppWindow::launch_labels("sp1", "tb1", target, None, None);
+            assert_eq!(labels["herdr.launch-target"], expected);
+        }
+    }
     include!("window/pane_view_tests.rs");
     include!("window/mod_reload_tests.rs");
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
@@ -9057,11 +9031,13 @@ mod tests {
         }
     }
     #[test]
-    fn sidebar_chat_only_hosts_a_visible_bare_pi_in_a_tab_or_space() {
+    fn interactive_chat_covers_visible_tabs_and_reopened_sessions() {
         use serde_json::json;
         let chat = json!({"argv": ["pi"], "folder": "/work"});
+        let previous = json!({"argv": ["pi", "--session", "/s/a.jsonl"], "folder": "/work"});
         for name in ["tab.new", "space.new"] {
             assert!(super::AppWindow::is_interactive_chat(name, &chat));
+            assert!(super::AppWindow::is_interactive_chat(name, &previous));
         }
         for name in ["terminal.open", "pane.split"] {
             assert!(!super::AppWindow::is_interactive_chat(name, &chat));
@@ -9070,11 +9046,57 @@ mod tests {
             json!({"argv": ["pi"], "focus": false}),
             json!({"argv": ["pi"], "task": "Start work"}),
             json!({"argv": ["pi", "--print"]}),
-            json!({"argv": ["pi", "--session", "/s/a.jsonl"]}),
+            json!({"argv": ["pi", "--session", "/s/a.jsonl", "--print"]}),
             json!({"folder": "/work"}),
         ] {
             assert!(!super::AppWindow::is_interactive_chat("tab.new", &args), "{args}");
         }
+    }
+
+    #[test]
+    fn gui_v2_explains_what_prevents_a_switch_and_clears_the_reason_afterward() {
+        use serde_json::json;
+        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
+        let mut pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":false});
+        fn reason<'a>(record: &serde_json::Value, pi: &'a serde_json::Value, renderer: bool) -> Option<&'a str> {
+            super::gui_v2_start_unavailable("t1", record, Some(pi), renderer).map(|(_, reason)| reason)
+        }
+        assert!(reason(&record, &pi, false).unwrap().contains("Stereo View"));
+        assert!(reason(&record, &pi, true).unwrap().contains("save the session"));
+        pi["rpcSaved"] = json!(true);
+        record["status"] = json!("working");
+        assert!(reason(&record, &pi, true).unwrap().contains("finish"));
+        pi["rpcDialog"] = json!(true);
+        assert!(reason(&record, &pi, true).unwrap().contains("open dialog"));
+        pi["rpcDialog"] = json!(false);
+        record["status"] = json!("idle");
+        assert_eq!(reason(&record, &pi, true), None);
+        pi["pid"] = json!(18);
+        pi["rpcRefusal"] = json!("GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.");
+        record["foreground"]["pid"] = pi["pid"].clone();
+        for renderer in [true, false] {
+            let migration = reason(&record, &pi, renderer).unwrap();
+            assert!(migration.contains("save") && migration.contains("quit") && migration.contains("Previous sessions"), "{migration}");
+        }
+        pi["pid"] = json!(17);
+        pi["rpcRefusal"] = json!("GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.");
+        assert_eq!(reason(&record, &pi, true), pi["rpcRefusal"].as_str());
+        record["labels"] = json!({"herdr.launch-target": "ssh"});
+        assert_eq!(reason(&record, &pi, true),
+            Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
+    }
+
+    #[test]
+    fn direct_pi_waits_for_a_current_label_after_core_restarts_it() {
+        use serde_json::json;
+        let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
+        let mut record = json!({"pid":18,"foreground":{"pid":17},"state":"waking","keep":true,"reported":false,"status":"idle"});
+        let reason = |record: &serde_json::Value| super::gui_v2_start_unavailable("t1", record, Some(&pi), true).unwrap().1;
+        assert!(reason(&record).contains("Wake Pi"));
+        record["state"] = json!("live");
+        assert!(reason(&record).contains("Wait for Pi to start"));
+        record["foreground"]["pid"] = json!(18);
+        assert!(reason(&record).contains("Wait for Pi to start"));
     }
 
     #[test]
@@ -10583,9 +10605,9 @@ export default class Stereo extends View {
             save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
             cx.run_until_parked();
         };
-        let request = |cx: &mut gpui::VisualTestContext, version: u32| {
+        let request = |cx: &mut gpui::VisualTestContext, version: u32, action, args| {
             view.update_in(cx, |this, window, cx| {
-                let reply = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                let reply = this.run_as(action, args, false, window, cx);
                 assert!(reply.get("error").is_none(), "{reply}");
             });
             cx.run_until_parked();
@@ -10673,14 +10695,15 @@ export default class Stereo extends View {
                     "herdr.pi":json!({"version":1,"pid":101,"session":"saved"}).to_string(),
                     "herdr.view":"tui"
                 }})).unwrap();
-                this.observe_view_attempts(cx);
+                this.observe_view_attempts(window, cx);
                 assert!(matches!(graceful.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
                 this.live.insert("t1".into(), saved);
             });
         }
 
         reload(true, cx);
-        let previous_request = request(cx, 2);
+        // The stock toggle must use the same scoped request as the explicit TUI control.
+        let previous_request = request(cx, 2, "pane.view:toggle", json!({"pane":"visible"}));
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
             let loaded = &this.copies["visible#view"];
             let view = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx);
@@ -10691,7 +10714,7 @@ export default class Stereo extends View {
         });
         std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
         reload(false, cx);
-        let current_request = request(cx, 3);
+        let current_request = request(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
         assert_ne!(previous_request, current_request);
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.copies["visible#view"].id, copy);
@@ -10718,7 +10741,7 @@ export default class Stereo extends View {
         let result = interrupted.try_recv().expect("reload releases the caller without waiting for the deadline");
         assert_eq!(result["outcome"], "unknown");
         assert_eq!(result["attemptId"], old_id);
-        let retry = request(cx, 3);
+        let retry = request(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
         assert_ne!(retry, old_id);
         view.update_in(cx, |this, window, cx| {
             this.run_from_copy(copy, generation, "pane.view_result", json!({"request":retry,"outcome":"unavailable"}), window, cx);

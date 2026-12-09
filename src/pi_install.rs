@@ -86,6 +86,18 @@ const FILES: &[(&str, &str)] = &[
         "launch-shell.sh",
         include_str!("../integrations/orchestration/launch-shell.sh"),
     ),
+    (
+        "login-exec.sh",
+        include_str!("../integrations/orchestration/login-exec.sh"),
+    ),
+    (
+        "fallback-shell.sh",
+        include_str!("../integrations/orchestration/fallback-shell.sh"),
+    ),
+    (
+        "fallback-bash-env.sh",
+        include_str!("../integrations/orchestration/fallback-bash-env.sh"),
+    ),
 ];
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
@@ -178,6 +190,21 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
   const target = path.join(extensions, 'herdr-orchestration');
   const revisions = path.join(agent, 'herdr-orchestration-revisions');
   const snapshot = path.join(revisions, revision);
+  // Preserve the selected spelling (e.g. /bin/sh rather than its symlink
+  // target). The shell can use it to pick its startup mode.
+  let interactive;
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    const configuredShell = process.env.SHELL;
+    const shell = configuredShell?.startsWith('/') ? configuredShell : '/bin/sh';
+    try {
+      await fs.access(shell, require('node:fs').constants.X_OK);
+      interactive = {
+        launcher: path.join(snapshot, 'login-exec.sh'),
+        fallback: path.join(snapshot, 'fallback-shell.sh'),
+        shell,
+      };
+    } catch { /* Leave the existing launcher in use when this shell is not executable. */ }
+  }
   const entrypoint = `export { default } from "../../herdr-orchestration-revisions/${revision}/index.ts";\n`;
   const lock = path.join(agent, '.herdr-orchestration-install.lock');
   const token = randomUUID();
@@ -261,7 +288,7 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await fs.writeFile(entryStage, entrypoint, { mode: 0o600, flag: 'wx' });
       await fs.rename(entryStage, entry);
     }
-    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime, node: process.execPath, request: path.join(snapshot, 'request.mjs') }) + '\n');
+    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, interactive, ...runtime, node: process.execPath, request: path.join(snapshot, 'request.mjs') }) + '\n');
   } finally {
     try {
       await fs.rm(stage, { recursive: true, force: true });
@@ -335,6 +362,53 @@ static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLo
 // Keep verified prefixes while a later disk refresh is in flight; otherwise a
 // queued UI launch could accidentally regain a shell wrapper during refresh.
 static RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
+static LOGIN_LAUNCHES: OnceLock<Mutex<Vec<LoginExec>>> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+struct LoginExec {
+    launcher: String,
+    fallback: String,
+    shell: String,
+}
+
+impl LoginExec {
+    fn prefix(&self) -> [&str; 3] { ["/bin/sh", &self.launcher, &self.shell] }
+}
+
+/// A direct launch needs the capabilities of the connection that will start it.
+/// An SSH peer can reconnect between discovery and launch, so keep its shell-hosted path.
+pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> Result<Vec<String>, String> {
+    let receipt = ensure(core, on)?;
+    interactive_argv(&receipt, on, args, core.supports_login_exit_fallback())
+}
+
+fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, local_supports_fallback: bool) -> Result<Vec<String>, String> {
+    let mut argv = runtime_argv(receipt)?;
+    argv.extend(args);
+    if on.is_none() && local_supports_fallback
+        && let Ok(launch) = serde_json::from_value::<LoginExec>(receipt["interactive"].clone())
+    {
+        let command = launch.prefix().into_iter().map(str::to_owned).chain(argv).collect();
+        let mut launches = LOGIN_LAUNCHES.get_or_init(Mutex::default)
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !launches.contains(&launch) { launches.push(launch); }
+        return Ok(command);
+    }
+    if argv[0].starts_with('/') {
+        argv.push("--herdr-shell-hosted".into());
+        argv = crate::remote_shell::launch(argv);
+    }
+    Ok(argv)
+}
+
+/// Recognize only a verified local launcher. SSH peers never get this fallback.
+pub fn login_exit_shell(argv: &[String], on: Option<&str>) -> Option<Vec<String>> {
+    if on.is_some() { return None; }
+    let launches = LOGIN_LAUNCHES.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (prefix, command) = argv.split_at_checked(3)?;
+    launches.iter().find(|launch| prefix == launch.prefix() && is_direct_pi(command))
+        .map(|launch| vec!["/bin/sh".into(), launch.fallback.clone(), launch.shell.clone()])
+}
 pub(crate) fn remember_runtime(receipt: &Value) {
     if let Ok(argv) = runtime_argv(receipt) {
         let mut runtimes = RUNTIMES
@@ -426,7 +500,7 @@ pub fn start(core: Arc<Core>, on: Option<String>) {
 
 /// Ensure the complete bundled source is installed on the machine that runs Pi.
 /// This may wait for an in-flight installation; do not call it on the UI thread.
-pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
+pub(crate) fn ensure(core: &Core, on: Option<&str>) -> Result<Value, String> {
     let install = entry(on);
     let mut state = install
         .state
@@ -443,7 +517,7 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
             }
             // Recheck disk on subsequent launches; cache only a nearby startup
             // install so simultaneous creates share the same result.
-            State::Ready { features, at, .. } if *features == desired && at.elapsed() < Duration::from_secs(5) => return Ok(()),
+            State::Ready { features, receipt, at } if *features == desired && at.elapsed() < Duration::from_secs(5) => return Ok(receipt.clone()),
             State::Failed { features, error, at } if *features == desired && at.elapsed() < Duration::from_secs(5) => {
                 return Err(error.clone())
             }
@@ -480,14 +554,13 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
     drop(state);
     // A click during installation must not leave a machine on the old value.
     if features() != desired { return ensure(core, on); }
-    result.map(|_| ())
+    result
 }
 
 /// Resolve the target's own Node/Pi CLI after installing the extension. Native
 /// argv keeps task text intact and makes Pi, not its shell, the terminal owner.
 pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
-    ensure(core, on)?;
-    runtime_argv(&status(on))
+    runtime_argv(&ensure(core, on)?)
 }
 /// Store literal bytes on the target. An immutable, private file can be
 /// reopened after a crash, unlike a launch-scoped temporary file.
@@ -732,6 +805,44 @@ mod tests {
 
     fn result(code: i32, output: &str) -> Value {
         json!({ "code": code, "stdout": base64::engine::general_purpose::STANDARD.encode(output), "stderr": "", "timed_out": false })
+    }
+
+    #[test]
+    fn embedded_unix_scripts_keep_lf_on_windows() {
+        for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh")) {
+            assert!(!source.contains('\r'), "{name} must be shipped with LF line endings");
+        }
+    }
+
+    #[test]
+    fn interactive_launch_preserves_legacy_shells_and_uses_only_the_local_launcher() {
+        let unix = json!({
+            "launch":["/opt/node","/opt/pi.js"],
+            "interactive":{"launcher":"/target/revision/login-exec.sh","fallback":"/target/revision/fallback-shell.sh","shell":"/bin/zsh"}
+        });
+        let windows = json!({"launch":[r"C:\Tools\node.exe",r"C:\Pi\pi.js"]});
+        let peer = Some("fixture-ssh");
+        remember_runtime(&unix);
+        for args in [vec![], vec!["--session".into(), "/sessions/saved chat.jsonl".into()]] {
+            // Complete capabilities on the local connection never authorize an SSH launch.
+            for (on, local_supports_fallback) in [(None, false), (peer, true)] {
+                let legacy = interactive_argv(&unix, on, args.clone(), local_supports_fallback).unwrap();
+                let inner = crate::remote_shell::launched_command(&legacy).unwrap();
+                assert_eq!(inner, ["/opt/node".to_owned(), "/opt/pi.js".to_owned()]
+                    .into_iter().chain(args.clone()).chain(["--herdr-shell-hosted".into()]).collect::<Vec<_>>());
+                assert_eq!(login_exit_shell(&legacy, on), None);
+            }
+
+            let direct = interactive_argv(&unix, None, args.clone(), true).unwrap();
+            assert_eq!(direct, ["/bin/sh", "/target/revision/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"]
+                .map(str::to_owned).into_iter().chain(args.clone()).collect::<Vec<_>>());
+            assert_eq!(login_exit_shell(&direct, None), Some(vec!["/bin/sh".into(), "/target/revision/fallback-shell.sh".into(), "/bin/zsh".into()]));
+            assert_eq!(login_exit_shell(&direct, peer), None);
+
+            let native = interactive_argv(&windows, None, args.clone(), true).unwrap();
+            assert_eq!(native, [r"C:\Tools\node.exe",r"C:\Pi\pi.js"].map(str::to_owned)
+                .into_iter().chain(args).collect::<Vec<_>>());
+        }
     }
 
     #[test]

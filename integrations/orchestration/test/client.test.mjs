@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AppClient, ownsTerminal, requestViaMailbox, resolveHc, workflowSelectionError } from '../client.mjs';
 import { bindPlacement } from '../orchestration.mjs';
+import { reachable } from '../request.mjs';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -42,6 +43,63 @@ test('a skinny caller record still reports when Pi is blocked on a question', as
     }
   }
 });
+test('a kept Pi publishes its session for a fallback shell; a new Pi inside that shell cannot replace it', async t => {
+  const keys = { HC_TERMINAL_ID: 't1', HC_TERMINAL_SOCKET: 'fixture' };
+  const old = Object.fromEntries(Object.keys(keys).map(key => [key, process.env[key]]));
+  Object.assign(process.env, keys);
+  t.after(() => { for (const [key, value] of Object.entries(old)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } });
+
+  let features = ['terminal_get_fields', 'exit_fallback'];
+  let owner = { address: 't1', state: 'live', pid: 12, keep: true, exit_fallback: { env_policy: 'login' } };
+  const writes = [];
+  const coreFactory = () => ({
+    ready: Promise.resolve({ features }),
+    async call(method, params) {
+      if (method === 'terminal.get') {
+        return params.fields ? Object.fromEntries(params.fields.map(field => [field, owner[field]])) : owner;
+      }
+      assert.equal(method, 'terminal.label');
+      writes.push(params.labels);
+      return {};
+    },
+    close() {},
+  });
+  const first = { version: 1, pid: 12, session: 'first', token: 'private' };
+  await new AppClient(bindPlacement, 12, first.session, { coreFactory }).publish(first);
+  assert.deepEqual(writes.at(-1), {
+    'herdr.pi': JSON.stringify(first),
+    'herdr.retained-pi': JSON.stringify({ version: 1, pid: 12, session: 'first' }),
+  });
+
+  const nested = { version: 1, pid: 14, session: 'second' };
+  owner = { ...owner, pid: 13, foreground: { pid: 14 } };
+  await new AppClient(bindPlacement, 14, nested.session, { coreFactory }).publish(nested);
+  assert.deepEqual(writes.at(-1), { 'herdr.pi': JSON.stringify(nested) });
+
+  owner = { ...owner, pid: 14, exit_fallback: undefined };
+  await new AppClient(bindPlacement, 14, nested.session, { coreFactory }).publish(nested);
+  assert.deepEqual(writes.at(-1), { 'herdr.pi': JSON.stringify(nested) });
+
+  // Old cores don't know the exit_fallback projection field.
+  features = ['terminal_get_fields'];
+  await new AppClient(bindPlacement, 14, nested.session, { coreFactory }).publish(nested);
+  assert.deepEqual(writes.at(-1), { 'herdr.pi': JSON.stringify(nested) });
+});
+
+test('an exited Pi cannot be reached through a retained shell, but its new foreground Pi can', () => {
+  const identity = { version: 1, socket: 'socket', token: 'token', node: 'node', request: 'request', hc: 'hc' };
+  const labels = pi => ({ 'herdr.pi': JSON.stringify({ ...identity, ...pi }) });
+  const shell = { state: 'live', pid: 13, exit_fallback_started: { previous_pid: 12 } };
+  const old = { pid: 12, session: 'old' };
+  const fresh = { pid: 14, session: 'new' };
+  // Even a reported foreground PID that still matches the exited root isn't a route.
+  assert.equal(reachable({ ...shell, labels: labels(old), foreground: { pid: old.pid } }, old.pid, old.session), null);
+  const reopened = { ...shell, labels: labels(fresh), foreground: { pid: fresh.pid } };
+  assert.deepEqual(reachable(reopened, fresh.pid, fresh.session), { ...identity, ...fresh });
+});
+
 test('a GUI v2 launch uses the exact managed child and a current holder proof', { skip: process.platform !== 'linux' }, async t => {
   const pid = process.pid, broker = process.ppid, session = 'saved-session';
   const token = '0'.repeat(32);
@@ -54,7 +112,7 @@ test('a GUI v2 launch uses the exact managed child and a current holder proof', 
   const pi = { version: 1, pid, session, rpcOwner: broker, inspect: 1 };
   const rpc = { version: 1, pid, session, owner: broker, socket: '/tmp/pi-rpc-preview-aBc012/s' };
   const base = { address: 't1', keep: true, state: 'live', pid: broker, foreground: { pid: broker } };
-  const valid = { ...base, labels: {
+  const valid = { ...base, exit_fallback: { env_policy: 'login' }, labels: {
     'herdr.view': 'gui-v2', 'herdr.pi': JSON.stringify(pi), 'herdr.rpc': JSON.stringify(rpc),
     'herdr.space': 'sp1', 'herdr.app': JSON.stringify({ ...route, mailbox: 'mailbox' }),
   } };
@@ -62,7 +120,7 @@ test('a GUI v2 launch uses the exact managed child and a current holder proof', 
   const calls = [];
   let record = valid, registered = token, observed = true;
   let stored = null, version = 0;
-  const core = { close() {}, ready: Promise.resolve({ features: ['terminal_get_fields'] }), async call(method, params) {
+  const core = { close() {}, ready: Promise.resolve({ features: ['terminal_get_fields', 'exit_fallback'] }), async call(method, params) {
     calls.push([method, structuredClone(params)]);
     if (method === 'terminal.get') return record;
     if (method === 'terminal.process') {
@@ -75,6 +133,7 @@ test('a GUI v2 launch uses the exact managed child and a current holder proof', 
     if (method === 'doc.get') return { version, value: structuredClone(stored) };
     if (method === 'doc.set') { assert.equal(params.version, version); stored = structuredClone(params.value); version++; return {}; }
     if (method === 'terminal.label') {
+      if (params.labels['herdr.pi']) return {};
       const request = Object.values(stored.requests).find(entry => entry.state === 'ready');
       assert.equal(request.processToken, token);
       assert.equal(request.pid, pid);
@@ -90,6 +149,10 @@ test('a GUI v2 launch uses the exact managed child and a current holder proof', 
   assert.deepEqual(await app.context(), { pid, session, terminal: 'm/t1', space: 'm/sp1', tab: 'm/tb1', machine: 'm' });
   assert.equal((await app.launch({ name: 'child', folder: '/work', model: 'offline/test', thinking: 'off', message: 'Test' })).terminal, 'm/t2');
   assert.equal(calls.filter(([method]) => method === 'terminal.process').length, 6);
+  await app.publish(pi);
+  assert.deepEqual(calls.at(-1), ['terminal.label', { terminal: 't1', labels: {
+    'herdr.pi': JSON.stringify(pi), 'herdr.retained-pi': JSON.stringify({ version: 1, pid: broker, session }),
+  } }]);
   const rejected = async (target, client = app) => {
     record = target;
     calls.length = 0;
