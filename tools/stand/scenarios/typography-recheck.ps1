@@ -59,9 +59,15 @@ function Install-ControlsFixture {
     $frame = Join-Path $appHome 'frame/settings'
     $main = Join-Path $frame 'main.js'
     $shipped = Join-Path $workspace 'typography-settings/main.js'
-    if ((Get-FileHash -LiteralPath $main).Hash -cne (Get-FileHash -LiteralPath $shipped).Hash) {
-        throw 'Extracted Settings does not match the candidate checkout'
+    # The Windows build checkout may use CRLF while the WSL fixture uses LF.
+    $actual = [IO.File]::ReadAllText($main).Replace("`r`n", "`n")
+    $expected = [IO.File]::ReadAllText($shipped).Replace("`r`n", "`n")
+    Save-TypographyJson 'settings-source.json' @{
+        extractedSha256=(Get-FileHash -LiteralPath $main).Hash.ToLowerInvariant()
+        fixtureSha256=(Get-FileHash -LiteralPath $shipped).Hash.ToLowerInvariant()
+        matchesAfterNewlineNormalization=($actual -ceq $expected)
     }
+    if ($actual -cne $expected) { throw 'Extracted Settings does not match the candidate checkout after newline normalization' }
     Copy-Item -LiteralPath $main -Destination (Join-Path $frame 'shipped-main.js')
     Copy-Item -LiteralPath (Join-Path $workspace 'TypographyFrameControls.js') -Destination $main -Force
 }
