@@ -109,14 +109,20 @@ function Invoke-Scenario {
     $applied = Sample-Typography 'apply' 'chat-applied-before-alerts'
     Check 'alerts-before-toggle-raw-font-size' ([IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
     $null = Invoke-AppDo 'app.settings' @{section='alerts'}
-    $null = Wait-UiElement @{id='st-sounds'} 'stable' 4000
-    $null = Invoke-UiClick @{id='st-sounds'}
+    # The shipped toggle has no accessibility role. At the fixture's 100% scale,
+    # click its visible center relative to the dialog's accessible close button.
+    $null = Wait-UiElement @{id='st-s-alerts'} 'stable' 4000
+    $close = (Wait-UiElement @{id='st-close'} 'stable' 4000).element.center
+    if ((Get-StandWindow).scale -ne 1.0) { throw 'The Alerts click requires 100% render scale' }
+    $null = Save-StandShot 'alerts-before-toggle'
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=($close.x - 32); y=($close.y + 111); settle_ms=450}
     $null = Wait-For 'Alerts saved Play sounds off' {
         $saved = Read-Json $path
         $null -ne $saved.sounds.enabled -and $saved.sounds.enabled -eq $false
     } 8
     $duringAlerts = [IO.File]::ReadAllText($path)
     Check 'alerts-rewrites-equivalent-font-size' ($duringAlerts -match '"font_size"\s*:\s*9(?=\s*[,}])')
+    $null = Save-StandShot 'alerts-after-toggle'
     $null = Invoke-AppDo 'overlay.close' @{id='settings'}
     $undo = Sample-Typography 'undo' 'chat-undo-after-alerts'
     Check 'undo-after-play-sounds-toggle' (
