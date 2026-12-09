@@ -2820,6 +2820,7 @@ fn flex_element(
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
         stateful.extend(children);
+        let stateful = gpui_base::a11y_disabled::A11yDisabled::new(stateful, behavior.disabled);
         let element = match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
                 .id(identity.clone())
@@ -2865,7 +2866,11 @@ fn flex_element(
     } else {
         stateful
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let mut stateful = stateful;
+    stateful.style().refine(&refinement);
+    stateful.extend(children);
+    let element = gpui_base::a11y_disabled::A11yDisabled::new(stateful, behavior.disabled).into_any_element();
+    observe_size(element, identity, behavior.on_size_change, runtime, window, cx)
 }
 
 fn observe_size(

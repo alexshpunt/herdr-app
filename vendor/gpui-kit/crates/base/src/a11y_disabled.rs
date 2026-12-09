@@ -6,17 +6,19 @@
 //! accessibility node, and only marks the node it writes disabled.
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, InteractiveElement,
-    Interactivity, IntoElement, LayoutId, Pixels, Window, accesskit,
+    Interactivity, IntoElement, LayoutId, ParentElement, Pixels, StyleRefinement, Styled, Window,
+    accesskit,
 };
 
 /// A control's root element whose accessibility node may be marked disabled.
-pub(crate) struct A11yDisabled<E> {
+pub struct A11yDisabled<E> {
     inner: E,
     disabled: bool,
 }
 
 impl<E> A11yDisabled<E> {
-    pub(crate) fn new(inner: E, disabled: bool) -> Self {
+    /// Wrap an element without changing its layout or adding an accessibility node.
+    pub fn new(inner: E, disabled: bool) -> Self {
         Self { inner, disabled }
     }
 }
@@ -57,6 +59,18 @@ impl<E: Element<PrepaintState = Option<gpui::Hitbox>> + InteractiveElement> A11y
 
     fn a11y_disabled(self, disabled: bool) -> Self::Output {
         self.map_inner(|inner| A11yDisabled::new(inner, disabled))
+    }
+}
+
+impl<E: Styled> Styled for A11yDisabled<E> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl<E: ParentElement> ParentElement for A11yDisabled<E> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = gpui::AnyElement>) {
+        self.inner.extend(elements);
     }
 }
 
