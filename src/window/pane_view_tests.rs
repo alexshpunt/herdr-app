@@ -546,9 +546,11 @@ export default class Probe extends View {
         this.observe_view_attempts(window, cx);
         assert!(!this.pane_view_attempts.contains_key("pane"), "the TUI destination finishes the switch");
 
-        // A terminal without GUI v2 support uses the per-pane legacy toggle.
+        // A Pi without Stereo uses the per-pane legacy toggle, not the upgrade refusal.
         let default = this.person.default_pane_view;
-        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "labels":{"herdr.view":"tui"}}));
+        let without_stereo = json!({"version":1,"pid":19,"session":"chat"});
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":19, "keep":true,
+            "labels":{"herdr.pi":without_stereo.to_string(), "herdr.view":"tui"}}));
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result, json!({"ok":true}));
         assert_eq!(this.written_views["t1"], "gui");

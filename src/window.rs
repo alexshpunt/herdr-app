@@ -8341,17 +8341,19 @@ fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Va
     if !renderer {
         return Some(("unavailable", "Update or install Stereo View in the Herdr App to use GUI v2."));
     }
-    let switch_contract = record["labels"]["herdr.stereo.switch"].as_str()
-        .and_then(|value| serde_json::from_str::<Value>(value).ok());
-    if !switch_contract.as_ref().is_some_and(|value| value["pid"].as_u64() == Some(pid) && value["contract"] == 1) {
-        return Some(("stereo-reload", "Reload Pi to update GUI v2: run /reload in the terminal."));
-    }
     if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
         return Some(("unavailable", reason));
     }
     if record["keep"] != true { return Some(("unavailable", "Open the saved session in a new Herdr pane to use GUI v2.")); }
     if pi["rpcCapable"] != 1 {
         return Some(("unavailable", "Reload this saved Pi with compatible GUI v2 extensions."));
+    }
+    // A Pi without Stereo keeps the legacy toggle fallback. Only a Pi that offers
+    // a GUI v2 handoff can have the old in-memory switch implementation.
+    let switch_contract = record["labels"]["herdr.stereo.switch"].as_str()
+        .and_then(|value| serde_json::from_str::<Value>(value).ok());
+    if !switch_contract.as_ref().is_some_and(|value| value["pid"].as_u64() == Some(pid) && value["contract"] == 1) {
+        return Some(("stereo-reload", "Reload Pi to update GUI v2: run /reload in the terminal."));
     }
     if pi["rpcDialog"] == true || record["status"] == "blocked" {
         return Some(("dialog", "Answer Pi’s open dialog before switching."));
