@@ -139,8 +139,8 @@ fn sidebar_peek_broker_loss(cx: &mut gpui::TestAppContext) {
         let pane = this.peek().unwrap().1.pane.clone();
         this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc.error"] = serde_json::Value::Null;
         this.sync(window, cx);
-        assert!(this.rpc_renderer_failed(&pane, cx), "the reloaded renderer failed");
-        assert!(this.render_rpc_recovery(&pane, cx).is_some());
+        assert!(this.copies[&format!("{pane}#view")].error.is_some(), "the transactional reload must fail");
+        assert!(this.render_rpc_recovery(&pane, cx).is_some(), "the failed reload must explain recovery");
         assert!(this.rpc_recovery.is_empty());
     });
 }
