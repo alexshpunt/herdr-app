@@ -20814,6 +20814,13 @@ declare module "gpui-base" {
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /** Controls one scrollable TextView after it has been rendered. */
+  export interface TextViewScrollHandle {
+    /** Scroll by a line, a viewport, or to an edge. Returns false if the view is not attached or scrollable. */
+    scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
+    release(): boolean;
+  }
+  export const TextViewScrollHandle: { new(): TextViewScrollHandle };
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
@@ -20832,6 +20839,8 @@ declare module "gpui-base" {
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /** Attach a retained handle for programmatic scrolling. */
+    scroll_handle(handle: TextViewScrollHandle): this;
     /**
      * Whether raw HTML in Markdown renders as HTML (the default). `false`
      * shows HTML tags and blocks as literal text. Markdown autolinks outside

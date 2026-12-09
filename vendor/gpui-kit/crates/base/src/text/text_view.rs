@@ -284,6 +284,7 @@ pub struct TextView {
     selectable: bool,
     selection_format: SelectionFormat,
     scrollable: bool,
+    scroll_handle: Option<TextViewScrollHandle>,
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
@@ -300,6 +301,65 @@ pub struct TextView {
     // HERDR: source-range highlights and settled selection reporting.
     source_highlights: Vec<(std::ops::Range<usize>, gpui::Hsla)>,
     selection_change_handler: Option<Rc<SelectionChangeHandlerFn>>,
+}
+
+/// A keyboard-sized movement in a scrollable [`TextView`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextViewScrollCommand {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// Controls the last scrollable text view attached with [`TextView::scroll_handle`].
+/// The handle does not keep the document alive.
+#[derive(Clone, Default)]
+pub struct TextViewScrollHandle {
+    target: Rc<std::cell::RefCell<Option<(gpui::WeakEntity<TextViewState>, gpui::WeakEntity<()>, Pixels)>>>,
+}
+
+impl TextViewScrollHandle {
+    /// Creates an unattached handle. Attach it to a scrollable text view during render.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Moves the attached view and requests a redraw. Returns false if it is unavailable.
+    pub fn scroll(&self, command: TextViewScrollCommand, cx: &mut App) -> bool {
+        let Some((weak, lease, line_height)) = self.target.borrow().clone() else {
+            return false;
+        };
+        let Some(_lease) = lease.upgrade() else {
+            return false;
+        };
+        let Some(state) = weak.upgrade() else {
+            return false;
+        };
+        state.update(cx, |state, cx| {
+            if !state.scrollable {
+                return false;
+            }
+            scroll_text_view(&state.list_state, command, line_height);
+            cx.notify();
+            true
+        })
+    }
+}
+
+fn scroll_text_view(list: &gpui::ListState, command: TextViewScrollCommand, line_height: Pixels) {
+    use TextViewScrollCommand::*;
+    let page = list.viewport_bounds().size.height;
+    match command {
+        Up => list.scroll_by(-line_height),
+        Down => list.scroll_by(line_height),
+        PageUp => list.scroll_by(-page),
+        PageDown => list.scroll_by(page),
+        Home => list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) }),
+        End => list.scroll_to_end(),
+    }
 }
 
 /// A plugin that can configure a [`TextView`].
@@ -341,6 +401,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
@@ -374,6 +435,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
@@ -407,6 +469,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
             code_block_highlighter: None,
@@ -510,6 +573,12 @@ impl TextView {
         F: Fn(Option<&TextViewSelection>, &mut Window, &mut App) + 'static,
     {
         self.selection_change_handler = Some(Rc::new(handler));
+        self
+    }
+
+    /// Attaches a handle for programmatic movement of this scrollable view.
+    pub fn scroll_handle(mut self, handle: &TextViewScrollHandle) -> Self {
+        self.scroll_handle = Some(handle.clone());
         self
     }
 
@@ -1052,11 +1121,22 @@ impl Element for TextView {
         // Cap the box at `n` body-text lines (the effective text style may be
         // refined by this view's own style, e.g. `.text_sm()`); hidden
         // overflow also clips descendant hitboxes to the box during prepaint.
-        let max_lines_cap = max_lines.map(|max_lines| {
-            let mut text_style = window.text_style();
-            text_style.refine(&self.style.text);
-            text_style.line_height_in_pixels(window.rem_size()) * max_lines as f32
-        });
+        let mut text_style = window.text_style();
+        text_style.refine(&self.style.text);
+        let line_height = text_style.line_height_in_pixels(window.rem_size());
+        let max_lines_cap = max_lines.map(|max_lines| line_height * max_lines as f32);
+        if let Some(handle) = &self.scroll_handle {
+            // A keyed lease dies when this element leaves the rendered tree, even
+            // when the document state is separately retained by its owner.
+            let lease = window.use_keyed_state(
+                SharedString::from(format!("{}/scroll-handle", self.id)),
+                cx,
+                |_, _| (),
+            );
+            *handle.target.borrow_mut() = self.scrollable.then(|| {
+                (state.downgrade(), lease.downgrade(), line_height)
+            });
+        }
 
         let mut el = div()
             .id(("text-view-scroll", state.entity_id()))
@@ -1069,6 +1149,31 @@ impl Element for TextView {
                 // a scrolling code block) in the bubble phase.
                 this.size_full()
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_key_down({
+                        let state = state.clone();
+                        let focus_handle = focus_handle.clone();
+                        move |event: &gpui::KeyDownEvent, window, cx| {
+                            // A focused child, such as a code editor, owns its keys.
+                            // GPUI dispatches global key bindings before this fallback.
+                            if !focus_handle.is_focused(window) || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let command = match event.keystroke.key.as_str() {
+                                "up" => TextViewScrollCommand::Up,
+                                "down" => TextViewScrollCommand::Down,
+                                "pageup" => TextViewScrollCommand::PageUp,
+                                "pagedown" => TextViewScrollCommand::PageDown,
+                                "home" => TextViewScrollCommand::Home,
+                                "end" => TextViewScrollCommand::End,
+                                _ => return,
+                            };
+                            state.update(cx, |state, cx| {
+                                scroll_text_view(&state.list_state, command, line_height);
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }
+                    })
             })
             .when_some(max_lines_cap, |this, cap| this.max_h(cap).overflow_hidden())
             .relative()
@@ -1297,6 +1402,7 @@ mod tests {
         StyleRefinement, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
         prelude::FluentBuilder as _, px, rems,
     };
+    gpui::actions!(text_view_navigation_test, [GlobalDown]);
 
     struct TextViewTestRoot {
         text_view: Entity<TextViewState>,
@@ -1991,6 +2097,177 @@ mod tests {
             .map(|i| format!("Block {i}: {}", "lorem ipsum dolor ".repeat(words)))
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    #[gpui::test]
+    fn focused_scrollable_document_accepts_navigation_at_both_bounds(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let document = document_of(5000, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| ScrollExtentTestRoot {
+            text_view: cx.new(|cx| TextViewState::markdown(&document, cx)),
+        });
+        let cx: &mut VisualTestContext = cx;
+        let state = root.read_with(cx, |root, _| root.text_view.clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        draw(cx);
+        cx.update(|window, cx| state.read(cx).focus_handle().clone().focus(window, cx));
+        draw(cx);
+        let offset = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |state, _| state.list_state().logical_scroll_top())
+        };
+        let press = |key: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(key);
+            draw(cx);
+        };
+
+        for key in ["up", "pageup", "home", "down", "pagedown", "end"] {
+            press("home", cx);
+            let top = offset(cx);
+            press(key, cx);
+            let at_top = offset(cx);
+            if ["up", "pageup", "home"].contains(&key) {
+                assert_eq!(at_top, top, "{key} at top");
+            } else {
+                assert_ne!(at_top, top, "{key} at top");
+            }
+
+            press("end", cx);
+            let bottom = offset(cx);
+            assert_ne!(bottom, top, "long document reaches the bottom");
+            press(key, cx);
+            let at_bottom = offset(cx);
+            if ["down", "pagedown", "end"].contains(&key) {
+                assert_eq!(at_bottom, bottom, "{key} at bottom");
+            } else {
+                assert_ne!(at_bottom, bottom, "{key} at bottom");
+            }
+        }
+        press("home", cx);
+        let top = offset(cx);
+        press("ctrl-down", cx);
+        assert_eq!(offset(cx), top, "modified keys are not captured");
+    }
+
+    #[gpui::test]
+    fn focused_descendant_keeps_navigation_keys(cx: &mut TestAppContext) {
+        struct Root {
+            text: Entity<TextViewState>,
+            child_focus: gpui::FocusHandle,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let child_focus = self.child_focus.clone();
+                div().w(px(400.)).h(px(200.)).child(
+                    TextView::new(&self.text)
+                        .scrollable(true)
+                        .code_block_actions(move |_, _, _| {
+                            div().id("focused-child").track_focus(&child_focus).child("Edit")
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let document = format!("```text\ncode\n```\n\n{}", document_of(100, 1));
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&document, cx)),
+            child_focus: cx.focus_handle(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            root.read(cx).child_focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        let state = root.read_with(cx, |root, _| root.text.clone());
+        let before = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        cx.simulate_keystrokes("down pagedown end home up pageup");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before);
+    }
+
+    #[gpui::test]
+    fn global_binding_precedes_text_view_navigation(cx: &mut TestAppContext) {
+        struct Root {
+            text: Entity<TextViewState>,
+            invoked: std::rc::Rc<std::cell::Cell<bool>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let invoked = self.invoked.clone();
+                div().id("global-binding-root").w(px(400.)).h(px(200.))
+                    .on_action(move |_: &GlobalDown, _, _| invoked.set(true))
+                    .child(TextView::new(&self.text).scrollable(true))
+            }
+        }
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new("down", GlobalDown, None)]);
+        });
+        let invoked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let document = document_of(100, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&document, cx)),
+            invoked: invoked.clone(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let focus = root.read(cx).text.read(cx).focus_handle().clone();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        let state = root.read_with(cx, |root, _| root.text.clone());
+        let before = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(invoked.get());
+        assert_eq!(state.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before);
+    }
+
+    #[gpui::test]
+    fn scroll_handle_moves_the_attached_view(cx: &mut TestAppContext) {
+        struct Root {
+            text: Entity<TextViewState>,
+            handle: super::TextViewScrollHandle,
+            visible: bool,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).when(self.visible, |root| {
+                    root.child(TextView::new(&self.text).scrollable(true).scroll_handle(&self.handle))
+                })
+            }
+        }
+        cx.update(crate::init);
+        let handle = super::TextViewScrollHandle::new();
+        let document = document_of(100, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&document, cx)),
+            handle: handle.clone(),
+            visible: true,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = root.read_with(cx, |root, _| root.text.clone());
+        let before = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        cx.update(|_, cx| assert!(handle.scroll(super::TextViewScrollCommand::End, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let after = state.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        assert_ne!(before, after);
+        cx.update(|_, cx| assert!(handle.scroll(super::TextViewScrollCommand::Home, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before);
+        root.update(cx, |root, cx| { root.visible = false; cx.notify(); });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!handle.scroll(super::TextViewScrollCommand::End, cx)));
     }
 
     /// Replacing a document with one that happens to have the *same* block

@@ -18,6 +18,7 @@ import {
   Switch,
   AnsiRows,
   TextView,
+  TextViewScrollHandle,
   Tabs,
   Tab,
   Progress,
@@ -263,6 +264,8 @@ export default class KitchenSink extends View {
     // Retained scroll handles
     this.scrollHandle = ScrollHandle.new();
     this.vListHandle = VirtualListScrollHandle.new();
+    this.textViewHandle = TextViewScrollHandle.new();
+    this.textViewHandle.scroll("home");
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
     this.scrollHandle.scroll_to_item(0);
@@ -603,6 +606,7 @@ export default class KitchenSink extends View {
     this.calendar.release();
     this.scrollHandle.release();
     this.vListHandle.release();
+    this.textViewHandle.release();
     this.dock.release();
     this.keyFocus.release();
     this.altFocus.release();
@@ -993,6 +997,7 @@ export default class KitchenSink extends View {
             TextView.markdown("ks-md", "**bold** `inline` [link](https://example.com)")
               .selectable(true)
               .scrollable(false)
+              .scroll_handle(this.textViewHandle)
               .raw_html(false)
               .static_code(true, 12)
               .unified_typography(true)

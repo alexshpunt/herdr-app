@@ -242,6 +242,43 @@ export default class RichText extends View {
 }
 
 #[gpui::test]
+fn text_view_scroll_handle_has_a_checked_script_lifecycle(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, TextViewScrollHandle, ScrollHandle } from "gpui-base";
+export default class RichText extends View {
+  init() {
+    this.scroll = TextViewScrollHandle.new();
+    if (this.scroll.scroll("end") !== false) throw new Error("unattached handle scrolled");
+    let invalid = false;
+    try { this.scroll.scroll("sideways"); } catch { invalid = true; }
+    if (!invalid) throw new Error("invalid command accepted");
+    const other = ScrollHandle.new();
+    invalid = false;
+    try { TextView.markdown("bad", "x").scroll_handle(other); } catch { invalid = true; }
+    if (!invalid) throw new Error("wrong handle accepted");
+    other.release();
+    const released = TextViewScrollHandle.new();
+    released.release();
+    invalid = false;
+    try { released.scroll("home"); } catch { invalid = true; }
+    if (!invalid) throw new Error("released handle accepted");
+  }
+  render() { return TextView.markdown("doc", "# Hello").scrollable(true).scroll_handle(this.scroll); }
+}
+"##;
+    let view_type = runtime.load_source("text-scroll.js", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
+    assert!(tree.contains("TextView markdown"), "{tree}");
+}
+
+#[gpui::test]
 fn ansi_rows_bridge_inspects_rows_and_builds_a_native_element(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
