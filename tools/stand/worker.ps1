@@ -3,7 +3,7 @@
 # It writes <run>.worker.json (stage, error) next to the run folder and exits 0 only when every check passed.
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9][a-z0-9-]{5,31}$')][string]$Id,
-    [Parameter(Mandatory=$true)][ValidateSet('states','settings')][string]$Scenario,
+    [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$AppSha256,
     [Parameter(Mandatory=$true)][string]$PdExe

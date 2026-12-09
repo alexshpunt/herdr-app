@@ -407,6 +407,11 @@ pub type HostFuture = Pin<Box<dyn Future<Output = HostResult> + Send>>;
 /// Builds one asynchronous call. Fallible so that argument checking can refuse
 /// before any work is scheduled.
 type HostAsyncFunction = Rc<dyn Fn(&HostArguments) -> Result<HostFuture, HostError>>;
+#[derive(Clone)]
+struct AsyncFunction {
+    body: HostAsyncFunction,
+    plain_records: bool,
+}
 
 /// One registered module: a name and the functions under it.
 #[derive(Clone)]
@@ -417,7 +422,7 @@ pub struct HostModule {
     functions: BTreeMap<String, HostFunction>,
     /// Sorted alongside `functions`, and disjoint from it: one name is either
     /// synchronous or asynchronous, never both.
-    async_functions: BTreeMap<String, HostAsyncFunction>,
+    async_functions: BTreeMap<String, AsyncFunction>,
     components: BTreeMap<String, ComponentFactory>,
     cancellation_values: BTreeMap<String, HostValue>,
     /// The module's TypeScript face, if the host wrote one. See
@@ -574,14 +579,25 @@ impl HostModule {
     /// signatures, so nothing stops a declaration from omitting the `Promise`
     /// and nothing catches it later either.
     pub fn async_function<F>(
-        mut self,
+        self,
         name: impl Into<String>,
         body: impl Fn(&HostArguments) -> Result<F, HostError> + 'static,
     ) -> Self
     where
         F: Future<Output = HostResult> + Send + 'static,
     {
-        let name = name.into();
+        self.register_async_function(name.into(), body, false)
+    }
+
+    fn register_async_function<F>(
+        mut self,
+        name: String,
+        body: impl Fn(&HostArguments) -> Result<F, HostError> + 'static,
+        plain_records: bool,
+    ) -> Self
+    where
+        F: Future<Output = HostResult> + Send + 'static,
+    {
         self.components.remove(&name);
         self.cancellation_values.remove(&name);
         // One name, one kind. Registering over the other table rather than
@@ -590,12 +606,35 @@ impl HostModule {
         self.functions.remove(&name);
         self.async_functions.insert(
             name,
-            Rc::new(move |arguments| {
-                let future = body(arguments)?;
-                Ok(Box::pin(future) as HostFuture)
-            }),
+            AsyncFunction {
+                body: Rc::new(move |arguments| {
+                    let future = body(arguments)?;
+                    Ok(Box::pin(future) as HostFuture)
+                }),
+                plain_records,
+            },
         );
         self
+    }
+
+    /// Like `async_function`, but every object argument, including nested
+    /// objects, must be a plain record before its properties cross the bridge.
+    /// Use for calls where a non-record object must not collapse to an empty record.
+    pub fn async_record_function<F>(
+        self,
+        name: impl Into<String>,
+        body: impl Fn(&HostArguments) -> Result<F, HostError> + 'static,
+    ) -> Self
+    where
+        F: Future<Output = HostResult> + Send + 'static,
+    {
+        self.register_async_function(name.into(), body, true)
+    }
+
+    pub(crate) fn requires_plain_records(&self, name: &str) -> bool {
+        self.async_functions
+            .get(name)
+            .is_some_and(|function| function.plain_records)
     }
 
     /// Registers an async function whose returned promise has `cancel()`.
@@ -798,10 +837,10 @@ impl HostModule {
         function: &str,
         arguments: &HostArguments,
     ) -> Result<HostFuture, HostError> {
-        let Some(body) = self.async_functions.get(function) else {
+        let Some(entry) = self.async_functions.get(function) else {
             return Err(self.no_such_function(function));
         };
-        body(arguments)
+        (entry.body)(arguments)
     }
 
     fn no_such_function(&self, function: &str) -> HostError {

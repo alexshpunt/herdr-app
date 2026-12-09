@@ -1270,6 +1270,13 @@ What's about the user, never a look:
   Open / Remove worktree still use Git's checkout list. No mod clones needed.
   The app does not read the TUI's config.toml; set its `[worktrees] directory`
   to the same place if both should create checkouts together.
+- `typography` holds optional Global overrides for `chat`, `activity` and `code`.
+  Each can set `family`, `size` (pt on Windows, logical px elsewhere) and
+  `line_height` (a multiplier). Omit individual fields to inherit family and
+  size or to use that category's default leading. Chat and Activity inherit
+  from Interface; Code inherits from Terminal. Existing layout font overrides
+  still win for the layout's Interface and Terminal fields. Mods read the
+  resulting roles from `typography()` (see [the contract](https://github.com/alexshpunt/herdr-app/blob/master/docs/typography.md)).
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the

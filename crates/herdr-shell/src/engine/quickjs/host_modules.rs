@@ -150,9 +150,18 @@ fn host_async_call<'js>(
     ctx: Ctx<'js>,
     module: String,
     function: String,
-    arguments: Rest<Argument>,
+    arguments: Rest<Value<'js>>,
 ) -> JsResult<Promise<'js>> {
-    let arguments = HostArguments::new(arguments.0.into_iter().map(|it| it.0));
+    let plain_records = host_modules::modules()
+        .get(&module)
+        .is_ok_and(|entry| entry.requires_plain_records(&function));
+    let ordinary = plain_records.then(|| Object::new(ctx.clone())).transpose()?;
+    let values = arguments
+        .0
+        .into_iter()
+        .map(|value| convert_argument(&ctx, value, 0, ordinary.as_ref()))
+        .collect::<JsResult<Vec<_>>>()?;
+    let arguments = HostArguments::new(values);
     // Argument checking happens here, on the main thread and inside the calling
     // script's scope, so a refusal is a thrown `TypeError` at the call site
     // rather than a rejected promise the script has to await to hear about.
@@ -397,6 +406,15 @@ impl<'js> FromJs<'js> for Argument {
 }
 
 pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> JsResult<HostValue> {
+    convert_argument(ctx, value, depth, None)
+}
+
+fn convert_argument<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    depth: usize,
+    ordinary: Option<&Object<'js>>,
+) -> JsResult<HostValue> {
     if depth > MAX_DEPTH {
         return Err(Exception::throw_type(
             ctx,
@@ -424,7 +442,7 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
             Exception::throw_range(ctx, "host array could not be reserved within memory limits")
         })?;
         for index in 0..length {
-            values.push(from_js(ctx, array.get(index)?, depth + 1)?);
+            values.push(convert_argument(ctx, array.get(index)?, depth + 1, ordinary)?);
         }
         return Ok(HostValue::Array(values));
     }
@@ -439,10 +457,28 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
         ));
     }
     if let Some(object) = value.as_object() {
+        if let Some(ordinary) = ordinary {
+            // The class check rejects boxed primitives, Date and proxies even
+            // if their prototype was changed. QuickJS only reads each live object's class ID.
+            let same_class = unsafe {
+                rquickjs::qjs::JS_GetClassID(object.as_value().as_raw())
+                    == rquickjs::qjs::JS_GetClassID(ordinary.as_value().as_raw())
+            };
+            if !same_class
+                || object
+                    .get_prototype()
+                    .is_some_and(|p| Some(p) != ordinary.get_prototype())
+            {
+                return Err(Exception::throw_type(
+                    ctx,
+                    "host record arguments must be plain objects",
+                ));
+            }
+        }
         let mut fields = Vec::new();
         for entry in object.props::<String, Value>() {
             let (key, value) = entry?;
-            fields.push((key, from_js(ctx, value, depth + 1)?));
+            fields.push((key, convert_argument(ctx, value, depth + 1, ordinary)?));
         }
         return Ok(HostValue::Object(fields));
     }
@@ -514,6 +550,27 @@ mod tests {
                 message.contains("array") && message.contains("limit"),
                 "{message}"
             );
+        });
+    }
+
+    #[test]
+    fn plain_record_policy_is_opt_in_and_checks_nested_values() {
+        let runtime = JsRuntime::new().expect("runtime");
+        let context = JsContext::full(&runtime).expect("context");
+        context.with(|ctx| {
+            let ordinary = Object::new(ctx.clone()).expect("ordinary object");
+            let value: Value = ctx.eval("({ nested: new Date(0) })").expect("date");
+            assert_eq!(
+                from_js(&ctx, value.clone(), 0).unwrap(),
+                HostValue::Object(vec![("nested".into(), HostValue::Object(vec![]))]),
+            );
+            assert!(matches!(
+                convert_argument(&ctx, value, 0, Some(&ordinary)),
+                Err(JsError::Exception),
+            ));
+            let _ = ctx.catch();
+            let value = ctx.eval("({ nested: Object.create(null) })").expect("record");
+            assert!(convert_argument(&ctx, value, 0, Some(&ordinary)).is_ok());
         });
     }
 
