@@ -1033,12 +1033,15 @@ The main ones:
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
-  `pane.view {view: "gui" | "tui" | "gui-v2" | "toggle", pane?, terminal?, recover?}`
-  (default target: the focused pane; GUI v1 and TUI preferences are kept in the
-  terminal label `herdr.view` and in `settings.json` as `default_pane_view`.
-  Terminals without a view label use that default, initially `tui`; an unavailable
-  GUI falls back to the terminal without changing the choice, also while
-  `herdr.view.unavailable` is set),
+  `pane.view {view: "gui" | "gui-v2" | "tui" | "toggle", pane?, terminal?, recover?}` (default target:
+  the focused pane; the choice is kept in the terminal label `herdr.view`. Switching
+  a pane does not change `settings.json` or `default_pane_view`. Terminals without a
+  view label use that default, initially `tui`; an unavailable GUI falls back to the
+  terminal without changing the choice, also while `herdr.view.unavailable` is set.
+  Before starting a new GUI v2 handoff, the App checks that the installed
+  Stereo View can load its GUI v2 composer and answer the renderer probe. With
+  `view: "tui"`, `recover: true` opens native Force TUI confirmation for an
+  eligible visible pane; only a person confirming it sends the request),
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard

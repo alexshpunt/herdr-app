@@ -11,6 +11,7 @@ pub(super) use ui::Overlay;
 const NO_RENDERER: &str = "GUI v2 renderer unavailable";
 const NO_REPLY: &str = "GUI v2 did not respond to the TUI switch";
 const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
+pub(super) const PROBE_SLOT: &str = "#stereo-rpc-probe";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Target {
@@ -138,11 +139,118 @@ enum RecoveryAction {
 impl AppWindow {
     pub(super) fn rpc_core_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         reset_after_core_reconnect(&mut self.rpc_recovery);
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
         if matches!(self.rpc_overlay, Some(Overlay::Menu(_))) {
             self.close_rpc_overlay(false, window, cx);
         }
         self.prune_rpc_overlay(window, cx);
+    }
+
+    fn rpc_probe_folder(&self) -> Option<&Found> {
+        self.view_mod("stereo-view").filter(|folder| {
+            folder.hint.rpc_probe == Some(1) && folder.hint.rpc_return_results().is_some()
+        })
+    }
+
+    /// One offscreen copy runs Stereo's probe, without starting Pi or attaching a route.
+    pub(super) fn sync_rpc_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let supported = self.rpc_probe_folder().is_some();
+        if self.copies.contains_key(PROBE_SLOT) == supported {
+            return false;
+        }
+        self.rpc_ready_probe = None;
+        if supported {
+            let copy = self.load(
+                Instance {
+                    name: "stereo-view".into(),
+                    props: json!({"view":"gui-v2", "rpcProbe":true}),
+                },
+                window,
+                cx,
+            );
+            self.copies.insert(PROBE_SLOT.into(), copy);
+        } else {
+            self.remove_copy(PROBE_SLOT, window, cx);
+        }
+        true
+    }
+
+    /// Without the App file watcher, the regular folder scan also leaves the
+    /// previous source behind when an embedded dependency changes.
+    pub(super) fn refresh_unwatched_rpc_probe(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_events.is_some() || !self.copies.contains_key(PROBE_SLOT) {
+            return;
+        }
+        let Some(folder) = self.rpc_probe_folder() else {
+            return;
+        };
+        let stamp = crate::files::mod_stamp(&folder.dir);
+        let previous = self
+            .mod_stamps
+            .borrow_mut()
+            .insert("stereo-view".into(), stamp.clone());
+        if previous.as_ref() != Some(&stamp) {
+            self.remove_copy(PROBE_SLOT, window, cx);
+        }
+    }
+
+    fn rpc_probe_generation(&self, cx: &App) -> Option<RendererGeneration> {
+        let folder = self.rpc_probe_folder()?;
+        let copy = self.copies.get(PROBE_SLOT)?;
+        if copy.error.is_some() {
+            return None;
+        }
+        if let Some(revision) = self
+            .file_events
+            .as_ref()
+            .and_then(|events| events.revision(&folder.dir))
+            && copy.source_revision != Some(revision)
+        {
+            return None;
+        }
+        let renderer = copy.renderer_generation(cx)?;
+        copy.rpc_return_version(renderer).map(|_| renderer)
+    }
+
+    pub(super) fn rpc_probe_ready(&self, cx: &App) -> bool {
+        self.rpc_probe_version(cx).is_some()
+    }
+
+    pub(super) fn rpc_probe_version(&self, cx: &App) -> Option<u32> {
+        let renderer = self.rpc_ready_probe?;
+        if self.rpc_probe_generation(cx) != Some(renderer) {
+            return None;
+        }
+        self.copies.get(PROBE_SLOT)?.rpc_return_version(renderer)
+    }
+
+    // Only the hidden copy's own reply attests to its current loaded incarnation.
+    fn apply_rpc_probe_ready(
+        &mut self,
+        renderer: RendererGeneration,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .copies
+            .get(PROBE_SLOT)
+            .is_none_or(|copy| copy.id != renderer.copy)
+        {
+            return false;
+        }
+        if self.rpc_probe_generation(cx) == Some(renderer) {
+            let ready = connected.then_some(renderer);
+            if self.rpc_ready_probe != ready {
+                self.rpc_ready_probe = ready;
+                self.publish_model(cx);
+                cx.notify();
+            }
+        }
+        true
     }
 
     pub(super) fn rpc_recovery_target(&self, pane: &str) -> Option<Target> {
@@ -205,6 +313,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.apply_rpc_probe_ready(renderer, connected, cx) {
+            return;
+        }
         let Some(pane) = self
             .copies
             .iter()
@@ -248,7 +359,7 @@ impl AppWindow {
                 self.close_rpc_overlay(true, window, cx);
             }
         }
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
         cx.notify();
     }
 
@@ -262,7 +373,7 @@ impl AppWindow {
     }
 
     pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
         let finished: Vec<_> = self
             .rpc_recovery
             .iter()
@@ -327,7 +438,7 @@ impl AppWindow {
                 self.close_rpc_overlay(restore_focus, window, cx);
             }
             if show_success {
-                self.open_overlay(mods::new_overlay_id(), json!({
+                self.open_overlay(format!("rpc-tui-success-{}", mods::new_overlay_id()), json!({
                     "kind": "toast", "notification": {
                         "title": "Back in TUI — same Pi session", "level": "success", "timeout": 3500
                     }
@@ -468,6 +579,7 @@ impl AppWindow {
         pane: String,
         mode: &'static str,
         recover: bool,
+        id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -533,9 +645,17 @@ impl AppWindow {
         let renderer = copy.renderer_generation(cx);
         // Silence from a legacy or independently reloaded renderer does not prove an outage.
         let version = renderer.and_then(|renderer| copy.rpc_return_version(renderer));
-        let Some(id) =
-            self.begin_view_attempt(&pane, &target.address, mode, version == Some(3), window, cx)
-        else {
+        let Some(id) = self.begin_view_attempt(
+            &pane,
+            &target.address,
+            mode,
+            pane_view_attempt::Correlation {
+                exact: version == Some(3),
+                followup_id: id,
+            },
+            window,
+            cx,
+        ) else {
             return;
         };
         let command = match (mode, version) {
@@ -551,7 +671,7 @@ impl AppWindow {
             }
         );
         if !mods::queue_command_to(copy_id, &command) {
-            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), cx);
+            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), window, cx);
             if mode == "tui" && !previous_force {
                 self.rpc_recovery.insert(
                     pane,
@@ -613,7 +733,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.observe_view_attempts(cx);
+                this.observe_view_attempts(window, cx);
                 let Some(Stage::Graceful {
                     request: pending,
                     attempt,
@@ -625,7 +745,7 @@ impl AppWindow {
                     return;
                 }
                 let attempt = attempt.clone();
-                this.finish_view_attempt(&pane, &attempt, "unknown", None, cx);
+                this.finish_view_attempt(&pane, &attempt, "unknown", None, window, cx);
                 if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
                     entry.stage = if legacy {
                         Stage::Available(NO_REPLY)
@@ -735,7 +855,7 @@ impl AppWindow {
             _ => None,
         };
         if let Some((result, reason)) = completion {
-            self.finish_view_attempt(&pane, request, result, reason, cx);
+            self.finish_view_attempt(&pane, request, result, reason, window, cx);
         }
         let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
             return;
@@ -771,10 +891,15 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub(super) fn retire_failed_rpc_reload(&mut self, pane: &str, cx: &mut Context<Self>) {
+    pub(super) fn retire_failed_rpc_reload(
+        &mut self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A transactional reload keeps the old JS generation alive on failure,
         // but the old relay streams have already been closed.
-        self.retire_renderer_bound_view_attempt(pane, cx);
+        self.retire_renderer_bound_view_attempt(pane, window, cx);
         if self
             .rpc_recovery
             .get(pane)
@@ -814,7 +939,7 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         // An older CLI attempt cannot report the result of a separate Force operation.
-        self.retire_view_attempt(pane, cx);
+        self.retire_view_attempt(pane, window, cx);
         self.rpc_recovery.insert(
             pane.to_owned(),
             Recovery {
@@ -843,7 +968,7 @@ impl AppWindow {
         };
         // Belt and suspenders: an older view-verification caller must not
         // mistake the result of a separately confirmed Force for its own.
-        self.retire_view_attempt(pane, cx);
+        self.retire_view_attempt(pane, window, cx);
         let operation = expected.clone();
         let entry = self
             .rpc_recovery

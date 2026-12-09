@@ -100,18 +100,28 @@ impl EventLines {
 
     /// Candidates for ownership reads, newest finished first.
     pub fn finished_helpers(&self) -> Value {
-        let mut records: Vec<&Value> = self.terminals.iter().filter(|t| {
-            t["state"] == "finished"
-                && t["address"].as_str().is_some_and(|s| !s.is_empty())
-                && (t.pointer("/labels/herdr.helper-owner").and_then(Value::as_str).is_some()
-                    || t.pointer("/labels/herdr.pi").and_then(Value::as_str).is_some())
+        let mut records: Vec<Value> = self.terminals.iter().filter_map(|t| {
+            if t["state"] != "finished" || !t["address"].as_str().is_some_and(|s| !s.is_empty()) {
+                return None;
+            }
+            let mut t = t.clone();
+            crate::agents::project_exit_fallback(&mut t);
+            (t["dormant_pi_session"].is_string()
+                || t["labels"]["herdr.helper-owner"].is_string()
+                || t["labels"]["herdr.pi"].is_string()).then_some(t)
         }).collect();
         records.sort_by(|a, b| b["finished_ms"].as_u64().unwrap_or(0).cmp(&a["finished_ms"].as_u64().unwrap_or(0))
             .then_with(|| a["address"].as_str().cmp(&b["address"].as_str())));
-        Value::Array(records.into_iter().map(|t| json!({
-            "address": t["address"], "name": t["name"], "state": t["state"],
-            "labels": t["labels"], "finished_ms": t["finished_ms"]
-        })).collect())
+        Value::Array(records.into_iter().map(|t| {
+            let mut record = json!({
+                "address": t["address"], "name": t["name"], "state": t["state"],
+                "labels": t["labels"], "finished_ms": t["finished_ms"]
+            });
+            if t["dormant_pi_session"].is_string() {
+                record["dormant_pi_session"] = t["dormant_pi_session"].clone();
+            }
+            record
+        }).collect())
     }
 
     /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
@@ -239,10 +249,13 @@ impl EventLines {
         let at = self.terminals.iter().position(|t| &t["address"] == address);
         let whole = match kind {
             "created" | "restarted" => Some(data),
-            "labels" => data.get("record"),
+            "labels" | "exit_fallback_started" => data.get("record"),
             _ => None,
         };
         if let Some(record) = whole {
+            if kind == "exit_fallback_started" && let Some(address) = address.as_str() {
+                self.pi_crashes.remove(address);
+            }
             match at {
                 Some(i) => {
                     let prev = &self.terminals[i];
@@ -332,6 +345,9 @@ impl EventLines {
             "labels" => set(&["labels"]),
             "keep" => {
                 t["keep"] = data["keep"].clone();
+                if data.get("exit_fallback_started").is_some_and(Value::is_null) {
+                    t.as_object_mut().map(|record| record.remove("exit_fallback_started"));
+                }
                 if let Some(recover) = data.get("recover") {
                     // A core with the durable record may send the record itself: its command is what recovers.
                     t["recover"] = recover.get("command").unwrap_or(recover).clone();
@@ -418,6 +434,14 @@ pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.get", "te
 /// The core's hello feature for the durable recovery record (`terminal.run` and `terminal.keep`
 /// take `recover: {command, folder, env}`). Without it the old one-shot `recover` argv stays in use.
 pub const RECOVERY_RECORD: &str = "recovery_record";
+/// Core can hand the same kept PTY to a login shell after the root process exits.
+const EXIT_FALLBACK: &str = "exit_fallback";
+/// Require readiness and correct handoff of the inherited fence as well as a shell fallback.
+const LOGIN_EXIT_FALLBACK_FEATURES: &[&str] = &[
+    EXIT_FALLBACK,
+    "exit_fallback_ready",
+    "exit_fallback_fenced_recovery",
+];
 
 /// What an agent launch tells the core about bringing the agent back: the terminal's name and,
 /// for a Pi, the command that reopens it before the Pi itself has set a better one.
@@ -426,6 +450,8 @@ pub struct Relaunch {
     pub name: Option<String>,
     /// The Pi launch without its first task message and with `--herdr-workflow-recovery`.
     pub command: Option<Vec<String>>,
+    /// The target's own interactive shell, armed before the first Pi starts.
+    pub exit_shell: Option<Vec<String>>,
 }
 
 impl Relaunch {
@@ -433,7 +459,14 @@ impl Relaunch {
     /// with it (see `pi_install::recovery_env`); another machine's core has its own.
     fn record(&self, folder: &Option<String>, on: Option<&str>) -> Option<Value> {
         let command = self.command.as_ref().filter(|command| !command.is_empty())?;
-        let mut record = json!({"command": command, "env": crate::pi_install::recovery_env(on, std::env::vars())});
+        // The target's login launcher reconstructs its own environment, even
+        // when this App calls a WSL Core its local machine.
+        let env = if self.exit_shell.is_some() {
+            json!({})
+        } else {
+            crate::pi_install::recovery_env(on, std::env::vars())
+        };
+        let mut record = json!({"command": command, "env": env});
         if let Some(folder) = folder.as_deref().filter(|folder| !folder.is_empty()) { record["folder"] = json!(folder); }
         Some(record)
     }
@@ -741,13 +774,25 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some(feature)))
     }
 
+    /// Only the Core on this connection can safely authorize a direct chat launch.
+    pub fn supports_login_exit_fallback(&self) -> bool {
+        LOGIN_EXIT_FALLBACK_FEATURES.iter().all(|feature| self.supports(feature))
+    }
+
     pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
         self.terminal_get_timeout(address, fields, Duration::from_secs(10))
     }
 
     pub fn terminal_get_timeout(&self, address: &str, fields: &[&str], timeout: Duration) -> Result<Value> {
         let mut params = json!({"terminal":address});
-        if self.supports("terminal_get_fields") {
+        let pi_identity = fields.contains(&"labels") && fields.contains(&"pid");
+        // Projected Pi reads must include the fact that its process exited. A
+        // remote peer may not know this field even when the viewer's Core does.
+        if self.supports("terminal_get_fields") && !(pi_identity && address.contains('/')) {
+            let mut fields = fields.to_vec();
+            if pi_identity && self.supports(EXIT_FALLBACK) && !fields.contains(&"exit_fallback_started") {
+                fields.push("exit_fallback_started");
+            }
             params["fields"] = json!(fields);
         }
         self.call_timeout("terminal.get", params, timeout)
@@ -801,7 +846,15 @@ impl Core {
     pub fn run_agent(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, relaunch: &Relaunch) -> Result<String> {
         let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
-        // Released cores ignore unknown parameters, including when forwarding to another machine.
+        if let Some(shell) = &relaunch.exit_shell {
+            // Launch preparation can outlive an App reconnect. Revalidate on
+            // this exact connection before sending the prepared command.
+            if on.is_some() || !self.supports_login_exit_fallback() {
+                bail!("This Core connection cannot start a direct Pi chat. Try opening the chat again.");
+            }
+            params["exit_fallback"] = json!({"argv":shell, "env_policy":"login"});
+        }
+        // Released cores ignore unknown display and size parameters.
         if let Some((cols, rows)) = size {
             params["size"] = json!({"cols": cols, "rows": rows});
         }
@@ -1068,6 +1121,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_fallback_replaces_the_terminal_record_without_removing_it() {
+        let before = json!({"address":"t4","state":"live","pid":77,"status":{"state":"working","app":"pi"}});
+        let after = json!({"address":"t4","state":"live","pid":80,"argv":["/bin/bash","-li"],
+            "exit_fallback_started":{"previous_pid":77,"exit":{"code":0,"signal":null}}});
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[before]}));
+        assert!(lines.apply(&json!({"type":"exit_fallback_started","terminal":"t4","data":{
+            "record":after, "exit":{"code":0,"signal":null}
+        }})));
+        assert_eq!(lines.live()["terminals"], json!([after]));
+    }
+
+    #[test]
     fn sleeping_terminals_remain_in_order_and_follow_wake_events() {
         let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [
             {"address":"t1", "state":"live", "pid":7},
@@ -1174,6 +1239,24 @@ mod tests {
         lines.push(event(3, "removed", json!({})).as_bytes());
         assert_eq!(lines.finished_helpers()[0]["address"], "ttamed");
         lines.push(format!("{}\n", json!({"method":"missed","params":{"seq":4,"terminals":[]}})).as_bytes());
+        assert_eq!(lines.finished_helpers(), json!([]));
+    }
+
+    #[test]
+    fn retained_shell_keeps_its_session_after_holder_loss_and_reports_it_on_close() {
+        let labels = json!({"herdr.retained-pi":json!({"version":1,"pid":17,"session":"saved-chat"}).to_string()});
+        let marker = json!({"previous_pid":17,"exit":{"code":0,"signal":null}});
+        let mut lines = EventLines::new(&json!({"terminals":[{"address":"t1","state":"live","pid":18,"labels":labels,"exit_fallback_started":marker}]}));
+        let event = |kind, data| json!({"terminal":"t1","type":kind,"data":data});
+        lines.apply(&event("lost", json!({"reason":"lost_holder"})));
+        lines.apply(&event("restarted", json!({"address":"t1","state":"live","pid":19,"labels":labels,"exit_fallback_started":marker})));
+        lines.apply(&event("keep", json!({"keep":true})));
+        lines.apply(&event("finished", json!({"reason":"closed","finished_ms":100})));
+        let finished = lines.finished_helpers();
+        assert_eq!(finished[0]["dormant_pi_session"], "saved-chat");
+        assert!(finished[0]["labels"]["herdr.pi"].is_null());
+
+        lines.apply(&event("keep", json!({"keep":true,"exit_fallback_started":null})));
         assert_eq!(lines.finished_helpers(), json!([]));
     }
 
@@ -1361,21 +1444,22 @@ mod tests {
         (Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(child), lost }, frames)
     }
 
-    /// Answers the next `count` requests with `reply(params)` and returns the params it saw.
+    /// Answers the expected launches and returns the params they carried.
     fn answer(core: &Core, frames: mpsc::Receiver<Vec<u8>>, count: usize, reply: impl Fn(&Value) -> Result<Value, Value> + Send + 'static) -> std::thread::JoinHandle<Vec<Value>> {
         let routes = core.routes.clone();
         std::thread::spawn(move || (0..count).map(|_| {
             let frame = frames.recv().unwrap();
             let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
             assert_eq!(request["method"], "terminal.run");
-            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(reply(&request["params"])).unwrap();
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                .send(reply(&request["params"])).unwrap();
             request["params"].clone()
         }).collect())
     }
 
     #[test]
     fn an_agent_start_carries_its_name_and_the_recovery_record_only_for_a_core_that_has_it() {
-        let relaunch = Relaunch { name: Some("Exec LPT-2249".into()), command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]) };
+        let relaunch = Relaunch { name: Some("Exec LPT-2249".into()), command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]), ..Relaunch::default() };
         for (hello, durable) in [(json!({"features": ["recovery_record"]}), true), (json!({"features": []}), false)] {
             let (core, frames) = fixture_core(hello);
             let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
@@ -1393,8 +1477,50 @@ mod tests {
     }
 
     #[test]
+    fn local_recovery_readiness_alone_does_not_enable_login_exit_fallback() {
+        let (core, _frames) = fixture_core(json!({"features":["exit_fallback","exit_fallback_ready"]}));
+        assert!(!core.supports_login_exit_fallback());
+    }
+
+    #[test]
+    fn prepared_login_launch_cannot_cross_to_an_unsupported_connection() {
+        let relaunch = Relaunch { exit_shell: Some(vec!["/bin/bash".into(), "-li".into()]), ..Relaunch::default() };
+        for (on, features) in [
+            (None, json!(["exit_fallback", "exit_fallback_ready"])),
+            (Some("ssh-peer"), json!(["exit_fallback", "exit_fallback_ready", "exit_fallback_fenced_recovery"])),
+        ] {
+            let (core, frames) = fixture_core(json!({"features":features}));
+            let error = core.run_agent(vec!["pi".into()], None, json!({}), on, None, json!({}), &relaunch).unwrap_err();
+            assert!(error.to_string().contains("cannot start a direct Pi chat"));
+            assert!(matches!(frames.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn local_capabilities_enable_run_to_arm_its_shell_atomically() {
+        let (core, frames) = fixture_core(json!({"features":["recovery_record","exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}));
+        assert!(core.supports_login_exit_fallback());
+        let peer = answer(&core, frames, 1, |_| Ok(json!({"address":"t3"})));
+        let argv = ["/bin/sh", "/private/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"].map(str::to_owned);
+        let relaunch = Relaunch {
+            name: None,
+            command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
+            exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
+        };
+        let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
+        assert_eq!(address, "t3");
+        let calls = peer.join().unwrap();
+        let launch = &calls[0];
+        assert!(launch["on"].is_null());
+        assert_eq!(launch["keep"], true);
+        assert_eq!(launch["exit_fallback"], json!({"argv":["/bin/zsh","-li"],"env_policy":"login"}));
+        assert_eq!(launch["recover"]["env"], json!({}));
+        assert_eq!(launch["recover"]["command"][1], "/private/login-exec.sh");
+    }
+
+    #[test]
     fn a_taken_name_gets_the_next_spelling_and_at_last_no_name() {
-        let relaunch = Relaunch { name: Some("conductor".into()), command: None };
+        let relaunch = Relaunch { name: Some("conductor".into()), ..Relaunch::default() };
         let (core, frames) = fixture_core(Value::Null);
         let taken = |params: &Value| match params["name"].as_str() {
             Some("conductor" | "conductor-2") => Err(json!({"message": "a live terminal is already named", "data": {"kind": "name_taken"}})),

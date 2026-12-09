@@ -8,7 +8,7 @@ import { requestAgentMessage } from '../ipc.mjs';
 import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const clientModule=version=>`import {readFile,writeFile} from 'node:fs/promises';
-export { workflowSelectionError } from ${JSON.stringify(new URL('../client.mjs', import.meta.url).href)};
+export { CoreRpc, workflowSelectionError } from ${JSON.stringify(new URL('../client.mjs', import.meta.url).href)};
 const label=new URL('./label.json',import.meta.url);
 const viewLabels=new URL('./view-labels.json',import.meta.url);
 const readViewLabels=async()=>JSON.parse(await readFile(viewLabels,'utf8').catch(()=>'{}'));
@@ -36,7 +36,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
  const prior=new Map(['HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PI_CODING_AGENT_DIR'].map(key=>[key,process.env[key]]));
  let session;
  try {
-  for(const file of ['index.ts','orchestration.mjs','ipc.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs','workflow-prompt.mjs','interrupted-turn.mjs','pane-handoff.mjs','pane-input-fence.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
+  for(const file of ['index.ts','orchestration.mjs','ipc.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs','workflow-prompt.mjs','interrupted-turn.mjs','pane-handoff.mjs','pane-input-fence.mjs','recovery-record.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
   await writeFile(path.join(root,'client.mjs'),clientModule('first'));
   process.env.HC_TERMINAL_ID='fixture';process.env.HC_TERMINAL_SOCKET='fixture';process.env.PI_CODING_AGENT_DIR=root;
   const bus=createEventBus(),settings=SettingsManager.inMemory();

@@ -40,12 +40,70 @@ pub fn removal_tab(
     }
     Err("The agent ended, but its tab changed during removal. The tab was retained.".into())
 }
-pub fn pi_label(record: &Value) -> Option<Value> {
-    let label: Value = serde_json::from_str(record["labels"]["herdr.pi"].as_str()?).ok()?;
+fn fallback_previous_pid(record: &Value) -> Option<u64> {
+    record["exit_fallback_started"]["previous_pid"].as_u64()
+}
+
+fn label_json(record: &Value, key: &str) -> Option<Value> {
+    serde_json::from_str(record["labels"][key].as_str()?).ok()
+}
+
+fn checked_pi_identity(label: Value) -> Option<Value> {
     (label["version"] == 1
         && label["pid"].as_u64().is_some()
         && label["session"].as_str().is_some_and(|s| !s.is_empty()))
     .then_some(label)
+}
+
+fn raw_pi_label(record: &Value) -> Option<Value> {
+    checked_pi_identity(label_json(record, "herdr.pi")?)
+}
+
+fn was_pi_owner(label: &Value, pid: u64) -> bool {
+    label["pid"].as_u64() == Some(pid) || label["rpcOwner"].as_u64() == Some(pid)
+}
+
+pub fn pi_label(record: &Value) -> Option<Value> {
+    let pi = raw_pi_label(record)?;
+    (!fallback_previous_pid(record).is_some_and(|pid| was_pi_owner(&pi, pid))).then_some(pi)
+}
+
+/// Retain the old Pi's placement without assigning its route to the shell.
+/// A new foreground Pi inside the shell is independent of the retained one.
+pub fn project_exit_fallback(record: &mut Value) {
+    let Some(pid) = fallback_previous_pid(record) else { return };
+    let exited_pi = raw_pi_label(record).filter(|label| was_pi_owner(label, pid));
+    let retained = label_json(record, "herdr.retained-pi").and_then(checked_pi_identity)
+        .filter(|label| label["pid"].as_u64() == Some(pid));
+    if let Some(pi) = retained.as_ref().or(exited_pi.as_ref()) {
+        record["dormant_pi_session"] = pi["session"].clone();
+        record["dormant_pi_pid"] = pid.into();
+    }
+
+    let exited_rpc = label_json(record, "herdr.rpc").is_some_and(|route| route["owner"].as_u64() == Some(pid));
+    let exited_stereo = label_json(record, "herdr.stereo.bridge").is_some_and(|bridge| bridge["pid"].as_u64() == Some(pid));
+    let exited_project = label_json(record, "herdr.project").is_some_and(|project| project["pid"].as_u64() == Some(pid));
+    if let Some(labels) = record["labels"].as_object_mut() {
+        if exited_pi.is_some() {
+            labels.remove("herdr.pi");
+        }
+        if exited_rpc || exited_pi.is_some() {
+            labels.remove("herdr.rpc.transition");
+            labels.remove("herdr.rpc.error");
+            if labels.get("herdr.view").and_then(Value::as_str) == Some("gui-v2") {
+                labels.remove("herdr.view");
+            }
+        }
+        if exited_rpc {
+            labels.remove("herdr.rpc");
+        }
+        if exited_stereo {
+            labels.remove("herdr.stereo.bridge");
+        }
+        if exited_project {
+            labels.remove("herdr.project");
+        }
+    }
 }
 
 fn report(record: &Value) -> &Value {
@@ -171,7 +229,8 @@ pub fn current_pi(record: &Value) -> bool {
 }
 
 pub fn is_pi(record: &Value) -> bool {
-    current_pi(record) || sleeping_pi(record) || report(record)["app"] == "pi"
+    current_pi(record) || sleeping_pi(record)
+        || (fallback_previous_pid(record).is_none() && report(record)["app"] == "pi")
 }
 
 const CLOSED_BY: &str = "herdr.closed_by";
@@ -999,6 +1058,77 @@ mod tests {
             assert_eq!(error.can_retry(), can_retry, "unexpected delivery certainty for {code}/{timed_out}/{stdout}");
             assert_eq!(seen.try_iter().count(), 1);
         }
+    }
+
+    #[test]
+    fn a_replacement_shell_retains_the_saved_session_without_exposing_a_pi_route() {
+        let mut shell = record();
+        shell["pid"] = json!(113);
+        shell["foreground"] = Value::Null;
+        shell["status"] = Value::Null;
+        shell["argv"] = json!(["/bin/bash", "-li"]);
+        shell["exit_fallback_started"] = json!({"previous_pid":7,"exit":{"code":null,"signal":9}});
+        shell["labels"]["herdr.rpc.transition"] = json!("Waiting for Pi");
+        shell["labels"]["herdr.space"] = json!("project");
+        assert!(pi_label(&shell).is_none());
+        assert!(!is_pi(&shell));
+        project_exit_fallback(&mut shell);
+        assert_eq!(shell["dormant_pi_session"], "s1");
+        assert_eq!(shell["labels"]["herdr.space"], "project");
+        assert!(shell["labels"].get("herdr.pi").is_none());
+        assert!(shell["labels"].get("herdr.rpc.transition").is_none());
+    }
+
+    #[test]
+    fn fallback_shell_retains_the_original_session_when_restarted_or_running_another_pi() {
+        let mut shell = record();
+        shell["pid"] = json!(113);
+        shell["foreground"] = Value::Null;
+        shell["status"] = Value::Null;
+        shell["exit_fallback_started"] = json!({"previous_pid":7,"exit":{"code":0,"signal":null}});
+        shell["labels"]["herdr.retained-pi"] = json!(json!({"version":1,"pid":7,"session":"s1"}).to_string());
+        shell["labels"]["herdr.right-click"] = json!("program");
+        shell["labels"]["herdr.rpc"] = json!(json!({"owner":7,"pid":9}).to_string());
+        shell["labels"]["herdr.stereo.bridge"] = json!(json!({"v":1,"pid":7}).to_string());
+
+        // Reconnecting gets the raw Core record again, with another shell PID.
+        let mut restarted = shell.clone();
+        restarted["pid"] = json!(114);
+        restarted["foreground"] = json!({"pid":7});
+        assert!(validate_identity(&restarted, &json!({"pid":7,"session":"s1"})).is_err());
+        project_exit_fallback(&mut restarted);
+        assert_eq!(restarted["dormant_pi_session"], "s1");
+        assert_eq!(restarted["dormant_pi_pid"], 7);
+        assert!(restarted["labels"].get("herdr.pi").is_none());
+        assert!(restarted["labels"].get("herdr.rpc").is_none());
+        assert!(restarted["labels"].get("herdr.stereo.bridge").is_none());
+        assert_eq!(restarted["labels"]["herdr.right-click"], "program");
+
+        shell["foreground"] = json!({"pid":8,"argv":["pi"]});
+        shell["status"] = json!({"app":"pi","state":"idle"});
+        shell["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":8,"session":"s2","startup":"started"}).to_string());
+        shell["labels"]["herdr.stereo.bridge"] = json!(json!({"v":1,"pid":8}).to_string());
+        let next = json!({"pid":8,"session":"s2"});
+        assert!(validate_identity(&shell, &next).is_ok());
+        project_exit_fallback(&mut shell);
+        assert_eq!(shell["dormant_pi_session"], "s1");
+        assert_eq!(shell["dormant_pi_pid"], 7);
+        assert!(shell["labels"].get("herdr.rpc").is_none());
+        assert!(shell["labels"].get("herdr.stereo.bridge").is_some());
+        assert!(is_pi(&shell));
+        assert!(validate_identity(&shell, &next).is_ok());
+        assert_eq!(summary("t1", &shell, None)["session"], "s2");
+    }
+
+    #[test]
+    fn a_recovery_without_an_exit_fallback_still_owns_its_session() {
+        let mut waking = record();
+        waking["pid"] = json!(7);
+        waking["state"] = json!("asleep");
+        waking["labels"]["herdr.retained-pi"] = json!(json!({"version":1,"pid":7,"session":"s1"}).to_string());
+        assert!(validate_sleeping_identity(&waking, &json!({"pid":7,"session":"s1"})).is_ok());
+        project_exit_fallback(&mut waking);
+        assert!(waking.get("dormant_pi_session").is_none());
     }
 
     #[test]
