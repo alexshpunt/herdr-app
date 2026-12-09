@@ -463,7 +463,7 @@ impl AppWindow {
                 )
                 .when_some(disabled_reason, |row, reason| {
                     row.aria_description(reason)
-                        .child(div().type_role("sidebar.caption").child(reason))
+                        .child(div().type_role("settings.help").child(reason))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.rpc_menu_is(&force_frame)
@@ -817,11 +817,11 @@ fn cycle_focus<'a>(
 }
 
 fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
-    let scale = ui_scale::typography();
-    let line_height = px(scale.roles["settings.label"]
+    let typography = ui_scale::typography();
+    let line_height = px(typography.roles["settings.label"]
         .line_height_dip
-        .expect("interface role has line height")
-        * scale.zoom);
+        .expect("settings.label has a line height")
+        * typography.zoom);
     div()
         .id(id)
         .role(Role::ListItem)
@@ -844,7 +844,7 @@ fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
                         .bg(c("foreground")),
                 ),
         )
-        .child(div().min_w_0().line_height(line_height).child(text))
+        .child(div().min_w_0().type_role("settings.label").child(text))
 }
 
 fn menu_row(
