@@ -9684,23 +9684,25 @@ export default class Controls extends View {
     return v_flex()
       .child(div().id("disabled-div").role("button").accessibility_label("Disabled div").disabled(true).w(100).h(40))
       .child(div().id("enabled-div").role("button").accessibility_label("Enabled div").disabled(false).w(100).h(40))
+      .child(div().id("disabled-scroll").role("button").accessibility_label("Disabled scroll").disabled(true).overflow_y_scrollbar().w(100).h(40))
+      .child(div().id("enabled-scroll").role("button").accessibility_label("Enabled scroll").disabled(false).overflow_y_scrollbar().w(100).h(40))
       .child(Button.new("disabled-button").accessibility_label("Disabled button").disabled(true).w(100).h(40))
       .child(Button.new("enabled-button").accessibility_label("Enabled button").disabled(false).w(100).h(40));
   }
 }
 "#;
     let view_type = runtime.load_source("disabled-semantics", source).expect("load");
-    let window = cx.add_window(|_, _| Empty);
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
-    let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
-    draw(&mut context, &view);
+    let (_view, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
     let nodes = context.update(|window, _| window.a11y_snapshot());
-    for (label, disabled) in [("Disabled div", true), ("Enabled div", false), ("Disabled button", true), ("Enabled button", false)] {
+    for (label, disabled) in [("Disabled div", true), ("Enabled div", false), ("Disabled scroll", true), ("Enabled scroll", false), ("Disabled button", true), ("Enabled button", false)] {
         let node = nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("missing {label}: {nodes:?}"));
         assert_eq!(node.disabled, disabled, "wrong disabled state for {label}");
     }
-    gpui::force_a11y_active(false);
 }
 
 /// An unknown role is silence in the accessibility tree, which is exactly what
