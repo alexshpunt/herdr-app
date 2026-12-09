@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -264,6 +264,49 @@ test('ownership IPC cannot dispatch after validation if the client disconnected 
   finishValidation();
   assert.equal((await pending).state, 'refused');
   assert.equal(dispatched, 0);
+});
+
+test('pane handoff distinguishes a legacy IPC refusal from a lost reply', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-legacy-pane-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  const socket = process.platform === 'win32' ? `\\\\.\\pipe\\herdr-${path.basename(cwd)}` : path.join(cwd, 'pi.sock');
+  const label = { version: 1, pid: 7, session: 'saved', socket,
+    token: 'fixture-token', node: process.execPath, request: path.join(cwd, 'published-203', 'request.mjs'), hc: process.execPath };
+  const record = { address: 't1', pid: label.pid, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
+  await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
+  let reply = true;
+  const ipc = createServer(client => {
+    let line = '';
+    client.setEncoding('utf8');
+    client.on('data', chunk => {
+      line += chunk;
+      if (!line.includes('\n')) return;
+      const request = JSON.parse(line);
+      assert.equal(request.action, 'pane-rpc');
+      assert.equal(request.resultVersion, 3);
+      if (reply) client.end(JSON.stringify({ error: 'fixture legacy refusal' }) + '\n');
+      else client.destroy();
+    });
+  });
+  ipc.listen(socket);
+  await once(ipc, 'listening');
+  t.after(() => new Promise(resolve => ipc.close(resolve)));
+  async function run() {
+    const child = spawn(process.execPath, [cli, 't1', '7', 'saved', process.execPath], { cwd });
+    const closed = once(child, 'close');
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.resume();
+    child.stdin.end(JSON.stringify({ action: 'pane-rpc', resultVersion: 3 }));
+    const [exit] = await closed;
+    return { exit, stdout };
+  }
+  const refused = await run();
+  assert.equal(refused.exit, 0);
+  assert.deepEqual(JSON.parse(refused.stdout), { outcome: 'legacy-refused', reason: 'fixture legacy refusal' });
+  reply = false;
+  assert.deepEqual(await run(), { exit: 1, stdout: '' });
 });
 
 test('machine.exec helper preserves the exact App address and ownership reply across local IPC', async t => {

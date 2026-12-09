@@ -261,7 +261,7 @@ async function discoverPiRuntime(searchPath = process.env.PATH || '', platform =
       await fs.writeFile(entryStage, entrypoint, { mode: 0o600, flag: 'wx' });
       await fs.rename(entryStage, entry);
     }
-    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime, node: process.execPath }) + '\n');
+    process.stdout.write('\nherdr-pi-install:' + JSON.stringify({ state: 'ready', path: target, revision, changed, ...runtime, node: process.execPath, request: path.join(snapshot, 'request.mjs') }) + '\n');
   } finally {
     try {
       await fs.rm(stage, { recursive: true, force: true });
@@ -303,7 +303,7 @@ struct Install {
 enum State {
     #[default]
     Pending,
-    Installing { recovery_node: Option<String> },
+    Installing { recovery_node: Option<String>, request_helper: Option<String> },
     Ready {
         features: Features,
         receipt: Value,
@@ -319,7 +319,14 @@ impl State {
     fn recovery_node(&self) -> Option<&str> {
         match self {
             Self::Ready { receipt, .. } => receipt["node"].as_str().filter(|path| !path.is_empty()),
-            Self::Installing { recovery_node } => recovery_node.as_deref(),
+            Self::Installing { recovery_node, .. } => recovery_node.as_deref(),
+            _ => None,
+        }
+    }
+    fn request_helper(&self) -> Option<&str> {
+        match self {
+            Self::Ready { receipt, .. } => receipt["request"].as_str().filter(|path| !path.is_empty()),
+            Self::Installing { request_helper, .. } => request_helper.as_deref(),
             _ => None,
         }
     }
@@ -360,9 +367,24 @@ pub fn status(on: Option<&str>) -> Value {
     match &*state {
         State::Pending => json!({ "state": "pending" }),
         State::Installing { .. } => json!({ "state": "installing" }),
-        State::Ready { receipt, .. } => receipt.clone(),
+        State::Ready { receipt, .. } => {
+            let mut receipt = receipt.clone();
+            if let Some(fields) = receipt.as_object_mut() { fields.remove("request"); }
+            receipt
+        }
         State::Failed { error, .. } => json!({ "state": "error", "error": error }),
     }
+}
+
+/// The current App's immutable helper on that machine, not the executable
+/// revision that an already running Pi publishes in its own IPC label.
+pub(crate) fn request_helper(on: Option<&str>) -> Option<String> {
+    entry(on)
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .request_helper()
+        .map(str::to_owned)
 }
 
 /// A Node path reported by the App's installer on the target machine. This
@@ -429,7 +451,8 @@ pub fn ensure(core: &Core, on: Option<&str>) -> Result<(), String> {
         }
     };
     let recovery_node = state.recovery_node().map(str::to_owned);
-    *state = State::Installing { recovery_node };
+    let request_helper = state.request_helper().map(str::to_owned);
+    *state = State::Installing { recovery_node, request_helper };
     drop(state);
     let result = install_on(core, on, desired);
     let mut state = install
