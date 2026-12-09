@@ -270,7 +270,7 @@ fn main() {
                 let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
                 let zoom = settings::first_zoom(width);
                 if zoom != 1.0 {
-                    let _ = settings::write_person(&settings::Person { zoom, ..Default::default() });
+                    let _ = settings::write_person(|person| person.zoom = zoom);
                 }
             }
             let requests = mods::install_policy();

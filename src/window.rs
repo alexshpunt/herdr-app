@@ -1090,11 +1090,9 @@ impl AppWindow {
 
     /// Changes settings.json from inside the app (the zoom keys). If the file
     /// is broken mid-edit, the change applies for now without touching it.
-    fn write_person(&mut self, change: impl FnOnce(&mut settings::Person), window: &mut Window, cx: &mut Context<Self>) {
-        let broken = settings::load_person().is_err();
-        change(&mut self.person);
-        if !broken {
-            match settings::write_person(&self.person) {
+    fn write_person(&mut self, change: impl Fn(&mut settings::Person), window: &mut Window, cx: &mut Context<Self>) {
+        if settings::load_person().is_ok() {
+            match settings::write_person(&change) {
                 Ok(()) => {
                     self.watched.settings = None;
                     self.reload_config(window, cx);
@@ -1103,6 +1101,7 @@ impl AppWindow {
                 Err(e) => tracing::warn!("cannot write settings.json: {e}"),
             }
         }
+        change(&mut self.person);
         self.apply_look(window, cx);
     }
 

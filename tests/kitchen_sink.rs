@@ -149,6 +149,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     let fixture: Value = serde_json::from_str(include_str!("../docs/fixtures/typography.json")).unwrap();
     let typography = fixture["snapshot"].clone();
     let sync_values: Vec<(&str, Value)> = vec![
+        ("_patchSettingsText", Value::Null),
         ("home", json!("/fixture")),
         ("appHome", json!("/fixture/app")),
         ("checking", json!(false)),

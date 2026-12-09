@@ -6,6 +6,9 @@ import { modelChoices, currentModelLabel } from "../defaults/frame/settings/mode
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 const workflowSource = await readFile(new URL("../defaults/frame/settings/workflow.js", import.meta.url), "utf8");
+const welcomeSource = await readFile(new URL("../defaults/frame/welcome/main.js", import.meta.url), "utf8");
+type SettingEdit = { path: string[]; value?: unknown };
+const patchCalls: { raw: string | null; edits: SettingEdit[] }[] = [];
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;
@@ -18,6 +21,7 @@ const disk: {
 } = { raw: null, writes: 0, toasts: [] };
 
 function resetDisk(raw: string | null, { fail, readFail, race }: Pick<typeof disk, "fail" | "readFail" | "race"> = {}) {
+  patchCalls.length = 0;
   Object.assign(disk, { raw, writes: 0, fail, readFail, race, beforeWrite: undefined, toasts: [] });
   shown.name = "example";
 }
@@ -172,6 +176,22 @@ const values: Record<string, any> = {
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
   },
+  // Check frame requests and CAS here. Rust tests verify the real raw patch output.
+  _patchSettingsText: (raw: string | null, patch: string) => {
+    const edits: SettingEdit[] = JSON.parse(patch);
+    patchCalls.push({ raw, edits });
+    const parsed = JSON.parse(raw || "{}");
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a settings object");
+    }
+    for (const { path, value } of edits) {
+      const field = path.at(-1)!;
+      const parent = path.slice(0, -1).reduce((object, key) => object[key], parsed);
+      if (value === undefined) delete parent[field];
+      else parent[field] = value;
+    }
+    return JSON.stringify(parsed);
+  },
   writeTextFile: async (_path: string, text: string, expected: string | null) => {
     disk.writes++;
     if (disk.beforeWrite) await disk.beforeWrite();
@@ -214,7 +234,7 @@ const Settings = loadWithStubs(source, "export default class", {
 
 function settled(invoke: (cx: unknown) => void) {
   return new Promise<void>((done) => {
-    invoke({ spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: done }) });
+    invoke({ notify() {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: done }) });
   });
 }
 
@@ -254,6 +274,52 @@ test("a change writes settings.json, keeping what else it holds", async () => {
   expect(JSON.parse(disk.raw!)).toEqual({ font_size: 15, wsl: "Ubuntu" });
   expect(view.person).toEqual({ font_size: 15, wsl: "Ubuntu" });
   expect(toasts).toEqual([]);
+});
+
+test("a save sends only its edit and uses the latest exact snapshot on retry", async () => {
+  const initial = '{"font_size":9e0,"keep":{"number":1.0,"name":"\\u0061"}}';
+  const latest = initial.replace('1.0', '1.000000000001000000');
+  resetDisk(initial, { race: latest });
+  const view = new Settings();
+  await settled(cx => view.change((p: Record<string, unknown>) => { p.wsl = "Ubuntu"; }, cx));
+  expect(disk.writes).toBe(2);
+  expect(patchCalls).toEqual([initial, latest].map(raw => ({
+    raw, edits: [{ path: ["wsl"], value: "Ubuntu" }],
+  })));
+  expect(JSON.parse(disk.raw!).wsl).toBe("Ubuntu");
+});
+
+test("Settings deletes the intended key, not its neighbors", async () => {
+  const raw = '{"ui_font_size":10,"unknown":9007199254740993}';
+  const { toasts } = await change(raw, p => { delete p.ui_font_size; });
+  expect(patchCalls).toEqual([{ raw, edits: [{ path: ["ui_font_size"] }] }]);
+  expect(JSON.parse(disk.raw!)).not.toHaveProperty("ui_font_size");
+  expect(toasts).toEqual([]);
+});
+
+test("a no-op retains the whole settings file, even with noncanonical values", async () => {
+  const raw = '{ "zoom": 1.0, "nested": [9007199254740993, {"a":"\\u0061"}] }';
+  await change(raw, p => { p.zoom = 1; });
+  expect(patchCalls).toEqual([]);
+  expect(disk.writes).toBe(0);
+  expect(disk.raw).toBe(raw);
+});
+
+test("Welcome patches only appearance, including on retry and reset", async () => {
+  const Welcome = loadWithStubs(welcomeSource, "export default class");
+  const raw = '{"theme":"\\u0070aper","zoom":1e0}';
+  const latest = '{"theme":"\\u0070aper","zoom":1.0}';
+  resetDisk(raw, { race: latest });
+  const view = new Welcome();
+  await settled(cx => view.setAppearance("dark", cx));
+  expect(patchCalls).toEqual([raw, latest].map(raw => ({
+    raw, edits: [{ path: ["appearance"], value: "dark" }],
+  })));
+  expect(JSON.parse(disk.raw!).appearance).toBe("dark");
+  const before = disk.raw;
+  await settled(cx => view.setAppearance(null, cx));
+  expect(patchCalls.at(-1)).toEqual({ raw: before, edits: [{ path: ["appearance"] }] });
+  expect(JSON.parse(disk.raw!)).not.toHaveProperty("appearance");
 });
 
 type Choice = (value: string, cx: unknown) => void;
@@ -355,6 +421,7 @@ test("an option click retries a conflict and preserves unrelated choices", async
   const raced = '{"layouts":{"example":{"retired":"keep"},"other":{"mode":"full"}},"outside":2}';
   await clickFirstOption(raw, raced);
   expect(disk.writes).toBe(2);
+  expect(patchCalls[1]).toEqual({ raw: raced, edits: [{ path: ["layouts", "example", "zebra"], value: true }] });
   expect(JSON.parse(disk.raw!)).toEqual({
     layouts: { example: { retired: "keep", zebra: true }, other: { mode: "full" } },
     outside: 2,

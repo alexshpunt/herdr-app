@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
+import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, _patchSettingsText, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
 
 import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
@@ -81,6 +81,34 @@ function parseNumber(draft, { min, max, fractional, scale = 1 }) {
   return Number.isSafeInteger(integer) ? integer : null;
 }
 
+function isSettingsObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sameJsonValue(before, after) {
+  if (Object.is(before, after)) return true;
+  if (!before || !after || typeof before !== "object" || typeof after !== "object" ||
+      Array.isArray(before) !== Array.isArray(after)) return false;
+  const keys = Object.keys(before);
+  return keys.length === Object.keys(after).length &&
+    keys.every(key => Object.hasOwn(after, key) && sameJsonValue(before[key], after[key]));
+}
+
+// The host keeps the original text at every path the edit did not change.
+function settingsEdits(before, after, path = [], edits = []) {
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const field = [...path, key];
+    const previous = Object.hasOwn(before, key) ? before[key] : undefined;
+    const value = Object.hasOwn(after, key) ? after[key] : undefined;
+    if (isSettingsObject(previous) && isSettingsObject(value)) {
+      settingsEdits(previous, value, field, edits);
+    } else if (!sameJsonValue(previous, value)) {
+      edits.push({ path: field, value });
+    }
+  }
+  return edits;
+}
+
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
@@ -98,7 +126,6 @@ export default class Settings extends View {
       if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
     });
     this.person = {};
-    this.raw = null;
     this.previews = Object.create(null);
     this.previewsOf = "";
     this.layoutTitles = Object.create(null);
@@ -193,18 +220,15 @@ export default class Settings extends View {
     });
   }
 
-  // `broken`: settings.json doesn't parse (mid-edit), or isn't an object, so
-  // nothing may be written over it.
   async load() {
-    this.raw = await readTextFile(this.file());
+    const raw = await readTextFile(this.file());
+    let person = null;
     try {
-      const person = this.raw ? JSON.parse(this.raw) : {};
-      this.broken = !person || typeof person !== "object" || Array.isArray(person);
-      this.person = this.broken ? {} : person;
-    } catch {
-      this.person = {};
-      this.broken = true;
-    }
+      const parsed = JSON.parse(raw || "{}");
+      if (isSettingsObject(parsed)) person = parsed;
+    } catch {}
+    this.person = person ?? {};
+    return { raw, person };
   }
 
   // Changes settings.json the way an agent would: read, change, write back
@@ -222,17 +246,20 @@ export default class Settings extends View {
   async save(edit) {
     let error;
     for (let attempt = 0; attempt < 3; attempt++) {
-      let next;
+      let raw, next, text;
       try {
-        await this.load();
-        if (this.broken) return { title: "settings.json has errors: fix it first" };
-        next = JSON.parse(JSON.stringify(this.person));
+        const snapshot = await this.load();
+        raw = snapshot.raw;
+        if (snapshot.person === null) return { title: "settings.json has errors: fix it first" };
+        next = JSON.parse(raw || "{}");
         edit(next);
+        const edits = settingsEdits(snapshot.person, next);
+        text = edits.length ? _patchSettingsText(raw, JSON.stringify(edits)) : null;
       } catch (e) {
         return { title: "Cannot read settings.json", body: String(e?.message ?? e) };
       }
       try {
-        await writeTextFile(this.file(), JSON.stringify(next, null, 2) + "\n", this.raw);
+        if (text !== null) await writeTextFile(this.file(), text, raw);
         this.person = next;
         return null;
       } catch (e) {

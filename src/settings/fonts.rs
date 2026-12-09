@@ -1,6 +1,6 @@
 //! Global font preferences and the transactional editor shared by Apply and Undo.
 
-use super::{Person, edit_person_file, parse_person};
+use super::{Person, RawFields, edit_person_file, parse_person};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeMap, io, path::Path};
@@ -286,8 +286,6 @@ pub(super) const FONT_KEYS: &[&str] = &[
     "typography",
 ];
 
-pub(super) type RawFields = BTreeMap<String, Box<RawValue>>;
-
 fn raw_fonts(fields: &RawFields) -> RawFields {
     FONT_KEYS
         .iter()
@@ -296,7 +294,7 @@ fn raw_fonts(fields: &RawFields) -> RawFields {
 }
 
 /// A whole-file JSON writer can reformat a value without changing the preference.
-fn same_saved_value(a: &RawValue, b: &RawValue) -> serde_json::Result<bool> {
+pub(super) fn same_saved_value(a: &RawValue, b: &RawValue) -> serde_json::Result<bool> {
     let (a, b) = (a.get(), b.get());
     if a == b {
         return Ok(true);

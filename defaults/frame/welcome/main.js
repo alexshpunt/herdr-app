@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, _patchSettingsText, settings, layout, keys, window, uiText, uiSize } from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -133,18 +133,17 @@ export default class Welcome extends View {
     this.appearance = value;
     cx.spawn(async (cx) => {
       const file = `${appHome()}/settings.json`;
+      const patch = JSON.stringify([{ path: ["appearance"], value: value === null ? undefined : value }]);
       for (let i = 0; i < 3; i++) {
         const raw = await readTextFile(file);
-        let p = {};
+        let text;
         try {
-          p = raw ? JSON.parse(raw) : {};
+          text = _patchSettingsText(raw, patch);
         } catch {
           return;
         }
-        if (value === null) delete p.appearance;
-        else p.appearance = value;
         try {
-          await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
+          if (text !== null) await writeTextFile(file, text, raw);
           break;
         } catch {}
       }

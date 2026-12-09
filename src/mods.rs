@@ -1395,6 +1395,17 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+fn patch_settings_text(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    let previous = match args.value(0)? {
+        HostValue::Null => None,
+        HostValue::Str(text) => Some(text.as_str()),
+        _ => return Err(HostError::new("Expected a settings snapshot string or null")),
+    };
+    let text = crate::settings::raw::patch_text(previous, args.string(1)?)
+        .map_err(|error| HostError::new(error.to_string()))?;
+    Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
+}
+
 // Font editor requests use omission for reset. Unlike the generic JSON bridge,
 // this boundary must never turn a non-JSON number into a null preference.
 fn font_editor_json(value: &HostValue, field: &str) -> Result<Value, HostError> {
@@ -1737,6 +1748,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let view_pane = (inst.props.get("view").and_then(Value::as_str) == Some("gui")).then(|| inst.props.get("pane").and_then(Value::as_str).map(str::to_owned)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
+    let settings_writer = settings_frame || inst.name == "frame-welcome";
     let font_editor = settings_frame || (inst.name == "typography-probe" && crate::test_surface::enabled());
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
@@ -1807,6 +1819,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let path = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
             Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
+        })
+        .function("_patchSettingsText", move |a| {
+            if !settings_writer {
+                return Err(HostError::new("_patchSettingsText() is for the built-in Settings and Welcome frames"));
+            }
+            patch_settings_text(a)
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
