@@ -2,7 +2,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, _patchSettingsText, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, notify, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import * as herdr from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -130,6 +131,10 @@ export default class Welcome extends View {
   }
 
   setAppearance(value, cx) {
+    if (typeof herdr._patchSettingsText !== "function") {
+      notify({ title: "This App version cannot save settings", level: "error" });
+      return;
+    }
     this.appearance = value;
     cx.spawn(async (cx) => {
       const file = `${appHome()}/settings.json`;
@@ -138,7 +143,7 @@ export default class Welcome extends View {
         const raw = await readTextFile(file);
         let text;
         try {
-          text = _patchSettingsText(raw, patch);
+          text = herdr._patchSettingsText(raw, patch);
         } catch {
           return;
         }
@@ -215,6 +220,8 @@ export default class Welcome extends View {
         items.map(([value, label]) =>
           div()
             .id(`w-seg-${label}`)
+            .role("button")
+            .accessibility_label(label)
             .px(uiSize(11))
             .py(uiSize(4))
             .rounded(uiSize(6))

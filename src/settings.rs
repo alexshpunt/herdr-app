@@ -947,12 +947,7 @@ fn edit_person_text(previous: &str, change: impl FnOnce(&mut Person)) -> std::io
     }
 
     let mut raw: RawFields = serde_json::from_str(previous)?;
-    for key in old.keys().filter(|key| !new.contains_key(*key)) {
-        raw.remove(key);
-    }
-    for (key, value) in new.into_iter().filter(|(key, value)| old.get(key) != Some(value)) {
-        raw.insert(key, serde_json::value::to_raw_value(&value)?);
-    }
+    raw::patch_projected_fields(&mut raw, &old, &new)?;
     settings_text(&raw).map(Some)
 }
 

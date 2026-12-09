@@ -485,16 +485,7 @@ impl FontEditor {
                 let Value::Object(new) = serde_json::to_value(draft)? else {
                     unreachable!("font preferences are an object")
                 };
-                for &key in FONT_KEYS {
-                    if old.get(key) == new.get(key) {
-                        continue;
-                    }
-                    if let Some(value) = new.get(key) {
-                        raw.insert(key.into(), serde_json::value::to_raw_value(value)?);
-                    } else {
-                        raw.remove(key);
-                    }
-                }
+                super::raw::patch_projected_fields(&mut raw, &old, &new)?;
                 if before.ui_font_size != draft.ui_font_size {
                     raw.insert(
                         super::UI_FONT_SIZE_UNIT.into(),

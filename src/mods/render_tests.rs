@@ -132,6 +132,7 @@ struct Calls {
     unexpected: Vec<String>,
     effects: Vec<(String, Vec<Value>)>,
     shared: BTreeMap<String, Value>,
+    settings_path: Option<PathBuf>,
 }
 
 fn updates(app: &str, core: &str) -> Value {
@@ -182,8 +183,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
-    let settings_frame = values.contains_key("unavailableLayoutOptions");
+fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>, name: &str) -> HostModule {
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
@@ -280,14 +280,25 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         module = module.async_function(name, |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     }
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
-    module = module.function("_patchSettingsText", super::patch_settings_text);
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
         let calls = calls.clone();
         module = module.async_function(name, move |a| {
             let first = a.get(0).map(from_host).unwrap_or(Value::Null);
             let reply = match name {
-                "readTextFile" if first == "/fixture/app/settings.json" || first == "/fixture/.ssh/config" || first == "/fixture/project/.linear-project" => Some(Value::Null),
-                "writeTextFile" if first == "/fixture/app/settings.json" => Some(Value::Null),
+                "readTextFile" if first == "/fixture/app/settings.json" => {
+                    let calls = calls.borrow();
+                    let text = calls.settings_path.as_deref().map(crate::mod_files::read)
+                        .transpose().map_err(HostError::new)?.flatten();
+                    Some(text.map_or(Value::Null, Value::String))
+                }
+                "writeTextFile" if first == "/fixture/app/settings.json" => {
+                    if let Some(path) = calls.borrow().settings_path.as_deref() {
+                        let expected = a.get(2).and_then(HostValue::as_str);
+                        crate::mod_files::write(path, a.string(1)?, expected).map_err(HostError::new)?;
+                    }
+                    Some(Value::Null)
+                }
+                "readTextFile" if first == "/fixture/.ssh/config" || first == "/fixture/project/.linear-project" => Some(Value::Null),
                 "readTextFile" => first
                     .as_str()
                     .and_then(|p| p.strip_prefix("/fixture/app/layouts/"))
@@ -348,11 +359,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("_streamNext", |_| {
         Ok(std::future::ready(Err::<HostValue, _>(HostError::new("fixture: unexpected _streamNext"))))
     });
-    if settings_frame {
-        module.declarations(super::settings_frame_declarations())
-    } else {
-        module.declarations(DECLARATIONS)
-    }
+    super::with_frame_exports(module, name)
 }
 
 #[gpui::test]
@@ -479,7 +486,7 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
             let reads = preview_reads.clone();
             let mut values = fixture(true, Value::Null, updates("current", "current"));
             values.insert("focused".into(), Value::Null);
-            let herdr = module(values, Rc::new(RefCell::new(Calls::default())))
+            let herdr = module(values, Rc::new(RefCell::new(Calls::default())), "files")
                 .async_function("exec", move |a| {
                     let args = strings(a.get(1));
                     let (output, blocked) = if a.string(0)? == "sh" {
@@ -671,12 +678,13 @@ fn describe_with_values(
     if entry == "frame/settings" {
         values.insert("unavailableLayoutOptions".into(), json!({}));
     }
+    let name = entry.replace('/', "-");
     let calls = Rc::new(RefCell::new(Calls::default()));
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(module(values, calls.clone()))?;
+        .with_host_module(module(values, calls.clone(), &name))?;
     let runtime = ShellRuntime::new_isolated_with_components(crate::browser::components())?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
     let window = cx.add_window(|_, _| Empty);
@@ -1549,7 +1557,7 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new().with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone())).unwrap();
+    let policy = Policy::new().with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone(), "machine-add")).unwrap();
     let root = staged.wrapper("mods/machine-add", "this.typed = 'host'; this.add('host', cx);");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window.update(cx, |_, window, cx| {
@@ -1584,7 +1592,7 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
-        .with_host_module(module(values, calls.clone())).unwrap();
+        .with_host_module(module(values, calls.clone(), "frame-palette")).unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window.update(cx, |_, window, cx| {
@@ -1904,6 +1912,50 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_and_welcome_save_through_the_real_raw_patch_binding(cx: &mut TestAppContext) {
+    use serde_json::value::RawValue;
+
+    cx.update(herdr_shell::init);
+    let initial = r#"{"appearance":"light","font_size":9e0,"private":{"value":9007199254740993,"name":"\u0061"}}"#;
+    let before: BTreeMap<&str, &RawValue> = serde_json::from_str(initial).unwrap();
+    for (name, entry, edit) in [
+        ("frame-settings", "frame/settings", "this.change((person) => { person.appearance = 'dark'; }, cx);"),
+        ("frame-welcome", "frame/welcome", "this.setAppearance('dark', cx);"),
+    ] {
+        let staged = Staged::new();
+        let path = staged.0.join("settings.json");
+        std::fs::write(&path, initial).unwrap();
+        let mut values = fixture(false, json!({"section":"alerts"}), updates("current", "current"));
+        if name == "frame-settings" {
+            values.insert("unavailableLayoutOptions".into(), json!({}));
+        }
+        let calls = Rc::new(RefCell::new(Calls { settings_path: Some(path.clone()), ..Default::default() }));
+        let policy = Policy::new()
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(module(values, calls.clone(), name)).unwrap();
+        let root = staged.wrapper(entry, edit);
+        let window = cx.add_window(|_, _| Empty);
+        let mut session = window.update(cx, |_, window, cx| {
+            let runtime = ShellRuntime::new_isolated_with_components(crate::browser::components()).unwrap();
+            DescriptionSession::load(runtime, root, policy, window, cx).unwrap()
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |_, window, cx| {
+            session.describe(window, cx).unwrap();
+            window.remove_window();
+        }).unwrap();
+        cx.run_until_parked();
+
+        let saved = std::fs::read_to_string(path).unwrap();
+        let saved: BTreeMap<&str, &RawValue> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["appearance"].get(), r#""dark""#, "{name}");
+        assert_eq!(saved["font_size"].get(), before["font_size"].get(), "{name}");
+        assert_eq!(saved["private"].get(), before["private"].get(), "{name}");
+        assert!(calls.borrow().unexpected.is_empty(), "{name}: {:?}", calls.borrow().unexpected);
+    }
+}
+
+#[gpui::test]
 fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
@@ -2123,7 +2175,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     values.insert("unavailableLayoutOptions".into(), json!({}));
     values.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
+    let policy = Policy::new().with_host_module(module(values, calls.clone(), "frame-settings")).unwrap();
     let root = staged.wrapper(
         "frame/settings",
         "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadMachines(cx); this.selectWsl('Debian', cx); });",
@@ -2156,7 +2208,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     values3.insert("unavailableLayoutOptions".into(), json!({}));
     values3.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls3 = Rc::new(RefCell::new(Calls::default()));
-    let policy3 = Policy::new().with_host_module(module(values3, calls3.clone())).unwrap();
+    let policy3 = Policy::new().with_host_module(module(values3, calls3.clone(), "frame-settings")).unwrap();
     let root3 = staged.wrapper("frame/settings", "this.picking = 'wsl';");
     let window3 = cx.add_window(|_, _| Empty);
     let mut session3 = window3

@@ -1729,12 +1729,19 @@ fn exec_future_at(command: String, args: Vec<String>, cwd: Option<String>, on: O
     }
 }
 
-fn settings_frame_declarations() -> String {
-    format!(r#"{DECLARATIONS}
+fn with_frame_exports(module: HostModule, name: &str) -> HostModule {
+    let extra = match name {
+        "frame-settings" => r#"
 export function unavailableLayoutOptions(): unknown;
-type WorkflowPromptFields = {{ systemPromptMode?: "none" | "append" | "replace"; systemPrompt?: string | null }};
+type WorkflowPromptFields = { systemPromptMode?: "none" | "append" | "replace"; systemPrompt?: string | null };
 export function workflow(action: "get" | "set" | "add" | "remove", args: object | null, editor: true):
-  Promise<{{ version: 1; profiles: (WorkflowProfile & WorkflowPromptFields)[] }}>;"#)
+  Promise<{ version: 1; profiles: (WorkflowProfile & WorkflowPromptFields)[] }>;"#,
+        "frame-welcome" => "",
+        _ => return module.declarations(DECLARATIONS),
+    };
+    module
+        .function("_patchSettingsText", patch_settings_text)
+        .declarations(format!("{DECLARATIONS}\nexport function _patchSettingsText(snapshot: string | null, edits: string): string | null;{extra}"))
 }
 
 fn module(inst: Instance, copy: u64) -> HostModule {
@@ -1748,7 +1755,6 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let view_pane = (inst.props.get("view").and_then(Value::as_str) == Some("gui")).then(|| inst.props.get("pane").and_then(Value::as_str).map(str::to_owned)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
-    let settings_writer = settings_frame || inst.name == "frame-welcome";
     let font_editor = settings_frame || (inst.name == "typography-probe" && crate::test_surface::enabled());
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
@@ -1819,12 +1825,6 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let path = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
             Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
-        })
-        .function("_patchSettingsText", move |a| {
-            if !settings_writer {
-                return Err(HostError::new("_patchSettingsText() is for the built-in Settings and Welcome frames"));
-            }
-            patch_settings_text(a)
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
@@ -2318,12 +2318,24 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = link_rx.clone();
             Ok(async move { rx.recv().await.map(|link| to_host(&link)).map_err(|_| HostError::new("herdr-app is shutting down")) })
         });
-    if settings_frame {
-        module
-            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
-            .declarations(settings_frame_declarations())
+    let module = if settings_frame {
+        module.function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
     } else {
-        module.declarations(DECLARATIONS)
+        module
+    };
+    with_frame_exports(module, &inst.name)
+}
+
+#[test]
+fn the_default_mod_policy_validates_and_settings_patch_is_private() {
+    for name in ["", "files", "frame-settings", "frame-welcome"] {
+        let module = module(Instance { name: name.into(), props: Value::Null }, 0);
+        let private = matches!(name, "frame-settings" | "frame-welcome");
+        assert_eq!(module.has("_patchSettingsText"), private, "{name}");
+        let declarations = module.declared().unwrap();
+        assert_eq!(declarations.contains("function _patchSettingsText("), private, "{name}");
+        assert_eq!(declarations.contains("function unavailableLayoutOptions("), name == "frame-settings", "{name}");
+        herdr_shell::policy::Policy::new().with_host_module(module).unwrap();
     }
 }
 

@@ -2,7 +2,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, _patchSettingsText, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
+import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
+import * as herdr from "herdr";
 
 import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
@@ -254,7 +255,11 @@ export default class Settings extends View {
         next = JSON.parse(raw || "{}");
         edit(next);
         const edits = settingsEdits(snapshot.person, next);
-        text = edits.length ? _patchSettingsText(raw, JSON.stringify(edits)) : null;
+        text = null;
+        if (edits.length) {
+          if (typeof herdr._patchSettingsText !== "function") return { title: "This App version cannot save settings" };
+          text = herdr._patchSettingsText(raw, JSON.stringify(edits));
+        }
       } catch (e) {
         return { title: "Cannot read settings.json", body: String(e?.message ?? e) };
       }

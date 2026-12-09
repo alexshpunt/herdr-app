@@ -57,6 +57,57 @@ fn existing_point_preferences_are_byte_identical_on_load_and_untouched_by_apply(
 }
 
 #[test]
+fn typography_apply_and_reset_preserve_unedited_saved_leaves() {
+    let scratch = Scratch::new();
+    let path = scratch.path();
+    let original = r#"{"ui_font_size_unit":"pt","typography":{
+        "chat":{"size":1.2e1,"family":null,"line_height":1.55},
+        "activity":{ "family": "S\u0065goe UI", "size": 1.2e1 },"code":{ }}}"#;
+    std::fs::write(&path, original).unwrap();
+    let before = load_person_file(&path).unwrap().fonts;
+    let latest = original.replacen("1.2e1", "12.000000000001", 1);
+    std::fs::write(&path, &latest).unwrap();
+
+    let mut editor = FontEditor::default();
+    let mut draft = before.clone();
+    draft.typography.chat.line_height = Some(1.75);
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
+    let read = || {
+        let saved: RawFields =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        serde_json::from_str::<RawFields>(saved["typography"].get()).unwrap()
+    };
+    let saved = read();
+    let chat: RawFields = serde_json::from_str(saved["chat"].get()).unwrap();
+    assert_eq!(chat["line_height"].get(), "1.75");
+    assert_eq!(chat["size"].get(), "12.000000000001");
+    assert_eq!(chat["family"].get(), "null");
+    assert_eq!(
+        saved["activity"].get(),
+        r#"{ "family": "S\u0065goe UI", "size": 1.2e1 }"#
+    );
+    assert_eq!(saved["code"].get(), "{ }");
+
+    editor.apply(&path, &draft, &before).unwrap().unwrap();
+    let restored = read();
+    let latest: RawFields = serde_json::from_str(&latest).unwrap();
+    let latest: RawFields = serde_json::from_str(latest["typography"].get()).unwrap();
+    for (key, value) in latest {
+        assert_eq!(restored[&key].get(), value.get(), "{key}");
+    }
+
+    draft = before.clone();
+    draft.typography.chat = CategoryOverride::default();
+    editor.apply(&path, &before, &draft).unwrap().unwrap();
+    let reset = read();
+    let chat: RawFields = serde_json::from_str(reset["chat"].get()).unwrap();
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat["family"].get(), "null");
+    assert_eq!(reset["activity"].get(), restored["activity"].get());
+    assert_eq!(reset["code"].get(), "{ }");
+}
+
+#[test]
 fn a_sparse_reset_clears_only_the_requested_scope() {
     let scratch = Scratch::new();
     let mut editor = FontEditor::default();

@@ -206,9 +206,10 @@ const values: Record<string, any> = {
 };
 function loadWithStubs(source: string, exportedClass: string, bindings: Record<string, unknown> = {}) {
   const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
+  const namespaces = [...source.matchAll(/^import \* as (\w+) from "herdr";$/gm)].map(m => m[1]);
   const args = names.map(name => bindings[name] ?? values[name] ?? (() => undefined));
   const body = source.replace(/^import .*;\n/gm, "").replace(exportedClass, "return class");
-  return new Function(...names, body)(...args);
+  return new Function(...names, ...namespaces, body)(...args, ...namespaces.map(name => bindings[name] ?? values));
 }
 
 const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelChoices, currentModelLabel });
@@ -320,6 +321,29 @@ test("Welcome patches only appearance, including on retry and reset", async () =
   await settled(cx => view.setAppearance(null, cx));
   expect(patchCalls.at(-1)).toEqual({ raw: before, edits: [{ path: ["appearance"] }] });
   expect(JSON.parse(disk.raw!)).not.toHaveProperty("appearance");
+});
+
+test("new frames do not write settings on a host without the private patch binding", async () => {
+  const { _patchSettingsText, ...legacyHost } = values;
+  const LegacySettings = loadWithStubs(source, "export default class", { herdr: legacyHost });
+  const LegacyWelcome = loadWithStubs(welcomeSource, "export default class", { herdr: legacyHost });
+  const raw = '{"zoom":1e0,"appearance":"dark"}';
+  resetDisk(raw);
+  const settings = new LegacySettings();
+  await settled(cx => settings.change((p: Record<string, unknown>) => { p.appearance = "light"; }, cx));
+  expect(disk.writes).toBe(0);
+  expect(disk.toasts).toHaveLength(1);
+  expect(disk.toasts[0].level).toBe("error");
+
+  const welcome = new LegacyWelcome();
+  welcome.appearance = "dark";
+  const tasks: Promise<void>[] = [];
+  const cx = { notify() {}, spawn: (task: (cx: unknown) => Promise<void>) => tasks.push(task(cx)) };
+  welcome.setAppearance("light", cx);
+  await Promise.all(tasks);
+  expect(disk.writes).toBe(0);
+  expect(disk.raw).toBe(raw);
+  expect(welcome.appearance).toBe("dark");
 });
 
 type Choice = (value: string, cx: unknown) => void;

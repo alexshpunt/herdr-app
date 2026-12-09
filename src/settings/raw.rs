@@ -38,6 +38,65 @@ pub(crate) fn patch_text(previous: Option<&str>, edits: &str) -> io::Result<Opti
     }
 }
 
+/// A typed projection can omit explicit nulls and empty objects. Compare the
+/// projections for edit intent, but remove a container only when its saved
+/// fields are all gone. A leaf that the projections agree on belongs to disk.
+pub(super) fn patch_projected_fields(
+    raw: &mut RawFields,
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<()> {
+    for key in before
+        .keys()
+        .chain(after.keys().filter(|key| !before.contains_key(*key)))
+    {
+        patch_projected_field(raw, key, before.get(key), after.get(key))?;
+    }
+    Ok(())
+}
+
+fn patch_projected_field(
+    raw: &mut RawFields,
+    key: &str,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) -> io::Result<()> {
+    use serde_json::Value::Object;
+
+    if before == after {
+        return Ok(());
+    }
+
+    match (before, after) {
+        (Some(Object(_)), Some(Object(_)) | None) | (None, Some(Object(_))) => {
+            let empty = serde_json::Map::new();
+            let old = before
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or(&empty);
+            let new = after
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or(&empty);
+            let mut fields = match raw.get(key).filter(|value| value.get().starts_with('{')) {
+                Some(value) => serde_json::from_str(value.get())?,
+                None => RawFields::new(),
+            };
+            patch_projected_fields(&mut fields, old, new)?;
+            if after.is_none() && fields.is_empty() {
+                raw.remove(key);
+            } else {
+                raw.insert(key.into(), to_raw_value(&fields)?);
+            }
+        }
+        (_, Some(value)) => {
+            raw.insert(key.into(), to_raw_value(value)?);
+        }
+        (_, None) => {
+            raw.remove(key);
+        }
+    }
+    Ok(())
+}
+
 fn patch_field(
     fields: &mut RawFields,
     path: &[String],
