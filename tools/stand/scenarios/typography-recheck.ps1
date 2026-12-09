@@ -40,6 +40,20 @@ function Prepare-TypographyHome {
     Save-Json 'app/layouts/font-legacy.json' $layout
 }
 
+function Save-TypographyJson([string]$name, $value) {
+    [IO.File]::WriteAllText((Join-Path $script:EvidenceRoot $name), ($value | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding($false)))
+}
+
+function Save-TypographyShot([string]$name) {
+    $status = Get-AppStatus
+    if (@($status.errors).Count -ne 0) { throw "Stand App reported errors: $($status.errors -join '; ')" }
+    $file = Join-Path $script:EvidenceRoot "$name.png"
+    $null = Invoke-App @('shot', $file)
+    $frame = [ordered]@{file="$name.png"; size=@(Get-PngSize $file); sha256=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()}
+    Save-TypographyJson "$name.json" ([ordered]@{frame=$frame; status=$status; extra=@{}})
+    $frame
+}
+
 function Install-ControlsFixture {
     # App startup extracts its frame; use its real Settings identity and exports.
     $frame = Join-Path $appHome 'frame/settings'
@@ -61,11 +75,11 @@ function Save-ControlsShot([string]$stamp) {
         $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
         $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
         Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
-        $null = Save-StandShot "$stamp-controls"
+        $null = Save-TypographyShot "$stamp-controls"
         Check "$stamp-controls-rendered" $true
     } catch {
         Check "$stamp-controls-rendered" $false
-        Save-Json "$stamp-controls-error.json" @{error=$_.Exception.Message; status=(Get-AppStatus); window=(Get-StandWindow)}
+        Save-TypographyJson "$stamp-controls-error.json" @{error=$_.Exception.Message; status=(Get-AppStatus); window=(Get-StandWindow)}
     } finally {
         # The real Settings overlay has a stable ID even if its mod fails to load.
         if ($opened) { $null = Invoke-AppDo 'overlay.close' @{id='settings'} }
@@ -82,7 +96,7 @@ function Sample-Typography([string]$action, [string]$stamp) {
         if (!$prior -or $now.action -ne $prior.action -or $now.steps -gt $prior.steps) { $now }
     } 10
     $status = Get-AppStatus
-    Save-Json "$stamp.probe.json" @{record=$record; status=$status; window=(Get-StandWindow)}
+    Save-TypographyJson "$stamp.probe.json" @{record=$record; status=$status; window=(Get-StandWindow)}
     $record
 }
 
@@ -107,6 +121,9 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
 }
 
 function Invoke-Scenario {
+    $script:EvidenceRoot = Join-Path (Join-Path $env:USERPROFILE '.tmp/lpt2417-evidence') $Id
+    if (Test-Path -LiteralPath $script:EvidenceRoot) { throw 'Evidence directory already exists' }
+    $null = [IO.Directory]::CreateDirectory($script:EvidenceRoot)
     Prepare-TypographyHome
     $null = Start-FixtureApp 'typography'
     Select-Fixture
@@ -133,7 +150,7 @@ function Invoke-Scenario {
         $initial = $before
         Check-Size "$stamp-before" $before 10
         $grid = Get-GridMetrics
-        $null = Save-StandShot "$stamp-before"
+        $null = Save-TypographyShot "$stamp-before"
         $path = Join-Path $appHome 'settings.json'
         $hash = (Get-FileHash -LiteralPath $path).Hash
         $draft = Sample-Typography 'draft' "$stamp-draft"
@@ -141,14 +158,14 @@ function Invoke-Scenario {
             $draft.applied.revision -eq $before.applied.revision -and (Get-FileHash -LiteralPath $path).Hash -eq $hash)
         Check "$stamp-draft-role" (Near $draft.draft.snapshot.roles.'chrome.tab'.sizeDip (9.5 * 96 / 72))
         $null = Wait-UiElement @{id='typography-preview'} 'stable' 4000
-        $null = Save-StandShot "$stamp-draft"
+        $null = Save-TypographyShot "$stamp-draft"
 
         $applied = Sample-Typography 'apply' "$stamp-applied"
         Check "$stamp-applied-revision" ($applied.applied.revision -eq ($before.applied.revision + 1))
         Check "$stamp-applied-draft-parity" (Near $applied.applied.roles.'chrome.tab'.sizeDip $draft.draft.snapshot.roles.'chrome.tab'.sizeDip)
         Check "$stamp-interface-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
         Check-Size "$stamp-applied" $applied 9.5
-        $null = Save-StandShot "$stamp-applied"
+        $null = Save-TypographyShot "$stamp-applied"
 
         $undo = Sample-Typography 'undo' "$stamp-undo"
         Check "$stamp-undo-revision" ($undo.applied.revision -eq ($applied.applied.revision + 1))
@@ -167,7 +184,7 @@ function Invoke-Scenario {
                 (Near $code.applied.roles.'code.block'.sizeDip 16) -and
                 (Near $code.applied.roles.'code.block'.lineHeight 1.65) -and
                 (Near $code.applied.roles.'chat.body'.sizeDip $undo.applied.roles.'chat.body'.sizeDip))
-            $null = Save-StandShot "$stamp-code-applied"
+            $null = Save-TypographyShot "$stamp-code-applied"
             Save-ControlsShot "$stamp-code-applied"
             $null = Sample-Typography 'undo' "$stamp-code-undo"
             $null = Sample-Typography 'terminal' "$stamp-terminal-draft"
@@ -177,14 +194,14 @@ function Invoke-Scenario {
                 (Near $bigger.font_dip 16) -and $bigger.cell_height_dip -gt $grid.cell_height_dip -and
                 $bigger.cell_width_dip -gt $grid.cell_width_dip)
             Check "$stamp-terminal-code-inherits" (Near $terminal.applied.roles.'code.block'.sizeDip 16)
-            $null = Save-StandShot "$stamp-terminal-applied"
+            $null = Save-TypographyShot "$stamp-terminal-applied"
             $initial = Sample-Typography 'undo' "$stamp-terminal-undo"
             Check "$stamp-terminal-grid-restored" (Same-Grid $grid (Get-GridMetrics))
             Assert-Identities
         }
     }
 
-    Save-Json 'checks.json' $script:Checks
+    Save-TypographyJson 'checks.json' $script:Checks
     $failed = @($script:Checks.GetEnumerator() | Where-Object { !$_.Value })
     if ($failed.Count -gt 0) { throw "Typography checks failed: $($failed.Name -join ', ')" }
 }
