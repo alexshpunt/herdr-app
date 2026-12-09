@@ -388,6 +388,17 @@ impl AppWindow {
     }
 }
 
+pub(super) fn exact_view_failed(record: &Value, id: &str) -> bool {
+    let labels = &record["labels"];
+    labels["herdr.rpc.attempt"] == id
+        && labels["herdr.rpc.transition"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        && labels["herdr.rpc.error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+}
+
 fn destination_outcome(
     record: &Value,
     attempt: &Attempt,
@@ -402,21 +413,19 @@ fn destination_outcome(
     if pi["session"] != attempt.session {
         return Some(("unknown", None));
     }
-    if attempt.exact && labels["herdr.rpc.attempt"] != attempt.id {
-        return None;
+    if attempt.exact {
+        if labels["herdr.rpc.attempt"] != attempt.id {
+            return None;
+        }
+        if exact_view_failed(record, &attempt.id) {
+            return Some(("failed", None));
+        }
     }
     if labels["herdr.rpc.transition"]
         .as_str()
         .is_some_and(|value| !value.is_empty())
     {
         return None;
-    }
-    if attempt.exact
-        && labels["herdr.rpc.error"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    {
-        return Some(("failed", None));
     }
     let rpc = crate::agents::rpc_pane(record).is_some();
     if visible_mode() != attempt.view {

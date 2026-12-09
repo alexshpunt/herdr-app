@@ -10871,23 +10871,94 @@ export default class Stereo extends View {
         assert_ne!(graceful, failed_id);
         report(cx, json!({"request":graceful,"outcome":"refused","reason":"busy"}));
 
-        let uncertain = control_attempt(cx, "tui");
-        cx.run_until_parked();
-        let command = crate::mods::shared("fixture.return").unwrap();
-        let id = command.as_str().unwrap().split(':').nth(2).unwrap();
-        report(cx, json!({"request":id,"outcome":"unknown"}));
-        assert_eq!(uncertain.try_recv().expect("typed unknown completes the return")["outcome"], "unknown");
+        for (typed, core_reports_failure) in [(true, true), (false, true), (true, false)] {
+            let uncertain = control_attempt(cx, "tui");
+            cx.run_until_parked();
+            let command = crate::mods::shared("fixture.return").unwrap();
+            let id = command.as_str().unwrap().split(':').nth(2).unwrap();
+            if typed {
+                report(cx, json!({"request":id,"outcome":"unknown"}));
+            } else {
+                cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT);
+                cx.run_until_parked();
+            }
+            let result = uncertain.try_recv().expect("an unconfirmed return completes the caller");
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["attemptId"], id);
+
+            let late_failure = |cx: &mut gpui::VisualTestContext, attempt: &str, transitioning: bool| {
+                view.update_in(cx, |this, window, cx| {
+                    let record = this.live.get_mut("t1").unwrap();
+                    let saved = record.clone();
+                    record["labels"]["herdr.rpc.attempt"] = json!(attempt);
+                    record["labels"]["herdr.rpc.error"] = json!("switch failed");
+                    if transitioning {
+                        record["labels"]["herdr.rpc.transition"] = json!("Returning to Pi…");
+                    }
+                    this.prune_rpc_recovery(window, cx);
+                    this.live.insert("t1".into(), saved);
+                });
+            };
+            if typed && core_reports_failure {
+                // A fresh renderer is not evidence that the earlier request stopped.
+                reload(false, cx);
+            }
+            late_failure(cx, "another-attempt", false);
+            late_failure(cx, id, true);
+            report(cx, json!({"request":"another-attempt","outcome":"failed"}));
+            report(cx, json!({"outcome":"ready","connected":true}));
+            view.update_in(cx, |this, window, cx| {
+                let no_force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert!(no_force.get("error").is_some(), "unknown must not authorize Force");
+                let status = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                assert_eq!(status["code"], "check-switch-status");
+                assert!(this.rpc_modal_focus().is_some());
+                assert!(!this.pane_view_attempts.contains_key("visible"));
+            });
+            assert_eq!(crate::mods::shared("fixture.return"), Some(command.clone()));
+            if core_reports_failure {
+                late_failure(cx, id, false);
+            } else {
+                report(cx, json!({"request":id,"outcome":"failed"}));
+            }
+            view.update_in(cx, |this, _, _| {
+                assert!(this.rpc_modal_focus().is_none(), "exact late failure closes the status dialog");
+            });
+            assert!(matches!(uncertain.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+            let next = request(cx, 3);
+            assert_ne!(next, id, "a definitive failure releases ordinary TUI");
+            report(cx, json!({"request":next,"outcome":"refused","reason":"draft"}));
+        }
+
+        // The offline Core cannot verify the route, so the real Force handler
+        // returns NotSent before it can invoke any endpoint.
+        let unreachable = request(cx, 3);
+        report(cx, json!({"request":unreachable,"outcome":"unavailable"}));
         view.update_in(cx, |this, window, cx| {
-            let no_force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
-            assert!(no_force.get("error").is_some(), "unknown must not authorize Force");
-            let status = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
-            assert_eq!(status["code"], "check-switch-status");
-            assert!(this.rpc_modal_focus().is_some());
-            assert!(!this.pane_view_attempts.contains_key("visible"));
+            let offer = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+            assert_eq!(offer["ok"], true);
         });
+        let cancel = modal_focus(cx);
+        cx.simulate_keystrokes("tab");
+        assert_ne!(modal_focus(cx), cancel);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         cx.simulate_keystrokes("escape");
-        assert_eq!(crate::mods::shared("fixture.return"), Some(command));
-        reload(false, cx);
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_none(), "known-not-sent status can be closed");
+        });
+        let status = control_attempt(cx, "tui").try_recv().unwrap();
+        assert_eq!(status["code"], "check-switch-status", "the renderer has not recovered yet");
+        report(cx, json!({"outcome":"ready","connected":true}));
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_some(), "readiness does not discard the Force result");
+        });
+        let graceful = request(cx, 3);
+        assert_ne!(graceful, unreachable, "ordinary TUI uses the recovered renderer instead of Force");
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_none(), "a new ordinary return supersedes the old Force status");
+        });
+        report(cx, json!({"request":graceful,"outcome":"refused","reason":"draft"}));
 
         // A live v3 return comes from exactly one renderer generation.
         let interrupted = control_attempt(cx, "tui");

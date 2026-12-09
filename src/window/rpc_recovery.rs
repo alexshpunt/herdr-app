@@ -82,19 +82,21 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    fn force_started(&self) -> bool {
-        matches!(self.stage, Stage::Forcing { .. } | Stage::Failed { .. })
+    fn tracks_operation(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::ReturnUnknown { .. } | Stage::Forcing { .. } | Stage::Failed { .. }
+        )
     }
 
     fn matches_renderer(&self, renderer: Option<RendererGeneration>) -> bool {
-        self.force_started() || self.renderer == renderer
+        self.tracks_operation() || self.renderer == renderer
     }
 }
 
 fn reset_after_core_reconnect(recovery: &mut HashMap<String, Recovery>) {
-    // Drop old handoffs and confirmations. Reconnecting to Core says nothing
-    // about an escape request Pi might still apply to this same terminal.
-    recovery.retain(|_, entry| entry.force_started());
+    // A reconnect does not resolve a bounded return or a committed Force.
+    recovery.retain(|_, entry| entry.tracks_operation());
 }
 
 enum Stage {
@@ -104,7 +106,9 @@ enum Stage {
     },
     Available(&'static str),
     Confirm(&'static str),
-    ReturnUnknown,
+    ReturnUnknown {
+        attempt: String,
+    },
     Forcing {
         reason: &'static str,
         operation: FocusHandle,
@@ -124,7 +128,10 @@ enum RecoveryAction {
     Healthy,
     Offer(&'static str),
     Confirm(&'static str),
-    Status { retry: Option<&'static str> },
+    Status {
+        retry: Option<&'static str>,
+        allows_graceful: bool,
+    },
 }
 
 impl AppWindow {
@@ -259,7 +266,6 @@ impl AppWindow {
             .rpc_recovery
             .iter()
             .filter_map(|(pane, entry)| {
-                let committed = entry.force_started();
                 let shown = self.pane_in_shown_tab(pane);
                 let acknowledged = matches!(
                     entry.stage,
@@ -272,7 +278,13 @@ impl AppWindow {
                     }
                 );
                 let returned = acknowledged && self.rpc_returned_to_tui(pane, &entry.target);
-                let stale = if committed {
+                let late_result = match &entry.stage {
+                    Stage::ReturnUnknown { attempt } => {
+                        self.rpc_return_resolved(pane, &entry.target, attempt)
+                    }
+                    _ => false,
+                };
+                let stale = if entry.tracks_operation() {
                     self.pane_view_address(pane).as_deref() != Some(&entry.target.address)
                         || self.live.get(&entry.target.address).is_some_and(|record| {
                             // The broker can briefly clear the RPC and Pi labels during the
@@ -297,14 +309,20 @@ impl AppWindow {
                                     RecoveryAction::Confirm(_)
                                 )))
                 };
-                (returned || stale).then(|| (pane.clone(), returned && shown))
+                (returned || late_result || stale).then(|| {
+                    (
+                        pane.clone(),
+                        returned && shown,
+                        late_result && shown && !stale,
+                    )
+                })
             })
             .collect();
 
-        for (pane, show_success) in finished {
+        for (pane, show_success, restore_focus) in finished {
             self.rpc_recovery.remove(&pane);
             if self.rpc_dialog_for(&pane) {
-                self.close_rpc_overlay(false, window, cx);
+                self.close_rpc_overlay(restore_focus, window, cx);
             }
             if show_success {
                 self.open_overlay(mods::new_overlay_id(), json!({
@@ -315,6 +333,16 @@ impl AppWindow {
             }
         }
         self.prune_rpc_overlay(window, cx);
+    }
+
+    fn rpc_return_resolved(&self, pane: &str, target: &Target, attempt: &str) -> bool {
+        let Some(record) = self.live.get(&target.address) else {
+            return false;
+        };
+        (self.rpc_recovery_current(pane, target)
+            && pane_view_attempt::exact_view_failed(record, attempt))
+            || (record["labels"]["herdr.rpc.attempt"] == attempt
+                && self.rpc_returned_to_tui(pane, target))
     }
 
     fn rpc_returned_to_tui(&self, pane: &str, target: &Target) -> bool {
@@ -361,7 +389,10 @@ impl AppWindow {
         let stage = self.rpc_recovery_stage(pane, target, cx);
         let renderer_failed = self.rpc_renderer_failed(pane, cx);
         match stage {
-            Some(Stage::ReturnUnknown) => RecoveryAction::Status { retry: None },
+            Some(Stage::ReturnUnknown { .. }) => RecoveryAction::Status {
+                retry: None,
+                allows_graceful: false,
+            },
             Some(Stage::Failed { reason, error, .. }) => {
                 let same_renderer = self.rpc_recovery[pane].renderer == self.rpc_renderer(pane, cx);
                 let retry = if switching || !error.can_retry() {
@@ -376,7 +407,14 @@ impl AppWindow {
                 } else {
                     None
                 };
-                RecoveryAction::Status { retry }
+                let allows_graceful = error.can_retry()
+                    && !switching
+                    && !renderer_failed
+                    && self.rpc_graceful_ready(pane, target, cx);
+                RecoveryAction::Status {
+                    retry,
+                    allows_graceful,
+                }
             }
             _ if switching => RecoveryAction::Switching,
             Some(Stage::Forcing { .. }) => RecoveryAction::Switching,
@@ -397,6 +435,18 @@ impl AppWindow {
             }
             _ => RecoveryAction::Healthy,
         }
+    }
+
+    fn rpc_graceful_ready(&self, pane: &str, target: &Target, cx: &App) -> bool {
+        self.rpc_target_copy(pane, target).is_some_and(|copy| {
+            copy.error.is_none()
+                && copy.renderer_generation(cx).is_some_and(|renderer| {
+                    // Older renderers have no connection signal; try the
+                    // ordinary return through the live renderer.
+                    copy.rpc_return_version(renderer) != Some(3)
+                        || self.rpc_mount_confirmed(pane, target, cx)
+                })
+        })
     }
 
     fn rpc_view_version(&self, pane: &str, target: &Target, cx: &App) -> Option<u32> {
@@ -434,7 +484,9 @@ impl AppWindow {
             RecoveryAction::Switching | RecoveryAction::Confirm(_) => {
                 return self.refuse_view_attempt(&pane, &target.address, mode, "switching", cx);
             }
-            RecoveryAction::Status { .. } => {
+            RecoveryAction::Status {
+                allows_graceful, ..
+            } if !allows_graceful || mode != "tui" => {
                 if mode == "tui" {
                     self.reopen_rpc_status(&pane, &target, window, cx);
                 }
@@ -482,9 +534,16 @@ impl AppWindow {
             ("tui", Some(2)) => format!("rpc-return:{mode}:{id}"),
             _ => format!("rpc-return:{mode}"),
         };
+        let previous_force = matches!(
+            action,
+            RecoveryAction::Status {
+                allows_graceful: true,
+                ..
+            }
+        );
         if !mods::queue_command_to(copy_id, &command) {
             self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), cx);
-            if mode == "tui" {
+            if mode == "tui" && !previous_force {
                 self.rpc_recovery.insert(
                     pane,
                     Recovery {
@@ -496,6 +555,14 @@ impl AppWindow {
             }
             cx.notify();
             return;
+        }
+        if previous_force {
+            // The previous no-send result is superseded only once a new
+            // ordinary return has actually reached the renderer's queue.
+            self.rpc_recovery.remove(&pane);
+            if self.rpc_dialog_for(&pane) {
+                self.close_rpc_overlay(true, window, cx);
+            }
         }
         let deadline = match (mode, version) {
             (_, Some(3)) => pane_view_attempt::TIMEOUT,
@@ -536,7 +603,8 @@ impl AppWindow {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.observe_view_attempts(cx);
                 let Some(Stage::Graceful {
                     request: pending,
                     attempt,
@@ -553,9 +621,10 @@ impl AppWindow {
                     entry.stage = if legacy {
                         Stage::Available(NO_REPLY)
                     } else {
-                        Stage::ReturnUnknown
+                        Stage::ReturnUnknown { attempt }
                     };
                 }
+                this.prune_rpc_recovery(window, cx);
                 cx.notify();
             });
         })
@@ -582,12 +651,28 @@ impl AppWindow {
         else {
             return;
         };
-        let Some((pane, target)) = self.rpc_recovery.iter().find_map(|(pane, entry)| {
-            (entry.renderer == Some(renderer)
-                && matches!(&entry.stage, Stage::Graceful { request: pending, .. } if request == pending)
-                && self.rpc_renderer(pane, cx) == Some(renderer))
-                .then(|| (pane.clone(), entry.target.clone()))
-        }) else { return };
+        let Some((pane, target, late_failure)) =
+            self.rpc_recovery.iter().find_map(|(pane, entry)| {
+                if entry.renderer != Some(renderer) || self.rpc_renderer(pane, cx) != Some(renderer)
+                {
+                    return None;
+                }
+                let late_failure = match &entry.stage {
+                    Stage::Graceful {
+                        request: pending, ..
+                    } if request == pending => false,
+                    Stage::ReturnUnknown { attempt }
+                        if request == attempt && outcome == "failed" =>
+                    {
+                        true
+                    }
+                    _ => return None,
+                };
+                Some((pane.clone(), entry.target.clone(), late_failure))
+            })
+        else {
+            return;
+        };
         let Some(version) = self
             .copies
             .get(&format!("{pane}#view"))
@@ -596,6 +681,16 @@ impl AppWindow {
             return;
         };
         if !self.rpc_recovery_current(&pane, &target) {
+            return;
+        }
+        if late_failure {
+            if version == 3 && !self.rpc_switch_in_progress(&target.address) {
+                self.rpc_recovery.remove(&pane);
+                if self.rpc_dialog_for(&pane) {
+                    self.close_rpc_overlay(true, window, cx);
+                }
+                cx.notify();
+            }
             return;
         }
         let reason = Self::arg(args, "reason");
@@ -636,7 +731,12 @@ impl AppWindow {
             "failed" if version == 3 => {
                 self.rpc_recovery.remove(&pane);
             }
-            "unknown" if version == 3 => entry.stage = Stage::ReturnUnknown,
+            "unknown" if version == 3 => {
+                entry.stage = Stage::ReturnUnknown {
+                    attempt: request.to_owned(),
+                };
+                self.prune_rpc_recovery(window, cx);
+            }
             "unavailable" => entry.stage = Stage::Available(NO_REPLY),
             "switching" if version == 2 => {
                 let timer = mods::new_overlay_id();
@@ -798,7 +898,7 @@ impl AppWindow {
             }
             Some(Stage::Failed { .. }) => return None,
             Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
-            Some(Stage::ReturnUnknown) if !self.rpc_dialog_for(pane) => (
+            Some(Stage::ReturnUnknown { .. }) if !self.rpc_dialog_for(pane) => (
                 "View switch not confirmed",
                 "Open Pane actions to check the previous switch.",
             ),
@@ -858,6 +958,12 @@ mod tests {
                 }),
             ),
             (
+                "unknown-return".into(),
+                build(Stage::ReturnUnknown {
+                    attempt: "earlier".into(),
+                }),
+            ),
+            (
                 "failed".into(),
                 build(Stage::Failed {
                     reason: "fixture",
@@ -871,6 +977,9 @@ mod tests {
 
         assert!(!recovery.contains_key("confirm"));
         assert!(!recovery.contains_key("graceful"));
+        assert!(
+            matches!(&recovery["unknown-return"].stage, Stage::ReturnUnknown { attempt } if attempt == "earlier")
+        );
         let failed = recovery
             .get("failed")
             .expect("Pi may still apply the earlier attempt");

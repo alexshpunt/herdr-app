@@ -23,6 +23,9 @@ const FORCE_FOOTER: &str =
     "Pi reopens the same saved session in TUI in this pane. History is kept.";
 const DOT_SIZE: f32 = 2.;
 const DOT_STEP: f32 = 5.;
+const LOSS_BULLET_SIZE: f32 = 4.;
+// Center the marker on the first line's lowercase text, not its line box.
+const LOSS_BULLET_BASELINE_SHIFT: f32 = 3.;
 
 pub(in crate::window) enum Overlay {
     Menu(Menu),
@@ -75,7 +78,7 @@ impl AppWindow {
         let controls: &[&FocusHandle] =
             match self.rpc_recovery_stage(&dialog.pane, &dialog.target, cx) {
                 Some(Stage::Confirm(_)) => &[&dialog.primary, &dialog.secondary],
-                Some(Stage::ReturnUnknown) => &[&dialog.primary],
+                Some(Stage::ReturnUnknown { .. }) => &[&dialog.primary],
                 Some(Stage::Failed { .. }) if self.retry_rpc_reason(dialog, cx).is_some() => {
                     &[&dialog.secondary, &dialog.retry, &dialog.primary]
                 }
@@ -482,7 +485,7 @@ impl AppWindow {
 
     fn retry_rpc_reason(&self, dialog: &RecoveryDialog, cx: &App) -> Option<&'static str> {
         match self.rpc_recovery_action(&dialog.pane, &dialog.target, cx) {
-            RecoveryAction::Status { retry } => retry,
+            RecoveryAction::Status { retry, .. } => retry,
             _ => None,
         }
     }
@@ -622,7 +625,7 @@ impl AppWindow {
                                 ),
                         ),
                 ),
-                Stage::ReturnUnknown => (
+                Stage::ReturnUnknown { .. } => (
                     "View switch not confirmed",
                     false,
                     div()
@@ -651,8 +654,17 @@ impl AppWindow {
                         )),
                 ),
                 Stage::Failed { error, .. } => {
-                    let retry = self.retry_rpc_reason(dialog, cx).is_some();
-                    let why = if error.can_retry() {
+                    let (retry, allows_graceful) =
+                        match self.rpc_recovery_action(&dialog.pane, &dialog.target, cx) {
+                            RecoveryAction::Status {
+                                retry,
+                                allows_graceful,
+                            } => (retry.is_some(), allows_graceful),
+                            _ => (false, false),
+                        };
+                    let why = if allows_graceful {
+                        "GUI v2 is ready again. Close this dialog and use TUI for a normal switch."
+                    } else if error.can_retry() {
                         "The pane or its view changed. Check it before starting a new recovery."
                     } else {
                         "Retry is unavailable while the first switch may still take effect."
@@ -669,7 +681,7 @@ impl AppWindow {
                             .flex_col()
                             .gap(ui_scale::length(CARD_GAP))
                             .child(body.child(error.message()))
-                            .when(!retry, |d| {
+                            .when(!retry || allows_graceful, |d| {
                                 d.child(
                                     div()
                                         .text_size(Text::Secondary.size())
@@ -796,6 +808,7 @@ fn cycle_focus<'a>(
 }
 
 fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
+    let line_height = Text::Body.size() * settings::fonts::INTERFACE_LINE;
     div()
         .id(id)
         .role(Role::ListItem)
@@ -805,18 +818,20 @@ fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
         .pl(ui_scale::length(POPUP_GAP))
         .child(
             div()
-                .h(Text::Body.size() * 1.3)
+                .h(line_height)
                 .flex()
                 .flex_none()
                 .items_center()
                 .child(
                     div()
-                        .size(ui_scale::length(3.))
+                        .relative()
+                        .top(ui_scale::length(LOSS_BULLET_BASELINE_SHIFT))
+                        .size(ui_scale::length(LOSS_BULLET_SIZE))
                         .rounded_full()
                         .bg(c("foreground")),
                 ),
         )
-        .child(div().min_w_0().child(text))
+        .child(div().min_w_0().line_height(line_height).child(text))
 }
 
 fn menu_row(
