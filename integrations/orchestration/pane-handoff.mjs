@@ -45,16 +45,29 @@ async function piArguments(argv) {
 
 /** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
 export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
-  if (process.platform !== 'linux' || !process.execve || process.versions.node.split('.')[0] !== '24' || ctx.mode !== 'tui' ||
-    process.execArgv.length || process.env.NODE_OPTIONS || !process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) return undefined;
+  if (ctx.mode !== 'tui') return undefined;
+  if (process.platform !== 'linux') throw new Error('GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.');
+  if (!process.execve || process.versions.node.split('.')[0] !== '24') {
+    throw new Error('GUI v2 needs Node 24 with process replacement support. Update Node on the Pi machine and reopen the saved session.');
+  }
+  if (process.execArgv.length || process.env.NODE_OPTIONS) {
+    throw new Error('GUI v2 cannot safely resume custom Node options. Remove the options and reopen the saved session.');
+  }
+  if (!process.env.HC_TERMINAL_ID || !process.env.HC_TERMINAL_SOCKET) {
+    throw new Error('GUI v2 needs a Pi started from the Herdr App.');
+  }
   if (owner.keep !== true) throw new Error('GUI v2 needs a kept Herdr Pi pane.');
   // The committed recovery command replaces the launcher, so an exec'd env
   // wrapper's overrides would not be recreated by Core after sleep or loss.
   if (path.basename(owner.argv?.[0] ?? '') === 'env') {
     throw new Error('GUI v2 cannot safely resume a launch with an environment wrapper. Put environment overrides in Herdr launch settings.');
   }
-  accessSync('/usr/bin/setpriv', constants.X_OK);
-  accessSync('/usr/bin/flock', constants.X_OK);
+  try {
+    accessSync('/usr/bin/setpriv', constants.X_OK);
+    accessSync('/usr/bin/flock', constants.X_OK);
+  } catch {
+    throw new Error('GUI v2 needs setpriv and flock on the Pi machine. Install both and reload Pi.');
+  }
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
   const workflow = HERDR_SESSION_FLAGS.flatMap(name => {
@@ -96,6 +109,33 @@ export function paneHandoffBusyCode(pi, ctx) {
 }
 
 /** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, attempt?: string, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
+function paneHandoffComponents(pi, probe) {
+  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
+  const replies = {};
+  const request = {
+    version: 1, probe,
+    // A compatible Stereo returns plain argv. Only the pinned Core fence
+    // transaction may add the freshly authorized login wrapper.
+    setStereo(value, plainRecovery) { if (plainRecovery === 1 && typeof value === 'function') replies.stereo = value; },
+    setPaste() { replies.paste = true; },
+    refuse(reason) { replies.refusal ??= reason; },
+  };
+  pi.events.emit('herdr:prepare-rpc-pane', request);
+  if (!probe && replies.refusal) throw new PaneHandoffRefusal('dialog', replies.refusal);
+  if (!replies.stereo) throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Stereo View. Update it and reload Pi.');
+  // The supported Paste Composer reports a current draft refusal instead of
+  // setPaste(). The probe must distinguish that from an absent extension.
+  if (!replies.paste && !(probe && replies.refusal)) {
+    throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Paste Composer. Update it and reload Pi.');
+  }
+  return replies.stereo;
+}
+
+export function paneHandoffComponentRefusal(pi) {
+  try { paneHandoffComponents(pi, true); }
+  catch (error) { return error instanceof Error ? error.message : 'GUI v2 could not verify its companion extensions. Reload Pi.'; }
+}
+
 export function preparePaneHandoff(pi, ctx, launch) {
   if (!launch || ctx.mode !== 'tui') throw new PaneHandoffRefusal('unavailable', 'This launch does not support GUI v2.');
   const busy = paneHandoffBusyCode(pi, ctx);
@@ -109,13 +149,7 @@ export function preparePaneHandoff(pi, ctx, launch) {
   if (leafId !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
     throw new PaneHandoffRefusal('branch');
   }
-  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
-  const replies = {};
-  const request = { version: 1, setStereo(value) { replies.stereo = value; }, setPaste() { replies.paste = true; }, refuse(reason) { replies.refusal ??= reason; } };
-  pi.events.emit('herdr:prepare-rpc-pane', request);
-  if (replies.refusal) throw new PaneHandoffRefusal('dialog', replies.refusal);
-  const stereo = replies.stereo;
-  if (!stereo || !replies.paste) throw new PaneHandoffRefusal('unavailable');
+  const stereo = paneHandoffComponents(pi, false);
   const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
   if (!model) throw new PaneHandoffRefusal('model');
   const thinking = pi.getThinkingLevel();
