@@ -214,8 +214,8 @@ fn stale_noop_and_undo_do_not_write() {
     let mut editor = FontEditor::default();
     editor.apply(&path, &before, &draft).unwrap().unwrap();
 
-    // Detect a real change even when both sizes round to the same f32.
-    let changed = r#"{"ui_font_size":9.50000001,"ui_font_size_unit":"pt","zoom":1.1}"#;
+    // Neither f64 nor the typed f32 preference distinguishes these sizes.
+    let changed = r#"{"ui_font_size":9.5000000000000001,"ui_font_size_unit":"pt","zoom":1.1}"#;
     std::fs::write(&path, changed).unwrap();
     assert!(
         editor
@@ -240,7 +240,7 @@ fn undo_accepts_json_reformatting_and_restores_original_font_bytes() {
     let scratch = Scratch::new();
     let path = scratch.path();
     let original = r#"{"font_size":9e0,"font":"Consol\u0061s","ui_font_size_unit":"pt",
-        "typography":{"chat":{"size":1.2e1}}}"#;
+        "terminal_line_height":1.000000000001000000,"typography":{"chat":{"size":1.2e1}}}"#;
     std::fs::write(&path, original).unwrap();
     let before = load_person_file(&path).unwrap().fonts;
     let mut draft = before.clone();
@@ -250,6 +250,7 @@ fn undo_accepts_json_reformatting_and_restores_original_font_bytes() {
 
     // Adding even a null nested key is a real presence change.
     let rewritten = r#"{"font_size":9,"font":"Consolas","ui_font_size_unit":"pt",
+        "terminal_line_height":1.000000000001,
         "typography":{"chat":{"family":null,"line_height":1.5,"size":12}},
         "sounds":{"enabled":false}}"#;
     std::fs::write(&path, rewritten).unwrap();
@@ -266,6 +267,35 @@ fn undo_accepts_json_reformatting_and_restores_original_font_bytes() {
         assert_eq!(restored[&key].get(), value.get(), "{key}");
     }
     assert_eq!(restored["sounds"].get(), r#"{"enabled":false}"#);
+}
+
+#[test]
+fn raw_number_comparison_normalizes_sign_digits_and_exponents_without_rounding() {
+    for (a, b) in [
+        ("-0e-20", "0.000"),
+        ("-0.0075", "-750e-00005"),
+        ("12.34", "123400e-4"),
+        ("1200", "12e+02"),
+        ("1.000000000001000000", "1.000000000001"),
+        (
+            "10e-1000000000000000000000000000000000000000",
+            "1e-999999999999999999999999999999999999999",
+        ),
+    ] {
+        let a: &RawValue = serde_json::from_str(a).unwrap();
+        let b: &RawValue = serde_json::from_str(b).unwrap();
+        assert!(same_saved_value(a, b).unwrap(), "{a} ≠ {b}");
+    }
+    for (a, b) in [
+        ("0", "1e-999999999999999999999999999999999999999"),
+        ("9.5", "9.5000000000000001"),
+        ("-12", "12"),
+        ("1e-999999999999999999999999999999999999999", "1"),
+    ] {
+        let a: &RawValue = serde_json::from_str(a).unwrap();
+        let b: &RawValue = serde_json::from_str(b).unwrap();
+        assert!(!same_saved_value(a, b).unwrap(), "{a} = {b}");
+    }
 }
 
 #[test]

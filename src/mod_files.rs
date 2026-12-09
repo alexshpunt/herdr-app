@@ -45,6 +45,8 @@ pub fn read(path: &Path) -> ReadResult {
     Ok(Some(text))
 }
 
+const SAVE_CONFLICT: &str = "The file changed while saving. Reload before saving.";
+
 pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), String> {
     let _guard = WRITES.lock().map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
@@ -72,11 +74,9 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     drop(file);
 
     if read(&target)?.as_deref() != expected {
-        return Err("The file changed while saving. Reload before saving.".into());
+        return Err(SAVE_CONFLICT.into());
     }
-    staged
-        .publish(&target, expected.is_some())
-        .map_err(|e| e.to_string())
+    staged.publish(&target, expected.is_some())
 }
 
 /// Owns the sibling name only after exclusive creation. The open file is
@@ -113,16 +113,30 @@ impl StagedFile {
         Self::create(path)
     }
 
-    fn publish(mut self, target: &Path, replace: bool) -> std::io::Result<()> {
-        if replace {
-            std::fs::rename(&self.path, target)?;
-        } else if !try_move_new(&self.path, target)? {
+    fn publish(mut self, target: &Path, replace: bool) -> Result<(), String> {
+        self.moved = if replace {
+            std::fs::rename(&self.path, target).map_err(|e| e.to_string())?;
+            true
+        } else {
+            self.publish_new(target).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    SAVE_CONFLICT.into()
+                } else {
+                    error.to_string()
+                }
+            })?
+        };
+        Ok(())
+    }
+
+    fn publish_new(&self, target: &Path) -> std::io::Result<bool> {
+        let moved = try_move_new(&self.path, target)?;
+        if !moved {
             // Some filesystems lack an exclusive rename. A hard link can also
             // publish without clobbering a file created after our final read.
-            return std::fs::hard_link(&self.path, target);
+            std::fs::hard_link(&self.path, target)?;
         }
-        self.moved = true;
-        Ok(())
+        Ok(moved)
     }
 }
 
@@ -377,7 +391,7 @@ mod tests {
         assert_eq!(read(&target).unwrap(), None);
         // Model the other process winning between the last read and publish.
         std::fs::write(&target, "their draft").unwrap();
-        assert!(staged.publish(&target, false).is_err());
+        assert_eq!(staged.publish(&target, false), Err(SAVE_CONFLICT.into()));
         assert_eq!(read(&target).unwrap().as_deref(), Some("their draft"));
         assert!(!sibling.try_exists().unwrap());
         std::fs::remove_dir_all(root).unwrap();

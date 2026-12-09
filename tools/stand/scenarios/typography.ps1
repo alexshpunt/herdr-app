@@ -16,12 +16,14 @@ function Prepare-TypographyHome {
     $settings | Add-Member -NotePropertyMembers @{
         theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' });
         zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9;
-        sounds=@{enabled=$true}
+        sounds=@{enabled=$true}; terminal_line_height=1
     } -Force
     Save-Json 'app/settings.json' $settings
     $settingsPath = Join-Path $appHome 'settings.json'
     $raw = [IO.File]::ReadAllText($settingsPath)
-    [IO.File]::WriteAllText($settingsPath, ($raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'))
+    $raw = $raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'
+    $raw = $raw -replace '("terminal_line_height"\s*:\s*)1(?=\s*[,}])', '${1}1.000000000001000000'
+    [IO.File]::WriteAllText($settingsPath, $raw)
     $mod = Join-Path $appHome 'mods/typography-probe'
     $null = [IO.Directory]::CreateDirectory($mod)
     Save-Json 'app/mods/typography-probe/mod.json' @{place='none'}
@@ -107,7 +109,10 @@ function Invoke-Scenario {
 
     $null = Sample-Typography 'chat' 'chat-draft-before-alerts'
     $applied = Sample-Typography 'apply' 'chat-applied-before-alerts'
-    Check 'alerts-before-toggle-raw-font-size' ([IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+    $beforeAlerts = [IO.File]::ReadAllText($path)
+    Check 'alerts-before-toggle-raw-font-values' (
+        $beforeAlerts -match '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
+        $beforeAlerts -match '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])')
     $null = Invoke-AppDo 'app.settings' @{section='alerts'}
     # The shipped toggle has no accessibility role. At the fixture's 100% scale,
     # click its visible center relative to the dialog's accessible close button.
@@ -121,15 +126,19 @@ function Invoke-Scenario {
         $null -ne $saved.sounds.enabled -and $saved.sounds.enabled -eq $false
     } 8
     $duringAlerts = [IO.File]::ReadAllText($path)
-    Check 'alerts-rewrites-equivalent-font-size' ($duringAlerts -match '"font_size"\s*:\s*9(?=\s*[,}])')
+    Check 'alerts-rewrites-equivalent-font-values' (
+        $duringAlerts -match '"font_size"\s*:\s*9(?=\s*[,}])' -and
+        $duringAlerts -match '"terminal_line_height"\s*:\s*1\.000000000001(?=\s*[,}])')
     $null = Save-StandShot 'alerts-after-toggle'
     $null = Invoke-AppDo 'overlay.close' @{id='settings'}
     $undo = Sample-Typography 'undo' 'chat-undo-after-alerts'
+    $afterUndo = [IO.File]::ReadAllText($path)
     Check 'undo-after-play-sounds-toggle' (
         (Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
         $undo.applied.revision -eq ($applied.applied.revision + 1) -and
         (Read-Json $path).sounds.enabled -eq $false -and
-        [IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+        $afterUndo -match '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
+        $afterUndo -match '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])')
     $initial = $undo
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)

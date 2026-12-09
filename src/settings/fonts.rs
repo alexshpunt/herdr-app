@@ -296,27 +296,97 @@ fn raw_fonts(fields: &RawFields) -> RawFields {
 }
 
 /// A whole-file JSON writer can reformat a value without changing the preference.
-fn same_saved_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter().all(|(key, value)| {
-                    b.get(key)
-                        .is_some_and(|other| same_saved_value(value, other))
-                })
-        }
-        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
-            let (float, integer) = if a.is_f64() { (a, b) } else { (b, a) };
-            let float = float.as_f64().expect("floating-point JSON number");
-            // Compare an exponent/decimal with an integer without rounding the integer.
-            let integer = integer
-                .as_i64()
-                .map(i128::from)
-                .or_else(|| integer.as_u64().map(i128::from));
-            float.fract() == 0.0 && Some(float as i128) == integer
-        }
-        _ => a == b,
+fn same_saved_value(a: &RawValue, b: &RawValue) -> serde_json::Result<bool> {
+    let (a, b) = (a.get(), b.get());
+    if a == b {
+        return Ok(true);
     }
+    match (a.as_bytes()[0], b.as_bytes()[0]) {
+        (b'{', b'{') => {
+            let a: BTreeMap<String, &RawValue> = serde_json::from_str(a)?;
+            let b: BTreeMap<String, &RawValue> = serde_json::from_str(b)?;
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (key, value) in a {
+                let Some(other) = b.get(&key) else {
+                    return Ok(false);
+                };
+                if !same_saved_value(value, other)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (b'[', b'[') => {
+            let a: Vec<&RawValue> = serde_json::from_str(a)?;
+            let b: Vec<&RawValue> = serde_json::from_str(b)?;
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (a, b) in a.into_iter().zip(b) {
+                if !same_saved_value(a, b)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (b'"', b'"') => {
+            Ok(serde_json::from_str::<String>(a)? == serde_json::from_str::<String>(b)?)
+        }
+        (b'-' | b'0'..=b'9', b'-' | b'0'..=b'9') => Ok(same_saved_number(a, b)),
+        _ => Ok(false),
+    }
+}
+
+/// A verified JSON number is sign × digits × 10^(exponent + shift).
+fn decimal_parts(number: &str) -> (bool, String, &str, i128) {
+    let negative = number.starts_with('-');
+    let number = number.strip_prefix('-').unwrap_or(number);
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = [whole, fraction].concat();
+    let significant = digits.trim_end_matches('0');
+    let shift = (digits.len() - significant.len()) as i128 - fraction.len() as i128;
+    (
+        negative,
+        significant.trim_start_matches('0').into(),
+        exponent,
+        shift,
+    )
+}
+
+fn same_saved_number(a: &str, b: &str) -> bool {
+    let (negative_a, digits_a, exponent_a, shift_a) = decimal_parts(a);
+    let (negative_b, digits_b, exponent_b, shift_b) = decimal_parts(b);
+    if digits_a.is_empty() || digits_b.is_empty() {
+        return digits_a == digits_b;
+    }
+    negative_a == negative_b
+        && digits_a == digits_b
+        && exponent_difference(exponent_a, exponent_b) == Some(shift_b - shift_a)
+}
+
+/// Compute the exponent difference, not the individual exponents: JSON
+/// allows long exponents whose difference can still be small. An overflowing
+/// difference cannot shrink to a mantissa-sized shift with any remaining digits.
+fn exponent_difference(a: &str, b: &str) -> Option<i128> {
+    fn signed_digits(value: &str) -> (i128, &str) {
+        if let Some(digits) = value.strip_prefix('-') {
+            (-1, digits)
+        } else {
+            (1, value.strip_prefix('+').unwrap_or(value))
+        }
+    }
+    let (sign_a, a) = signed_digits(a);
+    let (sign_b, b) = signed_digits(b);
+    let len = a.len().max(b.len());
+    let a = std::iter::repeat_n(b'0', len - a.len()).chain(a.bytes());
+    let b = std::iter::repeat_n(b'0', len - b.len()).chain(b.bytes());
+    a.zip(b).try_fold(0i128, |difference, (a, b)| {
+        let digit_delta = sign_a * i128::from(a - b'0') - sign_b * i128::from(b - b'0');
+        difference.checked_mul(10)?.checked_add(digit_delta)
+    })
 }
 
 fn same_saved_fonts(
@@ -328,9 +398,7 @@ fn same_saved_fonts(
         match (current.get(key), applied.get(key)) {
             (None, None) => {}
             (Some(current), Some(applied)) => {
-                let current = serde_json::from_str(current.get())?;
-                let applied = serde_json::from_str(applied.get())?;
-                if !same_saved_value(&current, &applied) {
+                if !same_saved_value(current, applied)? {
                     return Ok(false);
                 }
             }
