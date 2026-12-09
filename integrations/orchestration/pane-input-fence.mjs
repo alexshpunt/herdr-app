@@ -1,57 +1,40 @@
 import { randomBytes } from 'node:crypto';
-import { createConnection } from 'node:net';
+import { CoreRpc } from './client.mjs';
+import { loginLaunchPrefix, matchesLoginLaunch, supportsLoginFallback } from './recovery-record.mjs';
 
 const TIMEOUT = 2500;
+const INPUT_FENCE = 'terminal_input_fence';
 
-/** Talk to the terminal's own Core. No remote routing or terminal text matching. */
-function coreCall(method, params) {
-  return new Promise((resolve, reject) => {
-    const socket = createConnection(process.env.HC_TERMINAL_SOCKET);
-    let response = '';
-    function finish(error, result) {
-      socket.destroy();
-      if (error) reject(error); else resolve(result);
-    }
-    socket.setEncoding('utf8');
-    socket.setTimeout(TIMEOUT, () => finish(new Error('Core did not confirm the input fence.')));
-    socket.once('error', () => finish(new Error('The pane lost its Core input connection.')));
-    socket.once('close', () => reject(new Error('The pane lost its Core input connection.')));
-    socket.once('connect', () => socket.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n'));
-    socket.on('data', chunk => {
-      response += chunk;
-      if (response.length > 65536) return finish(new Error('Invalid Core input fence reply.'));
-      const end = response.indexOf('\n');
-      if (end < 0) return;
-      try {
-        const packet = JSON.parse(response.slice(0, end));
-        if (packet.id !== 1) throw new Error('Invalid Core input fence reply.');
-        if (packet.error || !packet.result) throw new Error(packet.error?.message ?? 'Core refused the input fence.');
-        finish(undefined, packet.result);
-      } catch (error) { finish(error); }
-    });
-  });
+/** A pane fence belongs to the terminal's own Core, not a discovery route. */
+function terminalCore() {
+  const terminalSocket = process.env.HC_TERMINAL_SOCKET;
+  if (!terminalSocket) throw new Error('GUI v2 needs a Pi started from the Herdr App.');
+  return new CoreRpc({ terminalSocket, helloTimeout: TIMEOUT });
 }
 
-function update(nonce, operation, recover) {
-  return coreCall('terminal.input_fence', {
-    terminal: process.env.HC_TERMINAL_ID, scope: process.env.HC_SCOPE, pid: process.pid, nonce, operation, recover,
-  });
+function fenceUpdate(core, scope, nonce, operation, recover) {
+  return core.call('terminal.input_fence', { ...scope, nonce, operation, recover }, TIMEOUT);
+}
+
+function paneScope() {
+  return { terminal: process.env.HC_TERMINAL_ID, scope: process.env.HC_SCOPE, pid: process.pid };
 }
 
 export async function supportsPaneInputFence() {
-  const hello = await coreCall('hello', {});
-  return hello.features?.includes('terminal_input_fence') === true;
+  const core = terminalCore();
+  try { return (await core.ready).features?.includes(INPUT_FENCE) === true; }
+  finally { core.close(); }
 }
 
-export function acknowledgePaneInput(nonce) {
-  return update(nonce, 'ready');
+export async function acknowledgePaneInput(nonce) {
+  const core = terminalCore();
+  try { return await fenceUpdate(core, paneScope(), nonce, 'ready'); }
+  finally { core.close(); }
 }
 
-export function paneInputFence(ui) {
-  const nonce = randomBytes(16).toString('hex');
-  let unsubscribe;
-  let timer;
-  const marker = new Promise((resolve, reject) => {
+function watchMarker(ui, nonce) {
+  let unsubscribe, timer;
+  const received = new Promise((resolve, reject) => {
     unsubscribe = ui.onTerminalInput(data => {
       if (data !== `\x1b]7578;${nonce}\x07`) return;
       resolve(undefined);
@@ -59,20 +42,51 @@ export function paneInputFence(ui) {
     });
     timer = setTimeout(() => reject(new Error('Pi did not receive the ordered terminal input marker.')), TIMEOUT);
   });
-  const consumeExpiredMarker = () => {
+  return { received, finish() {
     clearTimeout(timer);
     // A slow holder might still forward the marker just after refusal. It is
     // never user input, so consume that exact nonce until the new attempt.
     const expiry = setTimeout(() => unsubscribe?.(), TIMEOUT * 2);
     expiry.unref();
-  };
+  } };
+}
+
+export function paneInputFence(ui) {
+  const nonce = randomBytes(16).toString('hex');
+  const scope = paneScope();
+  const core = terminalCore();
+  const prefix = loginLaunchPrefix(process.env);
+  let mayHaveReservation = false, prepared = false;
+  const update = (operation, recover) => fenceUpdate(core, scope, nonce, operation, recover);
+  async function owner() {
+    const record = await core.call('terminal.get', { terminal: scope.terminal }, TIMEOUT);
+    if (record?.address !== scope.terminal || record?.pid !== scope.pid || record?.state !== 'live' || record?.keep !== true) {
+      throw new Error('Only the managed Pi at the root of this kept pane can switch modes.');
+    }
+    return record;
+  }
   return {
     nonce,
     async prepare() {
-      try { await Promise.all([update(nonce, 'prepare'), marker]); }
-      finally { consumeExpiredMarker(); }
+      if (!(await core.ready).features?.includes(INPUT_FENCE)) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
+      await owner();
+      const marker = watchMarker(ui, nonce);
+      mayHaveReservation = true;
+      try {
+        await Promise.all([update('prepare'), marker.received]);
+        prepared = true;
+      } finally { marker.finish(); }
     },
-    commit(recover) { return update(nonce, 'commit', recover); },
-    cancel() { return update(nonce, 'cancel'); },
+    async commit(recover) {
+      if (!prepared) throw new Error('Core did not prepare the pane input fence.');
+      // Do not carry authorization to another Core after Prepare. Check the
+      // current kept root and its policy again on the same connection.
+      const { features } = await core.ready;
+      const record = await owner();
+      const login = supportsLoginFallback(features) && matchesLoginLaunch(prefix, record);
+      return update('commit', login ? [...prefix, ...recover] : recover);
+    },
+    cancel() { return mayHaveReservation ? update('cancel') : undefined; },
+    close() { core.close(); },
   };
 }
