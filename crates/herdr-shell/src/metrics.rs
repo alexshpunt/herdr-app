@@ -41,8 +41,12 @@
 
 use std::{cell::Cell, time::{Duration, Instant}};
 
-/// Tracing target for a script view interrupted by its render or layout deadline.
+/// Tracing target for a script interrupted by its render, layout, or event deadline.
 pub const RENDER_INTERRUPT_TARGET: &str = "gpui_shell::script::render_interrupt";
+
+#[cfg(all(feature = "quickjs", feature = "render-test-support"))]
+#[doc(hidden)]
+pub use crate::engine::quickjs::sandbox::probe_deadline;
 
 /// A reading of the runtime's counters.
 ///

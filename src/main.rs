@@ -181,11 +181,11 @@ fn main() {
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
     use tracing_subscriber::prelude::*;
-    let console = tracing_subscriber::fmt::layer().with_filter(
-        tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
-            // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
-            .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
-    );
+    // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
+    let console_filter = tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
+        .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into());
+    let console =
+        tracing_subscriber::fmt::layer().with_filter(render_interrupts::console_filter(console_filter));
     tracing_subscriber::registry()
         .with(console)
         .with(render_interrupts::layer(mods::app_dir(), started))

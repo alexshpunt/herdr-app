@@ -629,7 +629,10 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
                 None => ("cpu_clock_unavailable", None),
             }
         };
-        if !reported && let Some(phase @ (ScopePhase::Render | ScopePhase::Layout)) = phase {
+        if !reported
+            && let Some(phase @ (ScopePhase::Render | ScopePhase::Layout | ScopePhase::Event)) =
+                phase
+        {
             reported = true;
             let policy = scope::current_policy();
             tracing::warn!(
@@ -637,16 +640,49 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
                 phase = phase.as_str(),
                 mod_id = policy.as_deref().and_then(crate::policy::Policy::diagnostic_name),
                 view_id = scope::current_view().map(|view| view.entity_id().as_u64()),
-                budget_kind = "render",
+                budget_kind = if phase == ScopePhase::Event { "event" } else { "render" },
                 budget_us = budget.as_micros() as u64,
                 cpu_us = (if wall_cap_hit { read_cpu() } else { cpu }).map(|time| time.as_micros() as u64),
                 wall_us = wall.as_micros() as u64,
                 reason,
-                "Script render deadline interrupted"
+                "Script deadline interrupted"
             );
         }
         true
     }
+}
+
+/// Drives the production callback twice after a controlled clock advance.
+#[cfg(feature = "render-test-support")]
+#[doc(hidden)]
+pub fn probe_deadline(
+    window: &mut gpui::Window,
+    app: &mut gpui::App,
+    phase: Option<ScopePhase>,
+    wall: Duration,
+    cpu: (Option<Duration>, Option<Duration>),
+) -> [bool; 2] {
+    use std::rc::Rc;
+
+    let _scope = phase.map(|phase| scope::enter(window, app, phase, None));
+    if phase.is_none() {
+        begin_host_execution();
+    }
+    let advanced = Rc::new(Cell::new(false));
+    let clocks = Clocks {
+        wall: Box::new({
+            let advanced = advanced.clone();
+            move || if advanced.get() { wall } else { Duration::ZERO }
+        }),
+        cpu: Box::new({
+            let advanced = advanced.clone();
+            move || if advanced.get() { cpu.1 } else { cpu.0 }
+        }),
+    };
+    let mut interrupt = deadline_with(Budgets::default(), clocks);
+    assert!(!interrupt());
+    advanced.set(true);
+    [interrupt(), interrupt()]
 }
 
 #[cfg(test)]
