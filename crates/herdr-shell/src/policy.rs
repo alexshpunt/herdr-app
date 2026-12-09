@@ -80,6 +80,7 @@ pub struct Policy {
     /// answers "under whose authority?"; "filed under whose name?" is the same
     /// question asked of persistence.
     application: Rc<str>,
+    diagnostic_name: Option<Rc<str>>,
     capabilities: Capabilities,
     /// A live handle, not a value — and deliberately unlike `capabilities`.
     ///
@@ -123,6 +124,7 @@ impl Policy {
     pub fn new() -> Self {
         Self {
             application: Rc::from(DEFAULT_APPLICATION),
+            diagnostic_name: None,
             capabilities: Capabilities::default(),
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
@@ -149,6 +151,16 @@ impl Policy {
     /// The name this application's panels are filed under.
     pub fn application(&self) -> &str {
         &self.application
+    }
+
+    /// Names this application in diagnostics without recording its private instance props.
+    pub fn with_diagnostic_name(mut self, name: impl AsRef<str>) -> Self {
+        self.diagnostic_name = Some(Rc::from(name.as_ref()));
+        self
+    }
+
+    pub(crate) fn diagnostic_name(&self) -> Option<&str> {
+        self.diagnostic_name.as_deref()
     }
 
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
@@ -288,6 +300,7 @@ impl Policy {
             // panels are filed under, and a copy that renamed them would lose
             // the layout the user had.
             application: self.application.clone(),
+            diagnostic_name: self.diagnostic_name.clone(),
             capabilities: self.capabilities.clone(),
             modules: self.modules.clone(),
             store: self.store.clone(),
