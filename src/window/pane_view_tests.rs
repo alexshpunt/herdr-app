@@ -292,10 +292,13 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
     if !running_alone("gui_v2_pane_admission") {
         return;
     }
+    let no_op = r#"import { View, div } from "gpui-kit";
+export default class Noop extends View { render() { return div(); } }
+"#;
     let (view, cx) = open_window(
         cx,
         "stereo-view",
-        "export default () => null;",
+        no_op,
         json!({"id":"context", "type":"block", "content":{"tab":"active"}}),
     );
     view.update_in(cx, |this, window, cx| {
@@ -327,6 +330,8 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
         .unwrap();
         this.sync_folders(window, cx);
         let marked_noop = refused(this, "local-pane", window, cx);
+        let copy = &this.copies[super::rpc_recovery::PROBE_SLOT];
+        assert!(copy.root.is_some() && copy.error.is_none(), "the marked no-op must be loadable");
         assert!(marked_noop.contains("Stereo View"), "{marked_noop}");
         assert_eq!(this.pane_view_mode("local-pane"), "tui");
 
@@ -393,8 +398,12 @@ export default class Probe extends View {
 
     // A replacement may carry exactly the same manifest without answering.
     // The vanished incarnation must not leave the control enabled.
-    reload(cx, "export default () => null;");
+    reload(cx, no_op);
     view.update_in(cx, |this, window, cx| {
+        let probe = &this.copies[probe_slot];
+        assert!(probe.error.is_none(), "{:?}", probe.error);
+        let script = probe.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        assert_ne!(script.read(cx).application_generation_id(), Some(generation));
         this.run_from_copy(copy, Some(generation), "pane.view_result",
             json!({"outcome":"ready", "connected":true}), window, cx);
         let option = this.pane_view_options("local-pane", cx).into_iter()
