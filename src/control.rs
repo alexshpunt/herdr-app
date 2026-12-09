@@ -15,16 +15,25 @@ use uds_windows::{UnixListener, UnixStream};
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
-        Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
-        Some("agent.send") => 60,
-        Some("terminal.restart") => 20,
+    if cmd.get("shot").is_some() {
+        return Duration::from_secs(30);
+    }
+    let Some(name) = cmd.get("do").and_then(Value::as_str) else {
+        return Duration::from_secs(5);
+    };
+    // An old keys.json name, and a command run under a key's own name (`<mod>:<command>`).
+    let name = crate::keys::current(name);
+    let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+    let seconds = match action {
+        // Two folders, each with a possible shell fallback, at up to 10s per call.
+        "space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot" => 90,
+        "agent.send" => 60,
+        "terminal.restart" => 20,
         // Test input waits a frame per event and up to its own settle time.
-        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
+        "ui.pointer" | "ui.key" | "window.resize" | "app.test_scale" => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
-        Some("agent.restore") => 90,
-        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
-        _ if cmd.get("shot").is_some() => 30,
+        "agent.restore" => 90,
+        "agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget" => 30,
         _ => 5,
     };
     Duration::from_secs(seconds)
@@ -64,6 +73,7 @@ mod request_timeout_tests {
         );
     }
 }
+
 fn socket() -> PathBuf {
     mods::app_dir().join("herdr-app.sock")
 }
