@@ -10871,9 +10871,24 @@ export default class Stereo extends View {
         assert_ne!(graceful, failed_id);
         report(cx, json!({"request":graceful,"outcome":"refused","reason":"busy"}));
 
-        for (typed, core_reports_failure) in [(true, true), (false, true), (true, false)] {
+        for (typed, core_reports_failure, broken_renderer) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (true, false, true),
+        ] {
+            if broken_renderer {
+                let source = script.replace("failOnReturn = false", "failOnReturn = true");
+                std::fs::write(folder.join("main.js"), source).unwrap();
+                save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+                cx.run_until_parked();
+            }
             let uncertain = control_attempt(cx, "tui");
             cx.run_until_parked();
+            if broken_renderer {
+                cx.refresh().unwrap();
+                view.update_in(cx, |this, _, cx| assert!(this.rpc_renderer_failed("visible", cx)));
+            }
             let command = crate::mods::shared("fixture.return").unwrap();
             let id = command.as_str().unwrap().split(':').nth(2).unwrap();
             if typed {
@@ -10919,15 +10934,43 @@ export default class Stereo extends View {
             if core_reports_failure {
                 late_failure(cx, id, false);
             } else {
+                // Core's transition update can reach the App after the exact
+                // renderer reply, and Core need not publish an error label.
+                view.update_in(cx, |this, _, _| {
+                    let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+                    labels["herdr.rpc.attempt"] = json!(id);
+                    labels["herdr.rpc.transition"] = json!("Returning to Pi…");
+                });
                 report(cx, json!({"request":id,"outcome":"failed"}));
+                view.update_in(cx, |this, window, cx| {
+                    assert!(this.rpc_modal_focus().is_some(), "keep status while Core is still switching");
+                    let graceful = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                    assert_eq!(graceful["code"], "switching");
+                    let force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                    assert_eq!(force["code"], "switching");
+                    assert!(!this.pane_view_attempts.contains_key("visible"));
+                    assert_eq!(crate::mods::shared("fixture.return"), Some(command.clone()));
+
+                    let labels = this.live.get_mut("t1").unwrap()["labels"].as_object_mut().unwrap();
+                    assert!(labels.remove("herdr.rpc.error").is_none());
+                    labels.remove("herdr.rpc.transition");
+                    this.prune_rpc_recovery(window, cx);
+                });
             }
-            view.update_in(cx, |this, _, _| {
+            view.update_in(cx, |this, window, cx| {
                 assert!(this.rpc_modal_focus().is_none(), "exact late failure closes the status dialog");
+                let force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert_eq!(force["ok"] == true, broken_renderer, "only an actually broken renderer enables Force: {force}");
             });
             assert!(matches!(uncertain.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
-            let next = request(cx, 3);
-            assert_ne!(next, id, "a definitive failure releases ordinary TUI");
-            report(cx, json!({"request":next,"outcome":"refused","reason":"draft"}));
+            if broken_renderer {
+                cx.simulate_keystrokes("escape");
+                reload(false, cx);
+            } else {
+                let next = request(cx, 3);
+                assert_ne!(next, id, "a definitive failure releases ordinary TUI");
+                report(cx, json!({"request":next,"outcome":"refused","reason":"draft"}));
+            }
         }
 
         // The offline Core cannot verify the route, so the real Force handler

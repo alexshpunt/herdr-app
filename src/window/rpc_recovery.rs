@@ -108,6 +108,7 @@ enum Stage {
     Confirm(&'static str),
     ReturnUnknown {
         attempt: String,
+        failure_reported: bool,
     },
     Forcing {
         reason: &'static str,
@@ -279,9 +280,10 @@ impl AppWindow {
                 );
                 let returned = acknowledged && self.rpc_returned_to_tui(pane, &entry.target);
                 let late_result = match &entry.stage {
-                    Stage::ReturnUnknown { attempt } => {
-                        self.rpc_return_resolved(pane, &entry.target, attempt)
-                    }
+                    Stage::ReturnUnknown {
+                        attempt,
+                        failure_reported,
+                    } => self.rpc_return_resolved(pane, &entry.target, attempt, *failure_reported),
                     _ => false,
                 };
                 let stale = if entry.tracks_operation() {
@@ -335,12 +337,19 @@ impl AppWindow {
         self.prune_rpc_overlay(window, cx);
     }
 
-    fn rpc_return_resolved(&self, pane: &str, target: &Target, attempt: &str) -> bool {
+    fn rpc_return_resolved(
+        &self,
+        pane: &str,
+        target: &Target,
+        attempt: &str,
+        failure_reported: bool,
+    ) -> bool {
         let Some(record) = self.live.get(&target.address) else {
             return false;
         };
         (self.rpc_recovery_current(pane, target)
-            && pane_view_attempt::exact_view_failed(record, attempt))
+            && ((failure_reported && !self.rpc_switch_in_progress(&target.address))
+                || pane_view_attempt::exact_view_failed(record, attempt)))
             || (record["labels"]["herdr.rpc.attempt"] == attempt
                 && self.rpc_returned_to_tui(pane, target))
     }
@@ -621,7 +630,10 @@ impl AppWindow {
                     entry.stage = if legacy {
                         Stage::Available(NO_REPLY)
                     } else {
-                        Stage::ReturnUnknown { attempt }
+                        Stage::ReturnUnknown {
+                            attempt,
+                            failure_reported: false,
+                        }
                     };
                 }
                 this.prune_rpc_recovery(window, cx);
@@ -661,7 +673,7 @@ impl AppWindow {
                     Stage::Graceful {
                         request: pending, ..
                     } if request == pending => false,
-                    Stage::ReturnUnknown { attempt }
+                    Stage::ReturnUnknown { attempt, .. }
                         if request == attempt && outcome == "failed" =>
                     {
                         true
@@ -684,11 +696,18 @@ impl AppWindow {
             return;
         }
         if late_failure {
-            if version == 3 && !self.rpc_switch_in_progress(&target.address) {
-                self.rpc_recovery.remove(&pane);
-                if self.rpc_dialog_for(&pane) {
-                    self.close_rpc_overlay(true, window, cx);
-                }
+            if version == 3
+                && let Some(Stage::ReturnUnknown {
+                    failure_reported, ..
+                }) = self
+                    .rpc_recovery
+                    .get_mut(&pane)
+                    .map(|entry| &mut entry.stage)
+            {
+                // Core's transition update and the renderer reply can arrive in
+                // either order. The reply remains valid while the switch gate is set.
+                *failure_reported = true;
+                self.prune_rpc_recovery(window, cx);
                 cx.notify();
             }
             return;
@@ -734,6 +753,7 @@ impl AppWindow {
             "unknown" if version == 3 => {
                 entry.stage = Stage::ReturnUnknown {
                     attempt: request.to_owned(),
+                    failure_reported: false,
                 };
                 self.prune_rpc_recovery(window, cx);
             }
@@ -961,6 +981,7 @@ mod tests {
                 "unknown-return".into(),
                 build(Stage::ReturnUnknown {
                     attempt: "earlier".into(),
+                    failure_reported: false,
                 }),
             ),
             (
@@ -978,7 +999,7 @@ mod tests {
         assert!(!recovery.contains_key("confirm"));
         assert!(!recovery.contains_key("graceful"));
         assert!(
-            matches!(&recovery["unknown-return"].stage, Stage::ReturnUnknown { attempt } if attempt == "earlier")
+            matches!(&recovery["unknown-return"].stage, Stage::ReturnUnknown { attempt, .. } if attempt == "earlier")
         );
         let failed = recovery
             .get("failed")
