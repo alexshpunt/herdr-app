@@ -480,18 +480,30 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
-    /// Correlated return protocol version. Version 2 distinguishes a warming
-    /// timeout from an unavailable renderer; older manifests may omit it.
+    /// Baseline return protocol. Published Apps only recognize version 2 here.
     #[serde(default)]
     pub rpc_return_result_version: Option<u32>,
+    /// Additional return protocols. Version 3 verifies the replacement writer.
+    #[serde(default, deserialize_with = "read_additive_rpc_versions")]
+    rpc_return_result_versions: Vec<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,
 }
 
+fn read_additive_rpc_versions<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
+    // Capture the JSON without converting numbers so an out-of-range value
+    // invalidates only this list, not the baseline or unrelated hints.
+    let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
+}
+
 impl Hint {
-    pub fn supports_rpc_return_results(&self) -> bool {
-        self.rpc_return_result_version == Some(2)
+    pub fn rpc_return_results(&self) -> Option<u32> {
+        if self.rpc_return_result_version != Some(2) {
+            return None;
+        }
+        Some(if self.rpc_return_result_versions.contains(&3) { 3 } else { 2 })
     }
 
     /// Where its first copy goes: a side panel section shows in the panel
@@ -2463,17 +2475,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpc_tui_results_require_the_warming_aware_contract() {
+    fn rpc_return_results_preserve_the_supported_version() {
         for (manifest, expected) in [
-            ("{}", false),
-            (r#"{"rpc_return_result":true}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+            ("{}", None),
+            (r#"{"rpc_return_result":true}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, Some(2)),
+            (r#"{"rpc_return_result_version":3}"#, None),
+            (r#"{"rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#, Some(3)),
+            (r#"{"rpc_return_result_version":2,"rpc_return_result_versions":[2,4]}"#, Some(2)),
+            (r#"{"rpc_return_result_versions":[2,3]}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":4}"#, None),
         ] {
             let hint: Hint = serde_json::from_str(manifest).unwrap();
-            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+            assert_eq!(hint.rpc_return_results(), expected, "{manifest}");
         }
+    }
+
+    #[test]
+    fn malformed_additive_rpc_versions_keep_the_discovered_view_and_v2() {
+        let root = crate::test_tmp().join(format!("herdr-rpc-manifest-{}", std::process::id()));
+        let dir = root.join("stereo-view");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        for versions in [r#"[2,3,"other"]"#, "null", "3", "[2,3,1e309]"] {
+            let manifest = format!(r#"{{
+                "place": "none",
+                "pane_view": {{"id":"gui-v2","label":"GUI v2","when":[{{"label":"bridge"}}]}},
+                "rpc_return_result_version": 2,
+                "rpc_return_result_versions": {versions}
+            }}"#);
+            std::fs::write(dir.join("mod.json"), &manifest).unwrap();
+            let found = scan_dir(&root, "", &BTreeMap::new());
+            let stereo = &found["stereo-view"];
+            assert_eq!(stereo.hint.first_place(), "none", "{manifest}");
+            assert_eq!(stereo.pane_views[0].id(), "gui-v2", "{manifest}");
+            assert_eq!(stereo.hint.rpc_return_results(), Some(2), "{manifest}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

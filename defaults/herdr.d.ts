@@ -476,6 +476,8 @@ export interface PaneScroll {
 
 /** A pane view registered by a mod, with its current availability for the terminal. */
 export interface PaneView { id: string; label: string; available: boolean; reason: string | null; }
+/** Last refusal for one destination. Unlike PaneView.reason, it does not disable a retry. */
+export interface PaneViewRefusal { view: "gui" | "tui" | "gui-v2"; code: string; reason: string; }
 
 export interface PaneInfo {
   pane: string;
@@ -501,9 +503,10 @@ export interface PaneInfo {
   focused: boolean;
   zoomed: boolean;
   /** The mode actually shown; unavailable GUI views fall back to "tui". */
-  view: "gui" | "tui";
+  view: "gui" | "tui" | "gui-v2";
   /** Registered pane views and whether each is available for this terminal. */
   views: PaneView[];
+  view_refusal?: PaneViewRefusal | null;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
@@ -580,7 +583,7 @@ export interface TerminalSelectionState {
  *  terminal commands (including a shown replacement or peek). `view` is the shown
  *  mode; `views` lists registered pane views and their availability. For a focused
  *  terminal block outside a pane, `view` is "tui" and `views` is empty. Live. */
-export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null; view: "gui" | "tui"; views: PaneView[] } & TerminalSelectionState) | null;
+export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null; view: "gui" | "tui" | "gui-v2"; views: PaneView[]; view_refusal?: PaneViewRefusal | null } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
  *  Its name is shared("layout").
