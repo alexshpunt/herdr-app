@@ -586,6 +586,16 @@ impl AppWindow {
                         )
                         .child(
                             div()
+                                .id("rpc-force-loss-intro")
+                                .role(Role::Label)
+                                .accessibility_id("rpc-force-loss-intro")
+                                .aria_label("Forcing TUI discards:")
+                                .text_size(Text::Body.size())
+                                .text_color(c("foreground"))
+                                .child("Forcing TUI discards:"),
+                        )
+                        .child(
+                            div()
                                 .id("rpc-force-losses")
                                 .accessibility_id("rpc-force-losses")
                                 .role(Role::List)
@@ -906,7 +916,7 @@ fn dialog_button(id: &'static str, label: &'static str, danger: bool) -> Button 
         .text_size(Text::Secondary.size())
         .text_color(c(if danger { "background" } else { "foreground" }))
         .hover(move |s| s.bg(hover))
-        .focus(move |s| {
+        .focus_visible(move |s| {
             if danger {
                 // Paint the ring against the popup, not over the red fill.
                 s.shadow(vec![
