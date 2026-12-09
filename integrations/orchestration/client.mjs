@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { access } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { homedir, release } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -57,20 +58,33 @@ export function resolveHc({ env = process.env, home = homedir(), platform = proc
   return directories.filter(Boolean).map(directory => paths.join(directory, name)).find(file => existsSync(file)) || 'hc';
 }
 export class CoreRpc {
-  constructor() {
+  constructor({ terminalSocket, helloTimeout } = {}) {
     this.next = 0; this.pending = new Map(); this.buffer = ''; this.closed = false;
-    this.child = spawn(resolveHc(), ['connect'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const socket = terminalSocket ? createConnection(terminalSocket) : undefined;
+    const child = socket ? undefined : spawn(resolveHc(), ['connect'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const output = socket ?? child.stdout;
+    this.input = socket ?? child.stdin;
+    this.stop = socket ? () => socket.destroy() : () => child.kill();
     const fail = () => {
+      if (this.closed) return;
       this.closed = true;
       for (const { reject, timer } of this.pending.values()) { clearTimeout(timer); reject(new Error('Core connection closed; the request effect is unknown. Inspect Herdr before retrying.')); }
       this.pending.clear();
       this.onClosed?.();
     };
     this.fail = fail;
-    this.child.on('error', fail); this.child.on('close', fail);
-    this.child.stdin.on('error', fail); this.child.stderr.resume();
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdout.on('data', chunk => {
+    if (socket) {
+      socket.on('error', fail);
+      socket.on('close', fail);
+      socket.on('end', fail);
+    } else {
+      child.on('error', fail);
+      child.on('close', fail);
+      child.stdin.on('error', fail);
+      child.stderr.resume();
+    }
+    output.setEncoding('utf8');
+    output.on('data', chunk => {
       this.buffer += chunk;
       if (Buffer.byteLength(this.buffer) > 4 * 1024 * 1024) { this.close(); fail(); return; }
       let newline;
@@ -86,7 +100,7 @@ export class CoreRpc {
         else pending.resolve(reply.result);
       }
     });
-    this.ready = this.rawCall('hello', {});
+    this.ready = this.rawCall('hello', {}, helloTimeout);
     // A caller can release a failed connection without awaiting its handshake.
     this.ready.catch(() => {});
   }
@@ -96,7 +110,7 @@ export class CoreRpc {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('Core request timed out; its effect is unknown. Inspect Herdr before retrying.')); }, timeout);
       this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      this.input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
   }
   async call(method, params, timeout) { await this.ready; return this.rawCall(method, params, timeout); }
@@ -139,7 +153,7 @@ export class CoreRpc {
   close() {
     this.documentWatch?.close();
     this.fail();
-    this.child.kill();
+    this.stop();
   }
 }
 
@@ -483,8 +497,8 @@ export class AppClient {
       if (!existingCore) this.releaseCore(core);
     }
   }
-  async localOwner(core) {
-    const terminal = await this.terminal(core, this.rpc ? ['keep'] : []);
+  async localOwner(core, fields = []) {
+    const terminal = await this.terminal(core, this.rpc && !fields.includes('keep') ? ['keep', ...fields] : fields);
     if (!ownsTerminal(terminal, this.pid, this.rpc)) throw new Error('This Pi does not own its Herdr terminal');
     return terminal;
   }
@@ -515,11 +529,20 @@ export class AppClient {
       return this.bindPlacement(await this.app(['ls'], {}, owner), owner.terminal, this.pid, this.session);
     } finally { this.releaseCore(core); }
   }
-  async publish(label) { return this.labels({ 'herdr.pi': JSON.stringify(label) }); }
-  async labels(labels) {
+  async publish(label) { return this.writeLabels({ 'herdr.pi': JSON.stringify(label) }, label); }
+  async labels(labels) { return this.writeLabels(labels); }
+  async writeLabels(labels, pi) {
     const core = this.withCore();
     try {
-      await this.localOwner(core);
+      const supported = pi && (await core.ready)?.features?.includes('exit_fallback');
+      const owner = await this.localOwner(core, supported ? ['keep', 'exit_fallback'] : []);
+      // A foreground Pi can replace herdr.pi. Only the kept root (or its
+      // verified direct RPC child) can change the identity retained on exit.
+      const root = this.rpc ? pi?.rpcOwner : this.pid;
+      if (supported && owner.state === 'live' && owner.keep === true && owner.pid === root
+        && owner.exit_fallback?.env_policy === 'login' && pi.pid === this.pid && pi.session === this.session) {
+        labels['herdr.retained-pi'] = JSON.stringify({ version: 1, pid: root, session: this.session });
+      }
       return await core.call('terminal.label', {
         terminal: process.env.HC_TERMINAL_ID, labels,
         ...((await core.ready)?.features?.includes('terminal_label_return_record') ? { return_record: false } : {}),

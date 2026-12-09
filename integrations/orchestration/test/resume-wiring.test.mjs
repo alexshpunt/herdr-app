@@ -26,8 +26,10 @@ export class AppClient {
 `;
 const resume = log => `import { appendFileSync } from 'node:fs';
 const write = (...entry) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + '\\n');
-export function createResume(options) {
-  write('create', { shellHosted: options.shellHosted, report: typeof options.report });
+export function createResume(recoveryRecord, options) {
+  write('create', { shellHosted: options.shellHosted, report: typeof options.report,
+    fallbackReady: recoveryRecord.FALLBACK_READY, launchEnv: typeof recoveryRecord.launchEnv,
+    loginLaunchPrefix: typeof recoveryRecord.loginLaunchPrefix, supportsLoginFallback: typeof recoveryRecord.supportsLoginFallback });
   return {
     update(state) { write('update', state); return Promise.resolve(); },
     settled(ms) { write('settled', ms); return Promise.resolve(); },
@@ -68,7 +70,7 @@ async function run(messages, { recovered, mode, abortSource }) {
     await rm(root, { recursive: true, force: true });
   };
   try {
-    for (const file of ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-input-fence.mjs']) {
+    for (const file of ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs']) {
       await copyFile(path.join(here, '..', file), path.join(root, file));
     }
     await writeFile(path.join(root, 'client.mjs'), client);
@@ -95,6 +97,10 @@ test('the extension tells the core at session start, again on a model or thinkin
   try {
     await delay(50);
     assert.deepEqual(wiring.errors, [], 'no extension handler failed while the session ran');
+    assert.deepEqual((await wiring.entries()).find(([name]) => name === 'create'), ['create', {
+      shellHosted: false, report: 'function', fallbackReady: 'exit_fallback_ready', launchEnv: 'function',
+      loginLaunchPrefix: 'function', supportsLoginFallback: 'function',
+    }]);
     let seen = (await wiring.entries()).filter(([name]) => name === 'update');
     assert.equal(seen.length, 1, 'one update when the session starts');
     assert.equal(seen[0][1].folder, wiring.root, 'the folder is the session\'s working folder');

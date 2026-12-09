@@ -40,6 +40,7 @@ mod mod_stream;
 mod process_cwd;
 mod programs;
 mod remote_shell;
+mod render_interrupts;
 mod settings;
 mod setup;
 mod ui_scale;
@@ -121,6 +122,7 @@ fn prepare_wsl_check() -> Result<(), String> {
 }
 
 fn main() {
+    let started = std::time::Instant::now();
     // WebView2's native child must compose over the GPUI swapchain. Set this
     // before starting threads; the setting is only needed by the Windows host.
     #[cfg(windows)]
@@ -178,12 +180,15 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
-                // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
-                .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
-        )
+    use tracing_subscriber::prelude::*;
+    // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
+    let console_filter = tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
+        .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into());
+    let console =
+        tracing_subscriber::fmt::layer().with_filter(render_interrupts::console_filter(console_filter));
+    tracing_subscriber::registry()
+        .with(console)
+        .with(render_interrupts::layer(mods::app_dir(), started))
         .init();
 
     update::leave_install_folder();

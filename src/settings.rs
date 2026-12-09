@@ -409,7 +409,7 @@ pub struct Person {
     /// A draggable scroll position thumb at a terminal pane's right edge.
     #[serde(skip_serializing_if = "is_true")]
     pub pane_scrollbars: bool,
-    /// The last explicitly selected pane view, or the fresh-install default.
+    /// The default for terminal panes without a saved view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_pane_view: Option<PaneView>,
     /// Minimum terminal text contrast ratio; 1 leaves program colors unchanged.
