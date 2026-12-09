@@ -5,7 +5,7 @@ mod drag_paths;
 mod image_paste;
 
 use crate::hc::{Core, Stream};
-use crate::ui_scale::TypographyStyle as _;
+use crate::ui_scale::{Typography, TypographyStyle as _};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -2467,7 +2467,10 @@ struct GridTypography {
 
 impl GridTypography {
     fn current() -> Self {
-        let typography = crate::ui_scale::typography();
+        Self::from_snapshot(&crate::ui_scale::typography())
+    }
+
+    fn from_snapshot(typography: &Typography) -> Self {
         let role = &typography.roles["terminal.grid"];
         let grid = &typography.terminal_grid;
         let mut font = font(role.family.clone());
@@ -2534,6 +2537,26 @@ pub(crate) fn test_grid_metrics(window: &Window) -> serde_json::Value {
         "ligatures": typography.ligatures,
         "rtl": typography.rtl,
     })
+}
+
+/// Measure a draft grid at the target window's device scale and the snapshot's
+/// App zoom. Undo only the App zoom *after* platform snapping, so applying the
+/// same role paints the previewed pitch. A draft does not replace the live cache.
+#[allow(dead_code, reason = "The Fonts editor consumes this after the A3 transition")]
+pub(crate) fn preview_cell_size(typography: &Typography, window: &Window) -> Size<Pixels> {
+    let grid = GridTypography::from_snapshot(typography);
+    let text_system = window.text_system();
+    let font_id = text_system.resolve_font(&grid.font);
+    let cell = font_cell_metrics(
+        text_system,
+        font_id,
+        f32::from(grid.size),
+        window.scale_factor(),
+        grid.line_factor,
+        grid.cell_width,
+    )
+    .size;
+    size(cell.width / typography.zoom, cell.height / typography.zoom)
 }
 
 fn cell_metrics(window: &Window) -> CellMetrics {
@@ -4231,6 +4254,28 @@ mod tests {
         assert!(after.size > before.size);
         assert_eq!(after.cell_font(true, false).weight, FontWeight(800.));
         crate::settings::set((*saved).clone());
+    }
+
+    #[gpui::test]
+    fn draft_grid_pitch_matches_apply_after_zoom_and_snap(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let saved = crate::settings::get();
+        let mut draft = (*saved).clone();
+        draft.zoom = 1.3;
+        draft.font_size = 12.;
+        let typography = crate::ui_scale::resolve_typography(&draft);
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let before = cell_metrics(window).size;
+            let preview = preview_cell_size(&typography, window);
+            assert_eq!(cell_metrics(window).size, before, "preview changed the live grid");
+
+            crate::settings::set(draft);
+            let applied = cell_metrics(window).size;
+            assert_eq!(preview, size(applied.width / typography.zoom, applied.height / typography.zoom));
+            crate::settings::set((*saved).clone());
+        }).unwrap();
     }
 
     #[test]
