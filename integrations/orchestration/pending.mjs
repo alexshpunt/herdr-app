@@ -7,7 +7,9 @@ function unfinishedWork(events, read, purpose) {
 
 export function hasPendingWork(events) {
   let pending = false;
-  unfinishedWork(events, () => { pending = true; });
+  unfinishedWork(events, item => {
+    if (item.kind !== 'task' || item.wakes !== false) pending = true;
+  });
   return pending;
 }
 

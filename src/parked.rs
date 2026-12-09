@@ -545,6 +545,7 @@ fn pending_items(snapshot: &Value) -> Vec<Value> {
         .into_iter()
         .flatten()
         .filter(|item| item["endedAt"].is_null())
+        .filter(|item| !(item["kind"] == "task" && item["wakes"] == false))
         .map(|item| {
             let mut out = json!({"kind": item["kind"], "summary": item["summary"]});
             if let Some(started) = item["startedAt"].as_u64() {

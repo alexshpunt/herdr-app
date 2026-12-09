@@ -452,6 +452,10 @@ fn park_refuses_a_split_tab() {
 #[test]
 fn park_refuses_while_a_descendant_runs_but_not_a_finished_one() {
     let world = world();
+    world.state.lock().unwrap().snapshot = Some(json!({
+        "busy": false, "pendingOmitted": 0,
+        "pending": [{"kind": "task", "summary": "LPT-1", "state": "open", "wakes": false, "startedAt": 1}]
+    }));
     let mut helper = child();
     helper["address"] = json!("t6");
     helper["labels"]["herdr.pi"] = json!(pi(8, "grand-s"));
@@ -527,8 +531,19 @@ fn park_allows_an_idle_bound_task() {
         "busy": false, "pendingOmitted": 0,
         "pending": [{"kind": "task", "summary": "LPT-1 In Progress", "state": "open", "wakes": false, "startedAt": 1}]
     }));
-    world.edit("t5", |record| record["hold"] = json!(true));
     world.park(args()).unwrap();
+}
+
+#[test]
+fn park_refuses_task_items_that_might_wake() {
+    for wakes in [json!(true), Value::Null] {
+        let world = world();
+        world.state.lock().unwrap().snapshot = Some(json!({
+            "busy": false, "pendingOmitted": 0,
+            "pending": [{"kind": "task", "summary": "work", "state": "open", "wakes": wakes, "startedAt": 1}]
+        }));
+        assert_eq!(world.park(args()).unwrap_err().data["reason"], "pending");
+    }
 }
 #[test]
 fn park_refuses_a_hung_child_whose_pi_does_not_answer() {
