@@ -171,9 +171,11 @@ Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks g
 
 ### Contributing to the fork
 
-Build and test changes on the Windows build worker before merging. The fork only ships Windows releases; do not rerun or fix macOS and Linux CI jobs. Once the Windows checks pass on the worker, merge without waiting for CI or testing with CI artifacts. The release runs after the merge, and the installed app updates itself.
+Build public code in CI, not on the native test machine. For Windows App or Core checks, fetch their GitHub Actions branch artifacts on the controller using the remote-machines skill's fetch-build, then pass the verified files to native-check; use the test machine for interactive tests and private work.
 
-Run Rust checks on the worker and stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
+The fork only ships Windows releases; do not rerun or fix macOS and Linux CI jobs. The release runs after the merge, and the installed app updates itself.
+
+Stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
 
 To verify a change to the Plannotator integration, install its dependencies in each checkout and run its checks:
 
