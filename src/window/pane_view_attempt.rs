@@ -82,6 +82,9 @@ fn reason(code: &str) -> (&str, &'static str) {
         "session-changed" => "Pi’s session changed before the switch.",
         "recovery-confirmation" => "Confirm recovery in the pane to return to TUI.",
         "unsupported-peek" => "Open the helper as a tab to recover it.",
+        "check-switch-status" => {
+            "Check the previous switch in the pane before taking further action."
+        }
         _ => {
             return (
                 "refused",
@@ -207,6 +210,18 @@ impl AppWindow {
         };
         if recover && requested != Some("tui") {
             return self.fail("recover requires view: tui");
+        }
+        // A confirmation or dispatched Force reserves the pane independently
+        // of the ordinary pending-intent queue. Never replay a competing view
+        // request after the user has been asked to consent.
+        if self.rpc_view_slot_reserved(&pane, &address, cx) {
+            let view = match requested {
+                Some("gui-v2") => "gui-v2",
+                Some("gui") => "gui",
+                Some("tui" | "toggle") => "tui",
+                _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+            };
+            return self.refuse_view_attempt(&pane, &address, view, "switching", cx);
         }
         if !recover && followup_id.is_none() && self.queue_pane_view(&pane, requested, person, cx) {
             return;
@@ -745,7 +760,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.pane_view_attempts.contains_key(pane) {
+        if self.pane_view_attempts.contains_key(pane)
+            || self.rpc_view_slot_reserved(pane, address, cx)
+        {
             self.refuse_view_attempt(pane, address, view, "switching", cx);
             return None;
         }
@@ -932,6 +949,9 @@ impl AppWindow {
             })
             .collect();
         for (pane, id, (outcome, code)) in finished {
+            if outcome == "failed" {
+                self.clear_failed_rpc_handoff(&pane, &id);
+            }
             self.finish_view_attempt(&pane, &id, outcome, code, window, cx);
         }
         let cleared: Vec<_> = self
@@ -984,6 +1004,17 @@ impl AppWindow {
     }
 }
 
+pub(super) fn exact_view_failed(record: &Value, id: &str) -> bool {
+    let labels = &record["labels"];
+    labels["herdr.rpc.attempt"] == id
+        && labels["herdr.rpc.transition"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        && labels["herdr.rpc.error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+}
+
 fn writer_profile(record: &Value) -> Option<String> {
     let profile: Value = serde_json::from_str(record["labels"]["pierdr.target"].as_str()?).ok()?;
     AppWindow::owned(&profile, "agentDir")
@@ -1003,21 +1034,19 @@ fn destination_outcome(
     if pi["session"] != attempt.session {
         return Some(("unknown", None));
     }
-    if attempt.exact && labels["herdr.rpc.attempt"] != attempt.id {
-        return None;
+    if attempt.exact {
+        if labels["herdr.rpc.attempt"] != attempt.id {
+            return None;
+        }
+        if exact_view_failed(record, &attempt.id) {
+            return Some(("failed", None));
+        }
     }
     if labels["herdr.rpc.transition"]
         .as_str()
         .is_some_and(|value| !value.is_empty())
     {
         return None;
-    }
-    if attempt.exact
-        && labels["herdr.rpc.error"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    {
-        return Some(("failed", None));
     }
     let rpc = crate::agents::rpc_pane(record).is_some();
     if visible_mode() != attempt.view {

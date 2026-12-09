@@ -303,17 +303,23 @@ Focus a pane (or the pane showing a terminal).
 
 ## `pane.view`
 
-Show a tab pane's view: "gui", "tui", "gui-v2" or "toggle". Target a tab pane or its terminal; default: the focused tab pane. Sidebar helper peeks are not switch targets. An explicit peek target, or an implicit request when a peek has the keyboard, returns `refused` with code `unsupported-peek`. It does not switch the tab behind the peek. Open the helper as a tab to switch or recover it.
+Show a tab pane's view: `"gui"`, `"tui"`, `"gui-v2"` or `"toggle"`. Target a tab pane or its terminal; default: the focused tab pane. Sidebar helper peeks are not switch targets. An explicit peek target, or an implicit request when a peek has the keyboard, returns `refused` with code `unsupported-peek`. It does not switch the tab behind the peek. Open the helper as a tab to switch or recover it.
 
-GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI. With view "tui" and recover true, open native confirmation if GUI v2 cannot switch normally.
+GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI.
 
-For a switch into or out of GUI v2, the CLI waits for a final result with `attemptId` and `view`. `committed` (exit 0) means the destination was verified on the same Pi session; for GUI v2, Stereo View also confirmed that it mounted and connected. `refused` (exit 1) includes a stable `code` and a human-readable `reason`. `failed` (exit 1) means Pi or the switch reported a failure. `unknown` (exit 1) means the result could not be verified. Inspect the pane before retrying; the CLI does not retry.
+For a normal switch into or out of GUI v2, the CLI waits for a final result with `attemptId` and `view`. `committed` (exit 0) means the destination was verified on the same Pi session; for GUI v2, Stereo View also confirmed that it mounted and connected. `refused` (exit 1) includes a stable `code` and a human-readable `reason`. `failed` (exit 1) means Pi or the switch reported a failure. `unknown` (exit 1) means the result could not be verified. Inspect the pane before retrying; the CLI does not retry.
 
 If you select another view while a managed switch is pending, the App remembers only the most recent target. An earlier waiting request returns `refused` with code `superseded` under its own attempt ID. The in-flight request keeps its own result. After it settles, the App checks the latest target against the same pane, Pi session, writer and Core connection before switching. An unconfirmed predecessor does not start another switch.
 
-The App waits at most 44 seconds to verify each switch. A queued request can wait for the earlier switch first. A version 2 Stereo View return to TUI can end earlier: after 8 seconds with no reply, or after 16 seconds from its reservation if the return has not completed. That ends the attempt as `unknown` before Force TUI becomes available. Force TUI always requires native confirmation.
+The App waits at most 44 seconds to verify each switch. A queued request can wait for the earlier switch first. A version 2 Stereo View return to TUI ends as `unknown` after 8 seconds with no reply, or after 16 seconds from its reservation if the return has not completed. If the renderer is still working, you can try the normal TUI switch again. The timeout also makes Force TUI available as an explicit choice. With version 3, a return recorded as unconfirmed stays tied to that attempt. Reconnecting or reloading the renderer does not clear that status. A later confirmed failure releases it once any Core transition ends. By contrast, reloading while the App is still waiting for the renderer ends that active request as `unknown`; it does not create a retained status.
+
+An `unknown` result alone does not enable Force TUI. A new connection clears recovery offered for a temporary outage, but a broken or missing renderer can still qualify.
 
 With an older Stereo View that cannot confirm its renderer, the real switch into GUI v2 still runs, but the CLI returns `unknown` when the GUI v2 route attaches. An interactive attach does not show a failure toast for an unconfirmed legacy renderer. A return to TUI can still report `committed` if the App verifies the destination.
+
+For an eligible, visible GUI v2 pane, `herdr-app do pane.view '{"view":"tui","recover":true}'` opens the same native confirmation as **Pane actions (⋯) → Force TUI…**. `recover: true` is only valid with `view: "tui"`. `{"ok":true}` (exit 0) means the confirmation is open. It does not authorize or send Force TUI, start a switch attempt, or report its outcome. If confirmation cannot be opened, the CLI exits 1 with an `error` or `refused` result.
+
+Only confirming **Force TUI** in the App sends the request. Pi reopens the same saved session in TUI and keeps its history. Force TUI can discard an unsent GUI v2 draft and pending attachments and interrupt a running turn. If the App cannot verify that Force TUI completed, inspect the pane. Do not send another Force request while the first one may still take effect. If the App confirms that Force was not sent, you can use the normal TUI control once GUI v2 is ready again.
 
 | Argument | Required |
 |---|---|
