@@ -6572,7 +6572,7 @@ impl AppWindow {
         if let Some(copy) = self.copies.get_mut(&slot).filter(|copy| copy.root.is_some() && copy.inst.props["view"] == "gui-v2") {
             copy.source_revision = revision;
             if Self::reload_copy_source(copy, &runtime, folder, window, cx).is_some() {
-                self.retire_failed_rpc_reload(pane, cx);
+                self.retire_failed_rpc_reload(pane, window, cx);
             }
             self.prune_rpc_recovery(window, cx);
             cx.notify();
