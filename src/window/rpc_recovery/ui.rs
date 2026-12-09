@@ -1,7 +1,7 @@
 //! Native pane actions and modal presentation of the recovery state machine.
 use super::*;
 use gpui::prelude::FluentBuilder as _;
-use gpui_base::{Button, Dialog, FocusTrapElement as _, Popup};
+use gpui_base::{Button, Dialog, FocusTrapElement as _, Popup, Tooltip};
 use std::cell::Cell;
 
 const MENU_WIDTH: f32 = 252.;
@@ -17,6 +17,8 @@ const CONTROL_GAP: f32 = 8.;
 const RADIUS: f32 = 8.;
 const CONTROL_RADIUS: f32 = 5.;
 const RING_WIDTH: f32 = 2.;
+const DANGER_HOVER_BLEND: f32 = 0.12;
+const PANE_ACTIONS_LABEL: &str = "Pane actions";
 const DOT_SIZE: f32 = 2.;
 const DOT_STEP: f32 = 5.;
 
@@ -284,7 +286,13 @@ impl AppWindow {
             .focus(|s| s.border_color(c("ring")))
             .selected(menu.is_some())
             .styles(|s| s.selected(|s| s.bg(c("selected"))))
-            .accessibility_label("Pane actions")
+            .accessibility_label(PANE_ACTIONS_LABEL)
+            .aria_expanded(menu.is_some())
+            .when(menu.is_none(), |button| {
+                button
+                    .tooltip_content_key(PANE_ACTIONS_LABEL)
+                    .tooltip(|_, cx| cx.new(|_| PaneActionsTooltip).into())
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_rpc_menu(&pane, &address, window, cx)
             }))
@@ -435,7 +443,8 @@ impl AppWindow {
             .child(
                 menu_row("rpc-offer-force", "Force TUI…", !force, true, &menu.rows[2])
                     .when(!force, |row| {
-                        row.child(div().text_size(Text::Caption.size()).child(disabled_reason))
+                        row.aria_description(disabled_reason)
+                            .child(div().text_size(Text::Caption.size()).child(disabled_reason))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.rpc_menu_is(&force_frame)
@@ -544,7 +553,7 @@ impl AppWindow {
                         body.flex()
                             .flex_col()
                             .gap(ui_scale::length(POPUP_GAP))
-                            .child("Force TUI discards the unsent draft and pending attachments.")
+                            .child("Force TUI discards any unsent draft and pending attachments.")
                             .child("It interrupts any running turn."),
                     )
                     .child(div().text_size(Text::Body.size()).child(
@@ -752,7 +761,32 @@ fn menu_row(
         .child(label)
 }
 
+struct PaneActionsTooltip;
+
+impl Render for PaneActionsTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Tooltip::new("rpc-pane-actions-tooltip")
+            .m(ui_scale::length(POPUP_GAP))
+            .px(ui_scale::length(CONTROL_GAP))
+            .py(ui_scale::length(POPUP_GAP))
+            .rounded(ui_scale::length(CONTROL_RADIUS))
+            .bg(c("popover"))
+            .border_1()
+            .border_color(c("border"))
+            .font_family(settings::get().ui_font_family.clone())
+            .text_size(Text::Secondary.size())
+            .text_color(c("foreground"))
+            .child(PANE_ACTIONS_LABEL)
+    }
+}
+
 fn dialog_button(id: &'static str, label: &'static str, danger: bool) -> Button {
+    let fill = c(if danger { "blocked" } else { "raised" });
+    let hover = if danger {
+        fill.blend(c("foreground").opacity(DANGER_HOVER_BLEND))
+    } else {
+        c("hover")
+    };
     Button::new(id)
         .cursor_pointer()
         .accessibility_label(label)
@@ -762,21 +796,21 @@ fn dialog_button(id: &'static str, label: &'static str, danger: bool) -> Button 
         .rounded(ui_scale::length(CONTROL_RADIUS))
         .border(ui_scale::length(RING_WIDTH))
         .border_color(c(if danger { "blocked" } else { "border" }))
-        .bg(if danger {
-            c("blocked").opacity(0.12)
-        } else {
-            c("raised")
-        })
+        .bg(fill)
         .text_size(Text::Secondary.size())
-        .text_color(c(if danger { "blocked" } else { "foreground" }))
-        .hover(move |s| {
-            s.bg(if danger {
-                c("blocked").opacity(0.22)
+        .text_color(c(if danger { "background" } else { "foreground" }))
+        .hover(move |s| s.bg(hover))
+        .focus(move |s| {
+            if danger {
+                // Paint the ring against the popup, not over the red fill.
+                s.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), c("accent"))
+                        .spread_radius(ui_scale::length(RING_WIDTH)),
+                ])
             } else {
-                c("hover")
-            })
+                s.border_color(c("accent"))
+            }
         })
-        .focus(|s| s.border_color(c("accent")))
         .styles(|s| s.disabled(|s| s.text_color(c("muted")).cursor_default()))
         .child(label)
 }
