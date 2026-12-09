@@ -21,6 +21,16 @@ test('handoff ignores saved bindings and finished work, but blocks waits and unk
   assert.equal(paneHandoffBlocker(events(task, { kind: 'agent wait' })), 'background-wait');
   assert.equal(paneHandoffBlocker(events({ paneHandoff: 'unknown' })), 'pending-work');
 });
+
+test('a non-waking bound task remains visible but is not pending work for sleep', () => {
+  const task = { kind: 'task', summary: 'Bound task LPT-1 [In Progress]', state: 'In Progress', wakes: false, startedAt: 1 };
+  const events = (...items) => ({ emit(_name, request) { items.forEach(item => request.add(item)); } });
+  assert.deepEqual(collectPending(events(task)).items, [task]);
+  assert.equal(hasPendingWork(events(task)), false);
+  assert.equal(hasPendingWork(events(task, { kind: 'shell', wakes: false })), true);
+  assert.equal(hasPendingWork(events({ ...task, wakes: true })), true);
+  assert.equal(hasPendingWork(events({ ...task, wakes: null })), true);
+});
 test('preserves a bounded wake event supplied by a publisher', () => {
   const result = collectPending({ emit(_name, request) { request.add({ kind: 'fixture', summary: 'job', state: 'running', wakes: true, wakeOn: 'x'.repeat(300), startedAt: 1 }); } });
   assert.equal(result.items[0].wakeOn, 'x'.repeat(200));

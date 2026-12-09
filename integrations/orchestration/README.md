@@ -94,7 +94,7 @@ Parking needs a Core that advertises `recovery_record` (herdr-core fork 38 or ne
 
 - the caller is not the recorded owner at that revision (`NOT_OWNER`), the agent is tamed or user-started (`NOT_HELPER`), or its identity changed or its Pi is gone (`STALE`);
 - its tab holds other panes (`SPLIT_TAB`), or any descendant is not `finished` (`DESCENDANTS`);
-- it is working: a turn runs, the Core `hold` is set, `agent.inspect` shows busy, a pending question or pending items, or the snapshot is unreadable (`WORKING`, with `reason` and `items`);
+- it is working: a turn runs, the Core `hold` is set, `agent.inspect` shows busy, a pending question or pending items other than a non-waking bound task, or the snapshot is unreadable (`WORKING`, with `reason` and `items`);
 - its command is not a direct Pi launch with an existing absolute `--session` file (`NOT_REOPENABLE`), or the owner's document holds 32 items (`FULL`).
 
 Park writes the item as `closing`, closes the agent, then commits `parked`. A crash between the steps is settled by reconciliation at App start and on every `agent.parked` read and restore: a `closing` item whose terminal is still live is dropped, one whose terminal is gone is promoted. A repeated park for the same terminal and session returns the existing bookmark.
@@ -149,7 +149,7 @@ Codemode timeline entries show the tool name; their scripts remain available in 
 
 A timeline includes `pending` and `pendingOmitted`: the current extension-reported work and the number omitted to fit the snapshot. On each read, the integration emits the synchronous `agent:pending-work` event with `{ version: 1, add }`. Extensions subscribe and call `add({ kind, summary, state, wakes, startedAt })` for each relevant item. `kind`, `summary` and `state` are strings, `wakes` is true if it can wake the agent, false if it cannot, or null if that depends on a later decision, and `startedAt` is a Unix timestamp in milliseconds. A publisher may provide `wakeOn` as a short description of the event that wakes the agent. A finished item may also provide `endedAt` in the same units. Publishers own the lifecycle and report current facts, including recently finished work they retain; the collector holds no registry between reads. Items that wake the agent come first, then newer items. The list is capped at 40 and further bounded by the timeline transport budget.
 
-Items that the replacement Pi restores from the same saved session may set `paneHandoff: 'restore-from-session'`, as the helper-following publisher does. Other unfinished items block TUI ↔ GUI v2. The opt-in affects only pane handoff; even resumable work holds sleep, and the marker is not part of the timeline.
+Items that the replacement Pi restores from the same saved session may set `paneHandoff: 'restore-from-session'`, as the helper-following publisher does. Other unfinished items block TUI ↔ GUI v2. The opt-in affects only pane handoff and is not part of the timeline. Unfinished work holds sleep even if resumable, except a bound task (`kind: 'task'`, `wakes: false`): its binding remains visible and follows the saved session, but cannot wake the agent.
 
 ## Workflow models
 
