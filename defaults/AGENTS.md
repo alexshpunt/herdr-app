@@ -1033,11 +1033,12 @@ The main ones:
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
-  `pane.view {view: "gui" | "tui" | "toggle", pane?, terminal?}` (default target: the
-  focused pane; the choice is kept in the terminal label `herdr.view` and in
-  `settings.json` as `default_pane_view`. Terminals without a view label use that
-  default, initially `tui`; an unavailable GUI falls back to the terminal without
-  changing the choice, also while `herdr.view.unavailable` is set),
+  `pane.view {view: "gui" | "tui" | "gui-v2" | "toggle", pane?, terminal?, recover?}`
+  (default target: the focused pane; GUI v1 and TUI preferences are kept in the
+  terminal label `herdr.view` and in `settings.json` as `default_pane_view`.
+  Terminals without a view label use that default, initially `tui`; an unavailable
+  GUI falls back to the terminal without changing the choice, also while
+  `herdr.view.unavailable` is set),
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -1082,6 +1083,16 @@ The main ones:
   children and keeps children started with `--outlive-parent` running.
   On cores older than 0.1.13, Herdr ends hidden children too, stopping at
   children with a pane or `herdr.space` label.
+- GUI v2 switches an eligible idle Pi in place without changing the default view.
+  Show the pane before returning to TUI. For a normal switch, check the CLI’s
+  `outcome`: only `committed` confirms it; inspect the pane if it returns `unknown`.
+  For an eligible pane, `pane.view {view: "tui", recover: true}` only opens the
+  App’s confirmation, just like **Pane actions (⋯) → Force TUI…**. `{"ok":true}`
+  (exit 0) means the dialog is open, not that Force was sent or TUI was reached.
+  Only a person confirming in the App can send Force. Pi keeps the saved session
+  and history, but Force can discard the unsent GUI v2 draft and pending
+  attachments and interrupt a running turn. If the App cannot verify that Force
+  completed, inspect the pane. Do not retry while the request may still take effect.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a

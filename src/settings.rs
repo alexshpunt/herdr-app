@@ -334,6 +334,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("canvas", hex(canvas)),
         ("chrome", hex(chrome)),
         ("popover", popover),
+        ("scrim", "#00000047".into()),
         ("raised", raised),
         ("hover", hover),
         ("selected", selected),

@@ -52,6 +52,9 @@ fn reason(code: &str) -> (&str, &'static str) {
         "model" => "Select a model before switching this Pi to GUI v2.",
         "session-changed" => "Pi’s session changed before the switch.",
         "recovery-confirmation" => "Confirm recovery in the pane to return to TUI.",
+        "check-switch-status" => {
+            "Check the previous switch in the pane before taking further action."
+        }
         _ => {
             return (
                 "refused",
@@ -154,7 +157,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.pane_view_attempts.contains_key(pane) {
+        if self.pane_view_attempts.contains_key(pane)
+            || self.rpc_view_slot_reserved(pane, address, cx)
+        {
             self.refuse_view_attempt(pane, address, view, "switching", cx);
             return None;
         }
@@ -328,6 +333,9 @@ impl AppWindow {
             })
             .collect();
         for (pane, id, (outcome, code)) in finished {
+            if outcome == "failed" {
+                self.clear_failed_rpc_handoff(&pane, &id);
+            }
             self.finish_view_attempt(&pane, &id, outcome, code, cx);
         }
         let cleared: Vec<_> = self

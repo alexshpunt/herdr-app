@@ -19,6 +19,8 @@ const CONTROL_RADIUS: f32 = 5.;
 const RING_WIDTH: f32 = 2.;
 const DANGER_HOVER_BLEND: f32 = 0.12;
 const PANE_ACTIONS_LABEL: &str = "Pane actions";
+const FORCE_FOOTER: &str =
+    "Pi reopens the same saved session in TUI in this pane. History is kept.";
 const DOT_SIZE: f32 = 2.;
 const DOT_STEP: f32 = 5.;
 
@@ -73,6 +75,7 @@ impl AppWindow {
         let controls: &[&FocusHandle] =
             match self.rpc_recovery_stage(&dialog.pane, &dialog.target, cx) {
                 Some(Stage::Confirm(_)) => &[&dialog.primary, &dialog.secondary],
+                Some(Stage::ReturnUnknown) => &[&dialog.primary],
                 Some(Stage::Failed { .. }) if self.retry_rpc_reason(dialog, cx).is_some() => {
                     &[&dialog.secondary, &dialog.retry, &dialog.primary]
                 }
@@ -189,19 +192,18 @@ impl AppWindow {
         self.close_rpc_overlay(true, window, cx);
     }
 
-    pub(super) fn reopen_rpc_failure(
+    pub(super) fn reopen_rpc_status(
         &mut self,
         pane: &str,
         target: &Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pane_in_shown_tab(pane)
-            && self.rpc_modal_focus().is_none()
+        if self.rpc_modal_focus().is_none()
             && !self.overlays.iter().any(|o| o.kind.modal_keys())
             && matches!(
-                self.rpc_recovery_stage(pane, target, cx),
-                Some(Stage::Failed { .. })
+                self.rpc_recovery_action(pane, target, cx),
+                RecoveryAction::Status { .. }
             )
         {
             self.open_rpc_dialog(pane, target, window, cx);
@@ -228,6 +230,7 @@ impl AppWindow {
         &mut self,
         pane: &str,
         address: &str,
+        keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -249,12 +252,16 @@ impl AppWindow {
             rows: std::array::from_fn(|_| cx.focus_handle()),
             trigger: Rc::new(Cell::new(Bounds::default())),
         };
-        if self.rpc_recovery_target(pane).is_some() {
+        // A pointer-opened menu has no selected row until navigation starts.
+        // Focus the container so Escape and the arrow keys still work.
+        let focus = if !keyboard {
+            &menu.frame
+        } else if self.rpc_recovery_target(pane).is_some() {
             &menu.rows[0]
         } else {
             &menu.rows[1]
-        }
-        .focus(window, cx);
+        };
+        focus.focus(window, cx);
         self.rpc_overlay = Some(Overlay::Menu(menu));
         cx.notify();
     }
@@ -293,8 +300,9 @@ impl AppWindow {
                     .tooltip_content_key(PANE_ACTIONS_LABEL)
                     .tooltip(|_, cx| cx.new(|_| PaneActionsTooltip).into())
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_rpc_menu(&pane, &address, window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let keyboard = matches!(event, ClickEvent::Keyboard(_));
+                this.toggle_rpc_menu(&pane, &address, keyboard, window, cx);
             }))
             .child(
                 div()
@@ -332,25 +340,27 @@ impl AppWindow {
     fn render_rpc_menu(&self, menu: &Menu, cx: &mut Context<Self>) -> impl IntoElement {
         let target = self.rpc_recovery_target(&menu.pane);
         let reload = target.is_some();
-        let failed = target.as_ref().is_some_and(|target| {
-            matches!(
-                self.rpc_recovery_stage(&menu.pane, target, cx),
-                Some(Stage::Failed { .. })
-            )
-        });
-        let force = failed
-            || target
-                .as_ref()
-                .is_some_and(|target| self.rpc_recovery_reason(&menu.pane, target, cx).is_some());
-        let disabled_reason = if reload {
-            "View is healthy"
-        } else {
-            "Already in TUI"
+        let decision = target
+            .as_ref()
+            .map(|target| self.rpc_recovery_action(&menu.pane, target, cx));
+        let (recovery_label, disabled_reason, danger) = match decision {
+            Some(RecoveryAction::Status { .. }) => ("Check switch status…", None, false),
+            Some(RecoveryAction::Offer(_)) => ("Force TUI…", None, true),
+            decision => (
+                "Force TUI…",
+                Some(match decision {
+                    Some(RecoveryAction::Switching | RecoveryAction::Confirm(_)) => "Switching…",
+                    Some(RecoveryAction::Unavailable) => "GUI v2 not ready",
+                    Some(RecoveryAction::Healthy) => "View is healthy",
+                    _ => "Already in TUI",
+                }),
+                true,
+            ),
         };
         let row_focus: Vec<_> = menu
             .rows
             .iter()
-            .zip([reload, true, force])
+            .zip([reload, true, disabled_reason.is_none()])
             .filter_map(|(focus, enabled)| enabled.then(|| focus.clone()))
             .collect();
         let [
@@ -441,40 +451,38 @@ impl AppWindow {
                     .my(ui_scale::length(POPUP_GAP)),
             )
             .child(
-                menu_row("rpc-offer-force", "Force TUI…", !force, true, &menu.rows[2])
-                    .when(!force, |row| {
-                        row.aria_description(disabled_reason)
-                            .child(div().text_size(Text::Caption.size()).child(disabled_reason))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.rpc_menu_is(&force_frame)
-                            && let Some(target) = &target
-                        {
-                            if failed {
-                                this.reopen_rpc_failure(&force_pane, target, window, cx);
-                            } else {
+                menu_row(
+                    "rpc-offer-force",
+                    recovery_label,
+                    disabled_reason.is_some(),
+                    danger,
+                    &menu.rows[2],
+                )
+                .when_some(disabled_reason, |row, reason| {
+                    row.aria_description(reason)
+                        .child(div().text_size(Text::Caption.size()).child(reason))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.rpc_menu_is(&force_frame)
+                        && let Some(target) = &target
+                    {
+                        match decision {
+                            Some(RecoveryAction::Status { .. }) => {
+                                this.reopen_rpc_status(&force_pane, target, window, cx);
+                            }
+                            Some(RecoveryAction::Offer(_)) => {
                                 this.offer_rpc_tui(&force_pane, target, window, cx);
                             }
+                            _ => {}
                         }
-                    })),
+                    }
+                })),
             )
     }
 
     fn retry_rpc_reason(&self, dialog: &RecoveryDialog, cx: &App) -> Option<&'static str> {
-        if !self.pane_in_shown_tab(&dialog.pane)
-            || !self.rpc_recovery_current(&dialog.pane, &dialog.target)
-        {
-            return None;
-        }
-        let entry = self.rpc_recovery.get(&dialog.pane)?;
-        match &entry.stage {
-            Stage::Failed { reason, error, .. } if error.can_retry() => {
-                if self.rpc_renderer_failed(&dialog.pane, cx) {
-                    Some(NO_RENDERER)
-                } else {
-                    (entry.renderer == self.rpc_renderer(&dialog.pane, cx)).then_some(*reason)
-                }
-            }
+        match self.rpc_recovery_action(&dialog.pane, &dialog.target, cx) {
+            RecoveryAction::Status { retry } => retry,
             _ => None,
         }
     }
@@ -514,6 +522,24 @@ impl AppWindow {
         }
     }
 
+    fn rpc_confirmation_subtitle(&self, pane: &str) -> String {
+        let name = self.model.tab_of(pane).and_then(|tab| {
+            tab.root
+                .find(pane)?
+                .title
+                .as_deref()
+                .or_else(|| {
+                    // A tab name identifies the pane only when it is the sole terminal.
+                    (tab.root.terminals().len() == 1).then_some(tab.name.as_str())
+                })
+                .filter(|name| !name.is_empty())
+        });
+        match name {
+            Some(name) => format!("GUI v2 in “{name}” cannot switch normally."),
+            None => "GUI v2 in this pane cannot switch normally.".into(),
+        }
+    }
+
     pub(in crate::window) fn render_rpc_dialog(
         &self,
         viewport: Size<Pixels>,
@@ -535,46 +561,84 @@ impl AppWindow {
                 this.rpc_dialog_action(&dialog, action, window, cx)
             })
         };
-        let (title, danger, content) = match stage {
-            Stage::Confirm(reason) => (
-                "Force Pi back to TUI?",
-                false,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(ui_scale::length(CARD_GAP))
-                    .child(
-                        div()
-                            .text_size(Text::Body.size())
-                            .text_color(c("muted"))
-                            .child(format!("{reason}.")),
-                    )
-                    .child(
-                        body.flex()
-                            .flex_col()
-                            .gap(ui_scale::length(POPUP_GAP))
-                            .child("Force TUI discards any unsent draft and pending attachments.")
-                            .child("It interrupts any running turn."),
-                    )
-                    .child(div().text_size(Text::Body.size()).child(
-                        "Pi reopens the same saved session in this pane. Saved history is kept.",
-                    ))
-                    .child(
-                        actions
-                            .child(
-                                dialog_button("rpc-force-cancel", "Cancel", false)
+        let subtitle = self.rpc_confirmation_subtitle(&dialog.pane);
+        let (title, danger, content) =
+            match stage {
+                Stage::Confirm(_) => (
+                    "Force Pi back to TUI?",
+                    false,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui_scale::length(CARD_GAP))
+                        .child(
+                            div()
+                                .id("rpc-force-subtitle")
+                                .role(Role::Label)
+                                .accessibility_id("rpc-force-subtitle")
+                                .aria_label(subtitle.clone())
+                                .text_size(Text::Body.size())
+                                .text_color(c("muted"))
+                                .child(subtitle),
+                        )
+                        .child(
+                            div()
+                                .id("rpc-force-losses")
+                                .accessibility_id("rpc-force-losses")
+                                .role(Role::List)
+                                .aria_label("What Force TUI discards")
+                                .flex()
+                                .flex_col()
+                                .gap(ui_scale::length(POPUP_GAP))
+                                .text_size(Text::Body.size())
+                                .text_color(c("foreground"))
+                                .child(recovery_loss(
+                                    "rpc-force-loss-draft",
+                                    "the unsent GUI v2 draft, including any pending attachments",
+                                ))
+                                .child(recovery_loss(
+                                    "rpc-force-loss-turn",
+                                    "the running turn, if any — Pi interrupts it",
+                                )),
+                        )
+                        .child(
+                            body.id("rpc-force-footer")
+                                .role(Role::Label)
+                                .accessibility_id("rpc-force-footer")
+                                .aria_label(FORCE_FOOTER)
+                                .child(FORCE_FOOTER),
+                        )
+                        .child(
+                            actions
+                                .child(
+                                    dialog_button("rpc-force-cancel", "Cancel", false)
+                                        .track_focus(&dialog.primary)
+                                        .on_click(press(DialogAction::Dismiss)),
+                                )
+                                .child(
+                                    dialog_button("rpc-force-confirm", "Force TUI", true)
+                                        .track_focus(&dialog.secondary)
+                                        .on_click(press(DialogAction::Secondary)),
+                                ),
+                        ),
+                ),
+                Stage::ReturnUnknown => (
+                    "View switch not confirmed",
+                    false,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui_scale::length(CARD_GAP))
+                        .child(body.child("Check the pane. Pi may still apply the earlier switch."))
+                        .child(
+                            actions.child(
+                                dialog_button("rpc-return-status-close", "Close", false)
                                     .track_focus(&dialog.primary)
                                     .on_click(press(DialogAction::Dismiss)),
-                            )
-                            .child(
-                                dialog_button("rpc-force-confirm", "Force TUI", true)
-                                    .track_focus(&dialog.secondary)
-                                    .on_click(press(DialogAction::Secondary)),
                             ),
-                    ),
-            ),
-            Stage::Forcing { .. } => {
-                (
+                        ),
+                ),
+                Stage::Forcing { .. } => (
                     "Returning to TUI…",
                     false,
                     div()
@@ -585,54 +649,57 @@ impl AppWindow {
                         .child(actions.child(
                             dialog_button("rpc-force-cancel", "Cancel", false).disabled(true),
                         )),
-                )
-            }
-            Stage::Failed { error, .. } => {
-                let retry = self.retry_rpc_reason(dialog, cx).is_some();
-                let why = if error.can_retry() {
-                    "The pane or its view changed. Check it before starting a new recovery."
-                } else {
-                    "Retry is unavailable while the first switch may still take effect."
-                };
-                (
-                    "Force TUI failed",
-                    true,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(ui_scale::length(CARD_GAP))
-                        .child(body.child(error.message()))
-                        .when(!retry, |d| {
-                            d.child(
-                                div()
-                                    .text_size(Text::Secondary.size())
-                                    .text_color(c("muted"))
-                                    .child(why),
-                            )
-                        })
-                        .child(
-                            actions
-                                .child(
-                                    dialog_button("rpc-copy-details", "Copy details", false)
-                                        .track_focus(&dialog.secondary)
-                                        .on_click(press(DialogAction::Secondary)),
+                ),
+                Stage::Failed { error, .. } => {
+                    let retry = self.retry_rpc_reason(dialog, cx).is_some();
+                    let why = if error.can_retry() {
+                        "The pane or its view changed. Check it before starting a new recovery."
+                    } else {
+                        "Retry is unavailable while the first switch may still take effect."
+                    };
+                    (
+                        if error.can_retry() {
+                            "Force TUI failed"
+                        } else {
+                            "Force TUI not confirmed"
+                        },
+                        true,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(ui_scale::length(CARD_GAP))
+                            .child(body.child(error.message()))
+                            .when(!retry, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(Text::Secondary.size())
+                                        .text_color(c("muted"))
+                                        .child(why),
                                 )
-                                .child(
-                                    dialog_button("rpc-force-retry", "Try again…", false)
-                                        .track_focus(&dialog.retry)
-                                        .disabled(!retry)
-                                        .on_click(press(DialogAction::Retry)),
-                                )
-                                .child(
-                                    dialog_button("rpc-force-close", "Close", false)
-                                        .track_focus(&dialog.primary)
-                                        .on_click(press(DialogAction::Dismiss)),
-                                ),
-                        ),
-                )
-            }
-            _ => return None,
-        };
+                            })
+                            .child(
+                                actions
+                                    .child(
+                                        dialog_button("rpc-copy-details", "Copy details", false)
+                                            .track_focus(&dialog.secondary)
+                                            .on_click(press(DialogAction::Secondary)),
+                                    )
+                                    .child(
+                                        dialog_button("rpc-force-retry", "Try again…", false)
+                                            .track_focus(&dialog.retry)
+                                            .disabled(!retry)
+                                            .on_click(press(DialogAction::Retry)),
+                                    )
+                                    .child(
+                                        dialog_button("rpc-force-close", "Close", false)
+                                            .track_focus(&dialog.primary)
+                                            .on_click(press(DialogAction::Dismiss)),
+                                    ),
+                            ),
+                    )
+                }
+                _ => return None,
+            };
         let heading = div()
             .flex()
             .items_center()
@@ -671,10 +738,10 @@ impl AppWindow {
                 .close_on_backdrop_press(false)
                 .backdrop(
                     div()
-                        .absolute()
-                        .inset_0()
+                        .id("rpc-force-scrim")
+                        .size_full()
                         .occlude()
-                        .bg(black().opacity(0.42))
+                        .bg(c("scrim"))
                         .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(crate::browser::cover()),
                 )
@@ -726,6 +793,30 @@ fn cycle_focus<'a>(
         .nth(next)
         .expect("nonempty focus cycle")
         .focus(window, cx);
+}
+
+fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::ListItem)
+        .aria_label(text)
+        .flex()
+        .gap(ui_scale::length(CONTROL_GAP))
+        .pl(ui_scale::length(POPUP_GAP))
+        .child(
+            div()
+                .h(Text::Body.size() * 1.3)
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(
+                    div()
+                        .size(ui_scale::length(3.))
+                        .rounded_full()
+                        .bg(c("foreground")),
+                ),
+        )
+        .child(div().min_w_0().child(text))
 }
 
 fn menu_row(
