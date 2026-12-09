@@ -1398,6 +1398,17 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+fn patch_settings_text(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    let previous = match args.value(0)? {
+        HostValue::Null => None,
+        HostValue::Str(text) => Some(text.as_str()),
+        _ => return Err(HostError::new("Expected a settings snapshot string or null")),
+    };
+    let text = crate::settings::raw::patch_text(previous, args.string(1)?)
+        .map_err(|error| HostError::new(error.to_string()))?;
+    Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
+}
+
 // Font editor requests use omission for reset. Unlike the generic JSON bridge,
 // this boundary must never turn a non-JSON number into a null preference.
 fn font_editor_json(value: &HostValue, field: &str) -> Result<Value, HostError> {
@@ -1721,12 +1732,19 @@ fn exec_future_at(command: String, args: Vec<String>, cwd: Option<String>, on: O
     }
 }
 
-fn settings_frame_declarations() -> String {
-    format!(r#"{DECLARATIONS}
+fn with_frame_exports(module: HostModule, name: &str) -> HostModule {
+    let extra = match name {
+        "frame-settings" => r#"
 export function unavailableLayoutOptions(): unknown;
-type WorkflowPromptFields = {{ systemPromptMode?: "none" | "append" | "replace"; systemPrompt?: string | null }};
+type WorkflowPromptFields = { systemPromptMode?: "none" | "append" | "replace"; systemPrompt?: string | null };
 export function workflow(action: "get" | "set" | "add" | "remove", args: object | null, editor: true):
-  Promise<{{ version: 1; profiles: (WorkflowProfile & WorkflowPromptFields)[] }}>;"#)
+  Promise<{ version: 1; profiles: (WorkflowProfile & WorkflowPromptFields)[] }>;"#,
+        "frame-welcome" => "",
+        _ => return module.declarations(DECLARATIONS),
+    };
+    module
+        .function("_patchSettingsText", patch_settings_text)
+        .declarations(format!("{DECLARATIONS}\nexport function _patchSettingsText(snapshot: string | null, edits: string): string | null;{extra}"))
 }
 
 fn module(inst: Instance, copy: u64) -> HostModule {
@@ -2303,12 +2321,24 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = link_rx.clone();
             Ok(async move { rx.recv().await.map(|link| to_host(&link)).map_err(|_| HostError::new("herdr-app is shutting down")) })
         });
-    if settings_frame {
-        module
-            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
-            .declarations(settings_frame_declarations())
+    let module = if settings_frame {
+        module.function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
     } else {
-        module.declarations(DECLARATIONS)
+        module
+    };
+    with_frame_exports(module, &inst.name)
+}
+
+#[test]
+fn the_default_mod_policy_validates_and_settings_patch_is_private() {
+    for name in ["", "files", "frame-settings", "frame-welcome"] {
+        let module = module(Instance { name: name.into(), props: Value::Null }, 0);
+        let private = matches!(name, "frame-settings" | "frame-welcome");
+        assert_eq!(module.has("_patchSettingsText"), private, "{name}");
+        let declarations = module.declared().unwrap();
+        assert_eq!(declarations.contains("function _patchSettingsText("), private, "{name}");
+        assert_eq!(declarations.contains("function unavailableLayoutOptions("), name == "frame-settings", "{name}");
+        herdr_shell::policy::Policy::new().with_host_module(module).unwrap();
     }
 }
 
@@ -2407,6 +2437,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let policy = herdr_shell::policy::Policy::new()
         .with_application(inst.key())
+        .with_diagnostic_name(&inst.name)
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
