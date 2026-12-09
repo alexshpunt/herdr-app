@@ -1,7 +1,7 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hasPaneHandoffWork } from './pending.mjs';
+import { paneHandoffBlocker } from './pending.mjs';
 import { supportsPaneInputFence } from './pane-input-fence.mjs';
 
 import { HERDR_SESSION_FLAGS, PROMPT_FLAG } from './workflow-prompt.mjs';
@@ -77,11 +77,38 @@ export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
   return { ...launch, options: [...launch.options, ...workflow] };
 }
 
-export function isPaneHandoffBusy(pi, ctx) {
-  return !ctx.isIdle() || ctx.hasPendingMessages() || hasPaneHandoffWork(pi.events);
+const REFUSALS = {
+  'busy': 'Wait for Pi to finish its turn before switching.',
+  'queued': 'Wait for Pi to process its queued messages before switching.',
+  'draft': 'Send or clear the current draft before switching.',
+  'dialog': 'Answer or close Pi’s open dialog before switching.',
+  'switching': 'Wait for the current pane switch to finish.',
+  'terminal-starting': 'Wait for the remote terminal to start before switching.',
+  'terminal-running': 'Stop the background terminal or wait for it to finish before switching.',
+  'terminal-delivering': 'Wait for Pi to receive the background terminal’s completion before switching.',
+  'background-wait': 'Wait for the background agent wait to finish before switching.',
+  'web-search': 'Wait for the background web search to finish before switching.',
+  'pending-work': 'Wait for background work to finish before switching.',
+  'unavailable': 'Reload this pane with compatible GUI v2 extensions before switching.',
+  'unsaved-session': 'Send a message before switching an unsaved session.',
+  'session-folder': 'Reopen the saved session in its own working directory before switching.',
+  'branch': 'Continue the branch or switch to its latest saved entry first.',
+  'model': 'Select a model before switching this Pi to GUI v2.',
+};
+
+export class PaneHandoffRefusal extends Error {
+  constructor(code, message = REFUSALS[code]) {
+    super(message ?? REFUSALS['pending-work']);
+    this.code = code;
+  }
 }
 
-/** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
+export function paneHandoffBusyCode(pi, ctx) {
+  // A published terminal hazard is more informative than the turn it is part of.
+  return paneHandoffBlocker(pi.events) ?? (!ctx.isIdle() ? 'busy' : ctx.hasPendingMessages() ? 'queued' : undefined);
+}
+
+/** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, attempt?: string, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
 function paneHandoffComponents(pi, probe) {
   /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
   const replies = {};
@@ -94,12 +121,12 @@ function paneHandoffComponents(pi, probe) {
     refuse(reason) { replies.refusal ??= reason; },
   };
   pi.events.emit('herdr:prepare-rpc-pane', request);
-  if (!probe && replies.refusal) throw new Error(replies.refusal);
-  if (!replies.stereo) throw new Error('GUI v2 needs a compatible Stereo View. Update it and reload Pi.');
+  if (!probe && replies.refusal) throw new PaneHandoffRefusal('dialog', replies.refusal);
+  if (!replies.stereo) throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Stereo View. Update it and reload Pi.');
   // The supported Paste Composer reports a current draft refusal instead of
   // setPaste(). The probe must distinguish that from an absent extension.
   if (!replies.paste && !(probe && replies.refusal)) {
-    throw new Error('GUI v2 needs a compatible Paste Composer. Update it and reload Pi.');
+    throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Paste Composer. Update it and reload Pi.');
   }
   return replies.stereo;
 }
@@ -110,20 +137,21 @@ export function paneHandoffComponentRefusal(pi) {
 }
 
 export function preparePaneHandoff(pi, ctx, launch) {
-  if (!launch || ctx.mode !== 'tui') throw new Error('This launch does not support GUI v2.');
-  if (isPaneHandoffBusy(pi, ctx)) throw new Error('Wait for Pi and its pending work to finish.');
-  if (ctx.ui.getEditorText()) throw new Error('Send or clear the current draft before switching to GUI v2.');
+  if (!launch || ctx.mode !== 'tui') throw new PaneHandoffRefusal('unavailable', 'This launch does not support GUI v2.');
+  const busy = paneHandoffBusyCode(pi, ctx);
+  if (busy) throw new PaneHandoffRefusal(busy);
+  if (ctx.ui.getEditorText()) throw new PaneHandoffRefusal('draft');
   const sessionFile = ctx.sessionManager.getSessionFile();
   const sessionId = ctx.sessionManager.getSessionId();
-  if (!sessionFile || !statSync(sessionFile, { throwIfNoEntry: false })?.isFile()) throw new Error('Send a message before switching an unsaved session.');
-  if (path.resolve(ctx.cwd) !== process.cwd()) throw new Error('Reopen the saved session in its own working directory before switching.');
+  if (!sessionFile || !statSync(sessionFile, { throwIfNoEntry: false })?.isFile()) throw new PaneHandoffRefusal('unsaved-session');
+  if (path.resolve(ctx.cwd) !== process.cwd()) throw new PaneHandoffRefusal('session-folder');
   const leafId = ctx.sessionManager.getLeafEntry()?.id ?? null;
   if (leafId !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
-    throw new Error('Pi has not saved this branch position. Continue the branch or switch to its latest saved entry first.');
+    throw new PaneHandoffRefusal('branch');
   }
   const stereo = paneHandoffComponents(pi, false);
   const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
-  if (!model) throw new Error('Select a model before switching this Pi to GUI v2.');
+  if (!model) throw new PaneHandoffRefusal('model');
   const thinking = pi.getThinkingLevel();
   return { stereo, sessionId, sessionFile, leafId, model, thinking, entry: launch.entry,
     args: ['--session', sessionFile, ...launch.options, '--model', model, '--thinking', thinking] };

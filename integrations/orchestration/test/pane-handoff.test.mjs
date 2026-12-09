@@ -62,21 +62,27 @@ for (const [name, options, reason] of [
     const { pi, ctx } = fixture(t, options);
     const refusal = paneHandoffComponentRefusal(pi);
     assert.match(refusal, reason);
-    assert.throws(() => preparePaneHandoff(pi, ctx, launch), { message: refusal });
+    assert.throws(() => preparePaneHandoff(pi, ctx, launch), { code: 'unavailable', message: refusal });
   });
 }
 
-for (const [label, options] of [
-  ['a turn is active', { idle: false }],
-  ['a message is queued', { queued: true }],
-  ['an editor draft is unsent', { draft: 'unfinished' }],
-  ['an extension dialog refuses to switch', { refuse: 'fixture-refusal' }],
-  ['following is not explicitly restorable', { pending: [{ kind: 'subagent' }] }],
-  ['a non-restorable operation is also pending', { pending: [...Array(42).fill(following), { kind: 'shell' }] }],
-  ['the publisher supplies an unknown marker', { pending: [{ kind: 'subagent', paneHandoff: 'unknown' }] }],
+test('a current Paste Composer draft is not mistaken for a missing companion', t => {
+  const { pi, ctx } = fixture(t, { paste: false, refuse: 'fixture-refusal' });
+  assert.equal(paneHandoffComponentRefusal(pi), undefined);
+  assert.throws(() => preparePaneHandoff(pi, ctx, launch), { code: 'dialog', message: 'fixture-refusal' });
+});
+
+for (const [label, options, code] of [
+  ['a turn is active', { idle: false }, 'busy'],
+  ['a message is queued', { queued: true }, 'queued'],
+  ['an editor draft is unsent', { draft: 'unfinished' }, 'draft'],
+  ['an extension dialog refuses to switch', { refuse: 'fixture-refusal' }, 'dialog'],
+  ['following is not explicitly restorable', { pending: [{ kind: 'subagent' }] }, 'pending-work'],
+  ['a non-restorable operation is also pending', { pending: [...Array(42).fill(following), { kind: 'shell' }] }, 'terminal-running'],
+  ['the publisher supplies an unknown marker', { pending: [{ kind: 'subagent', paneHandoff: 'unknown' }] }, 'pending-work'],
 ]) {
   test(`the TUI refuses to prepare a handoff when ${label}`, t => {
     const { pi, ctx } = fixture(t, { pending: [following], ...options });
-    assert.throws(() => preparePaneHandoff(pi, ctx, launch));
+    assert.throws(() => preparePaneHandoff(pi, ctx, launch), { code });
   });
 }

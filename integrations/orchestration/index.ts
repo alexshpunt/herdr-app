@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { isPaneHandoffBusy, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
@@ -156,15 +156,22 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     const [, action, token] = match;
     if (action === 'cancel') {
       if (rpcReturn?.token === token) rpcReturn = undefined;
-    } else if (switchingPane() || openPrompt || isPaneHandoffBusy(pi, ctx)) {
-      ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
-    } else if (ctx.sessionManager.getLeafId() !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
-      ctx.ui.setStatus('herdr-rpc-fence', `branch:${token}`);
-    } else {
-      // A lost response or broker task must not bar sends for the rest of the session.
-      rpcReturn = { token, until: performance.now() + 15_000 };
-      ctx.ui.setStatus('herdr-rpc-fence', `reserved:${token}`);
+      return;
     }
+    const blocked = switchingPane() ? 'switching' : openPrompt ? 'dialog' : paneHandoffBusyCode(pi, ctx);
+    if (blocked) {
+      // Keep the original reservation status for older brokers.
+      ctx.ui.setStatus('herdr-rpc-fence-reason', `${token}:${blocked}`);
+      ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
+      return;
+    }
+    if (ctx.sessionManager.getLeafId() !== (ctx.sessionManager.getEntries().at(-1)?.id ?? null)) {
+      ctx.ui.setStatus('herdr-rpc-fence', `branch:${token}`);
+      return;
+    }
+    // A lost response or broker task must not bar sends for the rest of the session.
+    rpcReturn = { token, until: performance.now() + 15_000 };
+    ctx.ui.setStatus('herdr-rpc-fence', `reserved:${token}`);
   } });
   const followSession = async (ctx: ExtensionContext) => {
     // A print-mode run (`pi -p`) ends by itself: there is no conversation to reopen.
@@ -518,6 +525,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
     ipc = await startAgentIpc({ pid: process.pid, session, terminal: process.env.HC_TERMINAL_ID,
+      handoffRefusalCode: (error: unknown) => error instanceof PaneHandoffRefusal ? error.code : undefined,
       prepareOwnership: async event => {
         const owner = await currentClient.owner();
         return cancelled => {
@@ -583,14 +591,15 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (openPrompt) throw new Error('Pi is waiting for an answer. Cancel or answer its dialog before sending.');
         pi.sendUserMessage(message, { deliverAs: 'followUp' });
       } : undefined,
-      handoff: async (disconnected: () => boolean) => {
+      handoff: async (disconnected: () => boolean, attempt?: string) => {
         const owner = await currentClient.owner();
         currentSession();
-        if (owner.pid !== process.pid || handoffReserved) throw new Error('This Pi is not available for another mode switch.');
+        if (owner.pid !== process.pid) throw new PaneHandoffRefusal('unavailable');
+        if (handoffReserved) throw new PaneHandoffRefusal('switching');
         const check = () => {
           currentSession();
           if (disconnected()) throw new Error('The pane stopped waiting for the mode switch.');
-          if (openPrompt || inspection?.timeline().pendingQuestion) throw new Error('Answer Pi’s open dialog before switching.');
+          if (openPrompt || inspection?.timeline().pendingQuestion) throw new PaneHandoffRefusal('dialog');
           return preparePaneHandoff(pi, ctx, handoffSupport);
         };
         const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
@@ -606,7 +615,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           fence = paneInputFence(ctx.ui);
           await fence.prepare();
           const { stereo, ...plan } = check();
-          const staged = stereo(plan, getAgentDir(), currentClient.hc, before, fence.nonce);
+          const staged = stereo({ ...plan, ...(attempt && { attempt }) }, getAgentDir(), currentClient.hc, before, fence.nonce);
           await fence.commit(staged.recover);
           check();
           process.once('exit', code => { if (code === 0) staged.start(); });

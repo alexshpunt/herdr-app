@@ -1475,6 +1475,8 @@ declare module "gpui-kit" {
     text_bg<Self extends Element>(this: Self, value: Color): Self;
     /** Sets the text colour, which children inherit. */
     text_color<Self extends Element>(this: Self, value: Color): Self;
+    /** Fits plain single-line text with an end ellipsis in its final width, leaving the given pixel reserve. If no prefix fits, paints no text. */
+    text_ellipsis_fit<Self extends Element>(this: Self, value: number): Self;
     /** Sets the font size. */
     text_size<Self extends Element>(this: Self, value: AbsoluteLength): Self;
     /** Sets the top offset of a positioned element. */
@@ -20772,7 +20774,7 @@ declare module "gpui-base" {
   export const Switch: ComponentType;
   /**
    * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
-   * Pass a visible slice. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
+   * Pass a visible slice or opt in to clipping a bounded batch. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
    */
   export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
   export namespace AnsiRows {
@@ -20791,6 +20793,8 @@ declare module "gpui-base" {
     fontSize: number;
     /** Height of each row in logical pixels, before layout zoom. */
     lineHeight: number;
+    /** Lay out only rows near the native clip while retaining the full shaped extent. Default: false. */
+    clipRows?: boolean;
   }
   export interface AnsiRowInfo {
     text: string;

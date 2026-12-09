@@ -42,7 +42,7 @@ export const isOwnershipReply = reply => ['ready', 'observed', 'persisted', 'que
 
 /** @typedef {{kind: string, newOwner?: {terminal: string, session: string} | null, report?: {wake: boolean}}} OwnershipEvent */
 /** @typedef {(event: OwnershipEvent) => Promise<(cancelled: () => boolean) => unknown>} PrepareOwnership */
-export async function startAgentIpc({ pid, session, terminal = '', validate, submit, submitFollowUp = /** @type {((message: string) => void) | undefined} */ (undefined), inspect, history, validateRename, rename, handoff, prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
+export async function startAgentIpc({ pid, session, terminal = '', validate, submit, submitFollowUp = /** @type {((message: string) => void) | undefined} */ (undefined), inspect, history, validateRename, rename, handoff, handoffRefusalCode = /** @type {(error: unknown) => string | undefined} */ (() => undefined), prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
   const directory = process.platform === 'win32' ? undefined : await mkdtemp(path.join(tmpdir(), 'herdr-agent-'));
   const socket = directory ? path.join(directory, 'agent.sock') : `\\\\.\\pipe\\herdr-agent-${pid}-${token}`;
@@ -99,11 +99,22 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
         // Keep reading EOF even while the message handler is running. Additional
         // bytes are ignored by the processing guard above.
         client.resume();
+        if (!handoff || stopped) {
+          send(request.resultVersion === 3 ? { outcome: 'refused', code: 'unavailable' } : { error: 'Pi handoff is unavailable; reload Pi' });
+          return;
+        }
         try {
-          if (!handoff || stopped) throw new Error('GUI v2 needs a compatible managed Pi. Reload this Pi and try again.');
-          await handoff(() => stopped || client.destroyed || client.readableEnded);
+          const attempt = typeof request.attemptId === 'string' && /^[a-z0-9-]{1,64}$/.test(request.attemptId) ? request.attemptId : undefined;
+          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt);
           send({ outcome: 'switching' });
-        } catch (error) { send({ error: error instanceof Error ? error.message : String(error) }); }
+        } catch (error) {
+          if (request.resultVersion === 3) {
+            const code = handoffRefusalCode(error);
+            send(code ? { outcome: 'refused', code } : { outcome: 'failed' });
+          } else {
+            send({ error: error instanceof Error ? error.message : String(error) });
+          }
+        }
         return;
       }
       if (request.action === 'rename') {
