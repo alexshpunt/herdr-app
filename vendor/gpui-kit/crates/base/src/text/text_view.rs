@@ -2156,31 +2156,32 @@ mod tests {
     fn focused_descendant_keeps_navigation_keys(cx: &mut TestAppContext) {
         struct Root {
             text: Entity<TextViewState>,
-            child_focus: gpui::FocusHandle,
+            input: Entity<crate::input::InputState>,
         }
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let child_focus = self.child_focus.clone();
+                let input = self.input.clone();
                 div().w(px(400.)).h(px(200.)).child(
                     TextView::new(&self.text)
                         .scrollable(true)
                         .code_block_actions(move |_, _, _| {
-                            div().id("focused-child").track_focus(&child_focus).child("Edit")
+                            crate::input::Input::new(&input)
                         }),
                 )
             }
         }
         cx.update(crate::init);
         let document = format!("```text\ncode\n```\n\n{}", document_of(100, 1));
-        let (root, cx) = cx.add_window_view(|_, cx| Root {
+        let (root, cx) = cx.add_window_view(|window, cx| Root {
             text: cx.new(|cx| TextViewState::markdown(&document, cx)),
-            child_focus: cx.focus_handle(),
+            input: cx.new(|cx| crate::input::InputState::new(window, cx).default_value("draft")),
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            root.read(cx).child_focus.focus(window, cx);
+            let input = root.read(cx).input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
             window.draw(cx).clear(cx);
         });
         let state = root.read_with(cx, |root, _| root.text.clone());
@@ -2188,6 +2189,10 @@ mod tests {
         cx.simulate_keystrokes("down pagedown end home up pageup");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(state.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before);
+        // Typing still reaches the editable child after navigation.
+        cx.simulate_keystrokes("x");
+        let value = root.read_with(cx, |root, cx| root.input.read(cx).value().to_string());
+        assert!(value.contains('x'), "input retained focus: {value}");
     }
 
     #[gpui::test]
