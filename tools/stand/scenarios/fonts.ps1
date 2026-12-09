@@ -61,7 +61,14 @@ function Wait-Apply([bool]$enabled) {
 }
 function Open-Look {
     $null = Invoke-AppDo 'app.settings' @{section='look'}
-    $null = Wait-Font 'entry'
+    $entry = (Wait-Font 'entry').element
+    # The tree includes clipped children; bring the card into view before hovering or clicking it.
+    $anchor = (Wait-UiElement @{id='st-l-personal'} 'stable' 4000).element
+    $null = Invoke-AppDo 'ui.pointer' @{
+        action='wheel'; unit='pixels'; x=$anchor.center.x; y=$anchor.center.y; dy=-450; settle_ms=450
+    }
+    $visibleEntry = (Wait-Font 'entry').element
+    if ($visibleEntry.center.y -ge $entry.center.y) { throw 'Look content did not scroll toward the Fonts card' }
 }
 function Open-Fonts {
     Save-Json 'fonts-entry-before-click.json' @{
