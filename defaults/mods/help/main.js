@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { keys, props, closeOverlay, theme, window, uiText, uiSize } from "herdr";
+import { typography, keys, props, closeOverlay, theme, window, uiText, uiSize } from "herdr";
 
 const GROUPS = [
   ["spaces", /^space\./],
@@ -106,7 +106,7 @@ export default class Help extends View {
           .h(uiSize(22))
           .items_center()
           .justify_between()
-          .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Keybinds"))
+          .child(div().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child("Keybinds"))
           .child(div().id("help-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
       )
       .child(Input.new(this.input).h(uiSize(36)).flex_none().px(uiSize(10)).rounded(uiSize(9)).border_1().border_color(t.accent).bg(t.background).text_size(uiText.body).text_color(t.foreground))
@@ -121,7 +121,7 @@ export default class Help extends View {
             groups.map(([name, rows]) =>
               v_flex()
                 .gap(uiSize(2))
-                .child(div().text_size(uiText.secondary).font_medium().text_color(t.dim).child(name))
+                .child(div().text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.dim).child(name))
                 .children(
                   rows.map((k) =>
                     h_flex()

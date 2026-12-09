@@ -26,7 +26,7 @@ wslhome=/home/user/.tmp/$stand
 win=/mnt/c/Users/user/.tmp/$stand
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/pi-agent-skills/src/skills/infra/windows-desktops/scripts/private-desktop.sh}
-files=(Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+files=(Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js TypographyControls.js)
 scenarios=(states settings typography fonts)
 
 die() { echo "stand: $*" >&2; exit 64; }
@@ -42,6 +42,8 @@ check_installed() {
     for f in "${scenarios[@]}"; do
         cmp -s -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1" || die "installed scenario $f differs: run 'stand.sh install'"
     done
+    diff -qr -- "$src/../../defaults/frame/settings" "$win/scripts/typography-settings" >/dev/null ||
+        die "the installed typography Settings specimen differs: run 'stand.sh install'"
 }
 
 cmd_install() {
@@ -52,6 +54,10 @@ cmd_install() {
         install -m 644 -- "$src/$f" "$win/scripts/$f"
     done
     for f in "${scenarios[@]}"; do install -m 644 -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1"; done
+    local fixture_settings="$win/scripts/typography-settings"
+    # Owned stand path, replaced in full so removed modules cannot remain installed.
+    rm -rf -- "$fixture_settings"
+    cp -R -- "$src/../../defaults/frame/settings" "$fixture_settings"
     echo "installed ${#files[@]} scripts and ${#scenarios[@]} scenarios into $wslhome/scripts and $win/scripts"
 }
 

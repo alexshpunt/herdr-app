@@ -467,6 +467,46 @@ export default class ExactCode extends View {
 }
 
 #[gpui::test]
+fn text_view_role_line_boxes_distinguish_prose_headings_and_code(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, h_flex } from "gpui-base";
+export default class TypeRoles extends View {
+  render() {
+    const role = (sizeDip, lineHeightDip) => ({ family: "monospace", sizeDip, weight: 500, lineHeightDip });
+    const type = {
+      body: role(20, 32), h1: role(24, 40), h3: role(22, 38),
+      inlineCode: role(16, 60), blockCode: role(18, 30),
+    };
+    const specimen = (id, color, markdown) => TextView.markdown(id, markdown)
+      .scrollable(false).static_code(true).typography(type).flex_none().w(180).bg(color);
+    return h_flex().flex_wrap().items_start()
+      .child(specimen("prose", "#234567", "Body text"))
+      .child(specimen("inline", "#345678", "Body `code`"))
+      .child(specimen("heading", "#456789", "# Heading"))
+      .child(specimen("small-heading", "#56789a", `###### Small heading`))
+      .child(specimen("block-two", "#6789ab", "```\none\ntwo\n```"))
+      .child(specimen("block-one", "#789abc", "```\none\n```"));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let height = |rgb| {
+            let background: gpui::Background = gpui::rgb(rgb).into();
+            quads.iter().find(|quad| quad.background == background)
+                .expect("role specimen was painted").bounds.size.height.0 / window.scale_factor()
+        };
+        assert_eq!(height(0x234567), 32.);
+        assert_eq!(height(0x345678), height(0x234567), "inline code must keep the host line box");
+        assert_eq!(height(0x456789), 40.);
+        assert_eq!(height(0x56789a), 38.);
+        assert_eq!(height(0x6789ab) - height(0x789abc), 30.);
+    });
+}
+
+#[gpui::test]
 fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";

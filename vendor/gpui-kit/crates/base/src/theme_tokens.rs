@@ -218,6 +218,17 @@ impl ShadowTokens {
     }
 }
 
+// Standalone Kit defaults. App typography can override these at the consumer.
+pub(crate) const CONTROL_LINE: f32 = 1.0;
+pub(crate) const LEGACY_FENCE_LINE: f32 = 1.6;
+pub(crate) const LEGACY_HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+pub(crate) const AXIS_WEIGHT: FontWeight = FontWeight::NORMAL;
+pub(crate) const PLOT_LABEL_DIP: f32 = 10.0;
+pub(crate) const CALENDAR_LABEL_REM: f32 = 0.875;
+pub(crate) const CALENDAR_LABEL_WEIGHT: FontWeight = FontWeight::MEDIUM;
+pub(crate) const LEGACY_INLINE_CODE_SCALE: f32 = 0.875;
+pub(crate) const LEGACY_STRONG_WEIGHT: FontWeight = FontWeight::BOLD;
+
 fn text_style(size: f32, line_height: f32) -> TextStyleToken {
     TextStyleToken {
         size: px(size),

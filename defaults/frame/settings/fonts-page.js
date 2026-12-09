@@ -20,7 +20,7 @@ const message = error => String(error?.message ?? error);
 function face(el, roles, key, family) {
   const role = roles[key];
   return el.font_family(family ?? role.family).text_size(role.sizeDip)
-    .font_weight(role.weight).line_height(role.lineHeightDip + "px");
+    .font_weight(role.weight).line_height(`${role.lineHeightDip}px`);
 }
 
 function label(roles, key, color, value, family) {

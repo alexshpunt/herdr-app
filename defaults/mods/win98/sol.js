@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { shared, setShared, props, openOverlay, closeOverlay, uiPixels } from "herdr";
-import { unit, scale, root, win, icon, own, button, label, bevel, well, apps, setApp, openMenu, openDialog, sfx } from "./kit.js";
+import { unit, scale, root, retroText, retroBold, win, icon, own, button, label, bevel, well, apps, setApp, openMenu, openDialog, sfx } from "./kit.js";
 
 const W = 596, H = 355, CW = 71, CH = 96;
 const rank = c => c % 13 + 1;
@@ -147,9 +147,9 @@ export default class Solitaire {
     const choice = (text, selected, fn) => own(div().id(`sol-opt-${text}`).py(u(5)).child(`${selected ? "◉" : "○"}  ${text}`).on_click(fn));
     let body = v_flex().p(u(15)).gap(u(4));
     if (kind === "options") {
-      body.child(div().font_weight(700).child("Draw"));
+      body.child(retroBold(div()).child("Draw"));
       for (const n of [1, 3]) body.child(choice(n === 1 ? "Draw One" : "Draw Three", this.draw === n, (_e, cx) => { this.draw = n; cx.notify(); }));
-      body.child(div().mt(u(8)).font_weight(700).child("Scoring"));
+      body.child(retroBold(div()).mt(u(8)).child("Scoring"));
       for (const v of [true, false]) body.child(choice(v ? "Standard" : "None", this.scoring === v, (_e, cx) => { this.scoring = v; cx.notify(); }));
     } else {
       body.child(div().child("Select a card back:"));
@@ -198,7 +198,7 @@ export default class Solitaire {
         this.press = this.drag = null; cx.notify();
       });
     const spot = (x, y) => div().absolute().left(u(x)).top(u(y)).w(u(CW)).h(u(CH)).border(u(1)).border_color("#004000").rounded(u(3));
-    table.child(spot(12, 10).id("sol-stock").when(this.g.stock.length > 0, el => el.child(this.card(u, 0, false))).when(!this.g.stock.length, el => el.flex().items_center().justify_center().text_size(u(32)).text_color("#004000").child("↻")).on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.stock(cx); }));
+    table.child(spot(12, 10).id("sol-stock").when(this.g.stock.length > 0, el => el.child(this.card(u, 0, false))).when(!this.g.stock.length, el => retroText(el, u, "legacy.win98Stock").flex().items_center().justify_center().text_color("#004000").child("↻")).on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.stock(cx); }));
     const add = (loc, c, x, y, up = true) => {
       if (this.drag && this.press && this.press.loc.type === loc.type && this.press.loc.i === loc.i && loc.n >= this.press.loc.n) return;
       const selected = this.pick && this.pick.type === loc.type && this.pick.i === loc.i && loc.n >= this.pick.n;

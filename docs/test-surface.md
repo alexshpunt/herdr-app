@@ -41,7 +41,7 @@ An element appears when its author gave it an `id` and a role. In a mod, `div().
 | `ui.wait` | selector as `ui.find`, `until`, `timeout_ms` | `until`: `present` (default), `absent`, or `stable` (present with the same bounds for 100 ms, so an animation has ended). `timeout_ms`: default 3000, at most 30000. Returns `{ok, waited_ms, element}`; a timeout is an error that says what was seen. |
 | `ui.notify` | `title`, `body`, `level`, `timeout_ms` | Shows a notice through the channel a mod's `notify()` uses, so its card (or toast) controls can be found and clicked, such as `Dismiss notice`. `level`: `info` (default), `success`, `warning`, `error`. Returns `{ok, id}`. |
 
-`status` adds, with the gate open: `test_input`, `render_scale`, `sidebar` (`width` in logical pixels from the measured bounds, `frame_px` as in a shot, the layout `size` and `hidden`; null when the shown layout has no `sidebar` node), `sidebar_view` (`collection` or `hierarchy`, from the shared `sidebar.view` key the project-spaces mod keeps; null when no mod sets it) and `theme` (`name`, `dark`).
+`status` adds, with the gate open: `test_input`, `render_scale`, `sidebar` (`width` in logical pixels from the measured bounds, `frame_px` as in a shot, the layout `size` and `hidden`; null when the shown layout has no `sidebar` node), `sidebar_view` (`collection` or `hierarchy`, from the shared `sidebar.view` key the project-spaces mod keeps; null when no mod sets it), `theme` (`name`, `dark`), and `terminal_grid` (effective font and measured cell width, height, baseline and glyph inset in logical pixels, plus the active shaping flags).
 
 ## How it relates to posted window messages
 

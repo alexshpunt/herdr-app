@@ -24,7 +24,7 @@ use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderCont
 use crate::model::{self, Tab, Model};
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
-use crate::ui_scale::{self, Text};
+use crate::ui_scale::{self, TypographyStyle};
 use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -6413,11 +6413,12 @@ impl AppWindow {
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
+            let type_scale = ui_scale::typography();
             let mut status = json!({
                 "pid": std::process::id(),
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
-                "ui_font_size": round(settings::ui_font_size()),
+                "ui_font_size": round(type_scale.categories.interface.size_dip * type_scale.zoom),
                 "space": self.model.active,
                 "tab": self.model.active_tab().map(|c| c.id.clone()),
                 "focused_pane": self.focused_pane,
@@ -6438,6 +6439,7 @@ impl AppWindow {
                 });
                 let settings = settings::get();
                 crate::test_surface::extend_status(&mut status, window, sidebar, mods::shared("sidebar.view"), (settings.theme.clone(), settings.dark));
+                status["terminal_grid"] = crate::terminal::test_grid_metrics(window);
             }
             return status;
         }
@@ -7092,7 +7094,7 @@ impl AppWindow {
         div().size_full().flex().items_center().justify_center()
             .child(div().max_w(ui_scale::length(440.)).p(ui_scale::length(12.)).flex().flex_col().gap(ui_scale::length(8.))
                 .children(recovery)
-                .child(div().px(ui_scale::length(12.)).text_size(Text::Secondary.size()).text_color(c("muted"))
+                .child(div().px(ui_scale::length(12.)).type_role("pane.context").text_color(c("muted"))
                     .child("Reload Stereo View to reconnect without interrupting Pi."))
                 .when(restartable, |d| {
                     let address = address.expect("restartable pane has an address");
@@ -7159,7 +7161,7 @@ impl AppWindow {
                             Some(reason) => body.flex().flex_col()
                                 .child(div().flex_none().w_full().h(ui_scale::length(VIEW_HOLD_BANNER_HEIGHT)).flex().items_center()
                                     .px(ui_scale::length(VIEW_HOLD_BANNER_PADDING)).bg(c("raised")).border_b_1().border_color(c("border"))
-                                    .text_size(Text::Body.size()).text_color(c("foreground"))
+                                    .type_role("settings.label").text_color(c("foreground"))
                                     .child(div().min_w_0().truncate().child(reason)))
                                 .child(div().flex_1().min_h_0().w_full().child(shown_terminal(&t.view, cx))),
                             None => body.child(shown_terminal(&t.view, cx)),
@@ -7228,9 +7230,9 @@ impl AppWindow {
                                 .flex().flex_col().items_center().gap(ui_scale::length(8.0))
                                 .p(ui_scale::length(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(Text::Heading.size()).font_weight(Text::Heading.weight())
+                                .child(div().type_role("settings.heading")
                                     .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(Text::Body.size()).text_color(c("muted")).child(hint)))
+                                .child(div().w_full().type_role("settings.label").text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
                 };
@@ -7282,7 +7284,7 @@ impl AppWindow {
                 .id(SharedString::from(format!("err-{slot}")))
                 .size_full()
                 .p_2()
-                .text_xs()
+                .type_role("chrome.badge")
                 .text_color(c("blocked"))
                 .overflow_y_scroll()
                 .child(format!("{} did not load:\n\n{}\n\nFix the files; Herdr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
@@ -7295,7 +7297,7 @@ impl AppWindow {
     fn builtin_tabs(&self, n: &Node, cx: &mut Context<Self>) -> AnyElement {
         let active = n.active_child().map(|c| c.id.clone());
         let stack = n.id.clone();
-        let mut row = div().size_full().flex().flex_row().bg(c("surface")).text_size(Text::Body.size());
+        let mut row = div().size_full().flex().flex_row().bg(c("surface")).type_role("chrome.tab");
         for (i, ch) in n.children().iter().enumerate() {
             let (s, id) = (stack.clone(), ch.id.clone());
             let on = active.as_deref() == Some(ch.id.as_str());
@@ -7619,7 +7621,7 @@ impl AppWindow {
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
                 .max_w(ui_scale::length(540.0)).p(ui_scale::length(12.0)).rounded_lg().bg(c("popover"))
-                .border_1().border_color(c("border")).text_size(Text::Body.size()).text_color(c("foreground"))
+                .border_1().border_color(c("border")).type_role("settings.label").text_color(c("foreground"))
                 .occlude().flex().items_center().gap(ui_scale::length(8.0))
                 .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
@@ -7769,7 +7771,7 @@ impl AppWindow {
             .rounded_full()
             .shadow_lg()
             .occlude()
-            .text_size(Text::Body.size())
+            .type_role("settings.label")
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
                 div()
@@ -7782,7 +7784,7 @@ impl AppWindow {
                     .cursor_pointer()
                     .bg(c("accent"))
                     .text_color(c("accent_foreground"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .type_role("chrome.title")
                     .hover(|s| s.opacity(0.9))
                     .child("Restart")
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
@@ -8559,7 +8561,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        window.set_rem_size(px(settings::ui_font_size()));
+        window.set_rem_size(ui_scale::Text::Body.size());
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -8623,8 +8625,7 @@ impl Render for AppWindow {
             .relative()
             .bg(background)
             .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone())
-            .text_size(Text::Body.size())
+            .type_role("settings.label")
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")

@@ -40,6 +40,34 @@ function Prepare-TypographyHome {
     Save-Json 'app/layouts/font-legacy.json' $layout
 }
 
+function Install-ControlsFixture {
+    # The stand installs the checkout's shipped Settings modules. Only their
+    # status inputs are synthetic; no network, update or credential action runs.
+    $mod = Join-Path $appHome 'mods/typography-controls'
+    $null = [IO.Directory]::CreateDirectory($mod)
+    Copy-Item -LiteralPath (Join-Path $workspace 'typography-settings') -Destination (Join-Path $mod 'settings') -Recurse
+    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyControls.js') -Destination (Join-Path $mod 'main.js')
+    Save-Json 'app/mods/typography-controls/mod.json' @{place='none'; overlay=@{kind='dialog'; width=900}}
+}
+
+function Save-ControlsShot([string]$stamp) {
+    $null = Invoke-AppDo 'mod.open' @{name='typography-controls'}
+    try {
+        $null = Wait-UiElement @{id='typography-controls-specimen'} 'stable' 4000
+        $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
+        $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
+        Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
+        $null = Save-StandShot "$stamp-controls"
+    } catch {
+        Save-Json "$stamp-controls-error.json" @{status=(Get-AppStatus); window=(Get-StandWindow)}
+        throw
+    } finally {
+        if ((Get-AppStatus).overlays.id -contains 'mod-typography-controls') {
+            $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
+        }
+    }
+}
+
 function Sample-Typography([string]$action, [string]$stamp) {
     $prior = (Read-FixtureShared).'fixture.typography'
     $null = Invoke-UiClick @{id="typography-$action"}
@@ -54,6 +82,16 @@ function Sample-Typography([string]$action, [string]$stamp) {
     $record
 }
 
+function Get-GridMetrics {
+    $grid = (Get-AppStatus).terminal_grid
+    if (!$grid -or $grid.cell_height_dip -le 0 -or $grid.cell_width_dip -le 0) { throw 'Terminal metrics were not reported' }
+    $grid
+}
+
+function Same-Grid($before, $after) {
+    ($before | ConvertTo-Json -Compress) -ceq ($after | ConvertTo-Json -Compress)
+}
+
 function Check-Size([string]$stamp, $record, [double]$pt) {
     $dip = $pt * 96 / 72
     $status = Get-AppStatus
@@ -66,6 +104,7 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
 
 function Invoke-Scenario {
     Prepare-TypographyHome
+    Install-ControlsFixture
     $null = Start-FixtureApp 'typography'
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
@@ -151,6 +190,8 @@ function Invoke-Scenario {
         Check "$stamp-scale-no-revision" ($before.applied.revision -eq $initial.applied.revision)
         $initial = $before
         Check-Size "$stamp-before" $before 10
+        $grid = Get-GridMetrics
+        $null = Save-StandShot "$stamp-before"
         $path = Join-Path $appHome 'settings.json'
         $hash = (Get-FileHash -LiteralPath $path).Hash
         $draft = Sample-Typography 'draft' "$stamp-draft"
@@ -163,7 +204,7 @@ function Invoke-Scenario {
         $applied = Sample-Typography 'apply' "$stamp-applied"
         Check "$stamp-applied-revision" ($applied.applied.revision -eq ($before.applied.revision + 1))
         Check "$stamp-applied-draft-parity" (Near $applied.applied.roles.'chrome.tab'.sizeDip $draft.draft.snapshot.roles.'chrome.tab'.sizeDip)
-        Check "$stamp-terminal-unchanged" (Near $applied.applied.roles.'terminal.grid'.sizeDip $before.applied.roles.'terminal.grid'.sizeDip)
+        Check "$stamp-interface-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
         Check-Size "$stamp-applied" $applied 9.5
         $null = Save-StandShot "$stamp-applied"
 
@@ -172,6 +213,33 @@ function Invoke-Scenario {
         Check "$stamp-renderer-retained" ($undo.steps -eq ($before.steps + 3))
         Check-Size "$stamp-undo" $undo 10
         $initial = $undo
+
+        if ($scale -in '100','150') {
+            $grid = Get-GridMetrics
+            Save-ControlsShot "$stamp-before"
+            $null = Sample-Typography 'code' "$stamp-code-draft"
+            $code = Sample-Typography 'apply' "$stamp-code-applied"
+            Check "$stamp-code-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
+            Check "$stamp-code-role-applied" (
+                $code.applied.roles.'code.block'.family -ceq 'Consolas' -and
+                (Near $code.applied.roles.'code.block'.sizeDip 16) -and
+                (Near $code.applied.roles.'code.block'.lineHeight 1.65) -and
+                (Near $code.applied.roles.'chat.body'.sizeDip $undo.applied.roles.'chat.body'.sizeDip))
+            $null = Save-StandShot "$stamp-code-applied"
+            Save-ControlsShot "$stamp-code-applied"
+            $null = Sample-Typography 'undo' "$stamp-code-undo"
+            $null = Sample-Typography 'terminal' "$stamp-terminal-draft"
+            $terminal = Sample-Typography 'apply' "$stamp-terminal-applied"
+            $bigger = Get-GridMetrics
+            Check "$stamp-terminal-grid-follows" (
+                (Near $bigger.font_dip 16) -and $bigger.cell_height_dip -gt $grid.cell_height_dip -and
+                $bigger.cell_width_dip -gt $grid.cell_width_dip)
+            Check "$stamp-terminal-code-inherits" (Near $terminal.applied.roles.'code.block'.sizeDip 16)
+            $null = Save-StandShot "$stamp-terminal-applied"
+            $initial = Sample-Typography 'undo' "$stamp-terminal-undo"
+            Check "$stamp-terminal-grid-restored" (Same-Grid $grid (Get-GridMetrics))
+            Assert-Identities
+        }
     }
 
     Set-StandScale 1.0

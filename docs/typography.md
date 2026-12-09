@@ -27,7 +27,7 @@ const role = type.roles["chat.body"];
 //   .font_weight(role.weight).line_height(role.lineHeight)
 ```
 
-A mod should capture the snapshot once per render or measurement pass. After a successful change, the App refreshes mounted mod copies in place (including copies in background panes). On a different `revision`, recalculate any memoized font metrics, text layout or row heights that the mod owns; leave selection, scroll position and component state intact. Appearance and monitor-scale changes do not advance the typography revision. App zoom does, although the role's DIP numbers stay the same. A newly mounted mod reads the latest snapshot on its first render.
+Use `typography("chat.body")` for one role and `typography("weights")` for the shared weights. A mod that uses several roles or needs the revision should capture the snapshot once per render or measurement pass. After a successful change, the App refreshes mounted mod copies in place (including copies in background panes). On a different `revision`, recalculate any memoized font metrics, text layout or row heights that the mod owns; leave selection, scroll position and component state intact. Appearance and monitor-scale changes do not advance the typography revision. App zoom does, although the role's DIP numbers stay the same. A newly mounted mod reads the latest snapshot on its first render.
 
 Sizes and lengths in a role are fractional **DIP at App zoom 1**. Point values become DIP at `96 / 72` before any role multiplier. Numeric GPUI mod text sizes and `ansi_rows` numeric font sizes and row heights already apply App zoom. A GPUI mod `.line_height(number)` takes a **multiplier**; `.line_height(role.lineHeightDip + "px")` takes an absolute pre-zoom DIP length. Pass matching family, size, weight and line height to measurement and paint. Native GPUI code that takes zoomed logical pixels should multiply DIP by `typography().zoom` once. The existing native line layout rounds the line box; the resolver does not round it first. Screen scale converts logical pixels to device pixels after zoom. Do not feed monitor scale or zoom back into the role. For a live HTML page whose WebView is not already zoomed by the App, apply App zoom to the CSS font size once and keep relative leading unitless; preserve authored styles by writing only low-specificity defaults for Chat prose and Code data.
 
@@ -60,6 +60,24 @@ Use these only when migrating an existing v1 surface without changing its typogr
 | `legacy.pasteRpcBody`, `legacy.pasteRpcShell` | Same families as legacy Paste body and shell, at 14 DIP | Paste Composer `main.js` legacy Stereo RPC route |
 | `legacy.pasteAnswerMeta` | Same face as legacy Paste metadata, at 12 DIP | Paste Composer `main.js` legacy answer footer |
 | `legacy.answerBody`, `legacy.answerMeta` | Segoe UI at 14 and 13 DIP respectively | Paste Composer `answer-window.js` detached legacy fallback |
+| `legacy.win98Body`, `legacy.win98Dos`, `legacy.win98Splash` | Pixelated MS Sans Serif 11/13 and bold 14 for the splash; PxPlus IBM VGA 8x16 32/40 for DOS | Win98 `kit.js`, `dialog.js` |
+| `legacy.win98Welcome`, `legacy.win98WelcomeTitle`, `legacy.win98HelpTitle` | Pixelated MS Sans Serif 22/26 regular and bold, 16/20 bold | Win98 `dialog.js` |
+| `legacy.win98MineNumber`, `legacy.win98Stock` | Arial bold 14/14; Pixelated MS Sans Serif 32 | Win98 `mines.js`, `sol.js` |
+| `legacy.feedbackJson`, `legacy.releaseNotes` | Interface face and 15 or 20 design-pixel line box | Feedback payload, release notes |
+| `legacy.machineWarning`, `legacy.machineIntro`, `legacy.sidebarEmpty` | Interface face and 18, 19, or 18 design-pixel line box | Add Machine and shipped sidebar |
+| `legacy.stepperGlyph`, `legacy.settingsList`, `legacy.workflowPrompt`, `legacy.settingsNavHint` | Interface face and 1.1× heading, 18, 20, or 16 design-pixel leading | Settings stepper, list input, prompt editor and navigation |
+
+Win98 sizes above are design pixels: the theme applies its artwork scale and Small/Large Fonts multiplier. Its Small Fonts Terminal preference is 16 in the existing platform setting unit, not an Interface role.
+
+## Native text and the browser
+
+Pass roles to `TextView.markdown(id, markdown).typography({body, h1, h2, h3, inlineCode, blockCode, strongWeight, codeEmphasisWeight})` (or use `TextView.html`). Use stable document IDs and ancestor keys across a type change. The resolved inputs invalidate native shaping and measured row heights without rebuilding the document state or dropping logical selection. Fence and inline Code sizes may differ from prose; the inline span retains the prose line box.
+
+`AnsiRows(lines, {role, boldWeight, foreground, palette, inverseBackground})` uses that role both to paint and to size the rows. Pass a role with an explicit line height. Both components keep their previous options for existing mods. An isolated live HTML preview uses Chat and Code roles; authored HTML and CSS stay in charge. The browser's ordinary URL tabs are unaffected.
+
+## Literal guard
+
+Run `bun run lint:typography` and `bun test scripts/typography.test.mjs`. The guard covers the shipped frames and mods, native App and Shell code, browser styles and the GPUI Kit renderer call sites. It checks sizes, families, weights and line heights, including locally aliased values. Author-supplied content, input preferences, platform primitives, and the central fallback definitions are not App styling decisions. Keep `scripts/typography-baseline.json` empty.
 
 ## Consumer fixture
 

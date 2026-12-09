@@ -1,23 +1,44 @@
 (theme => {
   const marker = "data-herdr-live-theme";
-  const family = theme.font === "Geist"
-    ? '"Herdr Live Geist"'
-    : '"' + CSS.escape(theme.font) + '"';
+  const quoteFamily = name => '"' + CSS.escape(name) + '"';
+  const face = (role, fallback) => {
+    const asset = Object.hasOwn(theme.bundledFaces, role.family) && theme.bundledFaces[role.family];
+    return `
+      font-family: ${quoteFamily(asset ? "Herdr Live " + asset : role.family)}, ${fallback};
+      font-size: ${role.sizeDip * theme.zoom}px;
+      font-weight: ${role.weight};
+      ${role.lineHeight === null ? "" : `line-height: ${role.lineHeight};`}
+    `;
+  };
+  const sans = "system-ui, sans-serif"; // CSS generic fallbacks, not a local font choice
+  const mono = "monospace";
+  const bundled = Object.values(theme.bundledFaces).map(asset => `
+    @font-face {
+      font-family: ${quoteFamily("Herdr Live " + asset)};
+      src: url("/assets/${asset}.ttf") format("truetype");
+      font-weight: ${theme.faceWeightRange};
+      font-display: swap;
+    }
+  `).join("");
   const css = `
 @layer {
-  @font-face {
-    font-family: "Herdr Live Geist";
-    src: url("/assets/geist.ttf") format("truetype");
-    font-display: swap;
-  }
+  ${bundled}
   :where(html) {
     background-color: ${theme.background};
     color: ${theme.foreground};
     color-scheme: ${theme.dark ? "dark" : "light"};
-    font-family: ${family}, system-ui, sans-serif;
+    ${face(theme.body, sans)}
     accent-color: ${theme.accent};
     scrollbar-color: ${theme.dim} ${theme.background};
   }
+  :where(h1) { ${face(theme.h1, sans)} }
+  :where(h2) { ${face(theme.h2, sans)} }
+  :where(h3, h4, h5, h6) { ${face(theme.h3, sans)} }
+  :where(b, strong) { font-weight: ${theme.strongWeight}; }
+  /* Inline code must not contribute a second line box to the host paragraph. */
+  :where(code, kbd, samp) { ${face(theme.inlineCode, mono)} line-height: 0; }
+  :where(pre) { ${face(theme.blockCode, mono)} }
+  :where(pre code, pre kbd, pre samp) { font: inherit; }
   :where(a:any-link) {
     color: ${theme.accent};
   }

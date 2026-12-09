@@ -112,19 +112,34 @@ function Start-StandApp {
     $appEnv = @{ HERDR_TEST_SCALE_FACTOR=$Scale }
     if ($Gate) { $appEnv.HERDR_TEST_INPUT = '1' }
     foreach ($key in $ExtraEnv.Keys) { $appEnv[$key] = $ExtraEnv[$key] }
-    $p = Start-StandProcess $s.Exe @() -ExtraEnv $appEnv
+    $p = Start-StandProcess $s.Exe @() -ExtraEnv $appEnv -Capture
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
     $s.Process = $p
     $s.Gate = $Gate.IsPresent
-    $null = Wait-StandFor 'a ready App with a window on the private desktop' {
-        if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
-        if (!(Get-StandWindowRecord)) { return }
-        try {
-            $status = Get-AppStatus
-            if (@($status.errors).Count -ne 0) { return }
-            if ($Ready) { if (& $Ready $status) { return $true } else { return } }
-            return $true
-        } catch { }
-    } $ReadySeconds
+    $last = [ordered]@{ window=$false; status=$null; statusError=$null }
+    try {
+        $null = Wait-StandFor 'a ready App with a window on the private desktop' {
+            if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
+            $last.window = [bool](Get-StandWindowRecord)
+            if (!$last.window) { return }
+            try {
+                $status = Get-AppStatus
+                $last.status = $status
+                $last.statusError = $null
+                if (@($status.errors).Count -ne 0) { return }
+                if ($Ready) { if (& $Ready $status) { return $true } else { return } }
+                return $true
+            } catch { $last.statusError = $_.Exception.Message }
+        } $ReadySeconds
+    } catch {
+        $failure = $_
+        if (!$p.HasExited) { Stop-StandApp | Out-Null }
+        $last.stdout = $stdout.Result
+        $last.stderr = $stderr.Result
+        [IO.File]::WriteAllText((Join-Path $s.Root 'app-startup-error.json'), ($last | ConvertTo-Json -Depth 20))
+        throw $failure
+    }
     $p
 }
 

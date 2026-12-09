@@ -1,10 +1,22 @@
-import typographyFixture from "../docs/fixtures/typography.json";
+import typeFixture from "../docs/fixtures/typography.json";
 
-// Model the herdr sizing exports at the default UI font size (10.5 pt).
+// Model legacy layout measurements on the 14 DIP design base.
 export const defaultUiFontPixels = 14;
 
+const snapshot = typeFixture.snapshot;
+type Key = keyof typeof snapshot.roles;
+
+function typography(): typeof snapshot;
+function typography(key: "weights"): typeof snapshot.weights;
+function typography<K extends Key>(key: K): (typeof snapshot.roles)[K];
+function typography(key?: Key | "weights") {
+  if (key === undefined) return snapshot;
+  if (key === "weights") return snapshot.weights;
+  return snapshot.roles[key];
+}
+
 export const herdrUi = {
-  typography: () => typographyFixture.snapshot,
+  typography,
   uiText: Object.freeze({
     caption: "0.75rem",
     secondary: "0.875rem",

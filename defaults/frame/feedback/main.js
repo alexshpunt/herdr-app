@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { theme, props, closeOverlay, feedbackPreview, feedbackPasteImage, feedbackPickImages, feedbackAttachImages, feedbackClearImages, sendFeedback, uiText, uiSize } from "herdr";
+import { typography, theme, props, closeOverlay, feedbackPreview, feedbackPasteImage, feedbackPickImages, feedbackAttachImages, feedbackClearImages, sendFeedback, uiText, uiSize } from "herdr";
 
 const MAX_SHOTS = 3;
 
@@ -92,7 +92,7 @@ export default class Feedback extends View {
       })
       .on_key_down((e, cx) => { if (e.key === "escape") { this.close(); cx.stop_propagation(); } })
       // The title drags the window; everything below keeps its presses (selecting text).
-      .child(div().flex_none().px(uiSize(24)).py(uiSize(18)).cursor_grab().text_size(uiText.title).font_semibold().text_color(t.foreground).child("Send feedback"))
+      .child(div().flex_none().px(uiSize(24)).py(uiSize(18)).cursor_grab().text_size(uiText.title).font_weight(typography("weights").label).text_color(t.foreground).child("Send feedback"))
       .when(!preview.available, (el) => el.child(div().flex_none().px(uiSize(24)).pb(uiSize(12)).text_size(uiText.body).text_color(t.accent).child("This build was made from source and doesn't send feedback. Use a release build.")))
       .child(v_flex().id("feedback-body").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).flex_1().flex_shrink(1).min_h(0).overflow_y_scrollbar().px(uiSize(24)).gap(uiSize(10))
         .when(props()?.from === "agent", (el) => el.child(div().p(uiSize(10)).rounded(uiSize(7)).bg(t.raised).text_color(t.accent).text_size(uiText.body).child("Drafted by an agent: read it before sending")))
@@ -105,7 +105,7 @@ export default class Feedback extends View {
           .child(field(Input.new(this.email)).h(uiSize(40)))
           .child(label("What we send: exactly this JSON, plus the screenshots above. No logs or install ID."))
           .child(v_flex().w_full().p(uiSize(10)).rounded(uiSize(7)).border_1().border_color(t.border).bg(t.background)
-            .children(JSON.stringify(body, null, 2).split("\n").map((line) => div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.dim).child(line))))))
+            .children(JSON.stringify(body, null, 2).split("\n").map((line) => div().text_size(uiText.caption).line_height(typography("legacy.feedbackJson").lineHeight).text_color(t.dim).child(line))))))
       .when(Boolean(this.error), (el) => el.child(div().flex_none().px(uiSize(24)).pt(uiSize(10)).text_size(uiText.body).text_color(t.accent).child(this.error)))
       .child(h_flex().flex_none().px(uiSize(24)).py(uiSize(16)).gap(uiSize(10)).justify_end().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(this.button(t, "feedback-cancel", this.sent ? "Done" : "Cancel", () => this.close()))

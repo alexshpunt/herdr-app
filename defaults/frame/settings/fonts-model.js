@@ -9,11 +9,13 @@ export const CATEGORY = {
   code: { name: "Code", where: "Inline and fenced code, tool names, shell output", parent: "terminal" },
 };
 
-export const FIELD = { family: "font", size: "size", line_height: "line height" };
+export const FIELD = Object.fromEntries([["family", "font"], ["size", "size"], ["line_height", "line height"]]);
 const ROOT = {
   interface: { family: "ui_font", size: "ui_font_size" },
-  terminal: { family: "font", size: "font_size", line_height: "terminal_line_height",
-    weight: "font_weight", bold_weight: "font_weight_bold", cell_width: "terminal_cell_width" },
+  terminal: Object.fromEntries([
+    ["family", "font"], ["size", "font_size"], ["line_height", "terminal_line_height"],
+    ["weight", "font_weight"], ["bold_weight", "font_weight_bold"], ["cell_width", "terminal_cell_width"],
+  ]),
 };
 
 export function ownFields(preferences, category) {

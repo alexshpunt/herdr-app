@@ -186,7 +186,21 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
-        module = module.function(name, move |_| Ok(to_host(&value)));
+        module = if name == "typography" {
+            module.function(name, move |args| {
+                let selected = match args.get(0) {
+                    None => &value,
+                    Some(_) => match args.string(0)? {
+                        "weights" => &value["weights"],
+                        name => value["roles"].get(name)
+                            .ok_or_else(|| HostError::new(format!("Unknown typography role: {name}")))?,
+                    },
+                };
+                Ok(to_host(selected))
+            })
+        } else {
+            module.function(name, move |_| Ok(to_host(&value)))
+        };
     }
     module = module.function("feedbackPreview", |a| {
         Ok(to_host(

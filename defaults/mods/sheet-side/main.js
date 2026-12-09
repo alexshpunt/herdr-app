@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window, uiText, uiSize } from "herdr";
+import { typography, agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window, uiText, uiSize } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -64,8 +64,9 @@ export default class SheetSide extends View {
   }
 
   heading(t, title) {
+    const group = typography("sidebar.group");
     return h_flex().h(uiSize(30)).flex_none().px(uiSize(8)).items_center().justify_between()
-      .text_size(uiText.secondary).font_medium().text_color(t.dim).child(title);
+      .text_size(group.sizeDip).line_height(group.lineHeight).font_weight(group.weight).text_color(t.dim).child(title);
   }
 
   footer(t, narrow) {
@@ -135,7 +136,7 @@ export default class SheetSide extends View {
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     return v_flex().size_full().min_h(0).text_size(uiText.body)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(uiSize(8)).mt(uiSize(6)).child(sort)))
-      .when(!narrow && agents().length === 0, el => el.child(div().px(uiSize(16)).text_size(uiText.secondary).line_height(uiSize(18)).text_color(t.dim)
+      .when(!narrow && agents().length === 0, el => el.child(div().px(uiSize(16)).text_size(uiText.secondary).line_height(typography("legacy.sidebarEmpty").lineHeight).text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(uiSize(narrow ? 0 : 8))

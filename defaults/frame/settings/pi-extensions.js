@@ -2,7 +2,7 @@
 // Keep the machine connection while viewing a project: navigation, registry calls and Global-only pages use it.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spawnStream, terminals, focused, uiText, uiSize } from "herdr";
+import { typography, spawnStream, terminals, focused, uiText, uiSize } from "herdr";
 import { HOST_COMMAND } from "./pi-host.js";
 import { PiSettingsModel, errorText, PAGE_RESET, projectOverrideCountText } from "./pi-model.js";
 import { locateTarget, candidates, machineOf, machineLabel, lastSegment } from "./pi-target.js";
@@ -298,7 +298,7 @@ export class PiExtensionsSettings {
       .child(controls.about(t, schema.extension.description))
       .child(div().id("pi-scope-explanation").mt(uiSize(4)).child(controls.about(t, explanation)))
       .when(Boolean(project), el => el.child(h_flex().id("pi-project-summary").mt(uiSize(4)).gap(uiSize(8)).items_center().flex_wrap()
-        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(project.name))
+        .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(project.name))
         .child(div().id("pi-project-count").role("label").accessibility_label(overrideSummary).child(controls.about(t, overrideSummary)))))
       .when(Boolean(project) && count === 0 && !lock, el => el.child(controls.about(t,
         "The settings host found no managed overrides. Change a value to override Global.")));

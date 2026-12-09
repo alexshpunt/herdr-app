@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
+    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle,
     GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
@@ -2833,7 +2833,7 @@ impl CodeBlock {
             .border_color(style.border())
             .font_family(cx.theme().tokens.typography.mono)
             .text_size(cx.theme().tokens.typography.mono_md.size)
-            .line_height(relative(1.6))
+            .line_height(relative(crate::theme_tokens::LEGACY_FENCE_LINE))
             .relative()
             .refine_style(&style.code_block())
             .child(
@@ -2843,7 +2843,14 @@ impl CodeBlock {
                     fade_highlights(
                         highlights
                             .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
+                            .map(|(range, mut highlight)| {
+                                if highlight.font_weight.is_some()
+                                    && let Some(weight) = style.code_emphasis_weight()
+                                {
+                                    highlight.font_weight = Some(weight);
+                                }
+                                (range, InlineHighlight::from(highlight))
+                            })
                             .collect(),
                         node_cx.stream_fades(leaf_key),
                     ),
@@ -3048,7 +3055,12 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
-        highlight.font_weight = Some(FontWeight::BOLD);
+        highlight.font_weight = Some(
+            node_cx
+                .style
+                .strong_weight()
+                .unwrap_or(crate::theme_tokens::LEGACY_STRONG_WEIGHT),
+        );
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3071,7 +3083,14 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         let style = node_cx.style.inline_code_style();
         highlight = highlight.highlight(HighlightStyle {
             color: style.text.color,
-            font_weight: style.text.font_weight,
+            font_weight: if mark.bold && node_cx.style.strong_weight().is_some() {
+                node_cx
+                    .style
+                    .code_emphasis_weight()
+                    .or(highlight.font_weight)
+            } else {
+                style.text.font_weight
+            },
             font_style: style.text.font_style,
             underline: style.text.underline,
             strikethrough: style.text.strikethrough,
@@ -3099,7 +3118,9 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     InlineHighlight {
         style: highlight,
         font_family,
-        font_size_scale: mark.code.then_some(0.875),
+        font_size_scale: mark
+            .code
+            .then_some(crate::theme_tokens::LEGACY_INLINE_CODE_SCALE),
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
     }
 }
@@ -4731,7 +4752,7 @@ impl BlockNode {
                     .whitespace_normal()
                     .text_size(text_size)
                     .line_height(relative(line_height))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(crate::theme_tokens::LEGACY_HEADING_WEIGHT)
                     .when(*level >= 6, |this| {
                         this.text_color(node_cx.style.muted_foreground())
                     })
@@ -4938,6 +4959,7 @@ impl BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::FontWeight;
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {
