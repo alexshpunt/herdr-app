@@ -308,7 +308,7 @@ export default class Noop extends View { render() { return div(); } }
         let mut pi = json!({"version":1, "session":"chat", "pid":17, "rpcCapable":1, "rpcSaved":true});
         let record = |address: &str, pi: &serde_json::Value| json!({
             "address": address, "state":"live", "pid":17, "foreground":{"pid":pi["pid"]}, "keep":true,
-            "status":"idle", "labels":{"herdr.pi":pi.to_string()}
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string()}
         });
         let gui_v2 = |this: &super::AppWindow, pane: &str, cx: &gpui::App| this.pane_view_options(pane, cx).into_iter()
             .find(|option| option["id"] == "gui-v2").expect("GUI v2 option for a Pi pane");
@@ -398,6 +398,22 @@ export default class Probe extends View {
         (probe.id, script.read(cx).application_generation_id().unwrap())
     });
 
+    view.update_in(cx, |this, window, cx| {
+        let expected = "Reload Pi to update GUI v2: run /reload in the terminal.";
+        for label in [None, Some("invalid"), Some(r#"{"pid":18,"contract":1}"#), Some(r#"{"pid":17,"contract":2}"#)] {
+            this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(label);
+            let option = this.pane_view_options("local-pane", cx).into_iter().find(|item| item["id"] == "gui-v2").unwrap();
+            assert_eq!(option["available"], false);
+            assert_eq!(option["reason"], expected);
+            let result = this.run_as("pane.view", json!({"pane":"local-pane","view":"gui-v2"}), false, window, cx);
+            assert_eq!(result["outcome"], "refused");
+            assert_eq!(result["code"], "stereo-reload");
+            assert_eq!(result["reason"], expected);
+        }
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
+        assert!(this.pane_view_options("local-pane", cx).into_iter().any(|item| item["id"] == "gui-v2" && item["available"] == true));
+    });
+
     // A replacement may carry exactly the same manifest without answering.
     // The vanished incarnation must not leave the control enabled.
     reload(cx, no_op);
@@ -470,7 +486,7 @@ export default class Probe extends View {
         this.model = crate::model::Model::default();
         this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
-            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string(), "herdr.view":"tui"}}));
     });
     cx.run_until_parked();
     view.update_in(cx, |this, window, cx| {

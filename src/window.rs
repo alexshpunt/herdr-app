@@ -8341,6 +8341,11 @@ fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Va
     if !renderer {
         return Some(("unavailable", "Update or install Stereo View in the Herdr App to use GUI v2."));
     }
+    let switch_contract = record["labels"]["herdr.stereo.switch"].as_str()
+        .and_then(|value| serde_json::from_str::<Value>(value).ok());
+    if !switch_contract.as_ref().is_some_and(|value| value["pid"].as_u64() == Some(pid) && value["contract"] == 1) {
+        return Some(("stereo-reload", "Reload Pi to update GUI v2: run /reload in the terminal."));
+    }
     if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
         return Some(("unavailable", reason));
     }
@@ -9055,7 +9060,7 @@ mod tests {
     #[test]
     fn gui_v2_explains_what_prevents_a_switch_and_clears_the_reason_afterward() {
         use serde_json::json;
-        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
+        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle", "labels":{"herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string()}});
         let mut pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":false});
         fn reason<'a>(record: &serde_json::Value, pi: &'a serde_json::Value, renderer: bool) -> Option<&'a str> {
             super::gui_v2_start_unavailable("t1", record, Some(pi), renderer).map(|(_, reason)| reason)
@@ -9083,6 +9088,20 @@ mod tests {
         record["labels"] = json!({"herdr.launch-target": "ssh"});
         assert_eq!(reason(&record, &pi, true),
             Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
+    }
+
+    #[test]
+    fn gui_v2_requires_current_stereo_switch_contract() {
+        use serde_json::json;
+        let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
+        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
+        for label in [None, Some("invalid"), Some(r#"{"pid":18,"contract":1}"#), Some(r#"{"pid":17,"contract":2}"#)] {
+            record["labels"]["herdr.stereo.switch"] = json!(label);
+            let result = super::gui_v2_start_unavailable("t1", &record, Some(&pi), true);
+            assert_eq!(result, Some(("stereo-reload", "Reload Pi to update GUI v2: run /reload in the terminal.")));
+        }
+        record["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
+        assert_eq!(super::gui_v2_start_unavailable("t1", &record, Some(&pi), true), None);
     }
 
     #[test]

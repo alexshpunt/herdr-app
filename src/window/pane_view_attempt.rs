@@ -71,6 +71,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "background-wait" => "Wait for the background agent wait to finish before switching.",
         "web-search" => "Wait for the background web search to finish before switching.",
         "pending-work" => "Wait for background work to finish before switching.",
+        "stereo-reload" => "Reload Pi to update GUI v2: run /reload in the terminal.",
         "unavailable" => "GUI v2 is unavailable. Reconnect or use the pane’s recovery action.",
         "warming" => "GUI v2 is still connecting to Pi.",
         "unsaved-session" => "Send a message before switching an unsaved session.",
