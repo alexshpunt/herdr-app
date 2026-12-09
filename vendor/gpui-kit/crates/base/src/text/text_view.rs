@@ -2241,7 +2241,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            root.read(cx).before.focus(window, cx);
+            let before = root.read(cx).before.clone();
+            before.focus(window, cx);
             window.draw(cx).clear(cx);
         });
         let text = root.read_with(cx, |root, _| root.text.clone());
@@ -2305,7 +2306,7 @@ mod tests {
         cx.simulate_keystrokes("x");
         let value = root.read_with(cx, |root, cx| root.input.read(cx).value().to_string());
         assert!(value.contains('x'), "input retained focus: {value}");
-        use gpui::EntityInputHandler as _;
+        use gpui::{EntityInputHandler as _, Focusable as _};
         let input = root.read_with(cx, |root, _| root.input.clone());
         cx.update(|window, cx| input.update(cx, |input, cx| {
             input.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
@@ -2314,7 +2315,7 @@ mod tests {
         for _ in 0..2 {
             cx.simulate_click(input_bounds.center(), Modifiers::default());
             cx.update(|window, cx| input.update(cx, |input, cx| {
-                assert!(input.focus_handle().is_focused(window), "input keeps focus on repeated click");
+                assert!(input.focus_handle(cx).is_focused(window), "input keeps focus on repeated click");
                 assert!(input.marked_text_range(window, cx).is_some(), "click must not interrupt composition");
             }));
         }
