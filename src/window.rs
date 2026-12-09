@@ -566,6 +566,7 @@ pub struct AppWindow {
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
+    rpc_overlay: Option<rpc_recovery::Overlay>,
     rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
     pane_view_intents: HashMap<String, pane_view_attempt::QueuedView>,
@@ -745,6 +746,7 @@ impl AppWindow {
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
+            rpc_overlay: None,
             rpc_ready_probe: None,
             pane_view_attempts: HashMap::new(),
             pane_view_intents: HashMap::new(),
@@ -966,7 +968,7 @@ impl AppWindow {
                 };
                 if this.update_in(cx, |this, window, cx| {
                     if let Some(id) = &notice { this.close_overlay(id, window, cx); }
-                    this.reconnected(fresh, cx);
+                    this.reconnected(fresh, window, cx);
                 }).is_err() {
                     break;
                 }
@@ -1057,11 +1059,11 @@ impl AppWindow {
         });
     }
 
-    fn reconnected(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+    fn reconnected(&mut self, core: Arc<Core>, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!("reconnected to the core");
         crate::pi_install::start(core.clone(), None);
         self.core_generation += 1;
-        self.rpc_recovery.clear();
+        self.rpc_core_reconnected(window, cx);
         self.app_mailbox.reconnected();
         mods::set_relation_core(None);
         mods::publish_parked_capabilities(None, &Value::Null);
@@ -2113,7 +2115,7 @@ impl AppWindow {
         }
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys());
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
         let tab_shown = self.shows_tab();
@@ -2206,7 +2208,8 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
+        let dialog = self.rpc_modal_focus().cloned()
+            .or_else(|| self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()));
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -2503,7 +2506,7 @@ impl AppWindow {
     /// Gives the focused pane the keyboard, unless something other than the
     /// window holds it: a dialog, a mod block, an input.
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        let dialog = self.rpc_modal_focus().is_some() || self.overlays.iter().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
         if dialog || self.focused_block.is_some() || !window_holds_keys {
             return;
@@ -4064,6 +4067,9 @@ impl AppWindow {
     }
 
     fn run_key(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rpc_modal_focus().is_some() {
+            return;
+        }
         // Close the dialog holding the keyboard, not the terminal behind it.
         let implicit_close = match crate::keys::current(name).as_str() {
             "tab.close" => Self::arg(&args, "id").is_none(),
@@ -4645,7 +4651,7 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
+                    if self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
                         f.focus(window, cx);
                     }
                     self.publish(cx);
@@ -5274,7 +5280,7 @@ impl AppWindow {
         }
         self.focused_block = Some(id.to_owned());
         self.sync(window, cx);
-        if !self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if self.rpc_modal_focus().is_none() && !self.overlays.iter().any(|o| o.kind.modal_keys()) {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
@@ -5425,6 +5431,9 @@ impl AppWindow {
             Some("window") => OverlayKind::Window,
             _ => OverlayKind::Dialog,
         };
+        if kind.modal_keys() && self.rpc_modal_focus().is_some() {
+            return self.fail("Finish or close the Pi recovery dialog before opening another dialog or menu.");
+        }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
@@ -6532,7 +6541,9 @@ impl AppWindow {
         let mut exhausted = BTreeSet::new();
         let mut failed_renderers = Vec::new();
         for (slot, copy) in self.copies.iter_mut().filter(|(_, c)| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
-            let Some(root) = &copy.root else { continue };
+            if copy.root.is_none() {
+                continue;
+            }
             let revision = self.folders.get(&copy.inst.name).and_then(|folder| self.file_events.as_ref()?.revision(&folder.dir));
             // An explicit open can load the saved files before their queued
             // notifications reach us. Only newer edits should restart it.
@@ -6540,26 +6551,17 @@ impl AppWindow {
                 continue;
             }
             copy.source_revision = revision;
-            // The reloaded code starts its own streams.
-            crate::mod_stream::close_copy(copy.id);
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
-            let return_version = self.folders.get(&copy.inst.name).and_then(|folder| copy.read_rpc_return_contract(&folder.dir));
-            copy.rpc_connection = None;
-            let error = runtime.reload_now(root, window, cx).err();
-            if error.is_none() {
-                copy.capture_rpc_return_contract(return_version, cx);
-            }
+            let folder = self.folders.get(&copy.inst.name);
+            let error = Self::reload_copy_source(copy, &runtime, folder, window, cx);
             if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
                 exhausted.insert(copy.inst.name.clone());
             }
-            let error = error.map(|e| format!("{e:#}"));
-            if let Some(e) = &error {
-                tracing::warn!("mod reload failed: {e}");
-                if let Some(pane) = slot.strip_suffix("#view") {
-                    failed_renderers.push(pane.to_owned());
-                }
+            if error.is_some()
+                && let Some(pane) = slot.strip_suffix("#view")
+            {
+                failed_renderers.push(pane.to_owned());
             }
-            copy.error = error;
         }
         for pane in failed_renderers {
             self.retire_failed_rpc_reload(&pane, window, cx);
@@ -6570,6 +6572,48 @@ impl AppWindow {
         }
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
+        }
+    }
+
+    /// Reload only this copy; an unsuccessful reload leaves the last working
+    /// tree and return contract in place.
+    fn reload_copy_source(copy: &mut Copy, runtime: &Rc<ShellRuntime>, folder: Option<&Found>, window: &mut Window, cx: &mut Context<Self>) -> Option<anyhow::Error> {
+        let root = copy.root.as_ref()?;
+        crate::mod_stream::close_copy(copy.id);
+        let return_version = folder.and_then(|folder| copy.read_rpc_return_contract(&folder.dir));
+        copy.rpc_connection = None;
+        let error = runtime.reload_now(root, window, cx).err();
+        if error.is_none() {
+            copy.capture_rpc_return_contract(return_version, cx);
+        }
+        copy.error = error.as_ref().map(|error| format!("{error:#}"));
+        if let Some(e) = &copy.error {
+            tracing::warn!("mod reload failed: {e}");
+        }
+        error
+    }
+
+    fn reload_rpc_view(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = format!("{pane}#view");
+        let Some(runtime) = self.runtime.clone() else { return };
+        if runtime.memory_share() >= RESTART_MODS_AT {
+            self.error_notice("Could not reload Stereo View", "The App’s mod runtime is low on memory. Pi is still running.", window, cx);
+            return;
+        }
+        let folder = self.folders.get("stereo-view");
+        let revision = folder.and_then(|folder| self.file_events.as_ref()?.revision(&folder.dir));
+        if let Some(copy) = self.copies.get_mut(&slot).filter(|copy| copy.root.is_some() && copy.inst.props["view"] == "gui-v2") {
+            copy.source_revision = revision;
+            if Self::reload_copy_source(copy, &runtime, folder, window, cx).is_some() {
+                self.retire_failed_rpc_reload(pane, window, cx);
+            }
+            self.prune_rpc_recovery(window, cx);
+            cx.notify();
+        } else {
+            self.failed_loads.remove("stereo-view");
+            self.remove_copy(&slot, window, cx);
+            self.sync_folders(window, cx);
+            self.sync(window, cx);
         }
     }
 
@@ -6896,7 +6940,12 @@ impl AppWindow {
                 ).absolute().inset_0());
                 prepaint_body_first |= slot == "frame" && !h.bottom() && !h.hover();
             }
-            let head = head.child(self.render_slot(&format!("{}#{slot}", n.id), cx));
+            let content = self.render_slot(&format!("{}#{slot}", n.id), cx);
+            let head = if let Some(actions) = (slot == "frame").then(|| self.render_rpc_actions(&n.id, cx)).flatten() {
+                head.child(div().flex_1().min_w_0().h_full().child(content)).child(actions)
+            } else {
+                head.child(content)
+            };
             let at_bottom = slot == "footer" || h.bottom();
             if h.hover() {
                 let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.));
@@ -7561,9 +7610,16 @@ impl AppWindow {
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
+        // Keep the recovery notice below the window controls and pane header,
+        // without covering Pi's bottom status and input rows.
+        let recovery_notice = self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.id.starts_with("rpc-tui-success-"));
+        let recovery_top = inset + ui_scale::length(HEADER_HEIGHT * 3.0);
+        let stack_top = if recovery_notice { recovery_top } else { inset };
         windows.push(
-            div().absolute().right(inset).bottom(inset)
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
+            div().absolute().right(inset)
+                .when(recovery_notice, |d| d.top(recovery_top))
+                .when(!recovery_notice, |d| d.bottom(inset))
+                .max_h((viewport.height - stack_top - inset).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
@@ -8577,6 +8633,7 @@ impl Render for AppWindow {
         let tree = if self.dock_host().is_none() { self.render_workspace(tree, cx) } else { tree };
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let rpc_dialog = self.render_rpc_dialog(window.viewport_size(), cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
@@ -8593,6 +8650,9 @@ impl Render for AppWindow {
             .text_color(c("foreground"))
             .type_role("settings.label")
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
+                if this.rpc_modal_focus().is_some() {
+                    return;
+                }
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")
                     && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
@@ -8608,6 +8668,9 @@ impl Render for AppWindow {
                 this.run_action(a.id(), w, cx);
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| {
+                if this.rpc_modal_focus().is_some() {
+                    return;
+                }
                 match a.command() {
                     Ok((name, args)) => {
                         #[cfg(target_os = "macos")]
@@ -8629,7 +8692,9 @@ impl Render for AppWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" {
+                if ev.keystroke.key == "tab" && this.rpc_modal_tab(ev.keystroke.modifiers.shift, window, cx) {
+                    cx.stop_propagation();
+                } else if this.rpc_modal_focus().is_none() && ev.keystroke.key == "escape" {
                     if this.cancel_pane_drag(cx) {
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
@@ -8664,6 +8729,7 @@ impl Render for AppWindow {
             }))
             .child(tree)
             .children(overlays)
+            .children(rpc_dialog)
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
@@ -10641,7 +10707,7 @@ export default class Stereo extends View {
             save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
             cx.run_until_parked();
         };
-        let request = |cx: &mut gpui::VisualTestContext, version: u32, action, args| {
+        let request_as = |cx: &mut gpui::VisualTestContext, version: u32, action, args| {
             view.update_in(cx, |this, window, cx| {
                 let reply = this.run_as(action, args, false, window, cx);
                 assert!(reply.get("error").is_none(), "{reply}");
@@ -10651,6 +10717,7 @@ export default class Stereo extends View {
             let request = command.as_str().unwrap().strip_prefix("rpc-return:tui:").expect("correlated request");
             if version == 3 { request.strip_suffix(":3").expect("v3 return command").to_owned() } else { request.to_owned() }
         };
+        let request = |cx: &mut gpui::VisualTestContext, version| request_as(cx, version, "pane.view", json!({"pane":"visible","view":"tui"}));
         let control_attempt = |cx: &mut gpui::VisualTestContext, mode: &str| {
             let (reply, result) = std::sync::mpsc::channel();
             view.update_in(cx, |this, window, cx| {
@@ -10695,9 +10762,14 @@ export default class Stereo extends View {
             assert_eq!(result["outcome"], "unknown");
             assert_eq!(result["attemptId"], id);
             view.update_in(cx, |this, window, cx| {
-                let result = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
-                assert_eq!(result["code"], "recovery-confirmation");
+                let offer = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert!(offer.get("error").is_none(), "{offer}");
+                assert!(this.rpc_modal_focus().is_some(), "v2 timeout offers explicit recovery");
             });
+            cx.simulate_keystrokes("escape");
+            let retry = request(cx, 2);
+            assert_ne!(retry, id, "the v2 renderer cannot report ready; normal TUI can retry gracefully");
+            report(cx, json!({"request":retry,"outcome":"refused","reason":"busy"}));
         }
 
         // A renderer can fail without changing generation. Recovery must
@@ -10739,7 +10811,7 @@ export default class Stereo extends View {
 
         reload(true, cx);
         // The stock toggle must use the same scoped request as the explicit TUI control.
-        let previous_request = request(cx, 2, "pane.view:toggle", json!({"pane":"visible"}));
+        let previous_request = request_as(cx, 2, "pane.view:toggle", json!({"pane":"visible"}));
         let (copy, old_generation) = view.update_in(cx, |this, window, cx| {
             let loaded = &this.copies["visible#view"];
             let view = loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx);
@@ -10748,9 +10820,46 @@ export default class Stereo extends View {
             assert!(reply.get("error").is_none(), "the current renderer can enable confirmation: {reply}");
             source
         });
+        // The App's real window owns tab traversal; opening a native Dialog
+        // alone must not leave the focus fixed on Cancel or send Tab to Pi.
+        let modal_focus = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let root = view.read(cx).rpc_modal_focus().expect("native dialog is open");
+                assert!(root.contains_focused(window, cx));
+                window.focused(cx).expect("a dialog control owns focus")
+            })
+        };
+        let initially = modal_focus(cx);
+        cx.simulate_keystrokes("tab");
+        let other = modal_focus(cx);
+        assert_ne!(other, initially);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(modal_focus(cx), initially);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(modal_focus(cx), other);
+
+        // An external request bypasses the window's keyboard-action guards.
+        let (reply, result) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            let cmd = json!({"do":"app.settings"});
+            this.handle(super::Request::Control { cmd, reply }, window, cx);
+            assert!(!this.overlays.iter().any(|overlay| overlay.id == "settings"));
+        });
+        assert_eq!(modal_focus(cx), other);
+        assert!(result.try_recv().expect("Settings command reply")["error"].is_string());
+
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.rpc_modal_focus().is_none(), "Escape must dismiss native confirmation");
+            // Reopen confirmation so the reload below still tests invalidation.
+            let reply = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+            assert!(reply.get("error").is_none(), "confirmation reopens after Escape: {reply}");
+        });
+
         std::fs::write(folder.join("mod.json"), r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
         reload(false, cx);
-        let current_request = request(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
+        let current_request = request_as(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
         assert_ne!(previous_request, current_request);
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.copies["visible#view"].id, copy);
@@ -10765,6 +10874,202 @@ export default class Stereo extends View {
             assert_eq!(this.pane_view_refusal("visible").unwrap()["code"], "busy");
         });
 
+        // A positive v3 observation clears transient evidence on this route
+        // and generation, including after the user opened the native warning.
+        for warning_open in [false, true] {
+            report(cx, json!({"outcome":"ready","connected":false}));
+            let warming = request(cx, 3);
+            report(cx, json!({"request":warming,"outcome":"refused","reason":"warming"}));
+            if warning_open {
+                view.update_in(cx, |this, window, cx| {
+                    let result = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                    assert_eq!(result["code"], "recovery-confirmation");
+                    assert!(this.rpc_modal_focus().is_some());
+                });
+                let competing = control_attempt(cx, "gui-v2");
+                let result = competing.try_recv().expect("verification is refused immediately during confirmation");
+                assert_eq!(result["code"], "switching");
+                view.update_in(cx, |this, _, _| {
+                    assert!(!this.pane_view_attempts.contains_key("visible"));
+                });
+            }
+            report(cx, json!({"outcome":"ready","connected":true}));
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.rpc_modal_focus().is_none(), "readiness closes a stale warning");
+                let offer = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert!(offer.get("error").is_some(), "ready pane does not offer Force: {offer}");
+            });
+            let graceful = request(cx, 3);
+            assert_ne!(graceful, warming, "normal TUI reaches the recovered renderer");
+            report(cx, json!({"request":graceful,"outcome":"refused","reason":"draft"}));
+        }
+
+        // A live Core transition takes precedence even with recovery evidence.
+        let unavailable = request(cx, 3);
+        report(cx, json!({"request":unavailable,"outcome":"unavailable"}));
+        view.update_in(cx, |this, window, cx| {
+            let offer = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+            assert!(offer.get("error").is_none(), "{offer}");
+            let record = this.live.get_mut("t1").unwrap();
+            let saved = record.clone();
+            record["labels"]["herdr.rpc.transition"] = json!("Returning to Pi…");
+            let switching = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+            assert_eq!(switching["code"], "switching");
+            this.prune_rpc_recovery(window, cx);
+            assert!(this.rpc_modal_focus().is_none());
+            this.live.insert("t1".into(), saved);
+        });
+
+        // A matching failure reported by Core is not an ambiguous timeout.
+        let failed = control_attempt(cx, "tui");
+        cx.run_until_parked();
+        let command = crate::mods::shared("fixture.return").unwrap();
+        let failed_id = command.as_str().unwrap().split(':').nth(2).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let record = this.live.get_mut("t1").unwrap();
+            let saved = record.clone();
+            record["labels"]["herdr.rpc.attempt"] = json!(failed_id);
+            record["labels"]["herdr.rpc.error"] = json!("switch failed");
+            this.observe_view_attempts(window, cx);
+            this.live.insert("t1".into(), saved);
+        });
+        assert_eq!(failed.try_recv().expect("Core error completes the return")["outcome"], "failed");
+        let graceful = request(cx, 3);
+        assert_ne!(graceful, failed_id);
+        report(cx, json!({"request":graceful,"outcome":"refused","reason":"busy"}));
+
+        for (typed, core_reports_failure, broken_renderer) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (true, false, true),
+        ] {
+            if broken_renderer {
+                let source = script.replace("failOnReturn = false", "failOnReturn = true");
+                std::fs::write(folder.join("main.js"), source).unwrap();
+                save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+                cx.run_until_parked();
+            }
+            let uncertain = control_attempt(cx, "tui");
+            cx.run_until_parked();
+            if broken_renderer {
+                cx.refresh().unwrap();
+                view.update_in(cx, |this, _, cx| assert!(this.rpc_renderer_failed("visible", cx)));
+            }
+            let command = crate::mods::shared("fixture.return").unwrap();
+            let id = command.as_str().unwrap().split(':').nth(2).unwrap();
+            if typed {
+                report(cx, json!({"request":id,"outcome":"unknown"}));
+            } else {
+                cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT);
+                cx.run_until_parked();
+            }
+            let result = uncertain.try_recv().expect("an unconfirmed return completes the caller");
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["attemptId"], id);
+
+            let late_failure = |cx: &mut gpui::VisualTestContext, attempt: &str, transitioning: bool| {
+                view.update_in(cx, |this, window, cx| {
+                    let record = this.live.get_mut("t1").unwrap();
+                    let saved = record.clone();
+                    record["labels"]["herdr.rpc.attempt"] = json!(attempt);
+                    record["labels"]["herdr.rpc.error"] = json!("switch failed");
+                    if transitioning {
+                        record["labels"]["herdr.rpc.transition"] = json!("Returning to Pi…");
+                    }
+                    this.prune_rpc_recovery(window, cx);
+                    this.live.insert("t1".into(), saved);
+                });
+            };
+            if typed && core_reports_failure {
+                // A fresh renderer is not evidence that the earlier request stopped.
+                reload(false, cx);
+            }
+            late_failure(cx, "another-attempt", false);
+            late_failure(cx, id, true);
+            report(cx, json!({"request":"another-attempt","outcome":"failed"}));
+            report(cx, json!({"outcome":"ready","connected":true}));
+            view.update_in(cx, |this, window, cx| {
+                let no_force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert!(no_force.get("error").is_some(), "unknown must not authorize Force");
+                let status = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                assert_eq!(status["code"], "check-switch-status");
+                assert!(this.rpc_modal_focus().is_some());
+                assert!(!this.pane_view_attempts.contains_key("visible"));
+            });
+            assert_eq!(crate::mods::shared("fixture.return"), Some(command.clone()));
+            if core_reports_failure {
+                late_failure(cx, id, false);
+            } else {
+                // Core's transition update can reach the App after the exact
+                // renderer reply, and Core need not publish an error label.
+                view.update_in(cx, |this, _, _| {
+                    let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+                    labels["herdr.rpc.attempt"] = json!(id);
+                    labels["herdr.rpc.transition"] = json!("Returning to Pi…");
+                });
+                report(cx, json!({"request":id,"outcome":"failed"}));
+                view.update_in(cx, |this, window, cx| {
+                    assert!(this.rpc_modal_focus().is_some(), "keep status while Core is still switching");
+                    let graceful = this.run_as("pane.view", json!({"pane":"visible","view":"tui"}), false, window, cx);
+                    assert_eq!(graceful["code"], "switching");
+                    let force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                    assert_eq!(force["code"], "switching");
+                    assert!(!this.pane_view_attempts.contains_key("visible"));
+                    assert_eq!(crate::mods::shared("fixture.return"), Some(command.clone()));
+
+                    let labels = this.live.get_mut("t1").unwrap()["labels"].as_object_mut().unwrap();
+                    assert!(labels.remove("herdr.rpc.error").is_none());
+                    labels.remove("herdr.rpc.transition");
+                    this.prune_rpc_recovery(window, cx);
+                });
+            }
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.rpc_modal_focus().is_none(), "exact late failure closes the status dialog");
+                let force = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+                assert_eq!(force["ok"] == true, broken_renderer, "only an actually broken renderer enables Force: {force}");
+            });
+            assert!(matches!(uncertain.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+            if broken_renderer {
+                cx.simulate_keystrokes("escape");
+                reload(false, cx);
+            } else {
+                let next = request(cx, 3);
+                assert_ne!(next, id, "a definitive failure releases ordinary TUI");
+                report(cx, json!({"request":next,"outcome":"refused","reason":"draft"}));
+            }
+        }
+
+        // The offline Core cannot verify the route, so the real Force handler
+        // returns NotSent before it can invoke any endpoint.
+        let unreachable = request(cx, 3);
+        report(cx, json!({"request":unreachable,"outcome":"unavailable"}));
+        view.update_in(cx, |this, window, cx| {
+            let offer = this.run_as("pane.view", json!({"pane":"visible","view":"tui","recover":true}), false, window, cx);
+            assert_eq!(offer["ok"], true);
+        });
+        let cancel = modal_focus(cx);
+        cx.simulate_keystrokes("tab");
+        assert_ne!(modal_focus(cx), cancel);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_none(), "known-not-sent status can be closed");
+        });
+        let status = control_attempt(cx, "tui").try_recv().unwrap();
+        assert_eq!(status["code"], "check-switch-status", "the renderer has not recovered yet");
+        report(cx, json!({"outcome":"ready","connected":true}));
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_some(), "readiness does not discard the Force result");
+        });
+        let graceful = request(cx, 3);
+        assert_ne!(graceful, unreachable, "ordinary TUI uses the recovered renderer instead of Force");
+        view.update_in(cx, |this, _, _| {
+            assert!(this.rpc_modal_focus().is_none(), "a new ordinary return supersedes the old Force status");
+        });
+        report(cx, json!({"request":graceful,"outcome":"refused","reason":"draft"}));
+
         // A live v3 return comes from exactly one renderer generation.
         let interrupted = control_attempt(cx, "tui");
         cx.run_until_parked();
@@ -10777,7 +11082,7 @@ export default class Stereo extends View {
         let result = interrupted.try_recv().expect("reload releases the caller without waiting for the deadline");
         assert_eq!(result["outcome"], "unknown");
         assert_eq!(result["attemptId"], old_id);
-        let retry = request(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
+        let retry = request_as(cx, 3, "pane.view", json!({"pane":"visible","view":"tui"}));
         assert_ne!(retry, old_id);
         view.update_in(cx, |this, window, cx| {
             this.run_from_copy(copy, generation, "pane.view_result", json!({"request":retry,"outcome":"unavailable"}), window, cx);
@@ -10785,16 +11090,30 @@ export default class Stereo extends View {
         });
         report(cx, json!({"request":retry,"outcome":"refused","reason":"busy"}));
 
-        let interrupted = control_attempt(cx, "tui");
-        cx.run_until_parked();
-        let id = view.update_in(cx, |this, _, _| this.pane_view_attempts["visible"].id.clone());
-        std::fs::write(folder.join("main.js"), "throw new Error('transactional reload failed');").unwrap();
-        save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
-        cx.run_until_parked();
-        let result = interrupted.try_recv().expect("a failed reload also retires a return");
-        assert_eq!(result["outcome"], "unknown");
-        assert_eq!(result["attemptId"], id);
-        reload(false, cx);
+        for manual in [false, true] {
+            report(cx, json!({"outcome":"ready","connected":true}));
+            let interrupted = control_attempt(cx, "tui");
+            cx.run_until_parked();
+            let (id, renderer) = view.update_in(cx, |this, _, cx| {
+                assert!(this.copies["visible#view"].rpc_connection.is_some());
+                (this.pane_view_attempts["visible"].id.clone(), this.rpc_renderer("visible", cx))
+            });
+            std::fs::write(folder.join("main.js"), "throw new Error('transactional reload failed');").unwrap();
+            if manual {
+                view.update_in(cx, |this, window, cx| this.reload_rpc_view("visible", window, cx));
+            } else {
+                save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+            }
+            cx.run_until_parked();
+            let result = interrupted.try_recv().expect("a failed reload retires the CLI return");
+            assert_eq!(result["outcome"], "unknown");
+            assert_eq!(result["attemptId"], id);
+            view.update_in(cx, |this, _, cx| {
+                assert!(this.rpc_renderer("visible", cx) == renderer);
+                assert!(this.copies["visible#view"].rpc_connection.is_none());
+            });
+            reload(false, cx);
+        }
 
         let verification = control_attempt(cx, "gui-v2");
         reload(true, cx);
