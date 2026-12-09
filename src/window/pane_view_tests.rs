@@ -401,14 +401,20 @@ export default class Probe extends View {
     view.update_in(cx, |this, window, cx| {
         let expected = "Reload Pi to update GUI v2: run /reload in the terminal.";
         for label in [None, Some("invalid"), Some(r#"{"pid":18,"contract":1}"#), Some(r#"{"pid":17,"contract":2}"#)] {
-            this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(label);
+            let labels = this.live.get_mut("t1").unwrap()["labels"].as_object_mut().unwrap();
+            if let Some(value) = label { labels.insert("herdr.stereo.switch".into(), json!(value)); }
+            else { labels.remove("herdr.stereo.switch"); } // An old Core has no such label.
             let option = this.pane_view_options("local-pane", cx).into_iter().find(|item| item["id"] == "gui-v2").unwrap();
             assert_eq!(option["available"], false);
             assert_eq!(option["reason"], expected);
-            let result = this.run_as("pane.view", json!({"pane":"local-pane","view":"gui-v2"}), false, window, cx);
-            assert_eq!(result["outcome"], "refused");
-            assert_eq!(result["code"], "stereo-reload");
-            assert_eq!(result["reason"], expected);
+            for (command, args) in [("pane.view", json!({"pane":"local-pane","view":"gui-v2"})),
+                ("pane.view:toggle", json!({"pane":"local-pane"}))] {
+                let result = this.run_as(command, args, false, window, cx);
+                assert_eq!(result["outcome"], "refused");
+                assert_eq!(result["code"], "stereo-reload");
+                assert_eq!(result["reason"], expected);
+                assert_eq!(this.pane_view_mode("local-pane"), "tui");
+            }
         }
         this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
         assert!(this.pane_view_options("local-pane", cx).into_iter().any(|item| item["id"] == "gui-v2" && item["available"] == true));

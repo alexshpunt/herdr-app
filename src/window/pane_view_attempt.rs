@@ -265,7 +265,7 @@ impl AppWindow {
         let use_gui_v2 = if wants_gui_v2 {
             match self.gui_v2_unavailable(&pane, &address, record, cx) {
                 None => true,
-                Some((code, reason)) if requested == Some("gui-v2") => {
+                Some((code, reason)) if requested == Some("gui-v2") || code == "stereo-reload" => {
                     return self.refuse_view_attempt_with_reason(
                         &pane,
                         &address,
