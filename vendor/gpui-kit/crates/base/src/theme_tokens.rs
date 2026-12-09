@@ -222,11 +222,23 @@ impl ShadowTokens {
 pub(crate) const CONTROL_LINE: f32 = 1.0;
 pub(crate) const LEGACY_FENCE_LINE: f32 = 1.6;
 pub(crate) const LEGACY_HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+// Compatibility values for TextView without caller-provided heading refinements.
+pub(crate) const LEGACY_HEADING_METRICS: [(f32, f32, f32); 6] = [
+    (1.8, 1.25, 1.1),
+    (4.0 / 3.0, 1.35, 1.6),
+    (17.0 / 15.0, 1.35, 1.4),
+    (1.0, 1.35, 1.4),
+    (14.0 / 15.0, 1.35, 1.4),
+    (13.0 / 15.0, 1.35, 1.4),
+];
+pub(crate) const UNIFIED_HEADING_SCALES: [f32; 4] = [1.20, 1.125, 1.0625, 1.0];
 pub(crate) const AXIS_WEIGHT: FontWeight = FontWeight::NORMAL;
 pub(crate) const PLOT_LABEL_DIP: f32 = 10.0;
 pub(crate) const CALENDAR_LABEL_REM: f32 = 0.875;
 pub(crate) const CALENDAR_LABEL_WEIGHT: FontWeight = FontWeight::MEDIUM;
 pub(crate) const LEGACY_INLINE_CODE_SCALE: f32 = 0.875;
+pub(crate) const LEGACY_TABLE_TEXT_SCALE: f32 = 14.0 / 15.0;
+pub(crate) const LEGACY_CODE_LABEL_LINE_DIP: f32 = 16.0;
 pub(crate) const LEGACY_STRONG_WEIGHT: FontWeight = FontWeight::BOLD;
 
 fn text_style(size: f32, line_height: f32) -> TextStyleToken {

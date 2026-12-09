@@ -46,7 +46,9 @@ async function main() {
 </style>
 <h1>Plain HTML</h1><a href="#link">Link</a>
 <p id="prose">Body <strong>strong</strong> <code id="inline">literal</code></p>
-<pre><code id="fence">block</code></pre>
+<p><strong><code id="strong-code">bold code</code></strong> <code><strong id="code-strong">bold inside code</strong></code>
+<b><kbd id="bold-kbd">bold keyboard</kbd></b> <samp><b id="samp-bold">bold sample</b></samp></p>
+<pre><code id="fence">block</code> <strong><code id="fence-strong-code">block nested</code></strong></pre>
 <input aria-label="Text"><button id="default">Default</button>
 <button id="layered">Authored layer</button><button id="authored">Authored CSS</button>
 <output id="result">pending</output>
@@ -62,6 +64,8 @@ async function main() {
     scheme: css('html').colorScheme,
     heading: type('h1'), prose: type('#prose'), strong: type('strong'),
     inline: type('#inline'), fence: type('#fence'),
+    strongCode: type('#strong-code'), codeStrong: type('#code-strong'),
+    boldKbd: type('#bold-kbd'), sampBold: type('#samp-bold'), fenceStrongCode: type('#fence-strong-code'),
     buttonFont: css('#default').fontFamily, button: css('#default').backgroundColor,
     inputBorder: css('input').borderTopColor, link: css('a').color,
     layered: css('#layered').backgroundColor, authored: type('#authored'),
@@ -109,6 +113,11 @@ async function main() {
       strong: ['"Herdr Live geist", system-ui, sans-serif', '13px', '700', '19.5px'],
       inline: ['"Herdr Live jetbrains-mono", monospace', '14px', '400', '0px'],
       fence: ['"Herdr Live jetbrains-mono", monospace', '14px', '400', '17.5px'],
+      strongCode: ['"Herdr Live jetbrains-mono", monospace', '14px', '700', '0px'],
+      codeStrong: ['"Herdr Live jetbrains-mono", monospace', '14px', '700', '0px'],
+      boldKbd: ['"Herdr Live jetbrains-mono", monospace', '14px', '700', '0px'],
+      sampBold: ['"Herdr Live jetbrains-mono", monospace', '14px', '700', '0px'],
+      fenceStrongCode: ['"Herdr Live jetbrains-mono", monospace', '14px', '700', '17.5px'],
       buttonFont: '"Herdr Live geist", system-ui, sans-serif',
       button: 'rgb(236, 233, 225)', inputBorder: 'rgb(171, 171, 171)', link: 'rgb(40, 88, 174)',
       layered: 'rgb(1, 2, 3)', authored: ['monospace', '15px', '400', '19px'], styles: 1,
@@ -120,6 +129,11 @@ async function main() {
       strong: ['Arial, system-ui, sans-serif', '20px', '700', '30px'],
       inline: ['Consolas, monospace', '20px', '400', '0px'],
       fence: ['Consolas, monospace', '20px', '400', '30px'],
+      strongCode: ['Consolas, monospace', '20px', '700', '0px'],
+      codeStrong: ['Consolas, monospace', '20px', '700', '0px'],
+      boldKbd: ['Consolas, monospace', '20px', '700', '0px'],
+      sampBold: ['Consolas, monospace', '20px', '700', '0px'],
+      fenceStrongCode: ['Consolas, monospace', '20px', '700', '30px'],
       buttonFont: 'Arial, system-ui, sans-serif',
       button: 'rgb(37, 38, 42)',
     });

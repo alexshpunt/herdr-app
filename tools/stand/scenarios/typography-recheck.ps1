@@ -131,7 +131,7 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
 }
 
 function Test-OriginalSettingsValues([string]$text) {
-    $text -cmatch '"font_size"\s*:\s*9(?:e0)?(?=\s*[,}])' -and
+    $text -cmatch '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
     $text -cmatch '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])' -and
     $text -cmatch '"minimum_contrast"\s*:\s*1e0(?=\s*[,}])' -and
     $text -cmatch '"terminal_scroll_speed"\s*:\s*1(?=\s*[,}])' -and

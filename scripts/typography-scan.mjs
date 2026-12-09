@@ -56,11 +56,92 @@ function initializer(node, checker) {
       && declaration.parent.flags & ts.NodeFlags.Const) return declaration.initializer;
 }
 
-function literals(node, rule, checker, trail = new Set()) {
-  if (!node || trail.has(node)) return [];
-  const find = value => literals(value, rule, checker, new Set(trail).add(node));
+function herdrImport(node, checker, exported) {
+  const declaration = checker?.getSymbolAtLocation(node)?.declarations?.[0];
+  if (!declaration || !ts.isImportSpecifier(declaration)) return false;
+  const imported = declaration.propertyName?.text ?? declaration.name.text;
+  const source = declaration.parent.parent.parent;
+  return imported === exported && ts.isImportDeclaration(source) && source.moduleSpecifier.text === 'herdr';
+}
+
+// These expressions serialize the browser's injected central theme roles and
+// generic fallbacks, rather than choosing a local type style. Match the exact
+// serializer expressions so additional substitutions remain audited.
+function liveThemeSubstitution(file, node, rule) {
+  if (file !== 'src/browser/live_theme.js') return false;
+  const expressions = {
+    'font-family': ['quoteFamily(asset ? "Herdr Live " + asset : role.family)', 'fallback', 'quoteFamily("Herdr Live " + asset)'],
+    'font-size': ['role.sizeDip * theme.zoom'],
+    'font-weight': ['role.weight', 'theme.faceWeightRange', 'theme.strongWeight'],
+    'line-height': ['role.lineHeight'],
+  };
+  return expressions[rule]?.includes(node.getText()) ?? false;
+}
+
+// Win98 fits an existing central font setting to the current measured scale.
+function layoutFontAdapter(file, node, source) {
+  return file === 'defaults/mods/win98/kit.js'
+    && node.getText() === 'l.font_size = font'
+    && source.includes('const base = settings().font_defaults.win98GridSize;')
+    && source.includes('const font = scale() === 2 ? want(base) : base;')
+    && source.includes('const want = (n) => Math.round(n * k * 1000) / 1000;');
+}
+
+// retroText receives the Win98 pixel-scale adapter from its callers; it only
+// scales values obtained from its central typography role.
+function retroTextScaler(node, checker) {
+  if (node.getSourceFile().fileName !== 'defaults/mods/win98/kit.js'
+      || !ts.isIdentifier(node.expression) || node.expression.text !== 'u' || node.arguments.length !== 1
+      || !['role.sizeDip', 'role.lineHeightDip'].includes(node.arguments[0].getText())) return false;
+  const parameter = checker?.getSymbolAtLocation(node.expression)?.valueDeclaration;
+  return !!parameter && ts.isParameter(parameter) && ts.isFunctionDeclaration(parameter.parent)
+    && nameOf(parameter.parent.name) === 'retroText';
+}
+
+function parameterArguments(node, checker) {
+  const parameter = checker?.getSymbolAtLocation(node)?.valueDeclaration;
+  if (!parameter || !ts.isParameter(parameter) || !ts.isFunctionLike(parameter.parent)) return;
+  const fn = parameter.parent;
+  const index = fn.parameters.indexOf(parameter);
+  const owner = fn.name ?? (ts.isVariableDeclaration(fn.parent) ? fn.parent.name : undefined);
+  if (!owner || !ts.isIdentifier(owner)) return;
+  const symbol = checker.getSymbolAtLocation(owner);
+  const args = [];
+  let unresolved = false;
+  const visit = current => {
+    if (ts.isIdentifier(current) && current !== owner && checker.getSymbolAtLocation(current) === symbol) {
+      if (ts.isCallExpression(current.parent) && current.parent.expression === current && current.parent.arguments[index]) {
+        args.push(current.parent.arguments[index]);
+      } else unresolved = true;
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node.getSourceFile());
+  return !unresolved && args.length ? args : undefined;
+}
+
+function fontChoiceParameter(node, rule) {
+  if (rule !== 'font-family' || node.text !== 'family' || node.getSourceFile().fileName !== 'defaults/frame/settings/main.js') return false;
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isMethodDeclaration(parent) && ['fontButton', 'fontList'].includes(nameOf(parent.name))) return true;
+  }
+  return false;
+}
+
+function literals(node, rule, checker, trail = new Set(), strict = false) {
+  if (!node) return [];
+  if (trail.has(node)) return strict ? [node] : [];
+  const find = value => literals(value, rule, checker, new Set(trail).add(node), strict);
   if (ts.isNumericLiteral(node) || ts.isStringLiteralLike(node)) return [node];
-  if (ts.isIdentifier(node)) return find(initializer(node, checker));
+  if (ts.isIdentifier(node)) {
+    const value = initializer(node, checker);
+    if (value) return find(value);
+    if (strict && fontChoiceParameter(node, rule)) return [];
+    const args = strict && parameterArguments(node, checker);
+    if (args) return args.flatMap(find);
+    if (strict) return [node];
+    return [];
+  }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)
       || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return find(node.expression);
   if (ts.isPrefixUnaryExpression(node) && [K.PlusToken, K.MinusToken].includes(node.operator)) return find(node.operand);
@@ -71,7 +152,34 @@ function literals(node, rule, checker, trail = new Set()) {
     if (literalOperators.has(operator)) return [...find(node.left), ...find(node.right)];
   }
   if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(find);
-  if (ts.isCallExpression(node) && lengthWrappers.has(nameOf(node.expression))) return find(node.arguments[0]);
+  if (ts.isCallExpression(node)) {
+    const name = nameOf(node.expression);
+    // These APIs return centrally resolved roles or measured dimensions; their
+    // role names and measurement inputs are not typography choices.
+    if (['typography', 'settings'].includes(name) && herdrImport(node.expression, checker, name)) return [];
+    if (!strict && !lengthWrappers.has(name)) return [];
+    const values = node.arguments.flatMap(find);
+    const wrapper = (lengthWrappers.has(name) && herdrImport(node.expression, checker, name) && node.arguments.length > 0)
+      || retroTextScaler(node, checker);
+    return values.length || !strict || wrapper ? values : [node];
+  }
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    // Follow call arguments behind a projection, without confusing a role key
+    // or an object property name with a chosen typography literal.
+    if (ts.isCallExpression(node.expression) || ts.isPropertyAccessExpression(node.expression)
+        || ts.isElementAccessExpression(node.expression)) return find(node.expression);
+    if (ts.isIdentifier(node.expression)) {
+      if (herdrImport(node.expression, checker, 'uiText')) return [];
+      const value = initializer(node.expression, checker);
+      if (value && ts.isObjectLiteralExpression(value)) {
+        const field = value.properties.find(property => nameOf(property.name) === memberOf(node));
+        return field && ts.isPropertyAssignment(field) ? find(field.initializer) : strict ? [node] : [];
+      }
+      if (value) return find(value);
+      return strict ? [node] : [];
+    }
+    return strict ? [node] : [];
+  }
   if (ts.isTemplateExpression(node)) {
     const staticText = node.head.text + node.templateSpans.map(span => span.literal.text).join('');
     if (rule === 'font-family' ? /[\p{L}\p{N}]/u.test(staticText) : /\d/.test(staticText)) return [node];
@@ -166,9 +274,9 @@ export function scanTypography(files) {
       const evidence = values.map(value => value.getText(source)).join(', ');
       violations.push({ file, line: line + 1, column: character + 1, rule, context: contextOf(startNode), site, evidence });
     }
-    function check(rule, startNode, endNode, value, resolve = true) {
+    function check(rule, startNode, endNode, value, resolve = true, strict = false) {
       if (!rule) return;
-      const values = literals(value, rule, resolve ? checker : undefined);
+      const values = literals(value, rule, resolve ? checker : undefined, new Set(), strict);
       if (values.length) report(rule, startNode, endNode, values);
     }
     function visit(node) {
@@ -181,13 +289,13 @@ export function scanTypography(files) {
           const style = styleMethods.get(name);
           if (style) {
             const [rule, argIndex] = style;
-            check(rule, first, node, node.arguments[argIndex]);
+            check(rule, first, node, node.arguments[argIndex], true, true);
           }
         }
       } else if (ts.isPropertyAssignment(node)) {
-        check(fieldRule(nameOf(node.name)), node.name, node, node.initializer);
+        check(fieldRule(nameOf(node.name)), node.name, node, node.initializer, true, true);
       } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === K.EqualsToken && memberOf(node.left)) {
-        check(fieldRule(memberOf(node.left)), node.left, node, node.right);
+        if (!layoutFontAdapter(file, node, source.text)) check(fieldRule(memberOf(node.left)), node.left, node, node.right, true, true);
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
         check(fieldRule(node.name.text), node.name, node, node.initializer, false);
       } else if (ts.isBinaryExpression(node) && [K.QuestionQuestionToken, K.BarBarToken].includes(node.operatorToken.kind)
@@ -200,7 +308,7 @@ export function scanTypography(files) {
         const input = ts.isTemplateExpression(node)
           ? node.head.rawText + spans.map((span, i) => '⟦' + i + '⟧' + span.literal.rawText).join('')
           : node.rawText ?? node.text;
-        const css = scanCssDeclarations(input, spans.map(span => span.expression), (expr, rule) => literals(expr, rule, checker));
+        const css = scanCssDeclarations(input, spans.map(span => span.expression), (expr, rule) => liveThemeSubstitution(file, expr, rule) ? [] : literals(expr, rule, checker, new Set(), true));
         for (const finding of css) {
           const position = node.getStart(source) + 1 + finding.index;
           const { line, character } = source.getLineAndCharacterOfPosition(position);
