@@ -503,7 +503,7 @@ impl AppWindow {
             // A newer command in the same update beats a scheduled replay.
             if let Some(previous) = self.pane_view_intents.remove(pane) {
                 previous.supersede();
-                self.refresh_snapshot_mods(cx);
+                self.publish_model(cx);
                 cx.notify();
             }
             return false;
@@ -523,7 +523,8 @@ impl AppWindow {
         if let Some(previous) = self.pane_view_intents.insert(pane.to_owned(), queued) {
             previous.supersede();
         }
-        self.refresh_snapshot_mods(cx);
+        // The pane control reads the published snapshot, even while Core is idle.
+        self.publish_model(cx);
         cx.notify();
         true
     }
@@ -597,7 +598,7 @@ impl AppWindow {
             } else {
                 this.replay_pane_view(&pane, intent, window, cx);
             }
-            this.refresh_snapshot_mods(cx);
+            this.publish_model(cx);
             cx.notify();
         });
     }
@@ -684,7 +685,7 @@ impl AppWindow {
                     reason_override: reason_override.map(str::to_owned),
                 },
             );
-            self.refresh_snapshot_mods(cx);
+            self.publish_model(cx);
             cx.notify();
         }
     }
@@ -757,7 +758,7 @@ impl AppWindow {
             });
         })
         .detach();
-        self.refresh_snapshot_mods(cx);
+        self.publish_model(cx);
         Some(id)
     }
 
@@ -883,7 +884,7 @@ impl AppWindow {
         {
             self.reply = Some(result.clone());
         }
-        self.refresh_snapshot_mods(cx);
+        self.publish_model(cx);
         cx.notify();
         Some(result)
     }
@@ -932,7 +933,7 @@ impl AppWindow {
             for pane in cleared {
                 self.pane_view_refusals.remove(&pane);
             }
-            self.refresh_snapshot_mods(cx);
+            self.publish_model(cx);
         }
     }
 

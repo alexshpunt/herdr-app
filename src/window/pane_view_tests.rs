@@ -546,8 +546,9 @@ fn pane_view_pending_enter(cx: &mut gpui::TestAppContext) {
     if !running_alone("pane_view_pending_enter") {
         return;
     }
+    gpui::force_a11y_active(true);
     let renderer = r#"import { View, div } from 'gpui-kit';
-import { nextCommand, setShared, shared } from 'herdr';
+import { nextCommand, panes, setShared, shared } from 'herdr';
 export default class Stereo extends View {
   init(_, cx) {
     cx.spawn(async () => {
@@ -559,7 +560,10 @@ export default class Stereo extends View {
       }
     });
   }
-  render() { return div().child('GUI v2'); }
+  render() {
+    const target = panes().find(p => p.pane === 'pane')?.pending_view ?? 'none';
+    return div().id('pending-target').role('button').accessibility_label(target).child('GUI v2');
+  }
 }
 "#;
     let (view, cx) = open_window(cx, "stereo-view", renderer,
@@ -606,14 +610,30 @@ export default class Stereo extends View {
         result
     };
     let target = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.pending_pane_view("pane"));
+    let assert_displayed_target = |cx: &mut gpui::VisualTestContext, mode: &str| {
+        cx.refresh().unwrap();
+        let actual = cx.update(|window, _| {
+            window.a11y_snapshot().into_iter()
+                .find(|node| node.author_id.as_deref() == Some("pending-target"))
+                .and_then(|node| node.label)
+        });
+        assert_eq!(
+            actual.as_deref(), Some(mode),
+            "the rendered pane must show pending {mode} while Core is idle",
+        );
+    };
     assert_eq!(target(cx), Some("gui-v2"));
+    assert_displayed_target(cx, "gui-v2");
     let first = request(cx, "tui");
     assert_eq!(target(cx), Some("tui"));
     assert_eq!(first.try_recv(), Err(TryRecvError::Empty), "a return requested during mount must wait for that mount");
+    assert_displayed_target(cx, "tui");
     let middle = request(cx, "gui-v2");
     assert_eq!(target(cx), Some("gui-v2"));
+    assert_displayed_target(cx, "gui-v2");
     let latest = request(cx, "tui");
     assert_eq!(target(cx), Some("tui"));
+    assert_displayed_target(cx, "tui");
     let first = first.try_recv().expect("the replaced return settles");
     let middle = middle.try_recv().expect("the replaced GUI request settles");
     for result in [&first, &middle] {
