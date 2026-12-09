@@ -480,18 +480,30 @@ pub struct Hint {
     /// A view drawn in place of a matching terminal (`crate::apps` rules).
     #[serde(default)]
     pub pane_view: Value,
-    /// Correlated return protocol version. Version 2 distinguishes a warming
-    /// timeout from an unavailable renderer; older manifests may omit it.
+    /// Baseline return protocol. Published Apps only recognize version 2 here.
     #[serde(default)]
     pub rpc_return_result_version: Option<u32>,
+    /// Additional return protocols. Version 3 verifies the replacement writer.
+    #[serde(default, deserialize_with = "read_additive_rpc_versions")]
+    rpc_return_result_versions: Vec<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,
 }
 
+fn read_additive_rpc_versions<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<u32>, D::Error> {
+    // Capture the JSON without converting numbers so an out-of-range value
+    // invalidates only this list, not the baseline or unrelated hints.
+    let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
+}
+
 impl Hint {
-    pub fn supports_rpc_return_results(&self) -> bool {
-        self.rpc_return_result_version == Some(2)
+    pub fn rpc_return_results(&self) -> Option<u32> {
+        if self.rpc_return_result_version != Some(2) {
+            return None;
+        }
+        Some(if self.rpc_return_result_versions.contains(&3) { 3 } else { 2 })
     }
 
     /// Where its first copy goes: a side panel section shows in the panel
@@ -679,6 +691,7 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// Settings' full role data stays on this in-process route, never the control wire.
     WorkflowEditor { action: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
+    FontSettings { action: crate::settings::fonts::FontSettingsRequest, reply: async_channel::Sender<Result<Value, String>> },
     /// User-facing parked-agent actions, separate from the verified agent mailbox.
     ParkedAgents { action: String, args: Value, reply: async_channel::Sender<Value> },
     /// A worker is about to close a parked selection. Only the window knows its current placement.
@@ -1382,6 +1395,20 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+// Font editor requests use omission for reset. Unlike the generic JSON bridge,
+// this boundary must never turn a non-JSON number into a null preference.
+fn font_editor_json(value: &HostValue, field: &str) -> Result<Value, HostError> {
+    match value {
+        HostValue::Number(n) if !n.is_finite() => Err(HostError::new(format!("{field} must be finite"))),
+        HostValue::Null => Err(HostError::new(format!("{field} cannot be null; omit it to reset"))),
+        HostValue::Object(fields) => fields.iter().map(|(key, value)| {
+            Ok((key.clone(), font_editor_json(value, &format!("{field}.{key}"))?))
+        }).collect::<Result<serde_json::Map<_, _>, _>>().map(Value::Object),
+        HostValue::Array(_) => Err(HostError::new(format!("{field} cannot be an array"))),
+        _ => Ok(from_host(value)),
+    }
+}
+
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
@@ -1710,6 +1737,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let view_pane = (inst.props.get("view").and_then(Value::as_str) == Some("gui")).then(|| inst.props.get("pane").and_then(Value::as_str).map(str::to_owned)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
+    let font_editor = settings_frame || (inst.name == "typography-probe" && crate::test_surface::enabled());
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -2147,6 +2175,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&crate::settings::get().mod_settings().unwrap_or(Value::Null))))
+        .function("typography", |_| {
+            let value = serde_json::to_value(&*crate::ui_scale::typography()).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(to_host(&value))
+        })
+        .async_record_function("fontSettings", move |a| {
+            if !font_editor {
+                return Err(HostError::new("fontSettings() is for the App Fonts editor"));
+            }
+            let value = font_editor_json(a.value(0)?, "fontSettings")?;
+            let action = serde_json::from_value(value).map_err(|error| HostError::new(error.to_string()))?;
+            let (reply, result) = async_channel::bounded(1);
+            request(Request::FontSettings { action, reply });
+            Ok(async move {
+                let value = result.recv().await.map_err(|_| HostError::new("The Fonts editor request was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&value))
+            })
+        })
         .function("keys", |_| {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))
@@ -2431,17 +2476,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpc_tui_results_require_the_warming_aware_contract() {
+    fn rpc_return_results_preserve_the_supported_version() {
         for (manifest, expected) in [
-            ("{}", false),
-            (r#"{"rpc_return_result":true}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, false),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, true),
-            (r#"{"rpc_return_result":true,"rpc_return_result_version":3}"#, false),
+            ("{}", None),
+            (r#"{"rpc_return_result":true}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":1}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":2}"#, Some(2)),
+            (r#"{"rpc_return_result_version":3}"#, None),
+            (r#"{"rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#, Some(3)),
+            (r#"{"rpc_return_result_version":2,"rpc_return_result_versions":[2,4]}"#, Some(2)),
+            (r#"{"rpc_return_result_versions":[2,3]}"#, None),
+            (r#"{"rpc_return_result":true,"rpc_return_result_version":4}"#, None),
         ] {
             let hint: Hint = serde_json::from_str(manifest).unwrap();
-            assert_eq!(hint.supports_rpc_return_results(), expected, "{manifest}");
+            assert_eq!(hint.rpc_return_results(), expected, "{manifest}");
         }
+    }
+
+    #[test]
+    fn malformed_additive_rpc_versions_keep_the_discovered_view_and_v2() {
+        let root = crate::test_tmp().join(format!("herdr-rpc-manifest-{}", std::process::id()));
+        let dir = root.join("stereo-view");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        for versions in [r#"[2,3,"other"]"#, "null", "3", "[2,3,1e309]"] {
+            let manifest = format!(r#"{{
+                "place": "none",
+                "pane_view": {{"id":"gui-v2","label":"GUI v2","when":[{{"label":"bridge"}}]}},
+                "rpc_return_result_version": 2,
+                "rpc_return_result_versions": {versions}
+            }}"#);
+            std::fs::write(dir.join("mod.json"), &manifest).unwrap();
+            let found = scan_dir(&root, "", &BTreeMap::new());
+            let stereo = &found["stereo-view"];
+            assert_eq!(stereo.hint.first_place(), "none", "{manifest}");
+            assert_eq!(stereo.pane_views[0].id(), "gui-v2", "{manifest}");
+            assert_eq!(stereo.hint.rpc_return_results(), Some(2), "{manifest}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

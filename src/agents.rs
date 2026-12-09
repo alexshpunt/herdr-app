@@ -344,9 +344,9 @@ fn send_message<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> 
 fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64>) -> Result<Value, String> {
     let mut envelope = json!({"message":send_message(record, args)?});
     if let Some(deadline) = deadline { envelope["deadline"] = json!(deadline); }
-    exec_params(address, record, envelope)
+    exec_params(address, record, envelope, None)
 }
-fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
+fn exec_params(address: &str, record: &Value, envelope: Value, current_helper: Option<&str>) -> Result<Value, String> {
     let label = pi_label(record).ok_or("The Pi identity is unavailable")?;
     let route = |field: &str| -> Result<&str, String> {
         label[field]
@@ -364,7 +364,9 @@ fn exec_params(address: &str, record: &Value, envelope: Value) -> Result<Value, 
     let (machine, id) = address
         .split_once('/')
         .map_or((None, address), |(machine, id)| (Some(machine), id));
-    let mut args = json!({"on":machine,"argv":[route("node")?,route("request")?,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18});
+    let published_helper = route("request")?;
+    let request_helper = current_helper.unwrap_or(published_helper);
+    let mut args = json!({"on":machine,"argv":[route("node")?,request_helper,id,label["pid"].to_string(),label["session"].as_str().unwrap_or_default(),route("hc")?],"input":base64::engine::general_purpose::STANDARD.encode(input),"timeout":18});
     if envelope["action"] == "ownership-event" {
         args["argv"].as_array_mut().expect("exec argv").push(json!(address));
     }
@@ -398,8 +400,21 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: V
             else { "The Pi integration is unavailable; reload this Pi" };
         return Err(reason.into());
     }
-    let seconds = if ownership_event { 12 } else if renaming || rpc_send || envelope["action"] == "pane-rpc" || envelope["action"] == "rpc-stop" { 15 } else { 5 };
-    let mut params = exec_params(address, record, envelope)?;
+    let handing_off = envelope["action"] == "pane-rpc";
+    let current_helper = if handing_off {
+        let machine = address.split_once('/').map(|(machine, _)| machine);
+        // Keep the live Pi's identity and hc route, but use the App's current
+        // reply decoder. An older immutable helper loses a definite refusal
+        // on stderr, indistinguishable from an unconfirmed delivery.
+        let Some(helper) = crate::pi_install::request_helper(machine) else {
+            return Ok(json!({"outcome":"refused","code":"unavailable"}));
+        };
+        Some(helper)
+    } else {
+        None
+    };
+    let seconds = if ownership_event { 12 } else if renaming || rpc_send || handing_off || envelope["action"] == "rpc-stop" { 15 } else { 5 };
+    let mut params = exec_params(address, record, envelope, current_helper.as_deref())?;
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
     let observed = core
@@ -831,6 +846,46 @@ mod tests {
         });
         let output = format!("herdr-pi-install:{receipt}\n");
         Some(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(output)}))
+    }
+
+    #[test]
+    fn pane_handoff_uses_the_installed_helper_for_a_pinned_pi_route() {
+        let machine = "pane-handoff-pinned-pi";
+        let address = format!("{machine}/t1");
+        let current = "/fixture/herdr-orchestration-revisions/current/request.mjs";
+        let published = "/fixture/herdr-orchestration-revisions/published-203/request.mjs";
+        let mut pi = record();
+        pi["address"] = json!(address);
+        pi["labels"]["herdr.pi"] = json!({
+            "version":1,"pid":7,"session":"s1","inspect":1,"node":"/fixture/pi/bin/node",
+            "request":published,"hc":"/fixture/pi/bin/hc","socket":"/fixture/pi.sock","token":"fixture"
+        }).to_string().into();
+        let reply = json!({"outcome":"legacy-refused","reason":"fixture legacy refusal"});
+        let (send, received) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            assert_eq!(rpc["method"], "machine.exec");
+            let args = &rpc["params"];
+            assert_eq!(args["on"], machine);
+            let output = if args["argv"][1] == "--input-type=commonjs" {
+                format!("herdr-pi-install:{}\n", json!({
+                    "state":"ready","path":"/fixture/extension","revision":"a".repeat(64),"request":current
+                }))
+            } else {
+                send.send(args.clone()).unwrap();
+                "{\"outcome\":\"legacy-refused\",\"reason\":\"fixture legacy refusal\"}\n".to_owned()
+            };
+            Ok(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(output)}))
+        });
+        let envelope = json!({"action":"pane-rpc","resultVersion":3,"attemptId":"fixture-attempt"});
+        assert_eq!(pi_request(&core, &address, &pi, envelope.clone()).unwrap(), json!({"outcome":"refused","code":"unavailable"}));
+        assert!(received.try_recv().is_err(), "never submit through the old helper while the App helper is unavailable");
+        crate::pi_install::ensure(&core, Some(machine)).unwrap();
+        assert_eq!(pi_request(&core, &address, &pi, envelope.clone()).unwrap(), reply);
+        let sent = received.try_recv().unwrap();
+        assert_eq!(sent["argv"], json!(["/fixture/pi/bin/node",current,"t1","7","s1","/fixture/pi/bin/hc"]));
+        let input = base64::engine::general_purpose::STANDARD.decode(sent["input"].as_str().unwrap()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), envelope);
+        assert!(received.try_recv().is_err(), "submit once");
     }
 
     #[test]

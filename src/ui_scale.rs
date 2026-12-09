@@ -2,6 +2,51 @@
 
 use crate::settings;
 use gpui::{FontWeight, Pixels, px};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+mod typography;
+pub(crate) use typography::{Typography, resolve as resolve_typography};
+
+struct Applied {
+    snapshot: Rc<Typography>,
+    fonts_added: u64,
+}
+
+thread_local! {
+    static APPLIED: RefCell<Option<Applied>> = const { RefCell::new(None) };
+}
+
+/// The current roles for native paint, measurement and the mod bridge.
+pub(crate) fn typography() -> Rc<Typography> {
+    APPLIED.with(|slot| {
+        if let Some(applied) = slot.borrow().as_ref() {
+            return applied.snapshot.clone();
+        }
+        let mut snapshot = resolve_typography(&settings::get());
+        snapshot.revision = Some(0);
+        let snapshot = Rc::new(snapshot);
+        slot.replace(Some(Applied { snapshot: snapshot.clone(), fonts_added: settings::fonts_added() }));
+        snapshot
+    })
+}
+
+/// Publish a new revision before the normal look refresh re-renders mounted copies.
+pub(crate) fn publish_typography(settings: &settings::Settings) -> bool {
+    let mut snapshot = resolve_typography(settings);
+    let fonts_added = settings::fonts_added();
+    APPLIED.with_borrow_mut(|applied| {
+        if let Some(previous) = applied {
+            snapshot.revision = previous.snapshot.revision;
+            if *previous.snapshot == snapshot && previous.fonts_added == fonts_added {
+                return false;
+            }
+        }
+        snapshot.revision = Some(snapshot.revision.map_or(0, |revision| revision + 1));
+        *applied = Some(Applied { snapshot: Rc::new(snapshot), fonts_added });
+        true
+    })
+}
 
 /// Chrome dimensions expressed in design pixels keep their size at this setting.
 const REFERENCE: f32 = 14.0;
@@ -76,7 +121,7 @@ pub(crate) fn apply_tokens(tokens: &mut gpui_base::SemanticThemeTokens) {
         (&mut typography.mono_md, Body),
     ] {
         token.size = role.size();
-        token.line_height = token.size * 1.4;
+        token.line_height = token.size * settings::fonts::INTERFACE_LINE;
     }
 
     let spacing = &mut tokens.spacing;
