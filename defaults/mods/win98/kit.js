@@ -455,7 +455,8 @@ export function fitLayout() {
   const want = (n) => Math.round(n * k * 1000) / 1000;
   let changed = false;
   // Large Fonts: the MS-DOS font at a crisp 32 px too; Small: Herdr's zoom as usual.
-  const font = scale() === 2 ? want(16) : 16;
+  const base = settings().font_defaults.win98GridSize;
+  const font = scale() === 2 ? want(base) : base;
   if (Math.abs((l.font_size ?? 0) - font) > 0.01) {
     l.font_size = font;
     changed = true;

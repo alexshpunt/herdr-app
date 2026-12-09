@@ -227,14 +227,14 @@ export class ExtensionKeysPage {
           : tile.child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).border_1().border_color(bad ? t.blocked : t.muted));
       return mark.id(`keys-status-${status.kind}`).flex_none().tooltip(full);
     }
-    return h_flex().gap(uiSize(6)).items_center().justify_end().flex_none()
-      .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().text_size(uiText.secondary)
+    return h_flex().gap(uiSize(6)).items_center().justify_end().min_w(0).flex_shrink(1)
+      .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().flex_none().text_size(uiText.secondary)
         .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
           .child(svg(I("check")).size(uiSize(ICON - 3)).flex_none()))
         .when(attention, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert))
         .when(!good && !attention, el => el.text_color(bad ? t.blocked : t.muted))
         .child(status.label))
-      .when(Boolean(code), el => el.child(div().whitespace_nowrap()
+      .when(Boolean(code), el => el.child(div().min_w(0).truncate().tooltip(full)
         .font_family(code.family).text_size(code.sizeDip).font_weight(code.weight)
         .text_color(t.muted).child(status.mask)));
   }

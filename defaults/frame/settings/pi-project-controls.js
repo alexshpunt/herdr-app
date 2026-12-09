@@ -221,7 +221,7 @@ export class PiProjectControls {
     const resetLabel = count ? `Reset ${pi.currentPage.schema.extension.title} to ${pi.editingProject ? "Global" : "defaults"}` : null;
     const reset = count ? this.button(t, RESET, `${resetLabel} · ${count}`, [icon("refresh", t.foreground),
       ...(!compact ? [div().whitespace_nowrap().child(resetLabel), div().child("·")] : []),
-      div().id("pi-reset-count").text_size(countType.sizeDip).font_weight(countType.weight).child(String(count))], (_e, kx) => this.openReset(kx), { enabled: interactive && pi.activeModel.supports("settings.resetPage"), title: compact ? resetLabel : null }) : null;
+      div().id("pi-reset-count").flex_none().text_size(countType.sizeDip).font_weight(countType.weight).child(String(count))], (_e, kx) => this.openReset(kx), { enabled: interactive && pi.activeModel.supports("settings.resetPage"), title: compact ? resetLabel : null }) : null;
     const shortcut = pi.shortcut;
     const shortcutLabel = shortcut && `${pi.projects.includes(shortcut) ? "Switch to project" : "Add project"} ${shortcut.name}`;
     return h_flex().id("st-titlebar").w_full().flex_none().min_h(uiSize(39)).px(uiSize(narrow ? 8 : 16)).py(uiSize(4)).gap(uiSize(8)).items_center().bg(t.surface).border_b(1).border_color(t.border)

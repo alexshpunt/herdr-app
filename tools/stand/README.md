@@ -14,7 +14,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `Fixture.ps1` | One isolated world per run: private Windows Core, private WSL Core `fixture-wsl`, inert Pi agents, an App home from a pinned plugins archive, preflight proofs of isolation. |
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
-| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, Markdown/ANSI alongside a live inert TUI, measured cell-grid invariants, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `probe-*.ps1`, `probe-wsl.py`, `pi-stub.*`, `inert-*` | The WSL Core and the inert Pi agents, and the checks that they are isolated and credential-free. |
 

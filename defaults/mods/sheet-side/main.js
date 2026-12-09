@@ -64,8 +64,9 @@ export default class SheetSide extends View {
   }
 
   heading(t, title) {
+    const group = typography("sidebar.group");
     return h_flex().h(uiSize(30)).flex_none().px(uiSize(8)).items_center().justify_between()
-      .text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.dim).child(title);
+      .text_size(group.sizeDip).line_height(group.lineHeight).font_weight(group.weight).text_color(t.dim).child(title);
   }
 
   footer(t, narrow) {

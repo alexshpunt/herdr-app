@@ -1052,13 +1052,10 @@ impl Settings {
             "terminalFamily": DEFAULT_FONT,
             "interfaceFamily": INTERFACE_FAMILY,
             "terminalWeight": TERMINAL_WEIGHT,
+            "win98GridSize": fonts::WIN98_GRID_SIZE,
         });
         Ok(value)
     }
-}
-
-pub fn ui_font_size() -> f32 {
-    get().ui_font_pixels() * zoom()
 }
 
 /// Font families on this machine (the bundled ones and the home's included).

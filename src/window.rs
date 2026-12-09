@@ -6381,11 +6381,12 @@ impl AppWindow {
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
+            let type_scale = ui_scale::typography();
             let mut status = json!({
                 "pid": std::process::id(),
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
-                "ui_font_size": round(settings::ui_font_size()),
+                "ui_font_size": round(type_scale.categories.interface.size_dip * type_scale.zoom),
                 "space": self.model.active,
                 "tab": self.model.active_tab().map(|c| c.id.clone()),
                 "focused_pane": self.focused_pane,
@@ -6406,6 +6407,7 @@ impl AppWindow {
                 });
                 let settings = settings::get();
                 crate::test_surface::extend_status(&mut status, window, sidebar, mods::shared("sidebar.view"), (settings.theme.clone(), settings.dark));
+                status["terminal_grid"] = crate::terminal::test_grid_metrics(window);
             }
             return status;
         }

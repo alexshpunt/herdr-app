@@ -2517,6 +2517,25 @@ struct CellMetrics {
     strike_thickness: Pixels,
 }
 
+/// Read the same resolved metrics the grid renderer uses, only for the stand.
+pub(crate) fn test_grid_metrics(window: &Window) -> serde_json::Value {
+    let typography = GridTypography::current();
+    let cell = cell_metrics_with_typography(window, &typography);
+    serde_json::json!({
+        "family": typography.font.family.to_string(),
+        "font_dip": f32::from(typography.size),
+        "cell_width_dip": f32::from(cell.size.width),
+        "cell_height_dip": f32::from(cell.size.height),
+        "glyph_offset_dip": f32::from(cell.glyph_x),
+        "baseline_dip": f32::from(cell.baseline),
+        "line_factor": typography.line_factor,
+        "width_factor": typography.cell_width,
+        "bold_weight": typography.bold_weight,
+        "ligatures": typography.ligatures,
+        "rtl": typography.rtl,
+    })
+}
+
 fn cell_metrics(window: &Window) -> CellMetrics {
     cell_metrics_with_typography(window, &GridTypography::current())
 }

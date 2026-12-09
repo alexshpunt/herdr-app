@@ -94,12 +94,12 @@ async function main() {
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const { stdout } = await run(browser, [
-      '--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+    const { stdout, stderr } = await run(browser, [
+      '--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--no-proxy-server',
       `--user-data-dir=${profile}`, '--dump-dom', `http://127.0.0.1:${server.address().port}/`, ...flags,
     ], { timeout: 20000 });
     const result = /<output id="result">([^<]*)<\/output>/.exec(stdout)?.[1];
-    assert(result && result !== 'pending', `Browser did not report computed styles: ${result}`);
+    assert(result && result !== 'pending', `Browser did not report computed styles:\n${stdout.slice(0, 1000)}\n${stderr.slice(-1500)}`);
     const { before, after, fontLoaded } = JSON.parse(result);
     assert(fontLoaded, 'The same-origin embedded fonts loaded');
     assert.deepEqual(before, {

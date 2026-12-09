@@ -6,6 +6,8 @@ import { modelChoices, currentModelLabel } from "../defaults/frame/settings/mode
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 const workflowSource = await readFile(new URL("../defaults/frame/settings/workflow.js", import.meta.url), "utf8");
+const projectSource = await readFile(new URL("../defaults/frame/settings/pi-project-controls.js", import.meta.url), "utf8");
+const keysSource = await readFile(new URL("../defaults/frame/settings/account-keys.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;
@@ -55,6 +57,7 @@ type Rendered = {
   outside?: (event: unknown, cx: unknown) => void;
   input?: TestInput;
   tooltipText?: string;
+  typeStyle?: Record<string, string | number>;
 };
 
 function recordElement(input?: TestInput) {
@@ -72,6 +75,9 @@ function recordElement(input?: TestInput) {
       if (method === "on_key_down") return (action: Rendered["key"]) => { node.key = action; return proxy; };
       if (method === "on_mouse_down_out") return (action: Rendered["outside"]) => { node.outside = action; return proxy; };
       if (method === "tooltip") return (message: string) => { node.tooltipText = message; return proxy; };
+      if (["font_family", "font_weight", "text_size", "line_height"].includes(String(method))) {
+        return (value: string | number) => { (node.typeStyle ??= {})[String(method)] = value; return proxy; };
+      }
       return () => proxy;
     },
   });
@@ -187,9 +193,9 @@ const values: Record<string, any> = {
   },
 };
 function loadWithStubs(source: string, exportedClass: string, bindings: Record<string, unknown> = {}) {
-  const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
+  const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()).filter(Boolean));
   const args = names.map(name => bindings[name] ?? values[name] ?? (() => undefined));
-  const body = source.replace(/^import .*;\n/gm, "").replace(exportedClass, "return class");
+  const body = source.replace(/^import \{[^}]*\} from "[^"]+";\n/gm, "").replace(exportedClass, "return class");
   return new Function(...names, body)(...args);
 }
 
@@ -671,6 +677,54 @@ test("the font step buttons retain their delta and bounds and the interface Rese
   control(editor.render(), "st-ui-font-size-reset")!.click!(null, editor.cx);
   await editor.drain();
   expect(JSON.parse(disk.raw!)).toEqual({ font_size: 31, ui_font_size_unit: "pt" });
+});
+
+
+test("Settings keeps the positive Reset count emphasized at both widths", () => {
+  const Controls = loadWithStubs(projectSource, "export class", {
+    AccountControls: class { begin() {} focusable(_t: unknown, box: any, id: string) { return box.id(id); } },
+    AccountSheet: class {}, ICON: 14, CONTROL_HEIGHT: 28, I: (name: string) => name,
+    machineLabel: () => "This computer",
+  });
+  const chrome = new Controls({
+    machine: null, resetRows: ["a", "b"], currentPage: { schema: { extension: { title: "Test Extension" } } },
+    activeModel: { supports: () => false }, projects: [],
+  });
+  const role = herdrUi.typography("settings.resetCount")!;
+  record = true;
+  try {
+    for (const compact of [false, true]) {
+      const tree = chrome.title({}, { compact, narrow: compact, width: compact ? 480 : 920 });
+      const reset = control(tree, "pi-reset-page")!;
+      const count = control(reset, "pi-reset-count")!;
+      expect(count.items).toEqual(["2"]);
+      expect(count.typeStyle).toEqual({ text_size: role.sizeDip, font_weight: role.weight });
+      expect([...renderedItems(reset)].includes("Reset Test Extension to defaults")).toBe(!compact);
+    }
+  } finally { record = false; }
+});
+
+test("Settings paints a key tail and a literal update log in Code, leaving prose separate", () => {
+  const Keys = loadWithStubs(keysSource, "export class", {
+    KEYS_PAGE: {}, KEYS_OPERATIONS: [], ICON: 14, I: (name: string) => name,
+  });
+  const role = herdrUi.typography("settings.code")!;
+  const expected = { font_family: role.family, text_size: role.sizeDip, font_weight: role.weight };
+  const mask = "•••• 7K2P";
+  const editor = settingsEditor();
+  record = true;
+  try {
+    const chip = Keys.prototype.statusChip({}, { kind: "saved", label: "Key saved", mask }, "full");
+    const tail = [...renderedItems(chip)].find((item): item is Rendered => typeof item !== "string" && item.items.includes(mask));
+    expect(tail?.typeStyle).toEqual(expected);
+    const compact = Keys.prototype.statusChip({}, { kind: "saved", label: "Key saved", mask }, "text");
+    expect([...renderedItems(compact)]).not.toContain(mask);
+
+    const data = "literal exit code 1";
+    const log = editor.view.updateLog({}, data);
+    expect(log.items).toEqual([data]);
+    expect(log.typeStyle).toEqual({ ...expected, line_height: role.lineHeight });
+  } finally { record = false; }
 });
 
 test("Sleep after edits the shown unit, stores whole seconds and preserves the machine target", async () => {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
+    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle,
     GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
@@ -3055,7 +3055,12 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
-        highlight.font_weight = Some(node_cx.style.strong_weight().unwrap_or(FontWeight::BOLD));
+        highlight.font_weight = Some(
+            node_cx
+                .style
+                .strong_weight()
+                .unwrap_or(crate::theme_tokens::LEGACY_STRONG_WEIGHT),
+        );
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3113,7 +3118,9 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     InlineHighlight {
         style: highlight,
         font_family,
-        font_size_scale: mark.code.then_some(0.875),
+        font_size_scale: mark
+            .code
+            .then_some(crate::theme_tokens::LEGACY_INLINE_CODE_SCALE),
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
     }
 }
@@ -4952,6 +4959,7 @@ impl BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::FontWeight;
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {

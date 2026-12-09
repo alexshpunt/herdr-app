@@ -9,6 +9,8 @@ pub(crate) const INTERFACE_FAMILY: &str = "Geist";
 pub(crate) const INTERFACE_SIZE: f32 = 9.75;
 pub(crate) const INTERFACE_LINE: f32 = 1.40;
 pub(crate) const TERMINAL_SIZE: f32 = 14.0;
+/// Win98 Small Fonts writes this legacy size in the Terminal setting's own unit.
+pub(crate) const WIN98_GRID_SIZE: f32 = 16.0;
 pub(crate) const TERMINAL_WEIGHT: u16 = 500;
 pub(crate) const TERMINAL_BOLD: u16 = 700;
 pub(crate) const TERMINAL_LINE: f32 = 1.0;
