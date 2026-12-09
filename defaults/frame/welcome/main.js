@@ -2,7 +2,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { typography, spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import { typography, spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, notify, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import * as herdr from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -130,21 +131,24 @@ export default class Welcome extends View {
   }
 
   setAppearance(value, cx) {
+    if (typeof herdr._patchSettingsText !== "function") {
+      notify({ title: "This App version cannot save settings", level: "error" });
+      return;
+    }
     this.appearance = value;
     cx.spawn(async (cx) => {
       const file = `${appHome()}/settings.json`;
+      const patch = JSON.stringify([{ path: ["appearance"], value: value === null ? undefined : value }]);
       for (let i = 0; i < 3; i++) {
         const raw = await readTextFile(file);
-        let p = {};
+        let text;
         try {
-          p = raw ? JSON.parse(raw) : {};
+          text = herdr._patchSettingsText(raw, patch);
         } catch {
           return;
         }
-        if (value === null) delete p.appearance;
-        else p.appearance = value;
         try {
-          await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
+          if (text !== null) await writeTextFile(file, text, raw);
           break;
         } catch {}
       }
@@ -216,6 +220,8 @@ export default class Welcome extends View {
         items.map(([value, label]) =>
           div()
             .id(`w-seg-${label}`)
+            .role("button")
+            .accessibility_label(label)
             .px(uiSize(11))
             .py(uiSize(4))
             .rounded(uiSize(6))

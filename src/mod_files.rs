@@ -47,6 +47,10 @@ pub fn read(path: &Path) -> ReadResult {
 
 const SAVE_CONFLICT: &str = "The file changed while saving. Reload before saving.";
 
+/// Publish a new snapshot only if the expected text has not changed. The lock
+/// serializes saves in this App process. Another process can still replace an
+/// existing file between the final comparison and rename; sharing one App home
+/// across running Apps is unsupported. New files are published exclusively.
 pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), String> {
     let _guard = WRITES.lock().map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
