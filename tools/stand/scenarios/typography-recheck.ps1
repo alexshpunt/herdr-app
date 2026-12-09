@@ -16,13 +16,17 @@ function Prepare-TypographyHome {
     $settings | Add-Member -NotePropertyMembers @{
         theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' });
         zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9;
-        sounds=@{enabled=$true}; terminal_line_height=1
+        sounds=@{enabled=$true; future=1}; terminal_line_height=1
+        minimum_contrast=1; terminal_scroll_speed=1; future_settings=@{placeholder=$true}
     } -Force
     Save-Json 'app/settings.json' $settings
     $settingsPath = Join-Path $appHome 'settings.json'
     $raw = [IO.File]::ReadAllText($settingsPath)
     $raw = $raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'
     $raw = $raw -replace '("terminal_line_height"\s*:\s*)1(?=\s*[,}])', '${1}1.000000000001000000'
+    $raw = $raw -replace '("minimum_contrast"\s*:\s*)1(?=\s*[,}])', '${1}1e0'
+    $raw = $raw -replace '("future"\s*:\s*)1(?=\s*[,}])', '${1}1.000'
+    $raw = $raw -replace '("future_settings"\s*:\s*)\{\s*"placeholder"\s*:\s*true\s*\}', '${1}{ "name": "\u0061", "list": [ 9007199254740993, -0 ] }'
     [IO.File]::WriteAllText($settingsPath, $raw)
     $mod = Join-Path $appHome 'mods/typography-probe'
     $null = [IO.Directory]::CreateDirectory($mod)
@@ -126,6 +130,15 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
     Check "$stamp-status-role" (Near $status.ui_font_size ([Math]::Round($dip * [double]$record.applied.zoom, 2)))
 }
 
+function Test-OriginalSettingsValues([string]$text) {
+    $text -cmatch '"font_size"\s*:\s*9(?:e0)?(?=\s*[,}])' -and
+    $text -cmatch '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])' -and
+    $text -cmatch '"minimum_contrast"\s*:\s*1e0(?=\s*[,}])' -and
+    $text -cmatch '"terminal_scroll_speed"\s*:\s*1(?=\s*[,}])' -and
+    $text -cmatch '"future"\s*:\s*1\.000(?=\s*[,}])' -and
+    $text.Contains('{ "name": "\u0061", "list": [ 9007199254740993, -0 ] }')
+}
+
 function Invoke-Scenario {
     $script:EvidenceRoot = Join-Path (Join-Path $env:USERPROFILE '.tmp/lpt2417-evidence') $Id
     if (Test-Path -LiteralPath $script:EvidenceRoot) { throw 'Evidence directory already exists' }
@@ -135,6 +148,8 @@ function Invoke-Scenario {
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
     $initial = Sample-Typography 'sample' 'initial'
+    $settingsPath = Join-Path $appHome 'settings.json'
+    Check 'initial-settings-bytes-preserved' (Test-OriginalSettingsValues ([IO.File]::ReadAllText($settingsPath)))
     Install-ControlsFixture
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
@@ -143,14 +158,6 @@ function Invoke-Scenario {
         $stamp = "$namedAppearance-$scale"
         Set-StandScale $scales[$scale]
         Check "$stamp-window-scale" ((Get-StandWindow).scale -eq $scales[$scale])
-        if ($appearance -eq 'light' -and $scale -eq '100') {
-            Save-ControlsShot "$stamp-before"
-            $null = Sample-Typography 'code' "$stamp-code-draft"
-            $null = Sample-Typography 'apply' "$stamp-code-applied"
-            Save-ControlsShot "$stamp-code-applied"
-            $initial = Sample-Typography 'undo' "$stamp-code-undo"
-            continue
-        }
         $before = Sample-Typography 'sample' "$stamp-before"
         Check "$stamp-scale-no-revision" ($before.applied.revision -eq $initial.applied.revision)
         $initial = $before
@@ -177,6 +184,7 @@ function Invoke-Scenario {
         Check "$stamp-undo-revision" ($undo.applied.revision -eq ($applied.applied.revision + 1))
         Check "$stamp-renderer-retained" ($undo.steps -eq ($before.steps + 3))
         Check-Size "$stamp-undo" $undo 10
+        Check "$stamp-interface-undo-settings-bytes-preserved" (Test-OriginalSettingsValues ([IO.File]::ReadAllText($settingsPath)))
         $initial = $undo
 
         if ($scale -in '100','150') {
@@ -193,6 +201,7 @@ function Invoke-Scenario {
             $null = Save-TypographyShot "$stamp-code-applied"
             Save-ControlsShot "$stamp-code-applied"
             $null = Sample-Typography 'undo' "$stamp-code-undo"
+            Check "$stamp-code-undo-settings-bytes-preserved" (Test-OriginalSettingsValues ([IO.File]::ReadAllText($settingsPath)))
             $null = Sample-Typography 'terminal' "$stamp-terminal-draft"
             $terminal = Sample-Typography 'apply' "$stamp-terminal-applied"
             $bigger = Get-GridMetrics
@@ -203,10 +212,26 @@ function Invoke-Scenario {
             $null = Save-TypographyShot "$stamp-terminal-applied"
             $initial = Sample-Typography 'undo' "$stamp-terminal-undo"
             Check "$stamp-terminal-grid-restored" (Same-Grid $grid (Get-GridMetrics))
+            Check "$stamp-terminal-undo-settings-bytes-preserved" (Test-OriginalSettingsValues ([IO.File]::ReadAllText($settingsPath)))
             Assert-Identities
         }
     }
 
+    # Restore the real frame, then reopen Settings after all independent undo paths.
+    $frame = Join-Path $appHome 'frame/settings'
+    Copy-Item -LiteralPath (Join-Path $frame 'shipped-main.js') -Destination (Join-Path $frame 'main.js') -Force
+    $opened = $false
+    try {
+        $null = Invoke-AppDo 'app.settings' @{section='look'}
+        $opened = $true
+        $null = Wait-UiElement @{id='st-s-look'} 'stable' 4000
+        Check 'reopened-settings-bytes-preserved' (Test-OriginalSettingsValues ([IO.File]::ReadAllText($settingsPath)))
+        $reopened = Read-Json $settingsPath
+        Check 'reopened-font-preferences-restored' ($reopened.ui_font_size -eq 10 -and $reopened.ui_font_size_unit -ceq 'pt' -and $reopened.font_size -eq 9)
+        $null = Save-TypographyShot "$namedAppearance-settings-reopened"
+    } finally {
+        if ($opened) { $null = Invoke-AppDo 'overlay.close' @{id='settings'} }
+    }
     Save-TypographyJson 'checks.json' $script:Checks
     $failed = @($script:Checks.GetEnumerator() | Where-Object { !$_.Value })
     if ($failed.Count -gt 0) { throw "Typography checks failed: $($failed.Name -join ', ')" }

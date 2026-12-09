@@ -3,7 +3,7 @@ $source = Join-Path (Get-Location) 'tools/stand/scenarios/typography-recheck.ps1
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw $errors[0] }
-foreach ($name in 'Install-ControlsFixture', 'Save-ControlsShot') {
+foreach ($name in 'Install-ControlsFixture', 'Save-ControlsShot', 'Test-OriginalSettingsValues') {
     $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (!$fn) { throw "missing $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -24,6 +24,10 @@ try {
     $rejected = $false
     try { Install-ControlsFixture } catch { $rejected = $_.Exception.Message -like 'Extracted Settings does not match*' }
     if (!$rejected) { throw 'Different source was not rejected' }
+    $settings = '{"font_size":9e0,"terminal_line_height":1.000000000001000000,"minimum_contrast":1e0,"terminal_scroll_speed":1,"future":1.000,"future_settings":{ "name": "\u0061", "list": [ 9007199254740993, -0 ] }}'
+    if (!(Test-OriginalSettingsValues $settings)) { throw 'Original settings were rejected' }
+    if (!(Test-OriginalSettingsValues $settings.Replace('9e0', '9'))) { throw 'Explicitly edited terminal font was not accepted after undo' }
+    if (Test-OriginalSettingsValues $settings.Replace('1.000000000001000000', '1')) { throw 'Lost precision was not detected' }
     $script:calls = [Collections.Generic.List[string]]::new()
     function Invoke-AppDo($action, $parameters) { $script:calls.Add("$action`:$($parameters.id)") }
     function Wait-UiElement { throw 'specimen timeout' }
