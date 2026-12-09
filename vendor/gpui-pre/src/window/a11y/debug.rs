@@ -56,6 +56,7 @@ pub(crate) struct NodeCreator {
 #[derive(Default)]
 pub(crate) struct A11yDebug {
     last_tree_update: Option<TreeUpdate>,
+    last_node_clips: FxHashMap<NodeId, [f64; 4]>,
     last_gpui_focus: Option<NodeId>,
     last_active_descendant: Option<NodeId>,
     /// Monotonic counter incremented on each captured frame, so a re-dump makes
@@ -75,7 +76,9 @@ impl A11yDebug {
         active_descendant: Option<NodeId>,
         window_title: Option<&SharedString>,
         frame: FrameDebugInfo,
+        node_clips: &FxHashMap<NodeId, [f64; 4]>,
     ) {
+        self.last_node_clips.clone_from(node_clips);
         self.last_tree_update = Some(update.clone());
         self.last_gpui_focus = gpui_focus;
         self.last_active_descendant = active_descendant;
@@ -101,6 +104,11 @@ impl A11yDebug {
         let Some(update) = self.last_tree_update.as_ref() else {
             return Vec::new();
         };
+        let parents: FxHashMap<NodeId, NodeId> = update
+            .nodes
+            .iter()
+            .flat_map(|(id, node)| node.children().iter().map(move |child| (*child, *id)))
+            .collect();
         update
             .nodes
             .iter()
@@ -113,6 +121,18 @@ impl A11yDebug {
                 description: node.description().map(str::to_owned),
                 tooltip: node.tooltip().map(str::to_owned),
                 bounds: node.bounds().map(|b| [b.x0, b.y0, b.x1, b.y1]),
+                clip: {
+                    let mut ancestor = Some(*id);
+                    let mut clip = None;
+                    while let Some(current) = ancestor {
+                        if let Some(found) = self.last_node_clips.get(&current) {
+                            clip = Some(*found);
+                            break;
+                        }
+                        ancestor = parents.get(&current).copied();
+                    }
+                    clip
+                },
                 toggled: node.toggled().map(|t| format!("{t:?}")),
                 selected: node.is_selected(),
                 expanded: node.is_expanded(),

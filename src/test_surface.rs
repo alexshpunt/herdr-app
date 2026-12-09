@@ -817,9 +817,9 @@ async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, Strin
             }))
         }
         Plan::Act { selector, mut pointer } => {
-            let (nodes, _) = snapshot(cx).await?;
+            let (nodes, client) = snapshot(cx).await?;
             let node = test_tree::pick(&nodes, &selector).map_err(|e| format!("{}: {e}", act_name(&pointer)))?;
-            let (x, y) = test_tree::center(node).ok_or("the element has no bounds")?;
+            let (x, y) = test_tree::visible_center(node, client).map_err(|e| format!("{}: {e}", act_name(&pointer)))?;
             let element = test_tree::node_json(node, None);
             (pointer.x, pointer.y) = (x, y);
             let mut done = Box::pin(execute(Plan::Pointer(pointer), cx)).await?;
