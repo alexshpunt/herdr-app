@@ -2083,6 +2083,48 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn scrollable_document_shows_focus_ring_for_keyboard_but_not_mouse(cx: &mut TestAppContext) {
+        struct Root(Entity<TextViewState>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).child(
+                    TextView::new(&self.0).scrollable(true).selectable(false),
+                )
+            }
+        }
+        cx.update(|cx| {
+            crate::init(cx);
+            crate::Theme::global_mut(cx).tokens.colors.ring = gpui::hsla(0.82, 0.9, 0.45, 1.);
+        });
+        let (root, cx) = cx.add_window_view(|_, cx| Root(
+            cx.new(|cx| TextViewState::markdown("A document", cx)),
+        ));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = root.read_with(cx, |root, _| root.0.clone());
+        let ring_is_painted = |cx: &mut VisualTestContext| cx.update(|window, cx| {
+            let ring = crate::Theme::global(cx).tokens.colors.ring;
+            window.painted_quads().iter().any(|quad| quad.border_color == ring)
+        });
+
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(state.read(cx).focus_handle().is_focused(window));
+            window.draw(cx).clear(cx);
+        });
+        assert!(!ring_is_painted(cx), "mouse focus must not show a keyboard ring");
+
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(ring_is_painted(cx), "keyboard focus must paint the theme ring");
+
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!ring_is_painted(cx), "mouse interaction hides the keyboard ring again");
+    }
+
     /// A scrollable viewport, so the list has a bounded height to measure
     /// against and `max_offset_for_scrollbar` reports a real scroll extent.
     struct ScrollExtentTestRoot {
@@ -2219,12 +2261,6 @@ mod tests {
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div().flex().flex_col().w(px(400.)).h(px(300.))
-                    .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "tab" {
-                            if event.keystroke.modifiers.shift { window.focus_prev(cx); }
-                            else { window.focus_next(cx); }
-                        }
-                    })
                     .child(div().id("before").track_focus(&self.before).h(px(30.)).child("Before"))
                     .child(div().h(px(200.)).child(TextView::new(&self.text).scrollable(true).selectable(false)))
                     .child(div().id("after").track_focus(&self.after).h(px(30.)).child("After"))
@@ -2232,14 +2268,16 @@ mod tests {
         }
         cx.update(crate::init);
         let document = document_of(100, 1);
-        let (root, cx) = cx.add_window_view(|_, cx| Root {
+        let root = cx.new(|cx| Root {
             text: cx.new(|cx| TextViewState::markdown(&document, cx)),
             before: cx.focus_handle().tab_stop(true),
             after: cx.focus_handle().tab_stop(true),
         });
+        let (_, cx) = cx.add_window_view(|window, cx| crate::Root::new(root.clone(), window, cx));
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
+            window.activate_window();
             window.draw(cx).clear(cx);
             let before = root.read(cx).before.clone();
             before.focus(window, cx);
