@@ -694,6 +694,7 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// Settings' full role data stays on this in-process route, never the control wire.
     WorkflowEditor { action: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
+    FontSettings { action: crate::settings::fonts::FontSettingsRequest, reply: async_channel::Sender<Result<Value, String>> },
     /// User-facing parked-agent actions, separate from the verified agent mailbox.
     ParkedAgents { action: String, args: Value, reply: async_channel::Sender<Value> },
     /// A worker is about to close a parked selection. Only the window knows its current placement.
@@ -1397,6 +1398,20 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+// Font editor requests use omission for reset. Unlike the generic JSON bridge,
+// this boundary must never turn a non-JSON number into a null preference.
+fn font_editor_json(value: &HostValue, field: &str) -> Result<Value, HostError> {
+    match value {
+        HostValue::Number(n) if !n.is_finite() => Err(HostError::new(format!("{field} must be finite"))),
+        HostValue::Null => Err(HostError::new(format!("{field} cannot be null; omit it to reset"))),
+        HostValue::Object(fields) => fields.iter().map(|(key, value)| {
+            Ok((key.clone(), font_editor_json(value, &format!("{field}.{key}"))?))
+        }).collect::<Result<serde_json::Map<_, _>, _>>().map(Value::Object),
+        HostValue::Array(_) => Err(HostError::new(format!("{field} cannot be an array"))),
+        _ => Ok(from_host(value)),
+    }
+}
+
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
@@ -1725,6 +1740,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let view_pane = (inst.props.get("view").and_then(Value::as_str) == Some("gui")).then(|| inst.props.get("pane").and_then(Value::as_str).map(str::to_owned)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
+    let font_editor = settings_frame || (inst.name == "typography-probe" && crate::test_surface::enabled());
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -2162,6 +2178,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&crate::settings::get().mod_settings().unwrap_or(Value::Null))))
+        .function("typography", |_| {
+            let value = serde_json::to_value(&*crate::ui_scale::typography()).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(to_host(&value))
+        })
+        .async_record_function("fontSettings", move |a| {
+            if !font_editor {
+                return Err(HostError::new("fontSettings() is for the App Fonts editor"));
+            }
+            let value = font_editor_json(a.value(0)?, "fontSettings")?;
+            let action = serde_json::from_value(value).map_err(|error| HostError::new(error.to_string()))?;
+            let (reply, result) = async_channel::bounded(1);
+            request(Request::FontSettings { action, reply });
+            Ok(async move {
+                let value = result.recv().await.map_err(|_| HostError::new("The Fonts editor request was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&value))
+            })
+        })
         .function("keys", |_| {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))

@@ -1,0 +1,101 @@
+// An App-owned stand specimen, not installed into normal App homes.
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { fontSettings, settings, setShared, theme, typography } from "herdr";
+
+const output = "fixture.typography";
+
+function sample(id, snapshot, caption) {
+  const role = snapshot.roles["chrome.tab"];
+  const label = `${caption} ${role.sizeDip.toFixed(2)} DIP`;
+  return div().id(id).role("group").accessibility_label(label)
+    .p(8).font_family(role.family).font_weight(role.weight)
+    .text_size(role.sizeDip).line_height(role.lineHeight).child(label);
+}
+
+export default class TypographyProbe extends View {
+  init() {
+    this.draft = null;
+    this.saved = null;
+    this.steps = 0;
+  }
+
+  act(action, cx) {
+    cx.spawn(async cx => {
+      try {
+        switch (action) {
+          case "draft": {
+            this.saved = (await fontSettings({ action: "read" })).preferences;
+            const preferences = { ...this.saved, ui_font_size: 9.5 };
+            const { typography: snapshot } = await fontSettings({ action: "preview", draft: preferences });
+            this.draft = { preferences, snapshot };
+            break;
+          }
+          case "chat": {
+            this.saved = (await fontSettings({ action: "read" })).preferences;
+            const preferences = { ...this.saved, typography: {
+              ...this.saved.typography, chat: { ...this.saved.typography?.chat, size: 12 },
+            } };
+            const { typography: snapshot } = await fontSettings({ action: "preview", draft: preferences });
+            this.draft = { preferences, snapshot };
+            break;
+          }
+          case "invalid": {
+            const before = (await fontSettings({ action: "read" })).preferences;
+            const rejected = [];
+            for (const draft of [
+              { ui_font_size: NaN }, { font_size: Infinity },
+              { typography: { chat: { size: -Infinity } } },
+              { ui_font_size: null }, { font_szie: 12 }, { typography: { chat: { szie: 12 } } },
+              { typography: { chat: [] } },
+              new Date(0), { typography: { chat: new Number(12) } },
+              Object.setPrototypeOf(new Date(0), Object.prototype),
+            ]) {
+              try {
+                await fontSettings({ action: "apply", before, draft });
+                rejected.push("");
+              } catch (error) {
+                rejected.push(String(error));
+              }
+            }
+            this.rejected = rejected;
+            break;
+          }
+          case "apply-silent":
+            // No setShared (which requests a global refresh) or cx.notify here.
+            // The separate observer must react to the App's Apply invalidation.
+            await fontSettings({ action: "apply", before: this.saved, draft: this.draft.preferences });
+            return;
+          case "apply":
+            await fontSettings({ action: "apply", before: this.saved, draft: this.draft.preferences });
+            break;
+          case "undo":
+            await fontSettings({ action: "apply", before: this.draft.preferences, draft: this.saved });
+            this.draft = null;
+            break;
+        }
+        this.steps++;
+        setShared(output, { action, steps: this.steps, applied: typography(), legacy: settings(), draft: this.draft, rejected: this.rejected ?? [] });
+      } catch (error) {
+        setShared(output, { action, error: String(error) });
+      }
+      cx.notify();
+    });
+  }
+
+  render() {
+    const t = theme();
+    const applied = typography();
+    const button = (action, text) => div().id(`typography-${action}`).role("button")
+      .cursor_pointer().bg(t.raised).p(8).on_click((_event, cx) => this.act(action, cx)).child(text);
+    return v_flex().size_full().gap(4).bg(t.surface).text_color(t.foreground)
+      .child(sample("typography-applied", applied, `Applied r${applied.revision}`))
+      .when(!!this.draft, el => el.child(sample("typography-preview", this.draft.snapshot, "Draft")))
+      .child(button("sample", "Sample typography"))
+      .child(button("draft", "Draft 9.5 pt"))
+      .child(button("chat", "Draft Chat only"))
+      .child(button("invalid", "Try invalid font edits"))
+      .when(!!this.draft, el => el.child(button("apply-silent", "Apply without notifying")))
+      .when(!!this.draft, el => el.child(button("apply", "Apply font draft")).child(button("undo", "Undo font apply")));
+  }
+}
