@@ -751,6 +751,92 @@ export function uiSize(designPx: number): string;
  * layout arithmetic or a numeric-only API needs it. */
 export function uiPixels(designPx: number): number;
 
+export type TypographyCategory = "interface" | "terminal" | "chat" | "activity" | "code";
+export type TypographyUnit = "pt" | "dip";
+export interface TypographyProvenance {
+  source: "default" | "global" | "layout";
+  layout?: string;
+  inheritedFrom?: TypographyCategory;
+}
+export interface TypographyCategoryValue {
+  requestedFamily: string;
+  family: string;
+  fallback: "platform" | "bundled" | null;
+  /** Base size in its source's unit. An inherited value can have a different edit unit. */
+  size: number;
+  sizeUnit: TypographyUnit;
+  editSizeUnit: TypographyUnit;
+  sizeDip: number;
+  /** A multiple of the role's size; null for the terminal grid. */
+  lineHeight: number | null;
+  provenance: Record<"family" | "size" | "lineHeight", TypographyProvenance>;
+}
+export type TypographyRoleKey =
+  | "chrome.title" | "chrome.tab" | "chrome.badge"
+  | "pane.title" | "pane.context" | "pane.badge"
+  | "sidebar.item" | "sidebar.group" | "sidebar.detail" | "sidebar.caption" | "sidebar.badge" | "sidebar.alert" | "sidebar.quota"
+  | "settings.title" | "settings.heading" | "settings.label" | "settings.control" | "settings.resetCount"
+  | "settings.help" | "settings.source" | "settings.value" | "settings.code"
+  | "chat.body" | "chat.table" | "chat.h1" | "chat.h2" | "chat.h3" | "chat.meta"
+  | "activity.body" | "activity.section" | "activity.meta" | "activity.h1" | "activity.h2" | "activity.h3"
+  | "composer.body" | "composer.meta" | "composer.section" | "composer.shell"
+  | "code.inline" | "code.block" | "code.toolName" | "code.toolHint" | "terminal.grid"
+  | "legacy.stereoChrome" | "legacy.stereoHistory" | "legacy.stereoPreview" | "legacy.stereoPreviewCode" | "legacy.stereoPreviewMeta"
+  | "legacy.stereoDiagramLabel" | "legacy.stereoDiagramTitle"
+  | "legacy.pasteBody" | "legacy.pasteMeta" | "legacy.pasteShell" | "legacy.pasteRpcBody" | "legacy.pasteRpcShell"
+  | "legacy.pasteAnswerMeta" | "legacy.answerBody" | "legacy.answerMeta";
+export interface TypographyRole {
+  category: TypographyCategory;
+  family: string;
+  sizeDip: number;
+  weight: number;
+  lineHeight: number | null;
+  lineHeightDip: number | null;
+}
+export interface TypographySnapshot {
+  /** A sequence number within this App process; null on a draft. */
+  revision: number | null;
+  zoom: number;
+  categories: Record<TypographyCategory, TypographyCategoryValue>;
+  roles: Record<TypographyRoleKey, TypographyRole>;
+  weights: Record<"body" | "medium" | "label" | "strong", number>;
+  terminalGrid: {
+    iconFamily: string;
+    weight: number;
+    boldWeight: number;
+    lineFactor: number;
+    cellWidth: number;
+    ligatures: boolean;
+    rtl: boolean;
+    provenance: Record<"iconFamily" | "weight" | "boldWeight" | "lineFactor" | "cellWidth", TypographyProvenance>;
+  };
+}
+/** Applied roles. Pass logical DIP directly to numeric mod styles. Rerenders preserve mod
+ * state; invalidate cached text and row measurements when the revision changes. */
+export function typography(): TypographySnapshot & { revision: number };
+
+export interface FontCategoryOverrides {
+  family?: string;
+  size?: number;
+  line_height?: number;
+}
+export interface FontPreferences {
+  ui_font?: string;
+  ui_font_size?: number;
+  font?: string;
+  font_size?: number;
+  font_weight?: number;
+  font_weight_bold?: number;
+  terminal_line_height?: number;
+  terminal_cell_width?: number;
+  typography?: Partial<Record<"chat" | "activity" | "code", FontCategoryOverrides>>;
+}
+/** App Fonts editor only. Preview is read-only. Apply writes only changed font fields and
+ * rejects a stale `before` value. Undo uses Apply with the two preference objects reversed. */
+export function fontSettings(request: { action: "read" }): Promise<{ preferences: FontPreferences; typography: TypographySnapshot }>;
+export function fontSettings(request: { action: "preview"; draft: FontPreferences }): Promise<{ typography: TypographySnapshot }>;
+export function fontSettings(request: { action: "apply"; before: FontPreferences; draft: FontPreferences }): Promise<{ changed: boolean; typography: TypographySnapshot }>;
+
 /** Every key binding: { section, keys, action }. */
 export function keys(): { section: string; keys: string; action: string }[];
 

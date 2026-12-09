@@ -16,8 +16,10 @@ function Save-Json([string]$path, $value) {
 function Initialize-Fixture {
     $script:standHome = Split-Path -Parent $workspace
     $script:root = Join-Path $standHome "runs\run-$Id"
-    $script:wslRoot = "/home/user/.tmp/herdr-stand/runs/run-$Id"
-    $script:WslWorkspace = '/home/user/.tmp/herdr-stand/scripts'
+    $standName = Split-Path -Leaf $standHome
+    if ($standName -cnotmatch '^herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$') { throw 'Unexpected stand home' }
+    $script:wslRoot = "/home/user/.tmp/$standName/runs/run-$Id"
+    $script:WslWorkspace = "/home/user/.tmp/$standName/scripts"
     $script:WslDistro = 'Ubuntu'
     $script:session = $Id
     $script:core = 'C:\Users\user\herdr-fixture-core\herdr-core.exe'

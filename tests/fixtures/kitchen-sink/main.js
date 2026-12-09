@@ -135,6 +135,8 @@ import {
   feedbackClearImages,
   sendFeedback,
   settings,
+  typography,
+  fontSettings,
   modSettings,
   uiText,
   uiSize,
@@ -486,6 +488,8 @@ export default class KitchenSink extends View {
     void feedbackAttachImages(["pixel.png"]);
     feedbackClearImages();
     void settings();
+    const appliedType = typography();
+    if (!appliedType.roles["chat.body"] || appliedType.revision == null) throw new Error("Missing applied typography");
     void modSettings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
@@ -529,6 +533,7 @@ export default class KitchenSink extends View {
       await sendFeedback(preview.body, []);
       await nextCommand();
       await sleepSettings();
+      await fontSettings({ action: "read" });
       await terminalSleepOptions({ terminal: "t1", sleep_after: null });
       await helperRelations(["t1"]);
       await helperRelations(["t1"], { fresh: true });
