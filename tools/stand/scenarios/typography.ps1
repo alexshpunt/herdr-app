@@ -40,6 +40,29 @@ function Prepare-TypographyHome {
     Save-Json 'app/layouts/font-legacy.json' $layout
 }
 
+function Install-ControlsFixture {
+    # Use the exact Settings sources extracted by the candidate App. Only the
+    # status inputs are synthetic; no network, update or credential action runs.
+    $mod = Join-Path $appHome 'mods/typography-controls'
+    $null = [IO.Directory]::CreateDirectory($mod)
+    Copy-Item -LiteralPath (Join-Path $appHome 'frame/settings') -Destination $mod -Recurse
+    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyControls.js') -Destination (Join-Path $mod 'main.js')
+    Save-Json 'app/mods/typography-controls/mod.json' @{place='none'; overlay=@{kind='dialog'; width=900}}
+}
+
+function Save-ControlsShot([string]$stamp) {
+    $null = Invoke-AppDo 'mod.open' @{name='typography-controls'}
+    try {
+        $null = Wait-UiElement @{id='typography-controls-specimen'} 'stable' 4000
+        $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
+        $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
+        Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
+        $null = Save-StandShot "$stamp-controls"
+    } finally {
+        $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
+    }
+}
+
 function Sample-Typography([string]$action, [string]$stamp) {
     $prior = (Read-FixtureShared).'fixture.typography'
     $null = Invoke-UiClick @{id="typography-$action"}
@@ -77,6 +100,7 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
 function Invoke-Scenario {
     Prepare-TypographyHome
     $null = Start-FixtureApp 'typography'
+    Install-ControlsFixture
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
     $initial = Sample-Typography 'sample' 'initial'
@@ -187,6 +211,7 @@ function Invoke-Scenario {
 
         if ($scale -in '100','150') {
             $grid = Get-GridMetrics
+            Save-ControlsShot "$stamp-before"
             $null = Sample-Typography 'code' "$stamp-code-draft"
             $code = Sample-Typography 'apply' "$stamp-code-applied"
             Check "$stamp-code-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
@@ -196,6 +221,7 @@ function Invoke-Scenario {
                 (Near $code.applied.roles.'code.block'.lineHeight 1.65) -and
                 (Near $code.applied.roles.'chat.body'.sizeDip $undo.applied.roles.'chat.body'.sizeDip))
             $null = Save-StandShot "$stamp-code-applied"
+            Save-ControlsShot "$stamp-code-applied"
             $null = Sample-Typography 'undo' "$stamp-code-undo"
             $null = Sample-Typography 'terminal' "$stamp-terminal-draft"
             $terminal = Sample-Typography 'apply' "$stamp-terminal-applied"
