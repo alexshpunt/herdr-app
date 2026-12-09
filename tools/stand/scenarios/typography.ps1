@@ -41,11 +41,11 @@ function Prepare-TypographyHome {
 }
 
 function Install-ControlsFixture {
-    # Use the exact Settings sources extracted by the candidate App. Only the
+    # The stand installs the checkout's shipped Settings modules. Only their
     # status inputs are synthetic; no network, update or credential action runs.
     $mod = Join-Path $appHome 'mods/typography-controls'
     $null = [IO.Directory]::CreateDirectory($mod)
-    Copy-Item -LiteralPath (Join-Path $appHome 'frame/settings') -Destination $mod -Recurse
+    Copy-Item -LiteralPath (Join-Path $workspace 'typography-settings') -Destination (Join-Path $mod 'settings') -Recurse
     Copy-Item -LiteralPath (Join-Path $workspace 'TypographyControls.js') -Destination (Join-Path $mod 'main.js')
     Save-Json 'app/mods/typography-controls/mod.json' @{place='none'; overlay=@{kind='dialog'; width=900}}
 }
