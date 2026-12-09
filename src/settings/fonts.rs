@@ -1,6 +1,6 @@
 //! Global font preferences and the transactional editor shared by Apply and Undo.
 
-use super::{Person, edit_person_file, parse_person};
+use super::{Person, RawFields, edit_person_file, parse_person};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeMap, io, path::Path};
@@ -303,8 +303,6 @@ pub(super) const FONT_KEYS: &[&str] = &[
     "typography",
 ];
 
-pub(super) type RawFields = BTreeMap<String, Box<RawValue>>;
-
 fn raw_fonts(fields: &RawFields) -> RawFields {
     FONT_KEYS
         .iter()
@@ -313,7 +311,7 @@ fn raw_fonts(fields: &RawFields) -> RawFields {
 }
 
 /// A whole-file JSON writer can reformat a value without changing the preference.
-fn same_saved_value(a: &RawValue, b: &RawValue) -> serde_json::Result<bool> {
+pub(super) fn same_saved_value(a: &RawValue, b: &RawValue) -> serde_json::Result<bool> {
     let (a, b) = (a.get(), b.get());
     if a == b {
         return Ok(true);
@@ -504,16 +502,7 @@ impl FontEditor {
                 let Value::Object(new) = serde_json::to_value(draft)? else {
                     unreachable!("font preferences are an object")
                 };
-                for &key in FONT_KEYS {
-                    if old.get(key) == new.get(key) {
-                        continue;
-                    }
-                    if let Some(value) = new.get(key) {
-                        raw.insert(key.into(), serde_json::value::to_raw_value(value)?);
-                    } else {
-                        raw.remove(key);
-                    }
-                }
+                super::raw::patch_projected_fields(&mut raw, &old, &new)?;
                 if before.ui_font_size != draft.ui_font_size {
                     raw.insert(
                         super::UI_FONT_SIZE_UNIT.into(),

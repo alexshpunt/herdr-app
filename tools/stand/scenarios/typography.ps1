@@ -16,13 +16,18 @@ function Prepare-TypographyHome {
     $settings | Add-Member -NotePropertyMembers @{
         theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' });
         zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'; font_size=9;
-        sounds=@{enabled=$true}; terminal_line_height=1
+        sounds=@{enabled=$true; future=1}; terminal_line_height=1
+        minimum_contrast=1; terminal_scroll_speed=1; future_settings=@{placeholder=$true}; typography=@{placeholder=$true}
     } -Force
     Save-Json 'app/settings.json' $settings
     $settingsPath = Join-Path $appHome 'settings.json'
     $raw = [IO.File]::ReadAllText($settingsPath)
     $raw = $raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'
     $raw = $raw -replace '("terminal_line_height"\s*:\s*)1(?=\s*[,}])', '${1}1.000000000001000000'
+    $raw = $raw -replace '("minimum_contrast"\s*:\s*)1(?=\s*[,}])', '${1}1e0'
+    $raw = $raw -replace '("future"\s*:\s*)1(?=\s*[,}])', '${1}1.000'
+    $raw = $raw -replace '("future_settings"\s*:\s*)\{\s*"placeholder"\s*:\s*true\s*\}', '${1}{ "name": "\u0061", "list": [ 9007199254740993, -0 ] }'
+    $raw = $raw -replace '("typography"\s*:\s*)\{\s*"placeholder"\s*:\s*true\s*\}', '${1}{ "chat": { "line_height": 1.5500, "family": null }, "activity": { "family": "S\u0065goe UI", "size": 1.2e1 }, "code": { } }'
     [IO.File]::WriteAllText($settingsPath, $raw)
     $mod = Join-Path $appHome 'mods/typography-probe'
     $null = [IO.Directory]::CreateDirectory($mod)
@@ -102,10 +107,27 @@ function Check-Size([string]$stamp, $record, [double]$pt) {
     Check "$stamp-status-role" (Near $status.ui_font_size ([Math]::Round($dip * [double]$record.applied.zoom, 2)))
 }
 
+function Test-OriginalSettingsValues([string]$text) {
+    $text -cmatch '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
+    $text -cmatch '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])' -and
+    $text -cmatch '"minimum_contrast"\s*:\s*1e0(?=\s*[,}])' -and
+    $text -cmatch '"terminal_scroll_speed"\s*:\s*1(?=\s*[,}])' -and
+    $text -cmatch '"future"\s*:\s*1\.000(?=\s*[,}])' -and
+    $text.Contains('{ "name": "\u0061", "list": [ 9007199254740993, -0 ] }')
+}
+
+function Test-OriginalTypographyNeighbors([string]$text) {
+    $text -cmatch '"line_height"\s*:\s*1\.5500(?=\s*[,}])' -and
+    $text -cmatch '"family"\s*:\s*null(?=\s*[,}])' -and
+    $text -cmatch '"code"\s*:\s*\{ \}' -and
+    $text.Contains('{ "family": "S\u0065goe UI", "size": 1.2e1 }')
+}
+
 function Invoke-Scenario {
     Prepare-TypographyHome
     Install-ControlsFixture
     $null = Start-FixtureApp 'typography'
+    Check 'default-host-policy-starts' ($null -ne (Get-AppStatus))
     Select-Fixture
     $null = Wait-UiElement @{id='typography-sample'} 'stable' 4000
     $initial = Sample-Typography 'sample' 'initial'
@@ -137,9 +159,10 @@ function Invoke-Scenario {
     # Only now read the usual specimen record, which asks all mods to refresh.
     $applied = Sample-Typography 'sample' 'chat-applied'
     Check-Size 'chat-applied-interface-unchanged' $applied 10
+    Check 'typography-apply-preserves-unedited-leaves' (Test-OriginalTypographyNeighbors ([IO.File]::ReadAllText($path)))
 
     $null = Invoke-AppDo 'app.zoom_in' @{}
-    Check 'zoom-preserves-raw-font-size' ([IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
+    Check 'zoom-preserves-unedited-settings-values' (Test-OriginalSettingsValues ([IO.File]::ReadAllText($path)))
     $undo = Sample-Typography 'undo' 'chat-undo-after-zoom'
     Check 'undo-after-real-zoom' ((Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
         $undo.applied.zoom -gt 1 -and [IO.File]::ReadAllText($path) -match '"font_size"\s*:\s*9e0(?=\s*[,}])')
@@ -149,9 +172,7 @@ function Invoke-Scenario {
     $null = Sample-Typography 'chat' 'chat-draft-before-alerts'
     $applied = Sample-Typography 'apply' 'chat-applied-before-alerts'
     $beforeAlerts = [IO.File]::ReadAllText($path)
-    Check 'alerts-before-toggle-raw-font-values' (
-        $beforeAlerts -match '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
-        $beforeAlerts -match '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])')
+    Check 'alerts-before-toggle-original-settings-values' (Test-OriginalSettingsValues $beforeAlerts)
     $null = Invoke-AppDo 'app.settings' @{section='alerts'}
     # The shipped toggle has no accessibility role. At the fixture's 100% scale,
     # click its visible center relative to the dialog's accessible close button.
@@ -165,9 +186,7 @@ function Invoke-Scenario {
         $null -ne $saved.sounds.enabled -and $saved.sounds.enabled -eq $false
     } 8
     $duringAlerts = [IO.File]::ReadAllText($path)
-    Check 'alerts-rewrites-equivalent-font-values' (
-        $duringAlerts -match '"font_size"\s*:\s*9(?=\s*[,}])' -and
-        $duringAlerts -match '"terminal_line_height"\s*:\s*1\.000000000001(?=\s*[,}])')
+    Check 'alerts-preserves-unedited-settings-values' (Test-OriginalSettingsValues $duringAlerts)
     $null = Save-StandShot 'alerts-after-toggle'
     $null = Invoke-AppDo 'overlay.close' @{id='settings'}
     $undo = Sample-Typography 'undo' 'chat-undo-after-alerts'
@@ -176,8 +195,7 @@ function Invoke-Scenario {
         (Near $undo.applied.roles.'chat.body'.sizeDip $initial.applied.roles.'chat.body'.sizeDip) -and
         $undo.applied.revision -eq ($applied.applied.revision + 1) -and
         (Read-Json $path).sounds.enabled -eq $false -and
-        $afterUndo -match '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
-        $afterUndo -match '"terminal_line_height"\s*:\s*1\.000000000001000000(?=\s*[,}])')
+        (Test-OriginalSettingsValues $afterUndo))
     $initial = $undo
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
@@ -278,6 +296,24 @@ function Invoke-Scenario {
     }
     $null = Wait-For 'App restored valid settings' { (Get-AppStatus).ui_font_size -eq 13.33 -and
         !( (Get-AppStatus).errors -like 'settings.json was not applied:*' ) }
+
+    $requested = if ($appearance -eq 'light') { 'Dark' } else { 'Light' }
+    $null = Invoke-AppDo 'app.welcome' @{}
+    $null = Wait-UiElement @{id="w-seg-$requested"} 'stable' 4000
+    $null = Invoke-UiClick @{id="w-seg-$requested"}
+    $null = Wait-For 'Welcome saved Appearance' { (Read-Json $path).appearance -ceq $requested.ToLowerInvariant() } 8
+    $welcome = [IO.File]::ReadAllText($path)
+    Check 'welcome-preserves-unedited-settings-values' (
+        (Test-OriginalSettingsValues $welcome) -and (Test-OriginalTypographyNeighbors $welcome))
+    $null = Save-StandShot 'welcome-after-appearance'
+    $null = Wait-UiElement @{id='w-seg-System'} 'stable' 4000
+    $null = Invoke-UiClick @{id='w-seg-System'}
+    $null = Wait-For 'Welcome removed Appearance' {
+        $null -eq (Read-Json $path).PSObject.Properties['appearance']
+    } 8
+    $welcome = [IO.File]::ReadAllText($path)
+    Check 'welcome-reset-preserves-unedited-settings-values' (
+        (Test-OriginalSettingsValues $welcome) -and (Test-OriginalTypographyNeighbors $welcome))
 
     Save-Json 'checks.json' $script:Checks
     $failed = @($script:Checks.GetEnumerator() | Where-Object { !$_.Value })
