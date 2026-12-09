@@ -2843,7 +2843,14 @@ impl CodeBlock {
                     fade_highlights(
                         highlights
                             .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
+                            .map(|(range, mut highlight)| {
+                                if highlight.font_weight.is_some()
+                                    && let Some(weight) = style.code_emphasis_weight()
+                                {
+                                    highlight.font_weight = Some(weight);
+                                }
+                                (range, InlineHighlight::from(highlight))
+                            })
                             .collect(),
                         node_cx.stream_fades(leaf_key),
                     ),
@@ -3048,7 +3055,7 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
-        highlight.font_weight = Some(FontWeight::BOLD);
+        highlight.font_weight = Some(node_cx.style.strong_weight().unwrap_or(FontWeight::BOLD));
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3071,7 +3078,14 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         let style = node_cx.style.inline_code_style();
         highlight = highlight.highlight(HighlightStyle {
             color: style.text.color,
-            font_weight: style.text.font_weight,
+            font_weight: if mark.bold && node_cx.style.strong_weight().is_some() {
+                node_cx
+                    .style
+                    .code_emphasis_weight()
+                    .or(highlight.font_weight)
+            } else {
+                style.text.font_weight
+            },
             font_style: style.text.font_style,
             underline: style.text.underline,
             strikethrough: style.text.strikethrough,

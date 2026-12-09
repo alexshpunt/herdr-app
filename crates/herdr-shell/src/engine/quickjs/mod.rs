@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use gpui::{App, AppContext as _, ClickEvent, Entity, Global, Subscription, WeakEntity, Window};
+use gpui::{App, AppContext as _, ClickEvent, Entity, Global, SharedString, Subscription, WeakEntity, Window};
 use rquickjs::{
     Array, Context as JsContext, Ctx, Error as JsError, Exception, FromJs, Function, Object,
     Persistent, Result as JsResult, Value,
@@ -6071,6 +6071,15 @@ globalThis.__gpui = (() => {
     return object;
   };
 
+  const textView = (id, text, format) => {
+    const view = element(__text_view(String(id), String(text), format));
+    view.typography = function (roles) {
+      __text_view_typography(this.__id, roles);
+      return this;
+    };
+    return view;
+  };
+
   const define = (name) => {
     methods[name] = function (...args) {
       __apply(this.__id, name, args);
@@ -7630,8 +7639,8 @@ globalThis.__gpui = (() => {
     },
     Textarea: { new: (state) => element(__textarea_element(state.__handle)) },
     TextView: {
-      html: (id, text) => element(__text_view(String(id), String(text), "html")),
-      markdown: (id, text) => element(__text_view(String(id), String(text), "markdown")),
+      html: (id, text) => textView(id, text, "html"),
+      markdown: (id, text) => textView(id, text, "markdown"),
     },
     AnsiRows: Object.assign((lines, options) => element(__ansi_rows(lines, options)), {
       inspect: (lines) => __ansi_rows_inspect(lines),
@@ -7892,6 +7901,25 @@ impl ShellRuntime {
                             policy: crate::scope::policy(),
                         },
                     )))
+                }),
+            )?;
+            let typography_runtime = runtime.clone();
+            globals.set(
+                "__text_view_typography",
+                Func::from(move |ctx: Ctx<'_>, id: SpecId, roles: Object<'_>| -> JsResult<()> {
+                    let typography = text_view_typography(&ctx, &roles)?;
+                    let runtime = upgrade(&typography_runtime, &ctx)?;
+                    let mut arena = runtime.arena_mut();
+                    if !matches!(
+                        arena.node(id).and_then(|node| node.component()),
+                        Some(Component::TextView(_))
+                    ) {
+                        return Err(Exception::throw_type(&ctx, "typography requires a TextView"));
+                    }
+                    runtime.push_op_checked(
+                        &ctx,
+                        arena.push_op(id, SpecOp::TextTypography(Rc::new(typography))),
+                    )
                 }),
             )?;
             let ansi_rows_runtime = runtime.clone();
@@ -9498,6 +9526,64 @@ fn ansi_row_strings(ctx: &Ctx<'_>, lines: Array<'_>) -> JsResult<Vec<String>> {
     Ok(rows)
 }
 
+fn positive_dip(ctx: &Ctx<'_>, value: f32, name: &str) -> JsResult<f32> {
+    if !value.is_finite() || value <= 0. {
+        return Err(Exception::throw_range(ctx, &format!("{name} must be finite and positive")));
+    }
+    Ok(value)
+}
+
+fn font_weight(ctx: &Ctx<'_>, value: f32, name: &str) -> JsResult<gpui::FontWeight> {
+    if !(1. ..=1000.).contains(&value) {
+        return Err(Exception::throw_range(ctx, &format!("{name} must be between 1 and 1000")));
+    }
+    Ok(gpui::FontWeight(value))
+}
+
+fn font_family(ctx: &Ctx<'_>, value: String, name: &str) -> JsResult<SharedString> {
+    if value.trim().is_empty() {
+        return Err(Exception::throw_type(ctx, &format!("{name} must not be empty")));
+    }
+    Ok(value.into())
+}
+
+fn font_role(ctx: &Ctx<'_>, role: &Object<'_>) -> JsResult<crate::spec::FontRole> {
+    Ok(crate::spec::FontRole {
+        family: font_family(ctx, role.get("family")?, "font role family")?,
+        size_dip: positive_dip(ctx, role.get("sizeDip")?, "font role sizeDip")?,
+        weight: font_weight(ctx, role.get("weight")?, "font role weight")?,
+        line_height_dip: role
+            .get::<_, Option<f32>>("lineHeightDip")?
+            .map(|value| positive_dip(ctx, value, "font role lineHeightDip"))
+            .transpose()?,
+    })
+}
+
+fn text_view_typography(
+    ctx: &Ctx<'_>,
+    roles: &Object<'_>,
+) -> JsResult<crate::spec::TextViewTypography> {
+    let optional_role = |key| -> JsResult<_> {
+        roles.get::<_, Option<Object<'_>>>(key)?
+            .as_ref()
+            .map(|role| font_role(ctx, role))
+            .transpose()
+    };
+    let optional_weight = |key| -> JsResult<_> {
+        roles.get::<_, Option<f32>>(key)?
+            .map(|value| font_weight(ctx, value, key))
+            .transpose()
+    };
+    Ok(crate::spec::TextViewTypography {
+        body: font_role(ctx, &roles.get("body")?)?,
+        headings: [optional_role("h1")?, optional_role("h2")?, optional_role("h3")?],
+        inline_code: optional_role("inlineCode")?,
+        block_code: optional_role("blockCode")?,
+        strong_weight: optional_weight("strongWeight")?,
+        code_emphasis_weight: optional_weight("codeEmphasisWeight")?,
+    })
+}
+
 fn ansi_rows_spec(
     ctx: &Ctx<'_>,
     lines: Array<'_>,
@@ -9508,17 +9594,6 @@ fn ansi_rows_spec(
             Exception::throw_type(ctx, &format!("AnsiRows {name} must be a hex color"))
         })
     };
-    let positive_pixels = |name| -> JsResult<f32> {
-        let value = options.get::<_, f64>(name)? as f32;
-        if !value.is_finite() || value <= 0.0 {
-            return Err(Exception::throw_range(
-                ctx,
-                &format!("AnsiRows {name} must be finite and positive"),
-            ));
-        }
-        Ok(value)
-    };
-
     let palette: Array<'_> = options.get("palette")?;
     if host_modules::array_len_within(ctx, &palette, 16)? != 16 {
         return Err(Exception::throw_range(ctx, "AnsiRows palette must have 16 colors"));
@@ -9547,10 +9622,25 @@ fn ansi_rows_spec(
         Vec::new()
     };
 
-    let font_family: String = options.get("fontFamily")?;
-    if font_family.trim().is_empty() {
-        return Err(Exception::throw_type(ctx, "AnsiRows fontFamily must not be empty"));
-    }
+    let (font, line_height, bold_weight) = if let Some(role) =
+        options.get::<_, Option<Object<'_>>>("role")?
+    {
+        let font = font_role(ctx, &role)?;
+        let line_height = font.line_height_dip.ok_or_else(|| {
+            Exception::throw_type(ctx, "AnsiRows role requires lineHeightDip")
+        })?;
+        let bold_weight = font_weight(ctx, options.get("boldWeight")?, "AnsiRows boldWeight")?;
+        (font, line_height, bold_weight)
+    } else {
+        let font = crate::spec::FontRole {
+            family: font_family(ctx, options.get("fontFamily")?, "AnsiRows fontFamily")?,
+            size_dip: positive_dip(ctx, options.get("fontSize")?, "AnsiRows fontSize")?,
+            weight: gpui::FontWeight::NORMAL,
+            line_height_dip: None,
+        };
+        let line_height = positive_dip(ctx, options.get("lineHeight")?, "AnsiRows lineHeight")?;
+        (font, line_height, gpui::FontWeight::SEMIBOLD)
+    };
 
     Ok(crate::spec::AnsiRowsSpec {
         lines,
@@ -9558,9 +9648,9 @@ fn ansi_rows_spec(
         foreground: parse_color(options.get("foreground")?, "foreground")?,
         palette,
         inverse_background: parse_color(options.get("inverseBackground")?, "inverseBackground")?,
-        font_family,
-        font_size: positive_pixels("fontSize")?,
-        line_height: positive_pixels("lineHeight")?,
+        font,
+        line_height,
+        bold_weight,
         clip_rows: options.get::<_, Option<bool>>("clipRows")?.unwrap_or(false),
         intrinsic_width: Default::default(),
     })
