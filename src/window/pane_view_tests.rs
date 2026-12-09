@@ -224,7 +224,7 @@ export default class Probe extends View {
         );
         assert_eq!(this.person.default_pane_view, default);
         let gui = this
-            .pane_view_options("b")
+            .pane_view_options("b", cx)
             .into_iter()
             .find(|v| v["id"] == "gui")
             .unwrap();
@@ -307,10 +307,10 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
             "address": address, "state":"live", "pid":17, "foreground":{"pid":pi["pid"]}, "keep":true,
             "status":"idle", "labels":{"herdr.pi":pi.to_string()}
         });
-        let gui_v2 = |this: &super::AppWindow, pane: &str| this.pane_view_options(pane).into_iter()
+        let gui_v2 = |this: &super::AppWindow, pane: &str, cx: &gpui::App| this.pane_view_options(pane, cx).into_iter()
             .find(|option| option["id"] == "gui-v2").expect("GUI v2 option for a Pi pane");
         let refused = |this: &mut super::AppWindow, pane: &str, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
-            let option = gui_v2(this, pane);
+            let option = gui_v2(this, pane, cx);
             let result = this.run_as("pane.view", json!({"view":"gui-v2", "pane":pane}), false, window, cx);
             assert_eq!(option["available"], false, "{option}");
             assert_eq!(option["reason"], result["error"], "{option}, {result}");
@@ -322,11 +322,13 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
         assert!(incompatible.contains("Stereo View") && incompatible.contains("Update"), "{incompatible}");
         std::fs::write(
             crate::mods::app_dir().join("mods/stereo-view/mod.json"),
-            r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2}"#,
+            r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2,"rpc_probe":1}"#,
         )
         .unwrap();
         this.sync_folders(window, cx);
-        assert_eq!(gui_v2(this, "local-pane")["available"], true);
+        let marked_noop = refused(this, "local-pane", window, cx);
+        assert!(marked_noop.contains("Stereo View"), "{marked_noop}");
+        assert_eq!(this.pane_view_mode("local-pane"), "tui");
 
         this.live.insert("t2".into(), record("t2", &pi));
         this.swapped.insert("local-pane".into(), "t2".into());
@@ -356,6 +358,49 @@ fn gui_v2_pane_admission(cx: &mut gpui::TestAppContext) {
         pi["rpcRefusal"] = json!(migration);
         this.live.insert("peer/t1".into(), record("peer/t1", &pi));
         assert_eq!(refused(this, "peer-pane", window, cx), peer);
+
+        pi["pid"] = json!(17);
+        pi.as_object_mut().unwrap().remove("rpcRefusal");
+        this.live.insert("t1".into(), record("t1", &pi));
+    });
+
+    let folder = crate::mods::app_dir().join("mods/stereo-view");
+    let source = folder.join("main.js");
+    let reload = |cx: &mut gpui::VisualTestContext, script| {
+        std::fs::write(&source, script).unwrap();
+        save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+        cx.run_until_parked();
+    };
+    let acknowledge = r#"import { View, div } from "gpui-kit";
+import { props, run } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    if (props().rpcProbe) cx.spawn(async () => { run("pane.view_result", {outcome:"ready", connected:true}); });
+  }
+  render() { return div(); }
+}
+"#;
+    reload(cx, acknowledge);
+    let probe_slot = super::rpc_recovery::PROBE_SLOT;
+    let (copy, generation) = view.update(cx, |this, cx| {
+        assert!(this.pane_view_options("local-pane", cx).into_iter()
+            .any(|option| option["id"] == "gui-v2" && option["available"] == true));
+        let probe = &this.copies[probe_slot];
+        assert!(!this.visible().1.iter().any(|(slot, _)| slot == probe_slot));
+        let script = probe.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        (probe.id, script.read(cx).application_generation_id().unwrap())
+    });
+
+    // A replacement may carry exactly the same manifest without answering.
+    // The vanished incarnation must not leave the control enabled.
+    reload(cx, "export default () => null;");
+    view.update_in(cx, |this, window, cx| {
+        this.run_from_copy(copy, Some(generation), "pane.view_result",
+            json!({"outcome":"ready", "connected":true}), window, cx);
+        let option = this.pane_view_options("local-pane", cx).into_iter()
+            .find(|option| option["id"] == "gui-v2").unwrap();
+        assert_eq!(option["available"], false, "{option}");
+        assert_eq!(this.pane_view_mode("local-pane"), "tui");
     });
 }
 
@@ -380,9 +425,13 @@ fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
         _ => Ok(json!({})),
     });
     let probe = r#"import { View, div } from 'gpui-kit';
-import { nextCommand, setShared } from 'herdr';
+import { nextCommand, props, run, setShared } from 'herdr';
 export default class Probe extends View {
   init(_, cx) {
+    if (props().rpcProbe) {
+      cx.spawn(async () => { run("pane.view_result", {outcome:"ready", connected:true}); });
+      return;
+    }
     cx.spawn(async () => {
       for (;;) {
         const command = await nextCommand();
@@ -396,7 +445,7 @@ export default class Probe extends View {
     let (view, cx) = open_window_on(cx, core, "stereo-view", probe,
         json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
     let manifest = crate::mods::app_dir().join("mods/stereo-view/mod.json");
-    std::fs::write(&manifest, r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2}"#).unwrap();
+    std::fs::write(&manifest, r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2,"rpc_probe":1}"#).unwrap();
     let mut pi = json!({"version":1, "pid":17, "session":"chat", "inspect":1, "rpcCapable":1, "rpcSaved":true,
         "node":"node", "request":"request.mjs", "hc":"hc", "socket":"/test/socket", "token":"test-token"});
     view.update_in(cx, |this, window, cx| {
@@ -405,6 +454,10 @@ export default class Probe extends View {
         this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
             "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.rpc_probe_ready(cx));
         let default = this.person.default_pane_view;
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result, json!({"ok":true}));
@@ -537,7 +590,7 @@ export default class Probe extends View {
         assert_eq!(this.person.default_pane_view, default);
         assert!(!this.visible().1.iter().any(|(slot, _)| slot == "a#view"));
         let gui = this
-            .pane_view_options("a")
+            .pane_view_options("a", cx)
             .into_iter()
             .find(|v| v["id"] == "gui")
             .unwrap();

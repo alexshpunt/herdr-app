@@ -8,6 +8,7 @@ const RECOVERY_BUTTON_BORDER: f32 = 2.;
 const NO_RENDERER: &str = "GUI v2 renderer unavailable";
 const NO_REPLY: &str = "GUI v2 did not respond to the TUI switch";
 const WARMING_EXPIRED: &str = "GUI v2 is still connecting to Pi";
+pub(super) const PROBE_SLOT: &str = "#stereo-rpc-probe";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Target {
@@ -16,7 +17,7 @@ pub(super) struct Target {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct RendererGeneration {
+pub(super) struct RendererGeneration {
     copy: u64,
     generation: u64,
 }
@@ -73,6 +74,105 @@ enum Stage {
 }
 
 impl AppWindow {
+    fn rpc_probe_folder(&self) -> Option<&Found> {
+        self.view_mod("stereo-view").filter(|folder| {
+            folder.hint.rpc_probe == Some(1) && folder.hint.supports_rpc_return_results()
+        })
+    }
+
+    /// One offscreen copy runs Stereo's probe, without starting Pi or attaching a route.
+    pub(super) fn sync_rpc_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let supported = self.rpc_probe_folder().is_some();
+        if self.copies.contains_key(PROBE_SLOT) == supported {
+            return false;
+        }
+        self.rpc_ready_probe = None;
+        if supported {
+            let copy = self.load(
+                Instance {
+                    name: "stereo-view".into(),
+                    props: json!({"view":"gui-v2", "rpcProbe":true}),
+                },
+                window,
+                cx,
+            );
+            self.copies.insert(PROBE_SLOT.into(), copy);
+        } else {
+            self.remove_copy(PROBE_SLOT, window, cx);
+        }
+        true
+    }
+
+    /// Without the App file watcher, the regular folder scan also leaves the
+    /// previous source behind when an embedded dependency changes.
+    pub(super) fn refresh_unwatched_rpc_probe(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_events.is_some() || !self.copies.contains_key(PROBE_SLOT) {
+            return;
+        }
+        let Some(folder) = self.rpc_probe_folder() else {
+            return;
+        };
+        let stamp = crate::files::mod_stamp(&folder.dir);
+        let previous = self
+            .mod_stamps
+            .borrow_mut()
+            .insert("stereo-view".into(), stamp.clone());
+        if previous.as_ref() != Some(&stamp) {
+            self.remove_copy(PROBE_SLOT, window, cx);
+        }
+    }
+
+    fn rpc_probe_generation(&self, cx: &App) -> Option<RendererGeneration> {
+        let folder = self.rpc_probe_folder()?;
+        let copy = self.copies.get(PROBE_SLOT)?;
+        if copy.error.is_some() {
+            return None;
+        }
+        if let Some(revision) = self
+            .file_events
+            .as_ref()
+            .and_then(|events| events.revision(&folder.dir))
+            && copy.source_revision != Some(revision)
+        {
+            return None;
+        }
+        let renderer = copy.renderer_generation(cx)?;
+        (copy.rpc_return_v2_generation == Some(renderer.generation)).then_some(renderer)
+    }
+
+    pub(super) fn rpc_probe_ready(&self, cx: &App) -> bool {
+        self.rpc_ready_probe.is_some() && self.rpc_ready_probe == self.rpc_probe_generation(cx)
+    }
+
+    // Only the hidden copy's own reply attests to its current loaded incarnation.
+    fn apply_rpc_probe_ready(
+        &mut self,
+        renderer: RendererGeneration,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .copies
+            .get(PROBE_SLOT)
+            .is_none_or(|copy| copy.id != renderer.copy)
+        {
+            return false;
+        }
+        if self.rpc_probe_generation(cx) == Some(renderer) {
+            let ready = connected.then_some(renderer);
+            if self.rpc_ready_probe != ready {
+                self.rpc_ready_probe = ready;
+                self.publish_model(cx);
+                cx.notify();
+            }
+        }
+        true
+    }
+
     fn rpc_recovery_target(&self, pane: &str) -> Option<Target> {
         let address = self.pane_view_address(pane)?;
         let route = crate::agents::rpc_pane(self.live.get(&address)?)?;
@@ -240,12 +340,19 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let renderer = RendererGeneration { copy, generation };
+        if args["outcome"] == "ready"
+            && let Some(connected) = args["connected"].as_bool()
+        {
+            self.apply_rpc_probe_ready(renderer, connected, cx);
+            return;
+        }
         let (Some(request), Some(outcome)) =
             (Self::arg(args, "request"), Self::arg(args, "outcome"))
         else {
             return;
         };
-        let renderer = Some(RendererGeneration { copy, generation });
+        let renderer = Some(renderer);
         let Some((pane, target)) = self.rpc_recovery.iter().find_map(|(pane, entry)| {
             (entry.renderer == renderer && matches!(&entry.stage, Stage::Graceful { request: pending } if request == pending)
                 && self.rpc_renderer(pane, cx) == renderer)

@@ -562,6 +562,7 @@ pub struct AppWindow {
     view_gates: RefCell<HashMap<String, ViewGate>>,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
+    rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     focused_view_mode: Option<String>,
     /// The height each pane's header mod asked for with `pane.header_height` (pane → px).
     /// Not saved; it ends with the mod copy that asked (see `remove_copy`).
@@ -736,6 +737,7 @@ impl AppWindow {
             view_gates: RefCell::new(HashMap::new()),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
+            rpc_ready_probe: None,
             focused_view_mode: None,
             header_heights: HashMap::new(),
             footer_heights: HashMap::new(),
@@ -1703,7 +1705,7 @@ impl AppWindow {
     /// tab) and overlays stay.
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone: Vec<_> = self.copies.keys().filter(|s| {
-            self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
+            s.as_str() != rpc_recovery::PROBE_SLOT && self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
         }).cloned().collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
@@ -1992,7 +1994,7 @@ impl AppWindow {
         // inactive stack child, a hidden column, a pane in another tab), so it
         // keeps its place; only shown slots start a copy. Gone or changed: dropped.
         let owned = self.owned_mods();
-        let gone: Vec<_> = self.copies.iter().filter(|(slot, copy)| owned.get(*slot).is_none_or(|inst| *inst != copy.inst)).map(|(slot, _)| slot.clone()).collect();
+        let gone: Vec<_> = self.copies.iter().filter(|(slot, copy)| slot.as_str() != rpc_recovery::PROBE_SLOT && owned.get(*slot).is_none_or(|inst| *inst != copy.inst)).map(|(slot, _)| slot.clone()).collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
         }
@@ -2009,6 +2011,7 @@ impl AppWindow {
                 self.copies.insert(slot, copy);
             }
         }
+        self.sync_rpc_probe(window, cx);
         self.prune_rpc_recovery(window, cx);
         // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
         // that starts it (on the first show of its pane there is no copy before).
@@ -2189,7 +2192,7 @@ impl AppWindow {
         Some(Instance { name: view.name, props: json!({ "pane": n.id, "terminal": terminal, "view": "gui" }) })
     }
 
-    fn pane_view_options(&self, pane: &str) -> Vec<Value> {
+    fn pane_view_options(&self, pane: &str, cx: &App) -> Vec<Value> {
         let mut views = vec![json!({"id": "tui", "label": "TUI", "available": true, "reason": null})];
         views.extend(self.pane_views_for(pane).into_iter().map(|(view, matches)| {
             let failed = view.id() == "gui" && self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
@@ -2210,7 +2213,7 @@ impl AppWindow {
             && let Some(record) = self.live.get(&address)
         {
             if crate::agents::pi_label(record).is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
-                let reason = self.gui_v2_unavailable(pane, &address, record);
+                let reason = self.gui_v2_unavailable(pane, &address, record, cx);
                 views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": reason.is_none(), "reason": reason}));
             }
         }
@@ -2218,7 +2221,7 @@ impl AppWindow {
     }
 
     /// The same admission check for the menu, the explicit command and the shortcut.
-    fn gui_v2_unavailable(&self, pane: &str, address: &str, record: &Value) -> Option<String> {
+    fn gui_v2_unavailable(&self, pane: &str, address: &str, record: &Value, cx: &App) -> Option<String> {
         if let Some(reason) = gui_v2_transition(record) { return Some(reason.to_owned()); }
         // Selecting the active view is a no-op, not a new handoff.
         if crate::agents::rpc_pane(record).is_some() { return None; }
@@ -2229,8 +2232,7 @@ impl AppWindow {
             return Some("Wait for the current view change.".into());
         }
         let label = crate::agents::pi_label(record);
-        let renderer = self.view_mod("stereo-view")
-            .is_some_and(|view| view.hint.supports_rpc_return_results());
+        let renderer = self.rpc_probe_ready(cx);
         gui_v2_start_unavailable(address, record, label.as_ref(), renderer).map(str::to_owned)
     }
 
@@ -2467,7 +2469,8 @@ impl AppWindow {
         let results_v2 = copy.read_rpc_return_contract(&folder.dir);
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
-                if self.file_events.is_none() {
+                let probe = copy.inst.name == "stereo-view" && copy.inst.props["rpcProbe"] == true;
+                if self.file_events.is_none() && !probe {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
                 if copy.inst.props["view"] == "gui-v2" && let Some(view) = root.read(cx).script_view().cloned() {
@@ -2534,7 +2537,7 @@ impl AppWindow {
     /// The global settings the mods running in this window declare (`modSettings()`): a mod that is not
     /// loaded has no page in Settings, so a setting never shows for something that cannot read it.
     fn mod_settings_snapshot(&self) -> Value {
-        let loaded: BTreeSet<&str> = self.copies.values().filter(|copy| copy.root.is_some()).map(|copy| copy.inst.name.as_str()).collect();
+        let loaded: BTreeSet<&str> = self.copies.iter().filter(|(slot, copy)| slot.as_str() != rpc_recovery::PROBE_SLOT && copy.root.is_some()).map(|(_, copy)| copy.inst.name.as_str()).collect();
         mods::mod_settings_declarations(self.folders.iter().filter(|(id, _)| loaded.contains(id.as_str())).map(|(id, found)| (id.as_str(), &found.hint)))
     }
 
@@ -2597,7 +2600,7 @@ impl AppWindow {
                         "status": m.status(addr).filter(|_| exit.is_none()), "app": a.and_then(|a| a.app.clone()),
                         "program": self.program(addr), "pi_session": exit.map(|e| &e.session),
                         "focused": focused, "zoomed": zoomed, "movable": false,
-                        "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id),
+                        "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id, cx),
                     }));
                     if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
@@ -2625,7 +2628,7 @@ impl AppWindow {
             let cwd = (if self.shows_agent() { self.shown_agent() } else { m.address_of(&pane) }).and_then(|a| self.cwds.get(&a).cloned());
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.focused_agent(), "cwd": cwd,
-                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane) }))
+                "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane, cx) }))
         });
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
@@ -4789,7 +4792,7 @@ impl AppWindow {
                 let toggle_from_gui = requested == Some("toggle") && self.pane_view_mode(&pane) == "gui";
                 let wants_gui_v2 = requested == Some("gui-v2") || (requested == Some("toggle") && !toggle_from_gui);
                 let use_gui_v2 = if wants_gui_v2 {
-                    match self.gui_v2_unavailable(&pane, &address, record) {
+                    match self.gui_v2_unavailable(&pane, &address, record, cx) {
                         None => true,
                         Some(reason) if requested == Some("gui-v2") => return self.fail(reason),
                         Some(_) => false,
@@ -6524,6 +6527,9 @@ impl AppWindow {
             copy.error = error;
         }
         self.prune_rpc_recovery(window, cx);
+        if edited.contains("stereo-view") {
+            self.publish_model(cx);
+        }
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
@@ -6614,6 +6620,7 @@ impl AppWindow {
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
+        self.refresh_unwatched_rpc_probe(window, cx);
         if added || removed || view_changed {
             self.option_projection_dirty = true;
         }
@@ -6651,7 +6658,8 @@ impl AppWindow {
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
+        let probe_changed = self.sync_rpc_probe(window, cx);
+        if probe_changed || !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -8311,23 +8319,26 @@ fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Va
     if address.contains('/') || record["labels"]["herdr.launch-target"] == "ssh" {
         return Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI.");
     }
-    // The local Pi's PID identifies a shell-hosted chat without guessing which
-    // wording its installed orchestration revision used.
-    let shell_hosted = pi.and_then(|label| label["pid"].as_u64())
-        .zip(record["pid"].as_u64())
-        .is_some_and(|(pi, root)| pi != root);
-    if shell_hosted {
-        return Some("This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions.");
+    if matches!(record["state"].as_str(), Some("asleep" | "waking")) {
+        return Some("Wake Pi before switching to GUI v2.");
+    }
+    const STARTING: &str = "Wait for Pi to start, or reload Pi to load the Herdr integration.";
+    let Some(pi) = pi else { return Some(STARTING); };
+    let (Some(pid), Some(root)) = (pi["pid"].as_u64(), record["pid"].as_u64()) else { return Some(STARTING); };
+    if pid != root {
+        // A kept restart can retain the old label and foreground sample. Core
+        // clears its report until the new process starts reporting.
+        if record["state"] == "live" && record["reported"] != false
+            && record["foreground"]["pid"].as_u64() == Some(pid) {
+            return Some("This Pi is running inside a shell. Update the local Herdr Core, then save this chat, quit Pi and reopen it from Previous sessions.");
+        }
+        return Some(STARTING);
     }
     if !renderer {
         return Some("Update or install Stereo View in the Herdr App to use GUI v2.");
     }
-    let Some(pi) = pi else { return Some("Wait for Pi to start, or reload Pi to load the Herdr integration."); };
     if let Some(reason) = pi["rpcRefusal"].as_str().filter(|s| !s.is_empty()) {
         return Some(reason);
-    }
-    if record["state"] == "asleep" || record["state"] == "waking" {
-        return Some("Wake Pi before switching to GUI v2.");
     }
     if record["keep"] != true { return Some("Open the saved session in a new Herdr pane to use GUI v2."); }
     if pi["rpcCapable"] != 1 {
@@ -9057,6 +9068,7 @@ mod tests {
         assert_eq!(reason(&record, &pi, true), None);
         pi["pid"] = json!(18);
         pi["rpcRefusal"] = json!("GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.");
+        record["foreground"]["pid"] = pi["pid"].clone();
         for renderer in [true, false] {
             let migration = reason(&record, &pi, renderer).unwrap();
             assert!(migration.contains("save") && migration.contains("quit") && migration.contains("Previous sessions"), "{migration}");
@@ -9067,6 +9079,19 @@ mod tests {
         record["labels"] = json!({"herdr.launch-target": "ssh"});
         assert_eq!(reason(&record, &pi, true),
             Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
+    }
+
+    #[test]
+    fn direct_pi_waits_for_a_current_label_after_core_restarts_it() {
+        use serde_json::json;
+        let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
+        let mut record = json!({"pid":18,"foreground":{"pid":17},"state":"waking","keep":true,"reported":false,"status":"idle"});
+        let reason = |record: &serde_json::Value| super::gui_v2_start_unavailable("t1", record, Some(&pi), true).unwrap();
+        assert!(reason(&record).contains("Wake Pi"));
+        record["state"] = json!("live");
+        assert!(reason(&record).contains("Wait for Pi to start"));
+        record["foreground"]["pid"] = json!(18);
+        assert!(reason(&record).contains("Wait for Pi to start"));
     }
 
     #[test]

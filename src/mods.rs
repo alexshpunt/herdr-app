@@ -484,6 +484,9 @@ pub struct Hint {
     /// timeout from an unavailable renderer; older manifests may omit it.
     #[serde(default)]
     pub rpc_return_result_version: Option<u32>,
+    /// The view can run a route-free GUI v2 probe and acknowledge its loaded copy.
+    #[serde(default)]
+    pub rpc_probe: Option<u32>,
     /// Global settings the mod adds to App Settings (`modSettings()`): `{ storage, schema }`.
     #[serde(default)]
     pub settings: Value,

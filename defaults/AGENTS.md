@@ -1037,7 +1037,9 @@ The main ones:
   the focused pane; the choice is kept in the terminal label `herdr.view`. Switching
   a pane does not change `settings.json` or `default_pane_view`. Terminals without a
   view label use that default, initially `tui`; an unavailable GUI falls back to the
-  terminal without changing the choice, also while `herdr.view.unavailable` is set),
+  terminal without changing the choice, also while `herdr.view.unavailable` is set.
+  Before starting a new GUI v2 handoff, the App checks that the installed
+  Stereo View can load its GUI v2 composer and answer the renderer probe),
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
