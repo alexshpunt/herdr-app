@@ -581,6 +581,7 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
     let mut window = None;
     let mut started_wall = (clocks.wall)();
     let mut started_cpu = (clocks.cpu)();
+    let mut reported = false;
 
     move || {
         if scope::current_application_generation()
@@ -597,9 +598,11 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
             window = Some(current);
             started_wall = (clocks.wall)();
             started_cpu = (clocks.cpu)();
+            reported = false;
         }
 
-        let budget = match scope::current_phase() {
+        let phase = scope::current_phase();
+        let budget = match phase {
             Some(ScopePhase::Render | ScopePhase::Layout) => budgets.render,
             Some(ScopePhase::Event | ScopePhase::Task) => budgets.event,
             None => budgets.detached,
@@ -611,13 +614,38 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
         if wall <= budget {
             return false;
         }
-        if wall > budget.saturating_mul(WALL_CAP_FACTOR) {
-            return true;
+        let read_cpu = || {
+            started_cpu
+                .zip((clocks.cpu)())
+                .map(|(started, now)| now.saturating_sub(started))
+        };
+        let wall_cap_hit = wall > budget.saturating_mul(WALL_CAP_FACTOR);
+        let (reason, cpu) = if wall_cap_hit {
+            ("wall_cap", None)
+        } else {
+            match read_cpu() {
+                Some(cpu) if cpu > budget => ("cpu", Some(cpu)),
+                Some(_) => return false,
+                None => ("cpu_clock_unavailable", None),
+            }
+        };
+        if !reported && let Some(phase @ (ScopePhase::Render | ScopePhase::Layout)) = phase {
+            reported = true;
+            let policy = scope::current_policy();
+            tracing::warn!(
+                target: crate::metrics::RENDER_INTERRUPT_TARGET,
+                phase = phase.as_str(),
+                mod_id = policy.as_deref().and_then(crate::policy::Policy::diagnostic_name),
+                view_id = scope::current_view().map(|view| view.entity_id().as_u64()),
+                budget_kind = "render",
+                budget_us = budget.as_micros() as u64,
+                cpu_us = (if wall_cap_hit { read_cpu() } else { cpu }).map(|time| time.as_micros() as u64),
+                wall_us = wall.as_micros() as u64,
+                reason,
+                "Script render deadline interrupted"
+            );
         }
-        match (started_cpu, (clocks.cpu)()) {
-            (Some(started), Some(now)) => now.saturating_sub(started) > budget,
-            _ => true,
-        }
+        true
     }
 }
 

@@ -41,6 +41,9 @@
 
 use std::{cell::Cell, time::{Duration, Instant}};
 
+/// Tracing target for a script view interrupted by its render or layout deadline.
+pub const RENDER_INTERRUPT_TARGET: &str = "gpui_shell::script::render_interrupt";
+
 /// A reading of the runtime's counters.
 ///
 /// Values are a snapshot taken at the moment
