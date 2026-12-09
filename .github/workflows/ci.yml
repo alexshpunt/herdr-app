@@ -217,7 +217,7 @@ jobs:
         if: matrix.platform == 'linux-x86_64'
         run: |
           bun run lint:typography
-          bun test scripts/typography.test.mjs
+          bun test scripts/typography.test.mjs scripts/typography-rust-review.test.mjs
       - name: Check browser targets
         if: matrix.platform == 'linux-x86_64'
         run: bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs

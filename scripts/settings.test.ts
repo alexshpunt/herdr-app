@@ -820,6 +820,30 @@ test("Settings paints a key tail and a literal update log in Code, leaving prose
   } finally { record = false; }
 });
 
+test("native Settings specimens include the key mask", async () => {
+  const Keys = loadWithStubs(keysSource, "export class", {
+    KEYS_PAGE: {}, KEYS_OPERATIONS: [], ICON: 14, I: (name: string) => name,
+  });
+  class Controls { start() {} title() { return makeElement(); } }
+  record = true;
+  try {
+    for (const name of ["TypographyControls.js", "TypographyFrameControls.js"]) {
+      const source = await readFile(new URL(`../tools/stand/${name}`, import.meta.url), "utf8");
+      const body = source.replace(/^import .*;\n/gm, "").replace("export default class", "return class");
+      const Specimen = new Function("View", "div", "h_flex", "v_flex", "theme", "uiSize", "Settings", "ExtensionKeysPage", "PiProjectControls", body)(
+        class {}, makeElement, makeElement, makeElement, values.theme, herdrUi.uiSize,
+        Settings, Keys, Controls,
+      );
+      const specimen = new Specimen();
+      specimen.init({}, {});
+      const tree = specimen.render();
+      const mask = [...renderedItems(tree)].find((item): item is Rendered =>
+        typeof item !== "string" && item.items.includes("•••• 7K2P"));
+      expect(mask?.typeStyle).toMatchObject({ font_family: herdrUi.typography("settings.code").family });
+    }
+  } finally { record = false; }
+});
+
 test("Sleep after edits the shown unit, stores whole seconds and preserves the machine target", async () => {
   resetDisk("{}");
   sleepSeconds = 120;
