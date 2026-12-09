@@ -21,6 +21,7 @@ test('handoff ignores saved bindings and finished work, but blocks waits and unk
   assert.equal(paneHandoffBlocker(events(task, { kind: 'agent wait' })), 'background-wait');
   assert.equal(paneHandoffBlocker(events({ paneHandoff: 'unknown' })), 'pending-work');
 });
+
 test('a non-waking bound task remains visible but is not pending work for sleep', () => {
   const task = { kind: 'task', summary: 'Bound task LPT-1 [In Progress]', state: 'In Progress', wakes: false, startedAt: 1 };
   const events = (...items) => ({ emit(_name, request) { items.forEach(item => request.add(item)); } });

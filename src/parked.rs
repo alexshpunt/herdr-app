@@ -537,7 +537,7 @@ fn valid_park_args(args: &Value) -> Res<(&str, u64, &str, u64)> {
     Ok((terminal, pid, session, revision))
 }
 
-/// What the agent's pending-work list holds that is still running.
+/// Unfinished work that blocks parking; a non-waking task binding is saved in the session.
 fn pending_items(snapshot: &Value) -> Vec<Value> {
     let now = now_ms();
     snapshot["pending"]

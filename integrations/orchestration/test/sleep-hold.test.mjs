@@ -3,7 +3,7 @@ import test from 'node:test';
 import { hasPendingWork } from '../pending.mjs';
 import { createSleepHold } from '../sleep-hold.mjs';
 
-test('all unfinished publisher entries hold sleep, even beyond timeline limits', () => {
+test('unfinished work holds sleep even beyond timeline limits', () => {
   const events = { emit(_event, request) {
     for (let i = 0; i < 50; i++) request.add({ endedAt: 1 });
     request.add({ kind: 'question', state: 'awaiting answer' });
@@ -28,6 +28,7 @@ test('a bound task stays visible without holding sleep, while other work holds i
   assert.deepEqual(changes, [false, true]);
   await hold.shutdown();
 });
+
 test('holds during a turn and pending work, clears on completion and shutdown', async () => {
   let pending = false;
   const changes = [];

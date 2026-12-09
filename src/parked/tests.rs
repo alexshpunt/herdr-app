@@ -545,6 +545,7 @@ fn park_refuses_task_items_that_might_wake() {
         assert_eq!(world.park(args()).unwrap_err().data["reason"], "pending");
     }
 }
+
 #[test]
 fn park_refuses_a_hung_child_whose_pi_does_not_answer() {
     let world = world();

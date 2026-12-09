@@ -8,6 +8,7 @@ function unfinishedWork(events, read, purpose) {
 export function hasPendingWork(events) {
   let pending = false;
   unfinishedWork(events, item => {
+    // A task binding survives in the session but cannot wake it.
     if (item.kind !== 'task' || item.wakes !== false) pending = true;
   });
   return pending;
