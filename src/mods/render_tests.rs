@@ -155,6 +155,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("layouts".into(), json!(crate::window::shipped_layouts())),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), crate::settings::Settings::default().mod_settings().unwrap()),
+        ("typography".into(), serde_json::to_value(&*crate::ui_scale::typography()).unwrap()),
         ("modSettings".into(), json!([])),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
         ("updates".into(), update),
@@ -264,6 +265,9 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         let seconds = options["sleep_after"].as_u64().unwrap_or(900);
         Ok(std::future::ready(Ok(to_host(&json!({"sleep_after": seconds})))))
     });
+    module = module.async_function("fontSettings", |_| Ok(async {
+        Ok(to_host(&json!({"preferences": {}, "typography": &*crate::ui_scale::typography()})))
+    }));
     module = module.async_function("terminalSleepOptions", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));

@@ -146,6 +146,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "agent": true
     });
 
+    let fixture: Value = serde_json::from_str(include_str!("../docs/fixtures/typography.json")).unwrap();
+    let typography = fixture["snapshot"].clone();
     let sync_values: Vec<(&str, Value)> = vec![
         ("home", json!("/fixture")),
         ("appHome", json!("/fixture/app")),
@@ -289,6 +291,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
+        ("typography", typography.clone()),
         ("modSettings", json!([])),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
@@ -417,6 +420,7 @@ export const uiText = Object.freeze({
     }
 
     let async_replies: Vec<(&str, Value)> = vec![
+        ("fontSettings", json!({"preferences": {}, "typography": typography})),
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
         ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
         ("readTextFile", json!("{}")),

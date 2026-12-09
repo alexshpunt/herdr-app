@@ -14,6 +14,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `Fixture.ps1` | One isolated world per run: private Windows Core, private WSL Core `fixture-wsl`, inert Pi agents, an App home from a pinned plugins archive, preflight proofs of isolation. |
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
+| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `probe-*.ps1`, `probe-wsl.py`, `pi-stub.*`, `inert-*` | The WSL Core and the inert Pi agents, and the checks that they are isolated and credential-free. |
 
@@ -32,6 +33,8 @@ bash tools/stand/stand.sh run stand-dark-set-1 settings main
 `run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
 
 The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. The fixture Cores are the pinned binaries in `C:\Users\user\herdr-fixture-core` and `/home/user/herdr-fixture-core`.
+
+Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances.
 
 A run takes about three minutes. Two scenarios (or four) run at once on separate desktops.
 
