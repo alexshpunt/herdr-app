@@ -184,9 +184,7 @@ fn undo_restores_legacy_font_values_exactly_without_rewinding_other_settings() {
 
     // A restart creates a new editor. It cannot authorize the legacy restoration.
     assert!(FontEditor::default().apply(&path, &draft, &before).is_err());
-    let mut intervening = load_person_file(&path).unwrap();
-    intervening.zoom = 1.25;
-    crate::settings::write_person_file(&path, &intervening).unwrap();
+    crate::settings::write_person_file(&path, |person| person.zoom = 1.25).unwrap();
 
     editor.apply(&path, &draft, &before).unwrap().unwrap();
     let restored: RawFields =
