@@ -3480,7 +3480,7 @@ mod tests {
     fn thumb_release_is_seen_even_if_capture_stops_propagation(cx: &mut TestAppContext) {
         struct Root(TestHandle);
         impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
                 use gpui::InteractiveElement as _;
                 div()
                     .relative()
