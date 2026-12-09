@@ -1154,11 +1154,11 @@ impl Element for TextView {
                 // a scrolling code block) in the bubble phase.
                 this.size_full()
                     .when(!self.selectable, |this| {
-                        this.tab_stop(true).on_mouse_down(gpui::MouseButton::Left, {
+                        this.tab_stop(true).capture_any_mouse_down({
                             let focus_handle = focus_handle.clone();
-                            move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-                                // Descendants handle the event first and retain their focus.
-                                if !focus_handle.contains_focused(window, cx) {
+                            move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                                // Focus the document first; a child can then take focus in the bubble phase.
+                                if event.button == gpui::MouseButton::Left {
                                     focus_handle.focus(window, cx);
                                 }
                             }
@@ -2172,10 +2172,13 @@ mod tests {
     fn scroll_lease_keys_reuse_static_name_on_repeated_layouts(cx: &mut TestAppContext) {
         let state = cx.new(|cx| TextViewState::markdown("text", cx));
         let id = state.entity_id();
+        let mut first_pointer = None;
         for _ in 0..1000 {
             match super::scroll_lease_id(id) {
                 gpui::ElementId::NamedInteger(name, number) => {
-                    assert_eq!(name.as_ptr(), "text-view-scroll-lease".as_ptr());
+                    assert_eq!(name.as_ref(), "text-view-scroll-lease");
+                    let pointer = name.as_ptr();
+                    assert_eq!(*first_pointer.get_or_insert(pointer), pointer);
                     assert_eq!(number, id.as_u64());
                 }
                 other => panic!("lease key must use the allocation-free variant: {other:?}"),
@@ -2254,6 +2257,10 @@ mod tests {
         cx.simulate_keystrokes("x");
         let value = root.read_with(cx, |root, cx| root.input.read(cx).value().to_string());
         assert!(value.contains('x'), "input retained focus: {value}");
+        cx.simulate_click(point(px(20.), px(170.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(state.read(cx).focus_handle().is_focused(window), "clicking the document returns focus");
+        });
     }
 
     #[gpui::test]
