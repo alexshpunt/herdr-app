@@ -1223,6 +1223,15 @@ impl Element for TextView {
                     ),
                 )
             })
+            // Paint above the document without changing its layout or capturing input.
+            .when(
+                self.scrollable && !self.selectable
+                    && focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                |this| this.child(
+                    div().absolute().inset_0().border_2()
+                        .border_color(crate::Theme::global(cx).tokens.colors.ring),
+                ),
+            )
             .refine_style(&self.style)
             .into_any_element();
         let layout_id = el.request_layout(window, cx);
