@@ -17,13 +17,24 @@ pub(crate) const CHAT_LINE: f32 = 1.55;
 pub(crate) const ACTIVITY_LINE: f32 = 1.45;
 pub(crate) const CODE_LINE: f32 = 1.45;
 
-pub(crate) const INTERFACE_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=16.5;
-pub(crate) const TERMINAL_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=72.0;
-pub(crate) const GRID_FACTOR_RANGE: std::ops::RangeInclusive<f32> = 0.8..=2.0;
-pub(crate) const WEIGHT_RANGE: std::ops::RangeInclusive<u16> = 100..=900;
+const INTERFACE_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=16.5;
+const TERMINAL_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=72.0;
+const GRID_FACTOR_RANGE: std::ops::RangeInclusive<f32> = 0.8..=2.0;
+const WEIGHT_RANGE: std::ops::RangeInclusive<u16> = 100..=900;
 // The Fonts stand uses these bounds for newly editable text categories.
 const TEXT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=24.0;
 const TEXT_LINE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=2.0;
+
+pub(crate) fn editor_limits() -> Value {
+    let bounds = |range: &std::ops::RangeInclusive<f32>| [*range.start(), *range.end()];
+    serde_json::json!({
+        "interfaceSize": bounds(&INTERFACE_SIZE_RANGE),
+        "terminalSize": bounds(&TERMINAL_SIZE_RANGE),
+        "textSize": bounds(&TEXT_SIZE_RANGE),
+        "terminalLine": bounds(&GRID_FACTOR_RANGE),
+        "textLine": bounds(&TEXT_LINE_RANGE),
+    })
+}
 
 pub(crate) fn clamp_grid_factor(value: f32) -> f32 {
     value.clamp(*GRID_FACTOR_RANGE.start(), *GRID_FACTOR_RANGE.end())
@@ -240,7 +251,11 @@ impl FontPreferences {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FontSettingsRequest {
+    Show {
+        open: bool,
+    },
     Read,
+    Families,
     Preview {
         #[serde(deserialize_with = "editor_preferences")]
         draft: FontPreferences,

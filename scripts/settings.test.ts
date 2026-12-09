@@ -2,10 +2,12 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { herdrUi } from "./herdr-ui-fixture";
 import { modelChoices, currentModelLabel } from "../defaults/frame/settings/models.js";
+import * as fontModel from "../defaults/frame/settings/fonts-model.js";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 const workflowSource = await readFile(new URL("../defaults/frame/settings/workflow.js", import.meta.url), "utf8");
+const fontsSource = await readFile(new URL("../defaults/frame/settings/fonts-page.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;
@@ -51,7 +53,7 @@ type Rendered = {
   items: (Rendered | string)[];
   id?: string;
   click?: (event: unknown, cx: unknown) => void;
-  key?: (event: { key: string }, cx: unknown) => void;
+  key?: (event: { key: string; modifiers?: { control?: boolean; platform?: boolean; shift?: boolean } }, cx: unknown) => void;
   outside?: (event: unknown, cx: unknown) => void;
   input?: TestInput;
   tooltipText?: string;
@@ -65,7 +67,7 @@ function recordElement(input?: TestInput) {
         if (method === "id" && !target.id) return (id: string) => { target.id = id; return proxy; };
         return Reflect.get(target, method);
       }
-      if (method === "child") return (item: Rendered | string) => { node.items.push(item); return proxy; };
+      if (method === "child" || method === "content") return (item: Rendered | string) => { node.items.push(item); return proxy; };
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
@@ -101,6 +103,7 @@ const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 type InputEvent = "focus" | "blur" | "submit" | "change";
 class TestInput {
+  focused = false;
   text = "";
   selection = { start: 0, end: 0 };
   handlers: Partial<Record<InputEvent, (event: unknown, cx: unknown) => void>> = {};
@@ -109,11 +112,10 @@ class TestInput {
   set_value(text: string) { this.text = text; }
   value() { return this.text; }
   set_selected_range(range: typeof this.selection) { this.selection = range; }
+  focus() { this.focused = true; }
 }
 
 class TestTextarea extends TestInput {
-  focused = false;
-  focus() { this.focused = true; }
   rows: [number, number] | undefined;
   set_auto_grow(min: number, max: number) { this.rows = [min, max]; }
 }
@@ -133,7 +135,7 @@ const values: Record<string, any> = {
   h_flex: makeElement,
   v_flex: makeElement,
   svg: makeElement,
-  Popup: { new: makeElement },
+  Popup: { new: (_id: string, trigger: Rendered) => makeElement().child(trigger) },
   InputState: { new: () => new TestInput() },
   Input: { new: (state: TestInput) => record ? recordElement(state) : element },
   TextareaState: { new: () => new TestTextarea() },
@@ -194,14 +196,17 @@ function loadWithStubs(source: string, exportedClass: string, bindings: Record<s
 const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelChoices, currentModelLabel });
 // The schema-drawn pages (Pi extensions, mod pages) have their own tests; here they are inert stand-ins.
 class InertPage {
+  chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
   start() {}
   navGroups() { return []; }
   owns() { return false; }
   tick() {}
   close() {}
 }
+const FontsPage = loadWithStubs(fontsSource, "export class", { ...fontModel, fontsPreview: makeElement });
 const Settings = loadWithStubs(source, "export default class", {
   WorkflowSettings,
+  FontsPage,
   SchemaControls: InertPage,
   PiExtensionsSettings: InertPage,
   ModSettings: InertPage,
@@ -470,14 +475,18 @@ test("Settings saves Windows as no distro", async () => {
 function settingsEditor() {
   const pending: Promise<void>[] = [];
   let focusChanges = 0;
+  let focused: object | undefined;
   let closed = 0;
   const cx = {
     spawn(task: (cx: unknown) => Promise<void>) { pending.push(task(cx)); },
     notify() {},
-    focus_handle: () => ({ focus() { focusChanges++; } }),
+    focus_handle: () => ({
+      focus() { focusChanges++; focused = this; },
+      is_focused() { return focused === this; },
+    }),
     stop_propagation() {},
     async sleep() {},
-    timer: { every() {} },
+    timer: { every() {}, after() {} },
   };
   const drain = async () => { while (pending.length) await pending.shift(); };
   const view = new Settings();
@@ -555,6 +564,197 @@ test("the role editor saves exact prompt text, rejects blank active text, and ke
   expect(writes[1]).toEqual({ profile: role.id, systemPromptMode: "none" });
 });
 
+function fontReply(preferences = {}) {
+  return {
+    preferences, typography: herdrUi.typography(), terminalCell: { widthDip: 9, heightDip: 20 },
+    limits: { interfaceSize: [6, 16.5], terminalSize: [6, 72], textSize: [6, 24], terminalLine: [0.8, 2], textLine: [1, 2] },
+  };
+}
+
+function fontsEditor(request: (action: any) => Promise<unknown>) {
+  const ui = settingsEditor();
+  const Page = loadWithStubs(fontsSource, "export class", {
+    ...fontModel, fontsPreview: makeElement,
+    fontSettings: (action: { action: string }) => action.action === "families"
+      ? Promise.resolve({ monospace: ["Fixture Mono"], other: ["Fixture Serif"] })
+      : request(action),
+  });
+  const page = ui.view.fontsPage = new Page(ui.view, ui.cx);
+  const render = () => {
+    const previous = globalThis.window;
+    try {
+      globalThis.window = { viewport_size: () => ({ width: 1280, height: 800 }) } as unknown as typeof window;
+      return ui.render(() => page.render({}));
+    } finally { globalThis.window = previous; }
+  };
+  const click = (id: string, tree = render()) => {
+    const item = control(tree, `fonts-${id}`);
+    expect(item?.click).toBeFunction();
+    item!.click!(null, ui.cx);
+  };
+  const key = (key: string, modifiers = {}) => render().key!({ key, modifiers }, ui.cx);
+  const open = async () => { click("entry", ui.render()); await ui.drain(); };
+  return { ...ui, page, renderFonts: render, click, key, open };
+}
+
+for (const path of ["back", "close", "cancel", "escape"]) {
+  test(`Fonts ${path} discards a dirty draft and returns focus to the same Look card`, async () => {
+    const actions: string[] = [];
+    const ui = fontsEditor(async request => { actions.push(request.action); return fontReply({}); });
+    const scroll = ui.view.bodyScroll;
+    await ui.open();
+    expect(ui.page.handles.get("chat-header").is_focused()).toBe(true);
+    expect(control(ui.renderFonts(), "fonts-apply")?.click).toBeUndefined();
+    ui.click("chat-more-size");
+    await ui.drain();
+    expect(control(ui.renderFonts(), "fonts-apply")?.click).toBeFunction();
+    if (path === "escape") ui.key("escape");
+    else ui.click(path);
+    await ui.drain();
+    expect(ui.page.open).toBe(false);
+    expect(ui.page.notice.text).toBe("Font changes discarded");
+    expect(ui.page.handles.get("entry").is_focused()).toBe(true);
+    expect(ui.view.bodyScroll).toBe(scroll);
+    expect(ui.closed()).toBe(0);
+    expect(actions).toEqual(["show", "read", "preview", "show"]);
+  });
+}
+
+test("Fonts Apply failure retains the draft; success closes and Look Undo reverses only font preferences", async () => {
+  const before = { font: "Fixture Mono", terminal_cell_width: 1.15 };
+  const applies: object[] = [];
+  let failing = true;
+  const ui = fontsEditor(async request => {
+    if (request.action === "apply") {
+      applies.push(request);
+      if (failing) throw Error("Font preferences changed on disk");
+    }
+    return fontReply(before);
+  });
+  await ui.open();
+  ui.click("chat-more-line_height");
+  await ui.drain();
+  ui.click("apply");
+  await ui.drain();
+  expect(ui.page.open).toBe(true);
+  expect(control(ui.renderFonts(), "fonts-error")?.items).toContain("Font preferences changed on disk");
+  expect(ui.page.session.model.changes).toBe(1);
+  failing = false;
+  ui.click("apply");
+  await ui.drain();
+  expect(ui.page.open).toBe(false);
+  expect(ui.page.notice.text).toBe("Fonts applied to the App");
+  expect(ui.page.handles.get("entry").is_focused()).toBe(true);
+  ui.click("apply-undo", ui.render(() => ui.page.lookToast({})));
+  await ui.drain();
+  const draft = { ...before, typography: { chat: { line_height: 1.6 } } };
+  expect(applies).toEqual([
+    { action: "apply", before, draft }, { action: "apply", before, draft }, { action: "apply", before: draft, draft: before },
+  ]);
+  expect(ui.page.notice.text).toBe("Fonts restored");
+});
+
+test("Fonts arrow preview is transient, Escape closes only its menu, and keyboard history stays in the draft", async () => {
+  const previews: unknown[] = [];
+  const ui = fontsEditor(async request => {
+    if (request.action === "preview") previews.push(request.draft);
+    expect(request.action).not.toBe("apply");
+    return fontReply();
+  });
+  await ui.open();
+  ui.click("chat-family");
+  await ui.drain();
+  ui.key("down");
+  await ui.drain();
+  expect(previews.at(-1)).toEqual({ typography: { chat: { family: "Fixture Mono" } } });
+  expect(ui.page.session.model.changes).toBe(0);
+  ui.key("escape");
+  expect(ui.page.session.menu).toBeNull();
+  expect(ui.page.handles.get("chat-family").is_focused()).toBe(true);
+  ui.click("chat-family");
+  ui.key("down");
+  ui.key("enter");
+  await ui.drain();
+  expect(ui.page.session.model.changes).toBe(1);
+  ui.key("z", { control: true });
+  await ui.drain();
+  expect(ui.page.session.model.changes).toBe(0);
+  ui.key("z", { control: true, shift: true });
+  await ui.drain();
+  expect(ui.page.session.model.changes).toBe(1);
+  expect(ui.page.notice.text).toContain("Redone: Chat font:");
+});
+
+test("Fonts searches installed families and chooses a filtered result without applying", async () => {
+  const calls: string[] = [];
+  const ui = fontsEditor(async request => { calls.push(request.action); return fontReply(); });
+  await ui.open();
+  ui.click("chat-family");
+  await ui.drain();
+  const search = ui.page.familySearch;
+  expect(search.focused).toBe(true);
+  const labels = () => ui.page.session.menu.options.map((item: { shown: string }) => item.shown);
+  expect(labels()).toEqual(["Same as Interface", "Fixture Mono", "Fixture Serif"]);
+  search.set_value("unavailable");
+  search.emit("change", ui.cx);
+  ui.key("enter");
+  expect(ui.page.session.model.changes).toBe(0);
+  expect(ui.page.session.menu.options).toEqual([]);
+
+  search.set_value(" SeRiF ");
+  search.emit("change", ui.cx);
+  expect(labels()).toEqual(["Fixture Serif"]);
+  search.emit("submit", ui.cx);
+  await ui.drain();
+  expect(ui.page.session.menu).toBeNull();
+  expect(ui.page.session.model.draft).toEqual({ typography: { chat: { family: "Fixture Serif" } } });
+  expect(calls).toEqual(["show", "read", "preview"]);
+  expect(ui.page.handles.get("chat-family").is_focused()).toBe(true);
+});
+
+test("late font preview replies cannot overwrite the latest commit or a dismissed hover", async () => {
+  const model = new fontModel.FontDraft(fontReply());
+  const medium = fontReply({ marker: "latest" });
+  const waiting: ((reply: unknown) => void)[] = [];
+  const request = () => new Promise(resolve => waiting.push(resolve));
+  const draft = { typography: { chat: { size: 12.5 } } };
+  model.commit(draft, "Chat size");
+  const old = model.resolve(request, { typography: { chat: { family: "Slow hover" } } });
+  const latest = model.resolve(request);
+  waiting[1]!(medium);
+  expect(await latest).toBe(true);
+  waiting[0]!(fontReply({ marker: "old" }));
+  expect(await old).toBe(false);
+  expect(model.preview).toBe(medium);
+  const hover = model.resolve(request, { typography: { chat: { family: "Late hover" } } });
+  model.clearPreview();
+  waiting[2]!(fontReply({ marker: "late" }));
+  expect(await hover).toBe(false);
+  expect(model.preview).toBe(medium);
+  expect(model.canApply).toBe(true);
+});
+
+test("a family hover cannot interrupt validation of a size change", async () => {
+  const model = new fontModel.FontDraft(fontReply());
+  const waiting: ((reply: unknown) => void)[] = [];
+  const request = () => new Promise(resolve => waiting.push(resolve));
+  model.commit({ typography: { chat: { size: 12.5 } } }, "Chat size");
+  const validation = model.resolve(request);
+  const hover = model.resolve(request, { typography: { chat: { size: 12.5, family: "Test" } } });
+  const transient = fontReply({ marker: "hover" });
+  waiting[1]!(transient);
+  await hover;
+  expect(model.preview).toBe(transient);
+  expect(model.canApply).toBe(false);
+  const committed = fontReply({ marker: "validated" });
+  waiting[0]!(committed);
+  await validation;
+  expect(model.preview).toBe(transient);
+  expect(model.canApply).toBe(true);
+  model.clearPreview();
+  expect(model.preview).toBe(committed);
+});
+
 test("focusing each number requests its own direct scroll child", () => {
   const editor = settingsEditor();
   const positions: number[] = [];
@@ -567,7 +767,7 @@ test("focusing each number requests its own direct scroll child", () => {
     expect(control(child, `st-${id}-value`)).toBeDefined();
     field.emit("blur", editor.cx);
   }
-  expect(positions).toEqual([3, 4, 5, 6, 7, 8, 9]);
+  expect(positions).toEqual([4, 5, 6, 7, 8, 9, 10]);
 });
 
 test("all seven Look numbers select their displayed number without the unit and save only once", async () => {

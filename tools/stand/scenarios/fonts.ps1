@@ -1,0 +1,344 @@
+# LPT-2418: drive the shipped Fonts editor, not a second copy of the page.
+$script:SeedQuota = $false
+$script:Checks = [ordered]@{}
+$script:Evidence = [ordered]@{}
+$script:LongFamily = 'Fixture Extraordinarily Long Typeface Family Name That Should Truncate Before the Numbers'
+
+function Seed-Fixture {
+    New-SeedAgent 'fonts' 'Typography specimen' 'Workbench' '' 'subagent' $peerName 'sp-fonts' 'tb-fonts'
+}
+function Get-SelectedTab { $script:targets.fonts.tab }
+function Get-HomeShared { @{} }
+function Check([string]$name, [bool]$ok) { $script:Checks[$name] = $ok }
+
+function Prepare-FontsHome {
+    Prepare-Home 'fonts'
+    $settings = Read-Json $settingsPath
+    $settings | Add-Member -NotePropertyMembers @{
+        theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' })
+        zoom=1; ui_font='Segoe UI'; ui_font_size=10; ui_font_size_unit='pt'
+        font='Consolas'; font_size=9; terminal_line_height=1
+        typography=@{activity=@{family=$script:LongFamily; size=11; line_height=1.65}}
+    } -Force
+    Save-Json 'app/settings.json' $settings
+    # Noncanonical JSON spellings reveal accidental legacy preference rewrites.
+    $raw = [IO.File]::ReadAllText($settingsPath)
+    $raw = $raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'
+    $raw = $raw -replace '("terminal_line_height"\s*:\s*)1(?=\s*[,}])', '${1}1.0000000000000000'
+    [IO.File]::WriteAllText($settingsPath, $raw, $utf8)
+}
+
+function Get-SettingsHash { (Get-FileHash -LiteralPath $settingsPath).Hash }
+function Get-GridPitch {
+    $grid = (Get-AppStatus).terminal_grid
+    if (!$grid -or $grid.cell_width_dip -le 0 -or $grid.cell_height_dip -le 0) { throw 'A2 live terminal grid metrics are missing' }
+    $grid
+}
+function Get-PreviewPitch {
+    # Measured in the drawn specimen, not by issuing a second fontSettings request.
+    $cell = (Wait-UiElement @{id='fonts-preview-terminal-cell'} 'stable' 4000).element.bounds
+    $row = (Wait-UiElement @{id='fonts-preview-terminal-row'} 'stable' 4000).element.bounds
+    @{width=$cell.width; height=$row.height}
+}
+function Same-Grid($before, $after) {
+    ($before | ConvertTo-Json -Compress) -ceq ($after | ConvertTo-Json -Compress)
+}
+function Compare-DrawnPitch([string]$stamp, $preview, $live, [double]$renderScale) {
+    # The driver rounds accessibility bounds to 0.1 client pixels. Zoom is 1 here.
+    $script:Evidence[$stamp] = @{previewClientPx=$preview; liveDip=$live; renderScale=$renderScale}
+    Check "$stamp-width" ([Math]::Abs($preview.width - $live.cell_width_dip * $renderScale) -le 0.1)
+    Check "$stamp-height" ([Math]::Abs($preview.height - $live.cell_height_dip * $renderScale) -le 0.1)
+}
+
+function Click-Font([string]$id, [int]$settle=0) { $null = Invoke-UiClick @{id="fonts-$id"} $settle }
+function Find-Font([string]$id) { Get-UiElement @{id="fonts-$id"} }
+function Wait-Font([string]$id, [string]$until='stable') { Wait-UiElement @{id="fonts-$id"} $until 4000 }
+function Wait-Apply([bool]$enabled) {
+    $null = Wait-For "Fonts Apply enabled=$enabled" {
+        $now = Find-Font 'apply'
+        $now -and ($now.disabled -ne $true) -eq $enabled
+    } 6
+}
+function Open-Look {
+    $null = Invoke-AppDo 'app.settings' @{section='look'}
+    $null = Wait-Font 'entry'
+}
+function Open-Fonts {
+    Click-Font 'entry'
+    $null = Wait-Font 'preview-chat'
+    $null = Wait-Font 'chat-family'
+    Wait-Apply $false
+}
+function Check-LookReturn([string]$stamp) {
+    $null = Wait-Font 'page' 'absent'
+    $look = (Wait-Font 'entry').element
+    Check "$stamp-focus" ($look.focused -eq $true)
+    Check "$stamp-settings-remains" ((Get-AppStatus).overlays.id -contains 'settings')
+}
+
+function Check-MenuAndResets([string]$stamp, [string]$hash) {
+    Click-Font 'chat-family'
+    $null = Wait-Font 'family-menu'
+    $hover = @{id='fonts-family-option-1'; role='list_box_option'}
+    $null = Wait-UiElement $hover 'stable' 4000
+    $null = Invoke-UiHover $hover
+    $null = Save-StandShot "$stamp-family-hover"
+    Send-StandKeys 'down' 0
+    $null = Save-StandShot "$stamp-family-arrow"
+    Wait-Apply $false
+    Check "$stamp-menu-preview-no-write" ((Get-SettingsHash) -ceq $hash)
+    Send-StandKeys 'escape' 0
+    $null = Wait-Font 'family-menu' 'absent'
+    Check "$stamp-menu-escape-focus" ((Wait-Font 'chat-family').element.focused -eq $true)
+    Check "$stamp-menu-escape-uncommitted" ($null -eq (Find-Font 'chat-reset-family'))
+
+    Click-Font 'chat-family'
+    $null = Wait-Font 'family-menu'
+    Check "$stamp-menu-search-focus" ((Wait-Font 'family-search').element.focused -eq $true)
+    $null = Invoke-AppDo 'ui.key' @{text='Segoe UI'; settle_ms=0}
+    $null = Wait-Font 'family-group-other'
+    $null = Wait-UiElement @{role='list_box_option'; label='Segoe UI'} 'stable' 4000
+    Send-StandKeys 'ctrl-a' 0
+    $null = Invoke-AppDo 'ui.key' @{text='cOnSoLaS'; settle_ms=0}
+    $null = Wait-Font 'family-group-monospace'
+    $filtered = @{role='list_box_option'; label='Consolas'}
+    $null = Wait-UiElement $filtered 'stable' 4000
+    $options = @(Find-UiElements @{role='list_box_option'})
+    Check "$stamp-menu-search-filters" ($options.Count -lt 3 -and ($options.label -contains 'Consolas'))
+    Check "$stamp-menu-search-no-write" ((Get-SettingsHash) -ceq $hash)
+    Send-StandKeys 'down enter' 0
+    $null = Wait-Font 'family-menu' 'absent'
+    $null = Wait-Font 'chat-reset-family'
+    Check "$stamp-menu-search-keyboard-choice" ((Find-Font 'chat-family').label -clike '*Consolas*')
+    Wait-Apply $true
+    Click-Font 'chat-more-line_height'
+    $null = Wait-Font 'chat-reset-line_height'
+    Click-Font 'chat-reset-family'
+    $null = Wait-Font 'chat-reset-family' 'absent'
+    Check "$stamp-family-reset-only" ($null -ne (Find-Font 'chat-reset-line_height'))
+    Click-Font 'chat-reset-category'
+    Wait-Apply $false
+    Check "$stamp-category-reset" ($null -eq (Find-Font 'chat-reset-line_height'))
+
+    Send-StandKeys 'ctrl-z' 0
+    Wait-Apply $true
+    Check "$stamp-draft-undo" ($null -ne (Find-Font 'chat-reset-line_height'))
+    Send-StandKeys 'ctrl-shift-z' 0
+    Wait-Apply $false
+    Check "$stamp-draft-redo" ($null -eq (Find-Font 'chat-reset-line_height'))
+    Click-Font 'reset-all'
+    Wait-Apply $true
+    $null = Wait-For 'Reset all changes the Activity font summary' {
+        $summary = Find-Font 'activity-header'
+        $summary -and $summary.label -cnotlike "*$script:LongFamily*"
+    } 6
+    Check "$stamp-all-reset" $true
+    $null = Save-StandShot "$stamp-reset-all"
+    Click-Font 'draft-undo'
+    Wait-Apply $false
+    $null = Wait-For 'Undo restores the long Activity family' {
+        (Find-Font 'activity-header').label -clike "*$script:LongFamily*"
+    } 6
+    Check "$stamp-all-reset-undone" $true
+    Check "$stamp-reset-history-no-write" ((Get-SettingsHash) -ceq $hash)
+}
+
+function Check-BackdropAndDiscard([string]$stamp, [string]$hash) {
+    $entry = (Wait-Font 'entry').element
+    $null = Invoke-AppDo 'ui.pointer' @{
+        action='wheel'; unit='pixels'; x=$entry.center.x; y=$entry.center.y; dy=-60; settle_ms=0
+    }
+    $scrolled = (Wait-Font 'entry').element
+    Check "$stamp-look-scroll-moved" ($entry.bounds.y -ne $scrolled.bounds.y)
+    foreach ($exit in 'back','close','cancel','escape') {
+        Open-Fonts
+        Click-Font 'chat-more-line_height'
+        Wait-Apply $true
+        if ($exit -eq 'back') {
+            # The centered dialog leaves a rim of the live App visible.
+            $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=1; y=1; settle_ms=0}
+            Check "$stamp-backdrop-keeps-draft" ($null -ne (Find-Font 'chat-reset-line_height'))
+        }
+        if ($exit -eq 'escape') { Send-StandKeys 'escape' 0 } else { Click-Font $exit }
+        Check-LookReturn "$stamp-discard-$exit"
+        Check "$stamp-discard-$exit-preserves-scroll" ((Find-Font 'entry').bounds.y -eq $scrolled.bounds.y)
+        Check "$stamp-discard-$exit-no-write" ((Get-SettingsHash) -ceq $hash)
+        $notice = (Wait-Font 'look-toast').element
+        Check "$stamp-discard-$exit-no-undo" ($notice.role -eq 'status' -and $null -eq (Find-Font 'apply-undo'))
+        $null = Save-StandShot "$stamp-discard-$exit"
+    }
+}
+
+function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash, $initialGrid) {
+    Open-Fonts
+    $null = Invoke-UiHover @{id='fonts-activity-header'}
+    $null = Save-StandShot "$stamp-category-hover"
+    $null = Invoke-UiHover @{id='fonts-preview-terminal'}
+    $null = Save-StandShot "$stamp-specimen-hover"
+    Click-Font 'preview-terminal'
+    $null = Wait-Font 'terminal-more-size'
+    Check "$stamp-specimen-selected-category" ((Find-Font 'terminal-header').selected -eq $true)
+    $null = Save-StandShot "$stamp-preview-selected"
+    Click-Font 'actual'
+    Check "$stamp-actual-selected" ((Wait-Font 'actual').element.selected -eq $true)
+    $basePitch = Get-PreviewPitch
+    Compare-DrawnPitch "$stamp-baseline-pitch" $basePitch $initialGrid $renderScale
+    $null = Save-StandShot "$stamp-actual"
+
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    Click-Font 'terminal-more-size'
+    Wait-Apply $true
+    $elapsed.Stop()
+    Click-Font 'terminal-more-size'
+    Wait-Apply $true
+    $null = Wait-Font 'draft-badge'
+    $script:Evidence["$stamp-terminal-edit"] = @{clickToReadyMs=$elapsed.ElapsedMilliseconds}
+    $draftPitch = Get-PreviewPitch
+    Check "$stamp-draft-terminal-reflows" ($draftPitch.width -ne $basePitch.width -or $draftPitch.height -ne $basePitch.height)
+    Check "$stamp-draft-live-grid-unchanged" (Same-Grid $initialGrid (Get-GridPitch))
+    Check "$stamp-draft-file-unchanged" ((Get-SettingsHash) -ceq $hash)
+    Click-Font 'fit'
+    Check "$stamp-fit-selected" ((Wait-Font 'fit').element.selected -eq $true)
+    $null = Save-StandShot "$stamp-dirty"
+
+    $before = Read-Json $settingsPath
+    # Allow readers but deny the final atomic replacement. This is a real
+    # Windows save failure without making the live settings invalid.
+    $lock = [IO.File]::Open($settingsPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        Click-Font 'apply'
+        $null = Wait-Font 'error'
+        Wait-Apply $true
+        Check "$stamp-write-failure-keeps-draft" ((Get-SettingsHash) -ceq $hash -and (Same-Grid $initialGrid (Get-GridPitch)))
+        $null = Save-StandShot "$stamp-write-failed"
+    } finally { $lock.Dispose() }
+
+    Click-Font 'apply'
+    Check-LookReturn "$stamp-apply"
+    $now = Read-Json $settingsPath
+    Check "$stamp-only-terminal-size-saved" ($now.font_size -eq 10 -and (Same-SettingsExcept $before $now 'font_size'))
+    Compare-DrawnPitch "$stamp-applied-pitch" $draftPitch (Get-GridPitch) $renderScale
+    $null = Save-StandShot "$stamp-applied"
+    # Simulate another writer atomically editing a non-font preference before Undo.
+    $nextCopyOnSelect = !$now.copy_on_select
+    $jsonBool = $nextCopyOnSelect.ToString().ToLowerInvariant()
+    $afterApply = [IO.File]::ReadAllText($settingsPath)
+    $changed = $afterApply -replace '("copy_on_select"\s*:\s*)(true|false)(?=\s*[,}])', ('${1}' + $jsonBool)
+    if ($changed -ceq $afterApply) { throw 'Fixture copy_on_select preference not found' }
+    $staged = "$settingsPath.stand-edit"
+    [IO.File]::WriteAllText($staged, $changed, $utf8)
+    [IO.File]::Replace($staged, $settingsPath, [NullString]::Value)
+    Click-Font 'apply-undo'
+    $null = Wait-For 'Undo restored exact Terminal font size' {
+        [IO.File]::ReadAllText($settingsPath) -cmatch '"font_size"\s*:\s*9e0(?=\s*[,}])'
+    } 6
+    $restored = Read-Json $settingsPath
+    Check "$stamp-undo-keeps-unrelated-edit" ($restored.copy_on_select -eq $nextCopyOnSelect)
+    Check "$stamp-undo-restores-fonts" (Same-SettingsExcept $before $restored 'copy_on_select')
+    Check "$stamp-undo-restores-live-grid" (Same-Grid $initialGrid (Get-GridPitch))
+}
+
+function Same-SettingsExcept($before, $after, [string]$except) {
+    $left = @($before.PSObject.Properties.Name | Where-Object { $_ -cne $except } | Sort-Object -CaseSensitive)
+    $right = @($after.PSObject.Properties.Name | Where-Object { $_ -cne $except } | Sort-Object -CaseSensitive)
+    if (($left -join '|') -cne ($right -join '|')) { return $false }
+    foreach ($key in $left) {
+        if (($before.$key | ConvertTo-Json -Depth 50 -Compress) -cne ($after.$key | ConvertTo-Json -Depth 50 -Compress)) { return $false }
+    }
+    $true
+}
+
+function Check-RevertedField([string]$stamp) {
+    Open-Fonts
+    Click-Font 'terminal-header'
+    Click-Font 'terminal-more-size'
+    Wait-Apply $true
+    Click-Font 'terminal-less-size'
+    Wait-Apply $false
+    Click-Font 'chat-header'
+    Click-Font 'chat-more-line_height'
+    Wait-Apply $true
+    Click-Font 'apply'
+    Check-LookReturn "$stamp-reverted-field-apply"
+    $raw = [IO.File]::ReadAllText($settingsPath)
+    $saved = Read-Json $settingsPath
+    Check "$stamp-legacy-fields-byte-stable" (
+        $raw -cmatch '"font_size"\s*:\s*9e0(?=\s*[,}])' -and
+        $raw -cmatch '"terminal_line_height"\s*:\s*1\.0000000000000000(?=\s*[,}])' -and
+        $saved.ui_font -ceq 'Segoe UI' -and $saved.ui_font_size -eq 10 -and $saved.ui_font_size_unit -ceq 'pt' -and
+        [Math]::Abs($saved.typography.chat.line_height - 1.60) -lt 0.00001 -and
+        $saved.typography.activity.family -ceq $script:LongFamily)
+    Click-Font 'apply-undo'
+    $null = Wait-For 'Undo removed the Chat override' { $null -eq (Read-Json $settingsPath).typography.chat } 6
+}
+
+function Check-PreviewScroll([string]$stamp, [double]$renderScale) {
+    $window = Get-StandWindow
+    # Deliberately leave less room than the 1280 x 800 DIP specimen.
+    $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](720 * $renderScale)}
+    try {
+        Open-Fonts
+        Click-Font 'actual'
+        $before = (Wait-Font 'preview-chat').element.bounds
+        $null = Invoke-AppDo 'ui.pointer' @{
+            action='wheel'; unit='pixels'; x=($before.x + 24); y=($before.y + 48); dy=-120; settle_ms=0
+        }
+        $null = Wait-For '100% specimen scrolls in the canvas' {
+            $after = Find-Font 'preview-chat'
+            $after -and $after.bounds.y -lt $before.y
+        } 6
+        Check "$stamp-actual-scroll" $true
+        $null = Save-StandShot "$stamp-actual-scrolled"
+        Click-Font 'cancel'
+        Check-LookReturn "$stamp-scroll-close"
+    } finally {
+        $null = Invoke-AppDo 'window.resize' @{width=$window.client[0]; height=$window.client[1]}
+    }
+}
+
+function Invoke-Scenario {
+    $script:appHome = Join-Path $root 'app'
+    $envMap.HERDR_APP_HOME = $script:appHome
+    $script:settingsPath = Join-Path $appHome 'settings.json'
+    $themeName = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
+    Prepare-FontsHome
+    try {
+        $null = Start-FixtureApp 'fonts'
+        Select-Fixture
+        Check 'theme' ((Get-AppStatus).theme.name -eq $themeName)
+        foreach ($scale in 1.0,1.5) {
+            $stamp = "$themeName-$([int]($scale * 100))"
+            Set-StandScale $scale
+            Check "$stamp-scale" ((Get-StandWindow).scale -eq $scale)
+            $initialGrid = Get-GridPitch
+            $hash = Get-SettingsHash
+            Open-Look
+            $window = Get-StandWindow
+            $null = Save-StandShot "$stamp-look" @{window=$window}
+            Open-Fonts
+            $activity = (Wait-Font 'activity-header').element
+            Check "$stamp-long-family-summary" ($activity.label -clike "*$script:LongFamily*11 pt*1.65*")
+            $null = Save-StandShot "$stamp-clean"
+            Check-MenuAndResets $stamp $hash
+            Click-Font 'cancel'
+            Check-LookReturn "$stamp-clean-close"
+            Check-BackdropAndDiscard $stamp $hash
+            Check-DraftAndApply $stamp $scale $hash $initialGrid
+            Check-RevertedField $stamp
+            Check-PreviewScroll $stamp $scale
+            Send-StandKeys 'escape' 0
+            $null = Wait-Font 'entry' 'absent'
+            Assert-Identities
+            $null = Assert-StandWindow $window
+        }
+    } finally {
+        Save-Json 'checks.json' $script:Checks
+        Save-Json 'fonts-evidence.json' $script:Evidence
+        if ($script:Stand.Process -and !$script:Stand.Process.HasExited) {
+            try { Save-Json 'fonts-last-status.json' (Get-AppStatus) }
+            catch { Save-Json 'fonts-last-status-error.json' @{error="$($_ | Out-String)"} }
+        }
+    }
+    $failed = @($script:Checks.GetEnumerator() | Where-Object { !$_.Value })
+    if ($failed.Count -gt 0) { throw "Fonts checks failed: $($failed.Name -join ', ')" }
+}

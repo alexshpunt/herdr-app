@@ -15,6 +15,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
 | `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/fonts.ps1` | LPT-2418: shipped Look and Fonts pages at 100% and 150%. Drives the draft, family menu, resets, discard, Apply and Undo. Compares measured preview cell pitch with the live terminal. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `probe-*.ps1`, `probe-wsl.py`, `pi-stub.*`, `inert-*` | The WSL Core and the inert Pi agents, and the checks that they are isolated and credential-free. |
 
@@ -28,6 +29,8 @@ bash tools/stand/stand.sh release /path/herdr-app.exe  # the App build under tes
 bash tools/stand/stand.sh plugins main COMMIT          # a herdr-app-plugins commit as plugins/main.tar.gz + pin
 bash tools/stand/stand.sh run stand-dark-states-1 states main
 bash tools/stand/stand.sh run stand-dark-set-1 settings main
+bash tools/stand/stand.sh run fonts-private-light-1 fonts main # Paper
+bash tools/stand/stand.sh run fonts-private-ink-1 fonts main   # Ink
 ```
 
 `run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
@@ -54,6 +57,8 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 | `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with exactly the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
+
+The `fonts` scenario needs an App build with the native typography consumer and the Fonts editor. Compare the `paper-100-*`, `paper-150-*`, `ink-100-*` and `ink-150-*` frames with the accepted From Settings design. `fonts-evidence.json` records cell pitch in both renderers and the driver's time from the size-step click to an enabled Apply. This timing includes the test driver's command and wait overhead; it is not display latency.
 
 ## Comparing two stands
 

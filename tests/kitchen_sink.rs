@@ -420,7 +420,11 @@ export const uiText = Object.freeze({
     }
 
     let async_replies: Vec<(&str, Value)> = vec![
-        ("fontSettings", json!({"preferences": {}, "typography": typography})),
+        ("fontSettings", json!({
+            "preferences": {}, "typography": typography, "terminalCell": {"widthDip": 9.0, "heightDip": 20.0},
+            "limits": {"interfaceSize": [6.0, 16.5], "terminalSize": [6.0, 72.0], "textSize": [6.0, 24.0],
+              "terminalLine": [0.8, 2.0], "textLine": [1.0, 2.0]},
+        })),
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
         ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
         ("readTextFile", json!("{}")),

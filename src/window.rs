@@ -510,6 +510,8 @@ struct Overlay {
     fit: bool,
     /// A click beside it doesn't close it (the first-run welcome).
     modal: bool,
+    /// The Fonts route expands the same mounted Settings dialog.
+    fonts_page: bool,
     /// `frame: "none"`: no border, corners, shadow or background; the mod draws its own.
     bare: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
@@ -1176,17 +1178,40 @@ impl AppWindow {
         composed
     }
 
+    fn font_preview_cell(typography: &crate::ui_scale::Typography, window: &Window) -> Value {
+        let size = crate::terminal::preview_cell_size(typography, window);
+        json!({ "widthDip": f32::from(size.width), "heightDip": f32::from(size.height) })
+    }
+
     fn font_settings(
-        &mut self, action: settings::fonts::FontSettingsRequest, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, copy: u64, action: settings::fonts::FontSettingsRequest, window: &mut Window, cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         use settings::fonts::FontSettingsRequest::*;
         match action {
-            Read => Ok(json!({ "preferences": self.person.fonts, "typography": &*crate::ui_scale::typography() })),
+            Families => unreachable!("font family discovery runs on the background executor"),
+            Show { open } => {
+                let overlay = self.overlays.iter_mut().find(|o| o.id == "settings")
+                    .filter(|o| self.copies.get(&o.slot).is_some_and(|c| c.id == copy && c.inst.name == "frame-settings"))
+                    .ok_or("The Settings dialog is no longer open")?;
+                if overlay.fonts_page != open {
+                    overlay.fonts_page = open;
+                    cx.notify();
+                }
+                Ok(Value::Null)
+            }
+            Read => {
+                let typography = crate::ui_scale::typography();
+                Ok(json!({
+                    "preferences": self.person.fonts, "typography": &*typography,
+                    "terminalCell": Self::font_preview_cell(&typography, window),
+                    "limits": settings::fonts::editor_limits(),
+                }))
+            }
             Preview { draft } => {
                 draft.validate_edit(&self.person.fonts)?;
                 let person = settings::Person { fonts: draft, ..self.person.clone() };
                 let draft = crate::ui_scale::resolve_typography(&self.compose_look(&person));
-                Ok(json!({ "typography": draft }))
+                Ok(json!({ "typography": &draft, "terminalCell": Self::font_preview_cell(&draft, window) }))
             }
             Apply { before, draft } => {
                 let written = self.font_editor.apply(&settings::path(), &before, &draft).map_err(|error| error.to_string())?;
@@ -5560,6 +5585,7 @@ impl AppWindow {
             top,
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
+            fonts_page: false,
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
             place,
             key: key.clone(),
@@ -6254,8 +6280,14 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
-            Request::FontSettings { action, reply } => {
-                let _ = reply.try_send(self.font_settings(action, window, cx));
+            Request::FontSettings { action: settings::fonts::FontSettingsRequest::Families, reply, .. } => {
+                let text_system = cx.text_system().clone();
+                cx.background_executor().spawn(async move {
+                    let _ = reply.try_send(Ok(mods::font_families(&text_system)));
+                }).detach();
+            }
+            Request::FontSettings { copy, action, reply } => {
+                let _ = reply.try_send(self.font_settings(copy, action, window, cx));
             }
             Request::WorkflowEditor { action, args, reply } => {
                 cx.background_executor().spawn(async move {
@@ -7494,7 +7526,11 @@ impl AppWindow {
                 let edge = if viewport.width <= ui_scale::length(606.0) { gap } else { inset };
                 w = w.min((viewport.width - edge * 2.0).max(px(1.0)));
             }
-            let h = overlay_span(o.size.height, viewport.height, text_chrome);
+            if o.fonts_page {
+                w = (viewport.width - inset * 2.0).max(px(1.0));
+            }
+            let h = if o.fonts_page { (viewport.height - inset * 2.0).max(px(1.0)) }
+                else { overlay_span(o.size.height, viewport.height, text_chrome) };
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -7547,7 +7583,7 @@ impl AppWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
+                        .when(!o.modal && !o.fonts_page, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
                         // Only the dialog itself covers native views: they stay
                         // shown around it, undimmed (GPUI cannot draw over them).
                         .child(body)

@@ -9,6 +9,7 @@ import { SchemaControls } from "./schema-controls.js";
 import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.js";
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
+import { FontsPage } from "./fonts-page.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -128,6 +129,7 @@ export default class Settings extends View {
     this.wslListError = null;
     this.handle = cx.focus_handle();
     this.sectionHandle = cx.focus_handle();
+    this.fontsPage = new FontsPage(this, cx);
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
     if (this.section === "workflow") this.workflow.refresh(cx);
@@ -153,6 +155,7 @@ export default class Settings extends View {
     // "Up to date" for a moment.
     cx.timer.every(300, (cx) => {
       for (const source of this.providers) source.tick(cx);
+      this.fontsPage.tick(cx);
       if (!this.asked) return;
       if (updates().checking) this.asked = Date.now();
       else if (Date.now() - this.asked >= 3000) this.asked = null;
@@ -884,7 +887,9 @@ export default class Settings extends View {
       }),
       fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt),
     ];
-    Object.values(numbers).forEach((editor, index) => { editor.scrollIndex = index + 3; });
+    // Layout, Theme, Fonts and the Size and fonts heading precede these rows.
+    for (const [index, key] of ["zoom", "font_size", "font_weight", "terminal_line_height", "terminal_cell_width",
+      "terminal_scroll_speed", "ui_font_size"].entries()) numbers[key].scrollIndex = index + 4;
     return [
       this.layoutPicker(t, cx).mb(uiSize(26)),
       this.group(t, "Theme", [
@@ -892,6 +897,7 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme.").mb(uiSize(26)),
+      this.fontsPage.lookCard(t),
       this.heading(t, "Size and fonts"),
       ...this.scrollCardRows(t, typography),
     ];
@@ -1465,6 +1471,8 @@ export default class Settings extends View {
 
   render(cx) {
     const t = theme();
+    if (this.fontsPage.open) return this.fontsPage.render(t);
+    const fontsToast = this.section === "look" ? this.fontsPage.lookToast(t) : null;
     const u = updates();
     const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
@@ -1562,6 +1570,6 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(title).child(body).when(Boolean(sheet), el => el.child(sheet));
+      .child(title).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
   }
 }

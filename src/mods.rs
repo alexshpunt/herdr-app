@@ -62,6 +62,19 @@ pub fn note_fonts(cx: &gpui::App) {
     *FONTS.lock().unwrap() = names;
 }
 
+pub(crate) fn font_families(text_system: &gpui::TextSystem) -> Value {
+    let names = FONTS.lock().unwrap().clone();
+    let (monospace, other): (Vec<_>, Vec<_>) = names.into_iter().partition(|family| {
+        let font = gpui::font(family.clone());
+        let id = text_system.resolve_font(&font);
+        // Read the platform face's OpenType fixed-pitch flag. Unclassified
+        // faces belong in Other, not in a guessed Sans or Serif group.
+        text_system.font_table(id, *b"post").as_deref().and_then(ttf_parser::post::Table::parse)
+            .is_some_and(|table| table.is_monospaced)
+    });
+    json!({ "monospace": monospace, "other": other })
+}
+
 /// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
@@ -691,7 +704,7 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// Settings' full role data stays on this in-process route, never the control wire.
     WorkflowEditor { action: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
-    FontSettings { action: crate::settings::fonts::FontSettingsRequest, reply: async_channel::Sender<Result<Value, String>> },
+    FontSettings { copy: u64, action: crate::settings::fonts::FontSettingsRequest, reply: async_channel::Sender<Result<Value, String>> },
     /// User-facing parked-agent actions, separate from the verified agent mailbox.
     ParkedAgents { action: String, args: Value, reply: async_channel::Sender<Value> },
     /// A worker is about to close a parked selection. Only the window knows its current placement.
@@ -2186,7 +2199,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let value = font_editor_json(a.value(0)?, "fontSettings")?;
             let action = serde_json::from_value(value).map_err(|error| HostError::new(error.to_string()))?;
             let (reply, result) = async_channel::bounded(1);
-            request(Request::FontSettings { action, reply });
+            request(Request::FontSettings { copy, action, reply });
             Ok(async move {
                 let value = result.recv().await.map_err(|_| HostError::new("The Fonts editor request was lost"))?.map_err(HostError::new)?;
                 Ok(to_host(&value))

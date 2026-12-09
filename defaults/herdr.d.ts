@@ -828,10 +828,22 @@ export interface FontPreferences {
   terminal_cell_width?: number;
   typography?: Partial<Record<"chat" | "activity" | "code", FontCategoryOverrides>>;
 }
-/** App Fonts editor only. Preview is read-only. Apply writes only changed font fields and
- * rejects a stale `before` value. Undo uses Apply with the two preference objects reversed. */
-export function fontSettings(request: { action: "read" }): Promise<{ preferences: FontPreferences; typography: TypographySnapshot }>;
-export function fontSettings(request: { action: "preview"; draft: FontPreferences }): Promise<{ typography: TypographySnapshot }>;
+/** Grid pitch measured at the active render scale and App zoom, then normalized to pre-zoom DIP. */
+export interface FontPreview {
+  typography: TypographySnapshot;
+  terminalCell: { widthDip: number; heightDip: number };
+}
+/** Expand or restore the current built-in Settings dialog without remounting it. */
+export function fontSettings(request: { action: "show"; open: boolean }): Promise<null>;
+/** Local installed families, grouped by the font face's fixed-pitch flag. */
+export function fontSettings(request: { action: "families" }): Promise<{ monospace: string[]; other: string[] }>;
+/** Read the applied state and capture the preferences for a future Apply. App Fonts editor only. */
+export function fontSettings(request: { action: "read" }): Promise<FontPreview & {
+  preferences: FontPreferences;
+  limits: Record<"interfaceSize" | "terminalSize" | "textSize" | "terminalLine" | "textLine", [number, number]>;
+}>;
+export function fontSettings(request: { action: "preview"; draft: FontPreferences }): Promise<FontPreview>;
+/** Apply only changed font fields, rejecting a stale before snapshot. To undo, reverse the two inputs. */
 export function fontSettings(request: { action: "apply"; before: FontPreferences; draft: FontPreferences }): Promise<{ changed: boolean; typography: TypographySnapshot }>;
 
 /** Every key binding: { section, keys, action }. */
