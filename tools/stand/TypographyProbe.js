@@ -1,6 +1,6 @@
 // An App-owned stand specimen, not installed into normal App homes.
-import { AnsiRows, TextView, View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { View, div } from "gpui-kit";
+import { AnsiRows, TextView, v_flex } from "gpui-base";
 import { fontSettings, settings, setShared, theme, typography } from "herdr";
 
 const output = "fixture.typography";
