@@ -1024,8 +1024,8 @@ export default class KitchenSink extends View {
               foreground: "#eeeeee",
               palette: Array(16).fill("#eeeeee"),
               inverseBackground: "#222222",
-              role: typography().roles["code.block"],
-              boldWeight: typography().weights.label,
+              role: typography("code.block"),
+              boldWeight: typography("weights").label,
             }).w(uiPixels(100)).h(/** @type {`${number}rem`} */ (uiSize(16))),
           ),
       )

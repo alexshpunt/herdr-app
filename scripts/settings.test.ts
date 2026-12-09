@@ -121,6 +121,8 @@ const makeElement = () => record ? recordElement() : element;
 const numericDefaults = {
   zoom: 1, font_size: 12, font_weight: 500, font_family: "JetBrains Mono",
   ui_font_size_pt: 10.5, ui_font_family: "Geist",
+  font_weight_bold: 700,
+  font_defaults: { terminalFamily: "JetBrains Mono", interfaceFamily: "Geist", terminalWeight: 500 },
   terminal_line_height: 1, terminal_cell_width: 1, terminal_scroll_speed: 1,
 };
 let sleepSeconds = 120;
@@ -195,6 +197,7 @@ const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelCh
 // The schema-drawn pages (Pi extensions, mod pages) have their own tests; here they are inert stand-ins.
 class InertPage {
   start() {}
+  chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
   navGroups() { return []; }
   owns() { return false; }
   tick() {}

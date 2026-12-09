@@ -5,6 +5,7 @@ mod drag_paths;
 mod image_paste;
 
 use crate::hc::{Core, Stream};
+use crate::ui_scale::TypographyStyle as _;
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -1597,7 +1598,7 @@ impl TerminalView {
         });
         let ((mut x, y), size) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
-        if crate::settings::get().terminal_rtl
+        if crate::ui_scale::typography().terminal_grid.rtl
             && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
         {
             x = bidi_shift_x(&cells, x, size.2, false);
@@ -1727,7 +1728,7 @@ impl TerminalView {
         let (x, y) = local(&g, pos);
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
-        if crate::settings::get().terminal_rtl
+        if crate::ui_scale::typography().terminal_grid.rtl
             && let Some(cells) = g.vt.viewport_row(row)
             && let Some(visual) = bidi_row(&cells)
             && let Some(&logical) = visual.map.get(col as usize)
@@ -1831,7 +1832,7 @@ impl TerminalView {
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
-        let x = if crate::settings::get().terminal_rtl
+        let x = if crate::ui_scale::typography().terminal_grid.rtl
             && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
         {
             bidi_shift_x(&cells, x, cw, true)
@@ -2244,10 +2245,10 @@ fn is_icon(text: &str) -> bool {
 }
 
 /// Keep the configured font’s icon proportions; only fit bundled fallback glyphs.
-fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconGlyph> {
+fn fallback_icon(text: &str, font: &Font, size: Pixels, ts: &gpui::TextSystem) -> Option<IconGlyph> {
     let c = text.chars().next().filter(|_| is_icon(text))?;
     let id = ts.resolve_font(font);
-    if ts.advance(id, px(render_font_size()), c).is_ok() {
+    if ts.advance(id, size, c).is_ok() {
         return None;
     }
     icon_glyph(c)
@@ -2452,14 +2453,48 @@ fn ligature_features(enabled: bool) -> FontFeatures {
     FEATURES[usize::from(enabled)].clone()
 }
 
-fn cell_font(bold: bool, italic: bool) -> Font {
-    let mut f = font(crate::settings::terminal_font());
-    f.features = ligature_features(false);
-    let s = crate::settings::get();
-    let weight = if bold { s.font_weight_bold } else { s.font_weight }.clamp(100, 900);
-    f.weight = FontWeight(weight as f32);
-    f.style = if italic { FontStyle::Italic } else { FontStyle::Normal };
-    f
+#[derive(Debug, PartialEq)]
+struct GridTypography {
+    font: Font,
+    size: Pixels,
+    bold_weight: u16,
+    icon_family: &'static str,
+    line_factor: f32,
+    cell_width: f32,
+    ligatures: bool,
+    rtl: bool,
+}
+
+impl GridTypography {
+    fn current() -> Self {
+        let typography = crate::ui_scale::typography();
+        let role = &typography.roles["terminal.grid"];
+        let grid = &typography.terminal_grid;
+        let mut font = font(role.family.clone());
+        font.features = ligature_features(false);
+        font.weight = FontWeight(f32::from(role.weight));
+        Self {
+            font,
+            size: typography.terminal_grid_font_size(),
+            bold_weight: grid.bold_weight,
+            icon_family: grid.icon_family,
+            line_factor: grid.line_factor,
+            cell_width: grid.cell_width,
+            ligatures: grid.ligatures,
+            rtl: grid.rtl,
+        }
+    }
+
+    fn cell_font(&self, bold: bool, italic: bool) -> Font {
+        let mut font = self.font.clone();
+        if bold {
+            font.weight = FontWeight(f32::from(self.bold_weight));
+        }
+        if italic {
+            font.style = FontStyle::Italic;
+        }
+        font
+    }
 }
 
 // JetBrains Mono joins punctuation, so ordinary ASCII output can keep using
@@ -2468,12 +2503,6 @@ fn needs_ligatures(text: &str, font: &Font) -> bool {
     font.family.as_ref() != crate::settings::DEFAULT_FONT
         || !text.is_ascii()
         || text.as_bytes().windows(2).any(|pair| pair[0].is_ascii_punctuation() && pair[1].is_ascii_punctuation())
-}
-
-/// Font size in GPUI logical pixels. The window applies monitor DPI at paint time.
-fn render_font_size() -> f32 {
-    let size = crate::settings::font_size();
-    if cfg!(windows) { crate::settings::points_to_pixels(size) } else { size }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2489,13 +2518,16 @@ struct CellMetrics {
 }
 
 fn cell_metrics(window: &Window) -> CellMetrics {
+    cell_metrics_with_typography(window, &GridTypography::current())
+}
+
+fn cell_metrics_with_typography(window: &Window, typography: &GridTypography) -> CellMetrics {
     let ts = window.text_system();
-    let id = ts.resolve_font(&cell_font(false, false));
-    let (fs, scale) = (render_font_size(), window.scale_factor());
+    let id = ts.resolve_font(&typography.font);
+    let (fs, scale) = (f32::from(typography.size), window.scale_factor());
     // Asked for on every frame; changes with the font, size, scale, line height or cell width.
     thread_local!(static LAST: Cell<Option<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { Cell::new(None) });
-    let s = crate::settings::get();
-    let (line_height, cell_width) = (s.terminal_line_height, s.terminal_cell_width);
+    let (line_height, cell_width) = (typography.line_factor, typography.cell_width);
     let key = (id, fs.to_bits(), scale.to_bits(), line_height.to_bits(), cell_width.to_bits());
     if let Some((_, metrics)) = LAST.get().filter(|(last, _)| *last == key) {
         return metrics;
@@ -2653,12 +2685,11 @@ fn paint_cell_text(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetric
 }
 
 // Force-width shaping moves glyph origins, but does not resize fallback glyphs.
-fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
+fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, size: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
     if c.wide || c.text.is_ascii() {
         return None;
     }
     let first = c.text.chars().next()?;
-    let size = px(render_font_size());
     let primary = ts.resolve_font(font);
     if ts.advance(primary, size, first).is_ok() {
         return None;
@@ -2880,17 +2911,22 @@ enum RowOp {
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
-fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
+fn row_ops_with_typography(
+    row: &[vt::Cell],
+    cell: Size<Pixels>,
+    cursor: Option<usize>,
+    typography: &GridTypography,
+    window: &mut Window,
+) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     // Right-to-left text is drawn in visual order; the cursor follows its cell.
-    let settings = crate::settings::get();
-    let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
+    let visual = if typography.rtl { bidi_row(row) } else { None };
     let (row, cursor) = match &visual {
         Some(BidiRow { cells, map, .. }) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
         None => (row, cursor),
     };
     let map = visual.as_ref().map(|visual| visual.map.as_slice());
-    let ligatures = settings.font_ligatures;
+    let ligatures = typography.ligatures;
     let mut ops = Vec::new();
     let mut x = 0;
     while x < row.len() {
@@ -2920,8 +2956,8 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
             continue;
         }
-        let mut text_font = cell_font(c.bold, c.italic);
-        if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
+        let mut text_font = typography.cell_font(c.bold, c.italic);
+        if let Some(icon) = fallback_icon(&c.text, &text_font, typography.size, window.text_system()) {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
             // follows (prompts, statuslines, file trees).
@@ -2935,12 +2971,12 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             let cw = f32::from(cell.width);
             let left = ((cw - gw * scale) / 2.0).max(0.0) - icon.x0 * scale;
             let baseline = (h - gh * scale) / 2.0 + icon.y1 * scale;
-            let font = window.text_system().resolve_font(&font(crate::settings::SYMBOLS_FONT));
+            let font = window.text_system().resolve_font(&font(typography.icon_family));
             let size = px(scale * icon.units_per_em);
             ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
             continue;
         }
-        let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
+        let fitted_size = fallback_size(c, &text_font, cell.width, typography.size, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
@@ -2956,7 +2992,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, typography.size, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, typography.size, window.text_system()).is_some() {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -2992,12 +3028,17 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             strikethrough: None,
         };
         let width = cell.width * if c.wide { 2.0 } else { (x - start) as f32 };
-        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(render_font_size())), &[run], None)
+        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or(typography.size), &[run], None)
             .with_cell_positions(&positions, width);
         ops.push(RowOp::Text { x: start, line });
     }
     row_decorations(row, &mut ops);
     ops
+}
+
+#[cfg(test)]
+fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
+    row_ops_with_typography(row, cell, cursor, &GridTypography::current(), window)
 }
 
 /// A cell's text color, dimmed when faint.
@@ -3156,7 +3197,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     crate::bench::count(&crate::bench::GRID);
     let mut g = grid.borrow_mut();
     let cell = g.cell;
-    let metrics = cell_metrics(window);
+    let typography = GridTypography::current();
+    let metrics = cell_metrics_with_typography(window, &typography);
     let (pad_x, pad_top, pad_bottom) = pad();
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
@@ -3251,11 +3293,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Each row's drawing is built once and painted again while the row is the
     // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
     // line rebuilds one row, not the whole screen.
-    let settings = crate::settings::get();
-    let ligatures = settings.font_ligatures;
-    let cursor = frame.cursor_cell.filter(|_| ligatures);
+    let cursor = frame.cursor_cell.filter(|_| typography.ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (render_font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
+    let with = (
+        f32::from(typography.size).to_bits(), cell, typography.font.clone(), typography.bold_weight,
+        crate::settings::fonts_added(), typography.ligatures, typography.rtl,
+    );
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -3266,7 +3309,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     for (y, row) in frame.rows.iter().enumerate() {
         let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
         if frame.all || painted.get(y).is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column) {
-            let ops = row_ops(row, cell, column, window);
+            let ops = row_ops_with_typography(row, cell, column, &typography, window);
             if y < painted.len() {
                 painted[y] = (row.clone(), ops, column);
             } else {
@@ -3297,7 +3340,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
-        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+        if typography.rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
     };
     let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
@@ -3417,13 +3460,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
                     let run = TextRun {
                         len: c.text.len(),
-                        font: cell_font(c.bold, c.italic),
+                        font: typography.cell_font(c.bold, c.italic),
                         color: hsla(frame.bg),
                         background_color: None,
                         underline: None,
                         strikethrough: None,
                     };
-                    let line = window.text_system().shape_line(c.text.clone().into(), px(render_font_size()), &[run], None);
+                    let line = window.text_system().shape_line(c.text.clone().into(), typography.size, &[run], None);
                     paint_cell_text(&line, p, metrics, window, cx);
                 }
             }
@@ -3443,13 +3486,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let fg = hsla(vt::theme().fg);
         let run = TextRun {
             len: text.len(),
-            font: cell_font(false, false),
+            font: typography.font.clone(),
             color: fg,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(render_font_size()), &[run], None);
+        let line = window.text_system().shape_line(text.into(), typography.size, &[run], None);
         window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
         paint_cell_text(&line, p, metrics, window, cx);
         let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
@@ -3575,7 +3618,7 @@ struct WakeErrorDetails(SharedString);
 impl Render for WakeErrorDetails {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Tooltip::new("wake-error-details")
-            .m_1().px_3().py_2().rounded_md().border_1().text_sm()
+            .m_1().px_3().py_2().rounded_md().border_1().type_role("pane.context")
             .bg(crate::settings::color("popover"))
             .border_color(crate::settings::color("border"))
             .text_color(crate::settings::color("muted"))
@@ -3868,7 +3911,7 @@ impl Render for TerminalView {
                                             .pl_1()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
-                                            .text_xs()
+                                            .type_role("sidebar.caption")
                                             .text_color(crate::settings::color("muted"))
                                             .child(search_label),
                                     ),
@@ -3971,7 +4014,7 @@ impl Render for TerminalView {
                         .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
-                        .text_xs()
+                        .type_role("sidebar.caption")
                         .child(why),
                 )
             })
@@ -3986,7 +4029,7 @@ impl Render for TerminalView {
                         .rounded_md()
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
-                        .text_xs()
+                        .type_role("sidebar.caption")
                         .child(*label),
                 )
             })
@@ -4140,6 +4183,35 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined, links::Place::default())));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn grid_font_keeps_legacy_size_and_ignores_non_grid_roles() {
+        use super::*;
+        let saved = crate::settings::get();
+        let mut settings = (*saved).clone();
+        settings.font_size = 9.5;
+        settings.zoom = 1.3;
+        crate::settings::set(settings.clone());
+        let before = GridTypography::current();
+        let legacy = settings.font_size * settings.zoom;
+        let expected = if cfg!(windows) { crate::settings::points_to_pixels(legacy) } else { legacy };
+        assert_eq!(before.size, px(expected));
+
+        settings.ui_font_size = 11.;
+        settings.typography.chat.line_height = Some(2.);
+        settings.typography.activity.size = Some(17.);
+        settings.typography.code.size = Some(20.);
+        crate::settings::set(settings.clone());
+        assert_eq!(GridTypography::current(), before);
+
+        settings.font_size = 11.;
+        settings.font_weight_bold = 800;
+        crate::settings::set(settings);
+        let after = GridTypography::current();
+        assert!(after.size > before.size);
+        assert_eq!(after.cell_font(true, false).weight, FontWeight(800.));
+        crate::settings::set((*saved).clone());
     }
 
     #[test]
@@ -5150,7 +5222,7 @@ mod tests {
                 for enabled in [false, true] {
                     settings.font_ligatures = enabled;
                     crate::settings::set(settings.clone());
-                    let mut font = cell_font(false, false);
+                    let mut font = GridTypography::current().font;
                     font.features = ligature_features(enabled);
                     let font_id = text_system.resolve_font(&font);
                     let width = text_system.advance(font_id, font_size, 'M').unwrap().width;

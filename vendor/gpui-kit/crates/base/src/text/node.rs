@@ -2833,7 +2833,7 @@ impl CodeBlock {
             .border_color(style.border())
             .font_family(cx.theme().tokens.typography.mono)
             .text_size(cx.theme().tokens.typography.mono_md.size)
-            .line_height(relative(1.6))
+            .line_height(relative(crate::theme_tokens::LEGACY_FENCE_LINE))
             .relative()
             .refine_style(&style.code_block())
             .child(
@@ -4745,7 +4745,7 @@ impl BlockNode {
                     .whitespace_normal()
                     .text_size(text_size)
                     .line_height(relative(line_height))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(crate::theme_tokens::LEGACY_HEADING_WEIGHT)
                     .when(*level >= 6, |this| {
                         this.text_color(node_cx.style.muted_foreground())
                     })

@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, uiText, uiSize } from "herdr";
+import { panes, props, run, theme, home, typography, uiSize } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -63,6 +63,8 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const titleType = typography("pane.title"), contextType = typography("pane.context");
+    const badgeType = typography("pane.badge");
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -70,20 +72,21 @@ export default class Pane extends View {
       .gap(uiSize(8))
       .items_center()
       .when(!background, el => el.bg(t.background))
-      .text_size(uiText.body)
+      .font_family(titleType.family).text_size(titleType.sizeDip).line_height(titleType.lineHeight)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-      .child(div().flex_none().truncate().max_w(uiSize(260)).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .child(div().flex_none().truncate().max_w(uiSize(260)).font_weight(titleType.weight).text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(uiSize(20)).px(uiSize(7)).gap(uiSize(5)).items_center().rounded(uiSize(6))
-        .bg(t.accent + "24").text_size(uiText.caption).font_medium().text_color(t.accent).cursor_pointer()
+        .bg(t.accent + "24").text_size(badgeType.sizeDip).line_height(badgeType.lineHeight).font_weight(badgeType.weight).text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(uiSize(12)))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .child(div().flex_1().truncate().text_size(contextType.sizeDip)
+        .line_height(contextType.lineHeight).font_weight(contextType.weight).text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(uiSize(6)).h(uiSize(18)).flex().items_center().rounded(uiSize(5)).bg(t.blocked + "26").text_size(uiText.caption).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(st === "blocked", el => el.child(div().flex_none().px(uiSize(6)).h(uiSize(18)).flex().items_center().rounded(uiSize(5)).bg(t.blocked + "26").text_size(badgeType.sizeDip).line_height(badgeType.lineHeight).font_weight(badgeType.weight).text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(uiSize(7)).flex_none().rounded(uiSize(4)).bg(t.done)))
       .when(this.hovered, el => el
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))

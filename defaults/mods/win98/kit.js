@@ -6,7 +6,7 @@
 
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow, uiPixels } from "herdr";
+import { settings, shared, setShared, playSound, run, layout, openOverlay, closeOverlay, exec, window as appWindow, typography, uiPixels } from "herdr";
 
 export const C = {
   face: "#c0c0c0",
@@ -30,8 +30,6 @@ export const C = {
   disabled: "#808080",
 };
 
-export const FONT = "Pixelated MS Sans Serif";
-export const DOS = "PxPlus IBM VGA 8x16";
 export const ASSETS = "mods/win98";
 
 // ---- pixels
@@ -64,7 +62,7 @@ export function label(text, o = {}) {
   } else {
     el = div().child(s);
   }
-  if (o.bold) el = el.font_weight(700);
+  if (o.bold) el = retroBold(el);
   if (o.color) el = el.text_color(o.color);
   return el;
 }
@@ -73,9 +71,19 @@ export function plain(text) {
   return String(text ?? "").replace(/&(.)/, "$1");
 }
 
-/** The root of every role: Win98 font, size and text color. */
+/** Bind Win98 design-pixel type to the same scale as its artwork. */
+export function retroText(el, u, key) {
+  const role = typography(key);
+  el = el.font_family(role.family).text_size(u(role.sizeDip)).font_weight(role.weight);
+  return role.lineHeightDip === null ? el : el.line_height(`${u(role.lineHeightDip)}px`);
+}
+
+export function retroBold(el) {
+  return el.font_weight(typography("weights").strong);
+}
+
 export function root(u, el) {
-  return el.font_family(FONT).text_size(u(11)).line_height(`${u(13)}px`).text_color(C.text);
+  return retroText(el, u, "legacy.win98Body").text_color(C.text);
 }
 
 // ---- bevels
@@ -264,12 +272,11 @@ export function titleBar(u, o) {
     .child(active ? gradient(C.navy, C.blue) : gradient(C.inactive, C.inactive2))
     .when(Boolean(o.icon), (el) => el.child(div().relative().flex_none().child(o.icon)))
     .child(
-      div()
+      retroBold(div())
         .relative()
         .flex_1()
         .min_w(0)
         .truncate()
-        .font_weight(700)
         .text_color(active ? C.title : C.inactiveText)
         .child(o.title ?? ""),
     )

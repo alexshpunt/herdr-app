@@ -218,6 +218,12 @@ impl ShadowTokens {
     }
 }
 
+// Standalone Kit defaults. App typography can override these at the consumer.
+pub(crate) const CONTROL_LINE: f32 = 1.0;
+pub(crate) const LEGACY_FENCE_LINE: f32 = 1.6;
+pub(crate) const LEGACY_HEADING_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+pub(crate) const AXIS_WEIGHT: FontWeight = FontWeight::NORMAL;
+
 fn text_style(size: f32, line_height: f32) -> TextStyleToken {
     TextStyleToken {
         size: px(size),

@@ -575,11 +575,11 @@ impl AppWindow {
             .gap(ui_scale::length(8.))
             .px(ui_scale::length(12.))
             .py(ui_scale::length(8.))
-            .text_size(Text::Body.size())
+            .type_role("settings.label")
             .text_color(c("foreground"));
         let notice = |text: SharedString| {
             div()
-                .text_size(Text::Secondary.size())
+                .type_role("settings.help")
                 .text_color(c("muted"))
                 .child(text)
         };
@@ -594,7 +594,7 @@ impl AppWindow {
                         cx.stop_propagation();
                     }
                 }))
-                    .child(div().font_weight(Text::Heading.weight()).child("Force Pi back to TUI?"))
+                    .child(div().type_role("chrome.title").child("Force Pi back to TUI?"))
                     .child(notice("This discards the GUI v2 draft and pending attachments and interrupts the current turn. Pi will reopen the same saved session.".into()))
                     .child(div().flex().flex_wrap().gap(ui_scale::length(8.))
                         .child(recovery_button("rpc-force-cancel", "Cancel").track_focus(cancel)
@@ -604,12 +604,12 @@ impl AppWindow {
             }
             Some(Stage::Forcing) => section.child("Returning to TUI…"),
             Some(Stage::Failed(error)) => section
-                .child(div().font_weight(Text::Heading.weight()).child("Force TUI failed"))
+                .child(div().type_role("chrome.title").child("Force TUI failed"))
                 .child(notice(error.clone().into())),
             _ => {
                 let reason = self.rpc_recovery_reason(&pane, &target, cx)?;
                 section
-                    .child(div().font_weight(Text::Heading.weight()).child(reason))
+                    .child(div().type_role("chrome.title").child(reason))
                     .child(notice("Choose TUI to recover this pane.".into()))
             }
         }.into_any_element())
@@ -627,7 +627,7 @@ fn recovery_button(id: &'static str, label: &'static str) -> gpui_base::Button {
         .border(ui_scale::length(RECOVERY_BUTTON_BORDER))
         .border_color(c("border"))
         .bg(c("raised"))
-        .text_size(Text::Secondary.size())
+        .type_role("settings.help")
         .text_color(c("foreground"))
         .hover(|style| style.bg(c("hover")))
         // Cancel receives programmatic focus even when opening with the pointer.

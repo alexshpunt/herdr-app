@@ -10,7 +10,7 @@
 use crate::hc::{Core, Mismatch};
 use crate::mods::Request;
 use crate::settings::{self, color as c};
-use crate::ui_scale::{self, Text};
+use crate::ui_scale::{self, TypographyStyle as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::path::PathBuf;
@@ -254,8 +254,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .items_center()
         .rounded(ui_scale::length(9.0))
         .cursor_pointer()
-        .text_size(Text::Body.size())
-        .font_weight(FontWeight::SEMIBOLD)
+        .type_role("chrome.title")
         .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
         .child(label)
@@ -296,7 +295,7 @@ impl Render for Setup {
             .justify_center()
             .bg(c("background"))
             .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone())
+            .type_role("settings.label")
             .child(
                 div()
                     .w(ui_scale::length(520.0))
@@ -313,15 +312,15 @@ impl Render for Setup {
                             .child(img(self.icon.clone()).w(ui_scale::length(48.0)).h(ui_scale::length(48.0)).flex_shrink_0())
                             // Constrain the title to the space beside the icon so long
                             // WSL distro names wrap instead of widening the whole row.
-                            .child(div().flex_1().min_w_0().text_size(Text::Title.size()).font_weight(FontWeight::SEMIBOLD).child(title)),
+                            .child(div().flex_1().min_w_0().type_role("settings.title").child(title)),
                     )
-                    .child(div().text_size(Text::Body.size()).line_height(ui_scale::length(21.0)).text_color(c("muted")).child(body))
+                    .child(div().type_role("settings.label").text_color(c("muted")).child(body))
                     .child(actions)
-                    .child(div().text_size(Text::Secondary.size()).line_height(ui_scale::length(19.0)).text_color(c("dim")).child(foot))
+                    .child(div().type_role("settings.help").text_color(c("dim")).child(foot))
                     .child(match &self.state {
                         State::Ready => div(),
-                        State::Busy(what) => div().text_size(Text::Body.size()).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(Text::Body.size()).text_color(c("blocked")).child(e.clone()),
+                        State::Busy(what) => div().type_role("settings.label").text_color(c("accent")).child(*what),
+                        State::Failed(e) => div().type_role("settings.label").text_color(c("blocked")).child(e.clone()),
                     }),
             )
     }

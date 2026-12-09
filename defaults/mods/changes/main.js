@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, uiText, uiSize, uiPixels } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, typography, window, props, uiText, uiSize, uiPixels } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -68,8 +68,8 @@ function displayColumns(text) {
   return columns;
 }
 
-// The diff was laid out for 11px text: 20px rows, 7px characters.
-const rowHeight = size => Math.ceil(size * 1.8), charWidth = size => size * 0.64;
+// Approximate unseen row widths; the text system still shapes visible rows.
+const charWidth = size => size * 0.64;
 
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
@@ -285,8 +285,7 @@ export default class Changes extends View {
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow({ kind, number, text }, t, size) {
-    const height = rowHeight(size);
+  diffRow({ kind, number, text }, t, size, height) {
     if (kind === "@") return div().w_full().px(uiSize(12)).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
     return h_flex().w_full().h(height).flex_none().gap(uiSize(10)).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
@@ -296,7 +295,9 @@ export default class Changes extends View {
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
-    const t = theme(), size = uiPixels(14), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    const code = typography("code.block");
+    const size = code.sizeDip, height = code.lineHeightDip;
+    const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const bare = props()?.bare === true;
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(uiText.body)
@@ -307,7 +308,7 @@ export default class Changes extends View {
       })
       .child(h_flex().h(uiSize(bare ? 32 : 42)).flex_none().px(uiSize(14)).gap(uiSize(8)).items_center()
         .when(!bare, el => el.border_b(1).border_color(t.border))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Changes"))
+        .child((bare ? div().font_weight(typography("weights").medium) : div().font_weight(typography("weights").label)).child("Changes"))
         .child(div().px(uiSize(5)).py(uiSize(1)).rounded(uiSize(4)).border_1().border_color(t.border).text_size(uiText.caption).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(uiText.caption).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(uiText.caption).text_color(t.ansi1).child(`−${del}`)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
@@ -321,10 +322,10 @@ export default class Changes extends View {
       })).when(!this.files.length, (e) => e.child(div().p(uiSize(8)).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
       .when(this.limited, el => el.child(div().px(uiSize(12)).py(uiSize(4)).text_size(uiText.caption).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(uiText.body)
+      .child(div().flex_1().min_h(0).relative().font_family(code.family).text_size(size).font_weight(code.weight).line_height(code.lineHeight)
         .child(div().id("changes-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(Math.max(uiPixels(300), this.longest * charWidth(size) + this.gutter(size) + uiPixels(20))).h_full().child(v_virtual_list("changes-diff", this.rows.length, rowHeight(size), (i) => String(i),
-            (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
+          .child(div().w_full().min_w(Math.max(uiPixels(300), this.longest * charWidth(size) + this.gutter(size) + uiPixels(20))).h_full().child(v_virtual_list("changes-diff", this.rows.length, height, (i) => String(i),
+            (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size, height))).size_full())))
         .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
         .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(uiSize(6)).px(uiSize(12)).text_size(uiText.caption).text_color(t.dim).child("Select a file to view its changes"))))
       .when(Boolean(this.note), (e) => e.child(div().px(uiSize(10)).pb(uiSize(8)).text_size(uiText.caption).text_color(t.ansi1).child(this.note)))
