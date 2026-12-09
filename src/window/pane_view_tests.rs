@@ -480,8 +480,8 @@ export default class Probe extends View {
         assert_eq!(result["outcome"], "switching", "{result}");
         assert!(result["attemptId"].is_string());
         let again = this.run_as("pane.view:toggle", json!({}), false, window, cx);
-        assert_eq!(again["outcome"], "refused", "{again}");
-        assert_eq!(again["code"], "switching", "{again}");
+        assert_eq!(again["outcome"], "queued", "{again}");
+        assert_eq!(again["view"], "tui", "{again}");
         assert_eq!(this.person.default_pane_view, default);
         assert!(!this.written_views.contains_key("t1"));
     });
@@ -503,8 +503,11 @@ export default class Probe extends View {
             "socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string());
         this.sync(window, cx);
         assert_eq!(this.pane_view_mode("pane"), "gui-v2");
-        this.observe_view_attempts(cx);
+        this.observe_view_attempts(window, cx);
         assert!(!this.pane_view_attempts.contains_key("pane"), "the old renderer cannot confirm GUI v2");
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result["outcome"], "switching", "{result}");
     });
@@ -518,7 +521,7 @@ export default class Probe extends View {
         pi.as_object_mut().unwrap().remove("rpcOwner");
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":19,
             "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
-        this.observe_view_attempts(cx);
+        this.observe_view_attempts(window, cx);
         assert!(!this.pane_view_attempts.contains_key("pane"), "the TUI destination finishes the switch");
 
         // A terminal without GUI v2 support uses the per-pane legacy toggle.
@@ -529,6 +532,179 @@ export default class Probe extends View {
         assert_eq!(this.written_views["t1"], "gui");
         assert_eq!(this.person.default_pane_view, default);
     });
+}
+
+#[test]
+fn pane_view_remembers_only_the_last_request_during_gui_mount() {
+    in_own_process("pane_view_pending_enter");
+}
+
+#[gpui::test]
+fn pane_view_pending_enter(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::sync::mpsc::{self, TryRecvError};
+    if !running_alone("pane_view_pending_enter") {
+        return;
+    }
+    let renderer = r#"import { View, div } from 'gpui-kit';
+import { nextCommand, setShared, shared } from 'herdr';
+export default class Stereo extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command?.startsWith('rpc-return:')) {
+          setShared('pending-enter.returns', [...(shared('pending-enter.returns') ?? []), command]);
+        }
+      }
+    });
+  }
+  render() { return div().child('GUI v2'); }
+}
+"#;
+    let (view, cx) = open_window(cx, "stereo-view", renderer,
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    std::fs::write(crate::mods::app_dir().join("mods/stereo-view/mod.json"),
+        r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
+    let tui = json!({"address":"t1", "state":"live", "keep":true, "pid":17, "labels":{
+        "herdr.pi":json!({"version":1,"pid":17,"session":"chat"}).to_string(), "herdr.view":"tui"
+    }});
+    let (entry_reply, entry_result) = mpsc::channel();
+    let start = |this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+        this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
+            exact: true, followup_id: None,
+        }, window, cx).unwrap()
+    };
+    let (entry, gui) = view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        let result = this.reply.take().unwrap();
+        this.reply_to_pane_view(result, entry_reply);
+        let mut gui = tui.clone();
+        gui["labels"] = json!({
+            "herdr.pi":json!({"version":1,"pid":18,"session":"chat","rpcOwner":17}).to_string(),
+            "herdr.rpc":json!({"version":1,"pid":18,"owner":17,"session":"chat",
+                "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string(),
+            "herdr.rpc.attempt":entry, "herdr.view":"gui-v2"
+        });
+        this.live.insert("t1".into(), gui.clone());
+        this.sync(window, cx);
+        (entry, gui)
+    });
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let request = |cx: &mut gpui::VisualTestContext, mode: &str| {
+        let (reply, result) = mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            this.handle(super::Request::Control {
+                cmd: json!({"do":"pane.view", "args":{"pane":"pane", "view":mode}}), reply,
+            }, window, cx);
+        });
+        result
+    };
+    let target = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.pending_pane_view("pane"));
+    assert_eq!(target(cx), Some("gui-v2"));
+    let first = request(cx, "tui");
+    assert_eq!(target(cx), Some("tui"));
+    assert_eq!(first.try_recv(), Err(TryRecvError::Empty), "a return requested during mount must wait for that mount");
+    let middle = request(cx, "gui-v2");
+    assert_eq!(target(cx), Some("gui-v2"));
+    let latest = request(cx, "tui");
+    assert_eq!(target(cx), Some("tui"));
+    let first = first.try_recv().expect("the replaced return settles");
+    let middle = middle.try_recv().expect("the replaced GUI request settles");
+    for result in [&first, &middle] {
+        assert_eq!(result["outcome"], "refused");
+        assert_eq!(result["code"], "superseded");
+        assert!(result["attemptId"].is_string());
+        assert_ne!(result["attemptId"], entry);
+    }
+    assert_ne!(first["attemptId"], middle["attemptId"]);
+    assert_eq!(latest.try_recv(), Err(TryRecvError::Empty));
+    assert!(crate::mods::shared("pending-enter.returns").is_none());
+    assert_eq!(entry_result.try_recv(), Err(TryRecvError::Empty));
+
+    view.update_in(cx, |this, window, cx| {
+        let copy = &this.copies["pane#view"];
+        let script = copy.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        let generation = script.read(cx).application_generation_id();
+        this.run_from_copy(copy.id, generation, "pane.view_result", json!({"outcome":"ready", "connected":true}), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(entry_result.try_recv().unwrap(), json!({"outcome":"committed","attemptId":entry,"view":"gui-v2"}));
+    assert_eq!(entry_result.try_recv(), Err(TryRecvError::Disconnected));
+    let returns = crate::mods::shared("pending-enter.returns").expect("mount acknowledgement drains the latest target");
+    let returns = returns.as_array().unwrap();
+    assert_eq!(returns.len(), 1, "only the final target reaches Pi");
+    let id = returns[0].as_str().unwrap().strip_prefix("rpc-return:tui:").unwrap().strip_suffix(":3").unwrap();
+    assert_ne!(id, entry);
+    assert_ne!(first["attemptId"], id);
+    assert_ne!(middle["attemptId"], id);
+    assert_eq!(latest.try_recv(), Err(TryRecvError::Empty), "the correlated TUI destination is not visible yet");
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.live["t1"], gui);
+        let mut returned = tui.clone();
+        returned["labels"]["herdr.rpc.attempt"] = json!(id);
+        this.live.insert("t1".into(), returned);
+        this.sync(window, cx);
+    });
+    let result = latest.try_recv().expect("the latest request settles at the TUI writer");
+    assert_eq!(result, json!({"outcome":"committed", "attemptId":id, "view":"tui"}));
+    assert_eq!(latest.try_recv(), Err(TryRecvError::Disconnected));
+    assert_eq!(target(cx), None);
+
+    let entry = view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        start(this, window, cx)
+    });
+    let back = request(cx, "tui");
+    assert_eq!(back.try_recv(), Err(TryRecvError::Empty));
+    view.update_in(cx, |this, window, cx| {
+        this.finish_view_attempt("pane", &entry, "refused", Some("busy"), window, cx);
+    });
+    cx.run_until_parked();
+    let result = back.try_recv().expect("a failed entry can already be at the latest target");
+    assert_eq!(result["outcome"], "committed");
+    assert_eq!(result["view"], "tui");
+    assert!(!view.update(cx, |this, _| this.written_views.contains_key("t1")));
+    assert_eq!(target(cx), None);
+
+    for invalidation in ["unknown outcome", "core", "profile", "helper", "writer", "session"] {
+        let entry = view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), tui.clone());
+            start(this, window, cx)
+        });
+        let queued = request(cx, "tui");
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        view.update_in(cx, |this, window, cx| {
+            let record = this.live.get_mut("t1").unwrap();
+            match invalidation {
+                "unknown outcome" => {}
+                "core" => this.core_generation += 1,
+                "profile" => record["labels"]["pierdr.target"] = json!(r#"{"agentDir":"/other"}"#),
+                "helper" => record["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":17,"session":"chat","request":"/different-profile/pi-helper"}"#),
+                "writer" => record["pid"] = json!(19),
+                "session" => record["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":17,"session":"different"}"#),
+                _ => unreachable!(),
+            }
+            let (outcome, code) = if invalidation == "unknown outcome" {
+                ("unknown", None)
+            } else {
+                ("refused", Some("busy"))
+            };
+            this.finish_view_attempt("pane", &entry, outcome, code, window, cx);
+        });
+        cx.run_until_parked();
+        let result = queued.try_recv().expect("an invalidated intent settles without replay");
+        assert_eq!(result["outcome"], "unknown", "{invalidation}: {result}");
+        assert_eq!(result["view"], "tui");
+        assert_ne!(result["attemptId"], entry);
+        assert_eq!(target(cx), None);
+    }
+    assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
 }
 
 #[test]

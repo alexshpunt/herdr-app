@@ -245,7 +245,13 @@ impl AppWindow {
             .is_some_and(|copy| copy.error.is_some() || self.rpc_renderer_failed(pane, cx))
     }
 
-    fn rpc_ready(&mut self, renderer: RendererGeneration, connected: bool, cx: &mut Context<Self>) {
+    fn rpc_ready(
+        &mut self,
+        renderer: RendererGeneration,
+        connected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.apply_rpc_probe_ready(renderer, connected, cx) {
             return;
         }
@@ -278,7 +284,7 @@ impl AppWindow {
             .get_mut(&format!("{pane}#view"))
             .expect("matching renderer copy");
         copy.rpc_connection = connected.then_some((renderer, target));
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
     }
 
     fn rpc_recovery_stage(&self, pane: &str, target: &Target, cx: &App) -> Option<&Stage> {
@@ -291,7 +297,7 @@ impl AppWindow {
     }
 
     pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.observe_view_attempts(cx);
+        self.observe_view_attempts(window, cx);
         let stale: Vec<String> = self
             .rpc_recovery
             .iter()
@@ -338,6 +344,7 @@ impl AppWindow {
         pane: String,
         mode: &'static str,
         recover: bool,
+        id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -377,9 +384,17 @@ impl AppWindow {
         let renderer = copy.renderer_generation(cx);
         // Silence from a legacy or independently reloaded renderer does not prove an outage.
         let version = renderer.and_then(|renderer| copy.rpc_return_version(renderer));
-        let Some(id) =
-            self.begin_view_attempt(&pane, &target.address, mode, version == Some(3), window, cx)
-        else {
+        let Some(id) = self.begin_view_attempt(
+            &pane,
+            &target.address,
+            mode,
+            pane_view_attempt::Correlation {
+                exact: version == Some(3),
+                followup_id: id,
+            },
+            window,
+            cx,
+        ) else {
             return;
         };
         let command = match (mode, version) {
@@ -388,7 +403,7 @@ impl AppWindow {
             _ => format!("rpc-return:{mode}"),
         };
         if !mods::queue_command_to(copy_id, &command) {
-            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), cx);
+            self.finish_view_attempt(&pane, &id, "refused", Some("unavailable"), window, cx);
             if mode == "tui" {
                 self.rpc_recovery.insert(
                     pane,
@@ -433,7 +448,7 @@ impl AppWindow {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(timeout).await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let Some(Stage::Graceful {
                     request: pending,
                     attempt,
@@ -445,7 +460,7 @@ impl AppWindow {
                     return;
                 }
                 let attempt = attempt.clone();
-                this.finish_view_attempt(&pane, &attempt, "unknown", None, cx);
+                this.finish_view_attempt(&pane, &attempt, "unknown", None, window, cx);
                 if legacy {
                     if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
                         entry.stage = Stage::Available(NO_REPLY);
@@ -470,7 +485,7 @@ impl AppWindow {
         let renderer = RendererGeneration { copy, generation };
         if args["outcome"] == "ready" {
             if let Some(connected) = args["connected"].as_bool() {
-                self.rpc_ready(renderer, connected, cx);
+                self.rpc_ready(renderer, connected, window, cx);
             }
             return;
         }
@@ -510,7 +525,7 @@ impl AppWindow {
             _ => None,
         };
         if let Some((result, reason)) = completion {
-            self.finish_view_attempt(&pane, request, result, reason, cx);
+            self.finish_view_attempt(&pane, request, result, reason, window, cx);
         }
         let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
             return;
@@ -539,10 +554,15 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub(super) fn retire_failed_rpc_reload(&mut self, pane: &str, cx: &mut Context<Self>) {
+    pub(super) fn retire_failed_rpc_reload(
+        &mut self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A transactional reload keeps the old JS generation alive on failure,
         // but the old relay streams have already been closed.
-        self.retire_renderer_bound_view_attempt(pane, cx);
+        self.retire_renderer_bound_view_attempt(pane, window, cx);
         if self
             .rpc_recovery
             .get(pane)
@@ -566,7 +586,7 @@ impl AppWindow {
             self.rpc_recovery_stage(pane, target, cx),
             Some(Stage::Confirm { .. })
         ) {
-            self.retire_view_attempt(pane, cx);
+            self.retire_view_attempt(pane, window, cx);
             return true;
         }
         let Some(reason) = self.rpc_recovery_reason(pane, target, cx) else {
@@ -574,7 +594,7 @@ impl AppWindow {
         };
         // Force is a separate operation. Neither a graceful timer nor a loaded
         // reply protocol is required for a CLI caller to be waiting here.
-        self.retire_view_attempt(pane, cx);
+        self.retire_view_attempt(pane, window, cx);
         let cancel = cx.focus_handle().tab_stop(true);
         let previous = window.focused(cx).map(|focus| focus.downgrade());
         let renderer = self.rpc_renderer(pane, cx);

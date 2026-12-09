@@ -2,8 +2,34 @@
 use super::rpc_recovery::{RendererGeneration, Target};
 use super::*;
 
-pub(super) const TIMEOUT: Duration = Duration::from_secs(44);
+pub(super) use crate::commands::PANE_VIEW_TIMEOUT as TIMEOUT;
 pub(super) const SWITCHING_REASON: &str = "Wait for the current pane switch to finish.";
+
+type ViewReply = std::sync::mpsc::Sender<Value>;
+
+#[derive(Clone, PartialEq)]
+struct Writer {
+    root: u64,
+    pid: u64,
+    rpc: Option<Target>,
+    renderer: Option<RendererGeneration>,
+    profile: Option<String>,
+    helper: Option<String>,
+}
+
+pub(super) struct QueuedView {
+    id: String,
+    parent: String,
+    view: &'static str,
+    person: bool,
+    writer: Writer,
+    reply: Option<ViewReply>,
+}
+
+pub(super) struct Correlation {
+    pub exact: bool,
+    pub followup_id: Option<String>,
+}
 
 pub(super) struct Attempt {
     pub id: String,
@@ -14,7 +40,8 @@ pub(super) struct Attempt {
     exact: bool,
     gui_proof: bool,
     source_rpc: Option<(Target, Option<RendererGeneration>)>,
-    pub reply: Option<std::sync::mpsc::Sender<Value>>,
+    writer: Option<Writer>,
+    pub reply: Option<ViewReply>,
 }
 
 pub(super) struct Refusal {
@@ -30,6 +57,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "draft" => "Send or clear the current draft before switching.",
         "dialog" => "Answer or close Pi’s open dialog before switching.",
         "switching" => SWITCHING_REASON,
+        "superseded" => "A newer view selection replaced this request.",
         "legacy-refusal" => "Pi refused to switch. Check the current pane state before retrying.",
         "hidden-pane" => "Show this pane before switching it to TUI.",
         "wrong-pane" => "GUI v2 can switch only this Pi’s own pane.",
@@ -82,7 +110,543 @@ enum GuiMount {
 
 type Completion = (&'static str, Option<&'static str>);
 
+impl QueuedView {
+    fn result(&self, outcome: &str, code: &str, message: &str) -> Value {
+        json!({"outcome":outcome,"attemptId":self.id,"view":self.view,"code":code,"reason":message})
+    }
+
+    fn supersede(self) {
+        let (code, message) = reason("superseded");
+        if let Some(reply) = &self.reply {
+            let _ = reply.send(self.result("refused", code, message));
+        }
+    }
+
+    fn cancel(self, app: &mut AppWindow, window: &mut Window, cx: &mut Context<AppWindow>) {
+        let result = self.result(
+            "unknown",
+            "pane-changed",
+            "The switch was not confirmed for this Pi. Check the pane before retrying.",
+        );
+        if let Some(reply) = self.reply {
+            let _ = reply.send(result);
+        } else if self.person {
+            app.command_error(
+                "pane.view",
+                result["reason"].as_str().expect("fixed result reason"),
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+impl Writer {
+    fn same_scope(&self, other: &Self) -> bool {
+        self.root == other.root && self.profile == other.profile && self.helper == other.helper
+    }
+
+    fn same_route(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.rpc == other.rpc
+            && self
+                .renderer
+                .is_none_or(|renderer| other.renderer == Some(renderer))
+    }
+}
 impl AppWindow {
+    pub(super) fn switch_pane_view(
+        &mut self,
+        a: &Value,
+        person: bool,
+        followup_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = Self::owned(a, "pane")
+            .or_else(|| {
+                Self::arg(a, "terminal").and_then(|t| {
+                    self.swapped
+                        .iter()
+                        .find_map(|(pane, shown)| (shown == t).then(|| pane.clone()))
+                        .or_else(|| self.model.pane_of(t))
+                })
+            })
+            .or_else(|| {
+                if Self::arg(a, "terminal").is_none() {
+                    self.model.focused_pane()
+                } else {
+                    None
+                }
+            });
+        let Some(pane) = target else {
+            return self.fail("no such terminal pane");
+        };
+        let Some(address) = self
+            .pane_view_address(&pane)
+            .filter(|a| self.live.contains_key(a))
+        else {
+            return self.fail("no running terminal in pane");
+        };
+        let requested = Self::arg(a, "view");
+        let recover = match a.get("recover") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return self.fail("recover must be a boolean"),
+        };
+        if recover && requested != Some("tui") {
+            return self.fail("recover requires view: tui");
+        }
+        if !recover && followup_id.is_none() && self.queue_pane_view(&pane, requested, person, cx) {
+            return;
+        }
+        let record = &self.live[&address];
+        let rpc = crate::agents::rpc_pane(record).is_some();
+        let transition = gui_v2_transition(record).or_else(|| {
+            (!rpc && self.pane_view_attempts.contains_key(&pane)).then_some(SWITCHING_REASON)
+        });
+        if let Some(reason) = transition {
+            let view = match requested {
+                Some("gui-v2") => "gui-v2",
+                Some("tui") => "tui",
+                Some("gui") => "gui",
+                Some("toggle") if rpc || self.pane_view_mode(&pane) == "gui" => "tui",
+                Some("toggle") => "gui-v2",
+                _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+            };
+            let reason = reason.to_owned();
+            return self.refuse_view_attempt_with_reason(
+                &pane,
+                &address,
+                view,
+                "switching",
+                Some(&reason),
+                cx,
+            );
+        }
+        if rpc {
+            let mode = match requested {
+                Some("gui-v2") => {
+                    // No new handoff: verify the current route's renderer before replying.
+                    if self
+                        .begin_view_attempt(
+                            &pane,
+                            &address,
+                            "gui-v2",
+                            Correlation {
+                                exact: false,
+                                followup_id,
+                            },
+                            window,
+                            cx,
+                        )
+                        .is_some()
+                    {
+                        self.observe_view_attempts(window, cx);
+                    }
+                    return;
+                }
+                Some("gui") => "gui",
+                Some("tui" | "toggle") => "tui",
+                _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+            };
+            if mode == "tui" && !self.pane_in_shown_tab(&pane) {
+                return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", cx);
+            }
+            return self.request_rpc_return(pane, mode, recover, followup_id, window, cx);
+        }
+        if recover {
+            return self.fail("No current GUI v2 Pi in this pane.");
+        }
+        let toggle_from_gui = requested == Some("toggle") && self.pane_view_mode(&pane) == "gui";
+        let wants_gui_v2 =
+            requested == Some("gui-v2") || (requested == Some("toggle") && !toggle_from_gui);
+        let use_gui_v2 = if wants_gui_v2 {
+            match self.gui_v2_unavailable(&pane, &address, record, cx) {
+                None => true,
+                Some((code, reason)) if requested == Some("gui-v2") => {
+                    return self.refuse_view_attempt_with_reason(
+                        &pane,
+                        &address,
+                        "gui-v2",
+                        code,
+                        Some(&reason),
+                        cx,
+                    );
+                }
+                Some(_) => false,
+            }
+        } else {
+            false
+        };
+        if use_gui_v2 {
+            return self.request_gui_v2_entry(pane, address, person, followup_id, window, cx);
+        }
+        let mode = match requested {
+            Some("gui") => "gui",
+            Some("tui") => "tui",
+            Some("toggle") if toggle_from_gui => "tui",
+            Some("toggle") => "gui",
+            _ => return self.fail("pane.view view is gui, tui or toggle"),
+        };
+        if let Some(id) = followup_id {
+            if self.pane_view_mode(&pane) == mode && self.pane_view_choice(&pane) == mode {
+                self.reply = Some(json!({"outcome":"committed","attemptId":id,"view":mode}));
+                return;
+            }
+            if self
+                .begin_view_attempt(
+                    &pane,
+                    &address,
+                    mode,
+                    Correlation {
+                        exact: false,
+                        followup_id: Some(id),
+                    },
+                    window,
+                    cx,
+                )
+                .is_none()
+            {
+                return;
+            }
+        }
+        self.written_views.insert(address.clone(), mode.to_owned());
+        self.write_pane_view(address, window, cx);
+        self.sync(window, cx);
+    }
+
+    fn request_gui_v2_entry(
+        &mut self,
+        pane: String,
+        address: String,
+        person: bool,
+        followup_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let record = self.live[&address].clone();
+        let exact = self.rpc_probe_version(cx) == Some(3);
+        let Some(id) = self.begin_view_attempt(
+            &pane,
+            &address,
+            "gui-v2",
+            Correlation { exact, followup_id },
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        let core = self.core.clone();
+        let mut wire = json!({"action":"pane-rpc", "resultVersion":3});
+        if exact {
+            wire["attemptId"] = json!(id);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::agents::pi_request(&core, &address, &record, wire) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Ok(value) = result {
+                    let completed = match value["outcome"].as_str() {
+                        Some("legacy-refused") => this.finish_legacy_view_refusal(
+                            &pane,
+                            &id,
+                            value["reason"].as_str().unwrap_or_default(),
+                            window,
+                            cx,
+                        ),
+                        Some("refused") => this.finish_view_attempt(
+                            &pane,
+                            &id,
+                            "refused",
+                            value["code"].as_str(),
+                            window,
+                            cx,
+                        ),
+                        Some("failed") => {
+                            this.finish_view_attempt(&pane, &id, "failed", None, window, cx)
+                        }
+                        // A source reservation or lost reply does not prove whether the destination attached.
+                        _ => {
+                            this.observe_view_attempts(window, cx);
+                            None
+                        }
+                    };
+                    if person && let Some(result) = completed {
+                        this.show_command_failure("pane.view", &result, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn view_writer(&self, pane: &str, address: &str, session: &str, cx: &App) -> Option<Writer> {
+        if self.swapped.contains_key(pane)
+            || self.model.address_of(pane).as_deref() != Some(address)
+        {
+            return None;
+        }
+        let record = self.live.get(address)?;
+        let label = crate::agents::pi_label(record)?;
+        let root = record["pid"].as_u64()?;
+        let pid = label["pid"].as_u64()?;
+        let rpc = self.rpc_recovery_target(pane);
+        if record["state"] != "live"
+            || record["keep"] != true
+            || label["session"] != session
+            || (pid != root && rpc.is_none())
+        {
+            return None;
+        }
+        let renderer = rpc.as_ref().and_then(|_| self.rpc_renderer(pane, cx));
+        Some(Writer {
+            root,
+            pid,
+            rpc,
+            renderer,
+            profile: writer_profile(record),
+            // Managed IPC lives inside the Pi profile even when no target label is available.
+            helper: Self::owned(&label, "request"),
+        })
+    }
+
+    fn queued_writer(
+        &self,
+        pane: &str,
+        attempt: &Attempt,
+        from: &Writer,
+        cx: &App,
+    ) -> Option<Writer> {
+        if !self.view_identity(pane, attempt) {
+            return None;
+        }
+        let writer = self.view_writer(pane, &attempt.address, &attempt.session, cx)?;
+        if !from.same_scope(&writer) {
+            return None;
+        }
+        // Only a correlated destination may replace the captured writer. A
+        // stale Core label or another renderer generation cannot inherit intent.
+        let moved_to_destination = attempt.exact
+            && from.rpc.is_some() != writer.rpc.is_some()
+            && self.pane_view_mode(pane) == attempt.view
+            && self.live[&attempt.address]["labels"]["herdr.rpc.attempt"] == attempt.id;
+        (from.same_route(&writer) || moved_to_destination).then_some(writer)
+    }
+
+    fn intent_writer(&self, pane: &str, attempt: &Attempt, cx: &App) -> Option<Writer> {
+        let from = attempt.writer.as_ref()?;
+        if let Some(writer) = self.queued_writer(pane, attempt, from, cx) {
+            return Some(writer);
+        }
+        // During a correlated replacement Core can publish the root before it
+        // has a live Pi route to bind. Keep the predecessor's identity until
+        // settlement, rather than borrowing a different writer.
+        if !attempt.exact
+            || !self.view_identity(pane, attempt)
+            || self.swapped.contains_key(pane)
+            || self
+                .view_writer(pane, &attempt.address, &attempt.session, cx)
+                .is_some()
+        {
+            return None;
+        }
+        let record = self.live.get(&attempt.address)?;
+        (record["state"] == "live"
+            && record["keep"] == true
+            && record["pid"].as_u64() == Some(from.root)
+            && writer_profile(record) == from.profile
+            && record["labels"]["herdr.rpc.attempt"] == attempt.id
+            && gui_v2_transition(record).is_some()
+            && crate::agents::pi_label(record).is_none_or(|pi| {
+                pi["session"] == attempt.session && Self::owned(&pi, "request") == from.helper
+            }))
+        .then(|| from.clone())
+    }
+
+    pub(super) fn can_queue_pane_view(&self, pane: &str, cx: &App) -> bool {
+        self.pane_view_attempts
+            .get(pane)
+            .is_some_and(|attempt| self.intent_writer(pane, attempt, cx).is_some())
+    }
+
+    pub(super) fn pending_pane_view(&self, pane: &str) -> Option<&'static str> {
+        self.pane_view_intents
+            .get(pane)
+            .map(|queued| queued.view)
+            .or_else(|| {
+                self.pane_view_attempts
+                    .get(pane)
+                    .filter(|attempt| self.view_identity(pane, attempt))
+                    .map(|attempt| attempt.view)
+            })
+    }
+
+    pub(super) fn queue_pane_view(
+        &mut self,
+        pane: &str,
+        requested: Option<&str>,
+        person: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let view = match requested {
+            Some("tui") => "tui",
+            Some("gui") => "gui",
+            Some("gui-v2") => "gui-v2",
+            Some("toggle") if self.pending_pane_view(pane) == Some("tui") => "gui-v2",
+            Some("toggle") => "tui",
+            _ => return false,
+        };
+        let Some(attempt) = self.pane_view_attempts.get(pane) else {
+            // A newer command in the same update beats a scheduled replay.
+            if let Some(previous) = self.pane_view_intents.remove(pane) {
+                previous.supersede();
+                self.refresh_snapshot_mods(cx);
+                cx.notify();
+            }
+            return false;
+        };
+        let Some(writer) = self.intent_writer(pane, attempt, cx) else {
+            return false;
+        };
+        let queued = QueuedView {
+            id: attempt_id(),
+            parent: attempt.id.clone(),
+            view,
+            person,
+            writer,
+            reply: None,
+        };
+        self.reply = Some(json!({"outcome":"queued","attemptId":queued.id,"view":view}));
+        if let Some(previous) = self.pane_view_intents.insert(pane.to_owned(), queued) {
+            previous.supersede();
+        }
+        self.refresh_snapshot_mods(cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn reply_to_pane_view(&mut self, result: Value, reply: ViewReply) {
+        match result["outcome"].as_str() {
+            Some("queued") => {
+                if let Some(queued) = self
+                    .pane_view_intents
+                    .values_mut()
+                    .find(|queued| result["attemptId"] == queued.id)
+                {
+                    queued.reply = Some(reply);
+                    return;
+                }
+            }
+            Some("switching") => {
+                if let Some(attempt) = self
+                    .pane_view_attempts
+                    .values_mut()
+                    .find(|attempt| result["attemptId"] == attempt.id)
+                {
+                    attempt.reply = Some(reply);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let _ = reply.send(result);
+    }
+
+    fn settle_queued_view(
+        &mut self,
+        pane: &str,
+        attempt: &Attempt,
+        outcome: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(queued) = self
+            .pane_view_intents
+            .get(pane)
+            .filter(|queued| queued.parent == attempt.id)
+        else {
+            return;
+        };
+        // An unknown outcome may still cross the input fence: never start a second request.
+        let expected = (outcome != "unknown")
+            .then(|| self.queued_writer(pane, attempt, &queued.writer, cx))
+            .flatten();
+        let pane = pane.to_owned();
+        let queued_id = queued.id.clone();
+        let address = attempt.address.clone();
+        let session = attempt.session.clone();
+        let generation = attempt.generation;
+        cx.defer_in(window, move |this, window, cx| {
+            if this
+                .pane_view_intents
+                .get(&pane)
+                .is_none_or(|intent| intent.id != queued_id)
+            {
+                return;
+            }
+            let intent = this
+                .pane_view_intents
+                .remove(&pane)
+                .expect("matching queued intent");
+            let current = this.view_writer(&pane, &address, &session, cx);
+            if expected.is_none() || current != expected || generation != this.core_generation {
+                intent.cancel(this, window, cx);
+            } else {
+                this.replay_pane_view(&pane, intent, window, cx);
+            }
+            this.refresh_snapshot_mods(cx);
+            cx.notify();
+        });
+    }
+
+    fn replay_pane_view(
+        &mut self,
+        pane: &str,
+        intent: QueuedView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Use the ordinary path, not a saved Core write or an RPC force command.
+        let saved = self.reply.take();
+        self.switch_pane_view(
+            &json!({"pane":pane,"view":intent.view}),
+            intent.person,
+            Some(intent.id.clone()),
+            window,
+            cx,
+        );
+        let mut result = self.reply.take().unwrap_or_default();
+        self.reply = saved;
+        if let Some(error) = result["error"].as_str() {
+            result = intent.result("refused", "unavailable", error);
+        } else if result["outcome"].is_null() {
+            result = intent.result(
+                "unknown",
+                "unavailable",
+                "The requested view could not be verified.",
+            );
+        } else {
+            result["attemptId"] = json!(intent.id);
+            result["view"] = json!(intent.view);
+        }
+        if let Some(reply) = intent.reply {
+            self.reply_to_pane_view(result, reply);
+        } else if intent.person {
+            if result["outcome"] == "unknown" {
+                self.command_error(
+                    "pane.view",
+                    result["reason"].as_str().expect("unknown result reason"),
+                    window,
+                    cx,
+                );
+            } else {
+                self.show_command_failure("pane.view", &result, window, cx);
+            }
+        }
+    }
     pub(super) fn refuse_view_attempt(
         &mut self,
         pane: &str,
@@ -149,12 +713,13 @@ impl AppWindow {
         Some(Attempt {
             id,
             address: address.to_owned(),
-            session,
+            session: session.clone(),
             view,
             generation: self.core_generation,
             exact,
             gui_proof,
             source_rpc,
+            writer: self.view_writer(pane, address, &session, cx),
             reply: None,
         })
     }
@@ -164,7 +729,7 @@ impl AppWindow {
         pane: &str,
         address: &str,
         view: &'static str,
-        exact: bool,
+        correlation: Correlation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
@@ -172,8 +737,10 @@ impl AppWindow {
             self.refuse_view_attempt(pane, address, view, "switching", cx);
             return None;
         }
-        let id = attempt_id();
-        let Some(attempt) = self.view_attempt(id.clone(), pane, address, view, exact, cx) else {
+        let id = correlation.followup_id.unwrap_or_else(attempt_id);
+        let Some(attempt) =
+            self.view_attempt(id.clone(), pane, address, view, correlation.exact, cx)
+        else {
             self.fail("The pane does not have a saved Pi session.");
             return None;
         };
@@ -184,9 +751,9 @@ impl AppWindow {
         let watched = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(TIMEOUT).await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.observe_view_attempts(cx);
-                this.finish_view_attempt(&pane, &watched, "unknown", None, cx);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.observe_view_attempts(window, cx);
+                this.finish_view_attempt(&pane, &watched, "unknown", None, window, cx);
             });
         })
         .detach();
@@ -194,19 +761,25 @@ impl AppWindow {
         Some(id)
     }
 
-    pub(super) fn retire_view_attempt(&mut self, pane: &str, cx: &mut Context<Self>) {
+    pub(super) fn retire_view_attempt(
+        &mut self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(id) = self
             .pane_view_attempts
             .get(pane)
             .map(|attempt| attempt.id.clone())
         {
-            self.finish_view_attempt(pane, &id, "unknown", None, cx);
+            self.finish_view_attempt(pane, &id, "unknown", None, window, cx);
         }
     }
 
     pub(super) fn retire_renderer_bound_view_attempt(
         &mut self,
         pane: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self
@@ -214,7 +787,7 @@ impl AppWindow {
             .get(pane)
             .is_some_and(|attempt| attempt.source_rpc.is_some())
         {
-            self.retire_view_attempt(pane, cx);
+            self.retire_view_attempt(pane, window, cx);
         }
     }
 
@@ -223,6 +796,7 @@ impl AppWindow {
         pane: &str,
         id: &str,
         message: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         let message: String = message
@@ -236,6 +810,7 @@ impl AppWindow {
             id,
             ("refused", Some("legacy-refusal")),
             (!message.is_empty()).then_some(message),
+            window,
             cx,
         )
     }
@@ -246,9 +821,10 @@ impl AppWindow {
         id: &str,
         outcome: &'static str,
         code: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
-        self.complete_view_attempt(pane, id, (outcome, code), None, cx)
+        self.complete_view_attempt(pane, id, (outcome, code), None, window, cx)
     }
 
     fn complete_view_attempt(
@@ -257,6 +833,7 @@ impl AppWindow {
         id: &str,
         (outcome, code): (&str, Option<&str>),
         legacy_reason: Option<&str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         if self
@@ -271,6 +848,7 @@ impl AppWindow {
             .remove(pane)
             .expect("matching attempt");
         let reply = attempt.reply.take();
+        self.settle_queued_view(pane, &attempt, outcome, window, cx);
         let mut result = json!({"outcome":outcome, "attemptId":id, "view":attempt.view});
         if outcome == "refused" {
             let (code, message) = reason(code.unwrap_or("refused"));
@@ -332,7 +910,7 @@ impl AppWindow {
         )
     }
 
-    pub(super) fn observe_view_attempts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn observe_view_attempts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let finished: Vec<_> = self
             .pane_view_attempts
             .iter()
@@ -342,7 +920,7 @@ impl AppWindow {
             })
             .collect();
         for (pane, id, (outcome, code)) in finished {
-            self.finish_view_attempt(&pane, &id, outcome, code, cx);
+            self.finish_view_attempt(&pane, &id, outcome, code, window, cx);
         }
         let cleared: Vec<_> = self
             .pane_view_refusals
@@ -392,6 +970,11 @@ impl AppWindow {
             },
         )
     }
+}
+
+fn writer_profile(record: &Value) -> Option<String> {
+    let profile: Value = serde_json::from_str(record["labels"]["pierdr.target"].as_str()?).ok()?;
+    AppWindow::owned(&profile, "agentDir")
 }
 
 fn destination_outcome(
@@ -458,6 +1041,7 @@ mod tests {
             exact: true,
             gui_proof: true,
             source_rpc: None,
+            writer: None,
             reply: None,
         }
     }
