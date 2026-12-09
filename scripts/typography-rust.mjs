@@ -51,7 +51,7 @@ function aliases(tokens) {
     if (tokens[next]?.value !== '=') continue;
     const end = boundary(tokens, next + 1, new Set([';', '}']));
     const bindings = found.get(name) ?? [];
-    bindings.push({ start: next + 1, end, scope: start.scope });
+    bindings.push({ start: next + 1, end, scope: start.scope, constant: start.value === 'const' });
     found.set(name, bindings);
   }
   return found;
@@ -82,14 +82,30 @@ function literal(tokens, start, end, names, rule, depth = 0) {
     const string = /^(?:(?:b|c)?r#*|b|c)?\"/.test(t.value);
     if ((rule === 'font-family' && string) || (rule !== 'font-family' && /^\d/.test(t.value))) return t;
     if (rule === 'font-weight' && t.value === 'FontWeight' && next === '::' && fixedWeights.test(tokens[i + 2]?.value)) return t;
-    if (t.value === '{' && t.close !== undefined) {
+    if (t.value === 'if') {
+      // Only result branches, not a threshold used to choose between roles.
+      let branch = boundary(tokens, i + 1, new Set(['{']));
+      while (branch < end && tokens[branch].close !== undefined) {
+        const close = tokens[branch].close;
+        const evidence = literal(tokens, branch + 1, close, names, rule, depth + 1);
+        if (evidence) return evidence;
+        i = close;
+        if (tokens[close + 1]?.value !== 'else') break;
+        if (tokens[close + 2]?.value === 'if') {
+          branch = boundary(tokens, close + 3, new Set(['{']));
+        } else {
+          branch = close + 2;
+        }
+      }
+    } else if (t.value === '{' && t.close !== undefined) {
       i = t.close;
     } else if (next === '(' && !wrappers.has(t.value)) {
       // A call's argument is not generally a typography value. This lets
       // measured widths and role("name") retain their inputs.
       i = tokens[i + 1].close ?? i;
     } else if (identifier.test(t.value) && previous !== '.' && previous !== '::' && next !== '::' && next !== '.') {
-      const value = names.get(t.value)?.findLast(binding => binding.start <= i && binding.end <= i && inScope(t, binding.scope));
+      const value = names.get(t.value)?.findLast(binding => (binding.constant || binding.end <= i)
+        && inScope(t, binding.scope));
       if (value) {
         const evidence = literal(tokens, value.start, value.end, names, rule, depth + 1);
         if (evidence) return evidence;

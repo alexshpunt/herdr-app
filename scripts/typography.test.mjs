@@ -31,6 +31,20 @@ test('native styles reject direct literals and scoped aliases, but not measureme
   expect(findings.map(({ line }) => line)).toEqual([5, 5, 5, 5]);
 });
 
+test('native aliases follow conditional outputs and forward constants without consuming layout thresholds', () => {
+  const findings = scan('src/fake.rs', [
+    'fn paint() {',
+    '    let size = if narrow { SMALL } else { 16. };',
+    '    let leading = if width > px(90.) { role.leading } else { compact.leading };',
+    '    div().text_size(px(size)).line_height(leading);',
+    '}',
+    'const SMALL: f32 = 12.;',
+  ].join('\n'));
+  expect(rules(findings)).toEqual(['font-size']);
+  expect(findings[0].line).toBe(4);
+  expect(findings[0].evidence).toBe('12.');
+});
+
 test('authored CSS is checked in files, browser templates, style attributes and Rust strings', () => {
   const css = 'font-family: "Arial", sans-serif; font-size: 15px; font-weight: 500; line-height: 1.4;';
   expect(rules(scan('src/owned.css', '.a { ' + css + ' }'))).toEqual(all);
