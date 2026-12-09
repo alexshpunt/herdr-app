@@ -463,7 +463,7 @@ impl AppWindow {
                 )
                 .when_some(disabled_reason, |row, reason| {
                     row.aria_description(reason)
-                        .child(div().text_size(Text::Caption.size()).child(reason))
+                        .child(div().type_role("sidebar.caption").child(reason))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.rpc_menu_is(&force_frame)
@@ -552,7 +552,7 @@ impl AppWindow {
             return None;
         };
         let stage = self.rpc_recovery_stage(&dialog.pane, &dialog.target, cx)?;
-        let body = div().text_size(Text::Body.size()).text_color(c("muted"));
+        let body = div().type_role("settings.label").text_color(c("muted"));
         let actions = div()
             .flex()
             .flex_wrap()
@@ -580,7 +580,7 @@ impl AppWindow {
                                 .role(Role::Label)
                                 .accessibility_id("rpc-force-subtitle")
                                 .aria_label(subtitle.clone())
-                                .text_size(Text::Body.size())
+                                .type_role("settings.label")
                                 .text_color(c("muted"))
                                 .child(subtitle),
                         )
@@ -590,7 +590,7 @@ impl AppWindow {
                                 .role(Role::Label)
                                 .accessibility_id("rpc-force-loss-intro")
                                 .aria_label("Forcing TUI discards:")
-                                .text_size(Text::Body.size())
+                                .type_role("settings.label")
                                 .text_color(c("foreground"))
                                 .child("Forcing TUI discards:"),
                         )
@@ -603,7 +603,7 @@ impl AppWindow {
                                 .flex()
                                 .flex_col()
                                 .gap(ui_scale::length(POPUP_GAP))
-                                .text_size(Text::Body.size())
+                                .type_role("settings.label")
                                 .text_color(c("foreground"))
                                 .child(recovery_loss(
                                     "rpc-force-loss-draft",
@@ -694,7 +694,7 @@ impl AppWindow {
                             .when(!retry || allows_graceful, |d| {
                                 d.child(
                                     div()
-                                        .text_size(Text::Secondary.size())
+                                        .type_role("settings.help")
                                         .text_color(c("muted"))
                                         .child(why),
                                 )
@@ -726,8 +726,7 @@ impl AppWindow {
             .flex()
             .items_center()
             .gap(ui_scale::length(CONTROL_GAP))
-            .text_size(Text::Title.size())
-            .font_weight(Text::Title.weight())
+            .type_role("settings.title")
             .text_color(c(if danger { "blocked" } else { "foreground" }))
             .when(matches!(stage, Stage::Forcing { .. }), |d| {
                 d.child(waiting_spinner(dialog.since))
@@ -818,7 +817,11 @@ fn cycle_focus<'a>(
 }
 
 fn recovery_loss(id: &'static str, text: &'static str) -> impl IntoElement {
-    let line_height = Text::Body.size() * settings::fonts::INTERFACE_LINE;
+    let scale = ui_scale::typography();
+    let line_height = px(scale.roles["settings.label"]
+        .line_height_dip
+        .expect("interface role has line height")
+        * scale.zoom);
     div()
         .id(id)
         .role(Role::ListItem)
@@ -863,7 +866,7 @@ fn menu_row(
         .border(ui_scale::length(RING_WIDTH))
         .border_color(c("foreground").opacity(0.))
         .rounded(ui_scale::length(CONTROL_RADIUS))
-        .text_size(Text::Secondary.size())
+        .type_role("settings.help")
         .text_color(c(if disabled {
             "muted"
         } else if danger {
@@ -889,8 +892,7 @@ impl Render for PaneActionsTooltip {
             .bg(c("popover"))
             .border_1()
             .border_color(c("border"))
-            .font_family(settings::get().ui_font_family.clone())
-            .text_size(Text::Secondary.size())
+            .type_role("settings.help")
             .text_color(c("foreground"))
             .child(PANE_ACTIONS_LABEL)
     }
@@ -913,7 +915,7 @@ fn dialog_button(id: &'static str, label: &'static str, danger: bool) -> Button 
         .border(ui_scale::length(RING_WIDTH))
         .border_color(c(if danger { "blocked" } else { "border" }))
         .bg(fill)
-        .text_size(Text::Secondary.size())
+        .type_role("settings.help")
         .text_color(c(if danger { "background" } else { "foreground" }))
         .hover(move |s| s.bg(hover))
         .focus_visible(move |s| {
