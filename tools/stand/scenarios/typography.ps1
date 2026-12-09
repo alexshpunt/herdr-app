@@ -51,19 +51,22 @@ function Install-ControlsFixture {
 }
 
 function Save-ControlsShot([string]$stamp) {
-    $null = Invoke-AppDo 'mod.open' @{name='typography-controls'}
+    $modName = 'typography-controls'
     try {
+        $null = Invoke-AppDo 'mod.open' @{name=$modName}
         $null = Wait-UiElement @{id='typography-controls-specimen'} 'stable' 4000
         $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
         $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
         Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
         $null = Save-StandShot "$stamp-controls"
+        Check "$stamp-controls-rendered" $true
     } catch {
-        Save-Json "$stamp-controls-error.json" @{status=(Get-AppStatus); window=(Get-StandWindow)}
-        throw
+        # Fail the specimen, but still measure the independent Code and Terminal changes.
+        Check "$stamp-controls-rendered" $false
+        Save-Json "$stamp-controls-error.json" @{error=$_.Exception.Message; status=(Get-AppStatus); window=(Get-StandWindow)}
     } finally {
-        if ((Get-AppStatus).overlays.id -contains 'mod-typography-controls') {
-            $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
+        if ((Get-AppStatus).overlays -contains $modName) {
+            $null = Invoke-AppDo 'overlay.close' @{id="mod-$modName"}
         }
     }
 }
