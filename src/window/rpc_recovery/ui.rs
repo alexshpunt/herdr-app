@@ -590,7 +590,7 @@ impl AppWindow {
                                 .role(Role::Label)
                                 .accessibility_id("rpc-force-loss-intro")
                                 .aria_label("Forcing TUI discards:")
-                                .text_size(Text::Body.size())
+                                .type_role("settings.label")
                                 .text_color(c("foreground"))
                                 .child("Forcing TUI discards:"),
                         )
