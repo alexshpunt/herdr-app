@@ -20776,7 +20776,7 @@ declare module "gpui-base" {
    * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
    * Pass a visible slice or opt in to clipping a bounded batch. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
    */
-  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
+  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions | AnsiRowsRoleOptions): NativeElement;
   export namespace AnsiRows {
     /** Plain text and uniform ANSI background, if present. Does not resolve palette indices. */
     function inspect(lines: readonly string[]): AnsiRowInfo[];
@@ -20795,6 +20795,13 @@ declare module "gpui-base" {
     lineHeight: number;
     /** Lay out only rows near the native clip while retaining the full shaped extent. Default: false. */
     clipRows?: boolean;
+  }
+  /** Shape ANSI text and measure rows with the same role. */
+  export interface AnsiRowsRoleOptions extends Omit<AnsiRowsOptions, "fontFamily" | "fontSize" | "lineHeight"> {
+    /** Use a role with a non-null lineHeightDip (for example code.block). */
+    role: NativeFontRole;
+    /** Weight for ANSI SGR bold. */
+    boldWeight: number;
   }
   export interface AnsiRowInfo {
     text: string;
@@ -20824,8 +20831,30 @@ declare module "gpui-base" {
     release(): boolean;
   }
   export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
+  /** Font values in logical pixels (DIP) at App zoom 1. */
+  export interface NativeFontRole {
+    family: string;
+    sizeDip: number;
+    weight: number;
+    lineHeightDip?: number | null;
+  }
+  export interface TextViewTypography {
+    /** Prose, tables and native code language labels. */
+    body: NativeFontRole;
+    h1?: NativeFontRole;
+    h2?: NativeFontRole;
+    /** Used for H3–H6. */
+    h3?: NativeFontRole;
+    /** Inline code keeps the line height of the surrounding prose. */
+    inlineCode?: NativeFontRole;
+    blockCode?: NativeFontRole;
+    strongWeight?: number;
+    codeEmphasisWeight?: number;
+  }
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
+    /** Applies font roles over the generic text refinements; colors and padding stay unchanged. */
+    typography(roles: TextViewTypography): this;
     /** Overrides TextView's default URL opening and reports the resolved URL. */
     on_link_click(handler: (url: string, cx: Context) => void): this;
     /**

@@ -21,6 +21,53 @@ function Get-HomeShared { @{} }
 function Get-SelectedTab { $script:targets.smoke.tab }
 
 function Smoke-Record { Core-Rpc 'terminal.get' @{terminal=$script:targets.smoke.address} }
+# Preserve only state needed to distinguish a Pi dialog from a route failure.
+# The question itself and the private routing label are not evidence artifacts.
+function Save-SmokeSwitchSnapshot([string]$name) {
+    $snapshot = @{ terminal=$script:targets.smoke.address; inspectionAvailable=$false;
+        pendingQuestionPresent=$null; pendingQuestionType=$null }
+    try {
+        $record = Smoke-Record
+        $pi = if ($record.labels.'herdr.pi') { $record.labels.'herdr.pi' | ConvertFrom-Json } else { $null }
+        $snapshot.pid = $record.pid
+        $snapshot.state = $record.state
+        $snapshot.coreStatus = $record.status.state
+        $snapshot.view = $record.labels.'herdr.view'
+        $snapshot.rpcDialog = if ($pi) { $pi.rpcDialog } else { $null }
+    } catch { $snapshot.recordUnavailable = $true }
+    $appTerminal = $null
+    $snapshot.appViewAvailable = $false
+    try {
+        $world = Invoke-App @('ls') | ConvertFrom-Json
+        $panes = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
+            Where-Object { $_.pane -ceq $script:smokePane })
+        if ($panes.Count -eq 1) {
+            if ($null -ne $panes[0].view) {
+                $snapshot.appView = $panes[0].view
+                $snapshot.appViewAvailable = $true
+            }
+            $appTerminal = $panes[0].terminal
+        }
+    } catch { $snapshot.appViewUnavailable = $true }
+    if (!$appTerminal) { $snapshot.inspectionFailure = 'pane-unavailable' }
+    else {
+        try {
+            $result = Invoke-AppDo 'agent.inspect' @{terminal=$appTerminal}
+            $snapshot.inspectStatus = $result.status
+            $inspection = $result.inspection
+            if ($null -ne $inspection) {
+                $snapshot.inspectionAvailable = $true
+                $question = $inspection.pendingQuestion
+                $snapshot.pendingQuestionPresent = $null -ne $question
+                if ($null -ne $question) { $snapshot.pendingQuestionType = $question.GetType().Name }
+            } else { $snapshot.inspectionFailure = 'missing-inspection' }
+        } catch {
+            $snapshot.inspectionFailure = if ("$_" -match '(?i)timed?\s*out|timeout') { 'timeout' }
+                elseif ("$_" -match '(?i)unknown command|not found|unavailable') { 'unavailable' } else { 'other' }
+        }
+    }
+    Save-Json "$name.json" $snapshot
+}
 
 function Wait-SmokeView([string]$view, [int]$Seconds=45) {
     Wait-For "real Pi in $view on the saved session" {
@@ -119,8 +166,14 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'no'
     Smoke-Assert 'saved-history-before-turn' $true
 
-    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
-    $gui = Wait-SmokeView 'gui-v2'
+    Save-SmokeSwitchSnapshot 'smoke-before-gui'
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+        $gui = Wait-SmokeView 'gui-v2'
+    } catch {
+        Save-SmokeSwitchSnapshot 'smoke-gui-failed'
+        throw
+    }
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
     Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
     $null = Stop-StandApp
@@ -131,6 +184,7 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-history-after-app-restart' $true
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $null = Wait-SmokeView 'tui'
+    Save-SmokeSwitchSnapshot 'smoke-after-return-tui'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'

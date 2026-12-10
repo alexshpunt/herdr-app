@@ -46,6 +46,7 @@ mod overlay;
 mod refresh;
 mod sampler;
 mod style;
+mod typography;
 
 pub use monitor::FpsMonitor;
 pub use overlay::FpsOverlay;

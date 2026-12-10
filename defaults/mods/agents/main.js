@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, uiText, uiSize } from "herdr";
+import { typography, agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, uiText, uiSize } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -210,15 +210,15 @@ export default class Agents extends View {
   }
 
   reviewBadge(t) {
-    return div().flex_none().px(uiSize(6)).h(uiSize(18)).rounded(uiSize(5)).bg(t.accent + "26").text_size(uiText.caption).font_semibold().text_color(t.accent).flex().items_center().child("Review");
+    return div().flex_none().px(uiSize(6)).h(uiSize(18)).rounded(uiSize(5)).bg(t.accent + "26").text_size(uiText.caption).font_weight(typography("weights").label).text_color(t.accent).flex().items_center().child("Review");
   }
 
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).mx(uiSize(1)).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked" && compact) return div().size(uiSize(14)).flex_none().rounded(uiSize(4)).bg(t.blocked + "26").text_size(uiText.caption).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
-    if (a.status === "blocked") return div().flex_none().px(uiSize(6)).h(uiSize(18)).rounded(uiSize(5)).bg(t.blocked + "26").text_size(uiText.caption).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+    if (a.status === "blocked" && compact) return div().size(uiSize(14)).flex_none().rounded(uiSize(4)).bg(t.blocked + "26").text_size(uiText.caption).font_weight(typography("weights").strong).text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked") return div().flex_none().px(uiSize(6)).h(uiSize(18)).rounded(uiSize(5)).bg(t.blocked + "26").text_size(uiText.caption).font_weight(typography("weights").label).text_color(t.blocked).flex().items_center().child("Needs you");
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(uiSize(7)).mx(uiSize(3)).flex_none().rounded(uiSize(4)).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(uiSize(7)).mx(uiSize(3)).flex_none().rounded(uiSize(4)).bg(a.status === "done" ? color : t.dim + "00");
@@ -411,7 +411,7 @@ export default class Agents extends View {
         .gap(uiSize(6))
         .items_center()
         .text_size(uiText.caption)
-        .font_medium()
+        .font_weight(typography("weights").medium)
         .cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => {
@@ -446,7 +446,7 @@ export default class Agents extends View {
             .flex_none()
             .items_center()
             .justify_between()
-            .child(div().text_size(uiText.secondary).font_medium().text_color(t.dim).child("Agents"))
+            .child(div().text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.dim).child("Agents"))
             .child(
               div()
                 .id("ag-sort")

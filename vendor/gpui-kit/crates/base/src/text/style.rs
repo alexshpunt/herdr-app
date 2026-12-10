@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
+use gpui::{FontWeight, HighlightStyle, Hsla, Rems, StyleRefinement, rems};
 
 use crate::ColorTokens;
 
@@ -22,6 +22,8 @@ pub struct TextViewStyle {
     heading: Arc<dyn Fn(u8) -> StyleRefinement + Send + Sync + 'static>,
     // HERDR(B32): opt in to the mod's unified typography without changing native defaults.
     unified_typography: bool,
+    strong_weight: Option<FontWeight>,
+    code_emphasis_weight: Option<FontWeight>,
     code_block: StyleRefinement,
     table: StyleRefinement,
     table_head: StyleRefinement,
@@ -55,6 +57,8 @@ impl PartialEq for TextViewStyle {
             && (Arc::ptr_eq(&self.heading, &other.heading)
                 || (1..=6).all(|level| (self.heading)(level) == (other.heading)(level)))
             && self.unified_typography == other.unified_typography
+            && self.strong_weight == other.strong_weight
+            && self.code_emphasis_weight == other.code_emphasis_weight
             && self.code_block == other.code_block
             && self.table == other.table
             && self.table_head == other.table_head
@@ -100,6 +104,8 @@ impl TextViewStyle {
             paragraph_gap: rems(0.75),
             heading: Arc::new(|_| StyleRefinement::default()),
             unified_typography: false,
+            strong_weight: None,
+            code_emphasis_weight: None,
             code_block: StyleRefinement::default(),
             table: StyleRefinement::default(),
             table_head: StyleRefinement::default(),
@@ -181,6 +187,26 @@ impl TextViewStyle {
 
     pub(super) fn unified_typography(&self) -> bool {
         self.unified_typography
+    }
+
+    /// Overrides the weight for authored strong marks and bold code highlights.
+    /// Omitted weights preserve the native renderer's defaults.
+    pub fn with_emphasis_weights(
+        mut self,
+        strong: Option<FontWeight>,
+        code: Option<FontWeight>,
+    ) -> Self {
+        self.strong_weight = strong;
+        self.code_emphasis_weight = code;
+        self
+    }
+
+    pub(super) fn strong_weight(&self) -> Option<FontWeight> {
+        self.strong_weight
+    }
+
+    pub(super) fn code_emphasis_weight(&self) -> Option<FontWeight> {
+        self.code_emphasis_weight
     }
 
     /// Sets the style refinement for code blocks.

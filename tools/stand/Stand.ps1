@@ -22,7 +22,7 @@ function Initialize-Stand {
         [Parameter(Mandatory=$true)][string]$PdExe,
         [Parameter(Mandatory=$true)][hashtable]$EnvMap
     )
-    $script:Stand = @{ Id=$Id; Root=$Root; Exe=$Exe; PdExe=$PdExe; Env=$EnvMap; Process=$null; Gate=$false }
+    $script:Stand = @{ Id=$Id; Root=$Root; Exe=$Exe; PdExe=$PdExe; Env=$EnvMap; Process=$null; Gate=$false; Logs=@{}; LogSerial=0 }
 }
 
 function Quote-StandArg([string]$value) {
@@ -52,6 +52,47 @@ function Start-StandProcess([string]$Image, [string[]]$Arguments, [switch]$Captu
     [Diagnostics.Process]::Start($i)
 }
 
+# Drain both pipes directly to disk while the child runs. ReadToEndAsync would retain an
+# unbounded debug log in the worker, and waiting for process exit first can fill a pipe.
+function Start-StandLoggedProcess([string]$Image, [string[]]$Arguments, [string]$Name, [hashtable]$ExtraEnv=@{}) {
+    if ($Name -cnotmatch '^[a-z0-9][a-z0-9-]*$') { throw 'Invalid stand log name' }
+    $stdoutPath = Join-Path $script:Stand.Root "$Name.stdout.log"
+    $stderrPath = Join-Path $script:Stand.Root "$Name.stderr.log"
+    $out = $null; $err = $null; $process = $null
+    try {
+        $out = New-Object IO.FileStream($stdoutPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read, 1, [IO.FileOptions]::Asynchronous)
+        $err = New-Object IO.FileStream($stderrPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read, 1, [IO.FileOptions]::Asynchronous)
+        $process = Start-StandProcess $Image $Arguments -Capture -ExtraEnv $ExtraEnv
+        $outTask = $process.StandardOutput.BaseStream.CopyToAsync($out)
+        $errTask = $process.StandardError.BaseStream.CopyToAsync($err)
+        $script:Stand.Logs[$process.Id] = @{ Out=$out; Err=$err; Tasks=@($outTask, $errTask) }
+        $process
+    } catch {
+        if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        if ($out) { $out.Dispose() }
+        if ($err) { $err.Dispose() }
+        throw
+    }
+}
+
+# A descendant may inherit a pipe: do not hang stand cleanup forever waiting for EOF.
+function Finish-StandLog([Diagnostics.Process]$Process) {
+    $log = $script:Stand.Logs[$Process.Id]
+    if (!$log) { return }
+    try {
+        if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$log.Tasks, 5000)) {
+            $Process.StandardOutput.Close()
+            $Process.StandardError.Close()
+            throw 'Stand log pipes did not close after process exit'
+        }
+        $log.Out.Flush()
+        $log.Err.Flush()
+    } finally {
+        $log.Out.Dispose()
+        $log.Err.Dispose()
+        $script:Stand.Logs.Remove($Process.Id)
+    }
+}
 # Runs a command of the machine runner (private-desktop.exe) and returns its JSON object; an {"ok":false} answer throws.
 function Invoke-StandPd([string[]]$Arguments) {
     $i = New-Object Diagnostics.ProcessStartInfo
@@ -112,19 +153,34 @@ function Start-StandApp {
     $appEnv = @{ HERDR_TEST_SCALE_FACTOR=$Scale }
     if ($Gate) { $appEnv.HERDR_TEST_INPUT = '1' }
     foreach ($key in $ExtraEnv.Keys) { $appEnv[$key] = $ExtraEnv[$key] }
-    $p = Start-StandProcess $s.Exe @() -ExtraEnv $appEnv
+    $s.LogSerial++
+    $name = 'app-{0:D3}' -f $s.LogSerial
+    $p = Start-StandLoggedProcess $s.Exe @() $name $appEnv
     $s.Process = $p
     $s.Gate = $Gate.IsPresent
-    $null = Wait-StandFor 'a ready App with a window on the private desktop' {
-        if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
-        if (!(Get-StandWindowRecord)) { return }
-        try {
-            $status = Get-AppStatus
-            if (@($status.errors).Count -ne 0) { return }
-            if ($Ready) { if (& $Ready $status) { return $true } else { return } }
-            return $true
-        } catch { }
-    } $ReadySeconds
+    $last = [ordered]@{ window=$false; status=$null; statusError=$null }
+    try {
+        $null = Wait-StandFor 'a ready App with a window on the private desktop' {
+            if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
+            $last.window = [bool](Get-StandWindowRecord)
+            if (!$last.window) { return }
+            try {
+                $status = Get-AppStatus
+                $last.status = $status
+                $last.statusError = $null
+                if (@($status.errors).Count -ne 0) { return }
+                if ($Ready) { if (& $Ready $status) { return $true } else { return } }
+                return $true
+            } catch { $last.statusError = $_.Exception.Message }
+        } $ReadySeconds
+    } catch {
+        $failure = $_
+        if (!$p.HasExited) { Stop-StandApp | Out-Null } else { Finish-StandLog $p; $s.Process = $null }
+        $last.stdout = "$name.stdout.log"
+        $last.stderr = "$name.stderr.log"
+        [IO.File]::WriteAllText((Join-Path $s.Root 'app-startup-error.json'), ($last | ConvertTo-Json -Depth 20))
+        throw $failure
+    }
     $p
 }
 
@@ -136,6 +192,7 @@ function Stop-StandApp {
         if (!$p.WaitForExit(6500)) { $p.Kill(); $null = $p.WaitForExit(4500) }
     }
     if (!$p.HasExited) { throw 'Stand App did not exit' }
+    Finish-StandLog $p
     $script:Stand.Process = $null
     @{ pid=$p.Id; exited=$p.HasExited; status=$p.ExitCode }
 }

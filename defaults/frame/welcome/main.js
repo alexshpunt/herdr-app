@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, notify, settings, layout, keys, window, uiText, uiSize } from "herdr";
+import { typography, spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, notify, settings, layout, keys, window, uiText, uiSize } from "herdr";
 import * as herdr from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
@@ -179,13 +179,13 @@ export default class Welcome extends View {
   // Pieces -------------------------------------------------------------
 
   para(t, text) {
-    return div().w_full().text_size(uiText.body).line_height(uiSize(20)).text_color(t.muted).child(text);
+    return div().w_full().text_size(uiText.body).line_height(typography("settings.label").lineHeight).text_color(t.muted).child(text);
   }
 
   title(t, text, sub) {
     return v_flex()
       .gap(uiSize(6))
-      .child(div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text))
+      .child(div().text_size(uiText.title).font_weight(typography("weights").label).text_color(t.foreground).child(text))
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
@@ -199,7 +199,7 @@ export default class Welcome extends View {
       .rounded(uiSize(9))
       .cursor_pointer()
       .text_size(uiText.body)
-      .font_medium()
+      .font_weight(typography("weights").medium)
       .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).hover((s) => s.opacity(0.88)))
       .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -271,7 +271,7 @@ export default class Welcome extends View {
       .gap(uiSize(12))
       .items_start()
       .child(div().flex_none().w(uiSize(32)).h(uiSize(32)).rounded(uiSize(9)).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(uiSize(16)).text_color(t.accent)))
-      .child(v_flex().flex_1().min_w(0).gap(uiSize(3)).child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
+      .child(v_flex().flex_1().min_w(0).gap(uiSize(3)).child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(title)).child(this.para(t, body)));
   }
 
   copyLine(t, text, id = "w-copy") {
@@ -283,7 +283,7 @@ export default class Welcome extends View {
       .bg(t.background)
       .border_1()
       .border_color(t.input)
-      .child(div().text_size(uiText.body).line_height(uiSize(20)).text_color(t.foreground).child(text))
+      .child(div().text_size(uiText.body).line_height(typography("settings.label").lineHeight).text_color(t.foreground).child(text))
       .child(
         h_flex().child(
           div()
@@ -293,7 +293,7 @@ export default class Welcome extends View {
             .rounded(uiSize(7))
             .cursor_pointer()
             .text_size(uiText.body)
-            .font_medium()
+            .font_weight(typography("weights").medium)
             .bg(copied ? t.ansi2 + "22" : t.raised)
             .text_color(copied ? t.ansi2 : t.foreground)
             .border_1()
@@ -323,7 +323,7 @@ export default class Welcome extends View {
           .gap(uiSize(10))
           .items_center()
           .child(svg(I("terminal")).size(uiSize(16)).text_color(t.muted))
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("Coming from herdr?")),
       )
       .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
       .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
@@ -425,7 +425,7 @@ export default class Welcome extends View {
             h_flex()
               .gap(uiSize(8))
               .items_center()
-              .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(p.title))
+              .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(p.title))
               .child(div().px(uiSize(6)).py(uiSize(0.5)).rounded(uiSize(5)).bg(t.hover).text_size(uiText.caption).text_color(t.dim).child(`mods/${p.id}`)),
           )
           .child(this.para(t, p.about)),
@@ -478,13 +478,13 @@ export default class Welcome extends View {
             .border_1()
             .border_color(t.accent)
             .bg(t.accent + "10")
-            .child(div().flex_none().px(uiSize(8)).py(uiSize(3)).rounded(uiSize(6)).border_1().border_color(t.border).bg(t.raised).text_size(uiText.body).font_semibold().text_color(t.foreground).child(pal))
+            .child(div().flex_none().px(uiSize(8)).py(uiSize(3)).rounded(uiSize(6)).border_1().border_color(t.border).bg(t.raised).text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(pal))
             .child(
               v_flex()
                 .flex_1()
                 .min_w(0)
                 .gap(uiSize(2))
-                .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("One key opens everything"))
+                .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("One key opens everything"))
                 .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
             ),
         ),
@@ -498,7 +498,7 @@ export default class Welcome extends View {
           .p(uiSize(12))
           .rounded(uiSize(10))
           .bg(t.raised)
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("Your terminals, outside this window too"))
           .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
       )
       .child(
@@ -507,7 +507,7 @@ export default class Welcome extends View {
           .p(uiSize(12))
           .rounded(uiSize(10))
           .bg(t.raised)
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("More examples in Settings"))
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("More examples in Settings"))
           .child(this.para(t, "Settings \u203a Look has more layouts to try or start from, Herdr 98 among them. Your agent can copy any of them and change anything.")),
       )
       .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
@@ -552,8 +552,8 @@ export default class Welcome extends View {
           .border_b(1)
           .border_color(t.border)
           .child(image("frame/welcome/herdr.png").w(uiSize(24)).h(uiSize(24)).rounded(uiSize(6)).flex_none())
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Welcome to Herdr"))
-          .child(div().px(uiSize(6)).py(uiSize(0.5)).rounded(uiSize(5)).border_1().border_color(t.input).text_color(t.muted).text_size(uiText.caption).font_semibold().child("BETA"))
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("Welcome to Herdr"))
+          .child(div().px(uiSize(6)).py(uiSize(0.5)).rounded(uiSize(5)).border_1().border_color(t.input).text_color(t.muted).text_size(uiText.caption).font_weight(typography("weights").label).child("BETA"))
           .child(div().flex_1())
           .child(div().text_size(uiText.secondary).text_color(t.dim).child("Drag to move"))
           .child(
