@@ -109,6 +109,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     archive(pierdr, PIERDR_REVISION, work / 'source', env)
     pin_file = work / 'source/scripts/curated-packages.json'
     pins = json.loads(pin_file.read_text(encoding='utf-8'))
+    pierdr_stereo_revision = pins['pi-stereo-view']['revision']
     pins['pi-stereo-view']['revision'] = STEREO_REVISION
     pin_file.write_text(json.dumps(pins, indent=2) + '\n', encoding='utf-8')
     sources = work / 'checkouts/packages'
@@ -120,11 +121,14 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     if set(pins) != set(PACKAGES) or any(install_receipt['packages'][name]['revision'] != pins[name]['revision'] for name in PACKAGES):
         raise ValueError('Curated package receipt does not match the pinned installer')
     registrations = []
+    curated = {}
     for name in PACKAGES:
         destination = snapshots / 'ext' / name / pins[name]['revision']
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(root / 'agent/pierdr-packages' / name), destination)
         registrations.append(str(destination))
+        manifest = json.loads((destination / 'package.json').read_text(encoding='utf-8'))
+        curated[name] = {'revision': pins[name]['revision'], 'version': manifest.get('version')}
     settings = {'packages': registrations, 'defaultProvider': 'stand', 'defaultModel': 'stand-model', 'defaultThinkingLevel': 'off'}
     (root / 'agent/settings.json').write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
     target_revisions = root / 'agent/pierdr-target-revisions'
@@ -142,7 +146,8 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     (entry / 'index.ts').write_text(f'export {{ default }} from {json.dumps((revision_dir / "index.ts").as_uri())};\n', encoding='utf-8')
     (entry / '.herdr-managed.json').write_text(json.dumps({'owner': 'herdr-app', 'files': ['index.ts']}), encoding='utf-8')
     receipt = {'version': 1, 'installSeconds': time.monotonic() - started, 'piVersion': PI_VERSION, 'pierdrRevision': PIERDR_REVISION,
-               'orchestrationRevision': app_revision, 'curated': install_receipt['packages'],
+               'orchestrationRevision': app_revision, 'curated': curated,
+               'stereoOverride': {'pierdrRevision': pierdr_stereo_revision, 'effectiveRevision': STEREO_REVISION},
                'session': make_session(root), 'agentDir': str(root / 'agent'),
                'piEntrypoint': str(runtime / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')}
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')

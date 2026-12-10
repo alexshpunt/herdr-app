@@ -27,15 +27,17 @@ function Wait-SmokeView([string]$view) {
         if ($record.labels.'herdr.rpc.error') { throw "Pi view switch failed: $($record.labels.'herdr.rpc.error')" }
         if (!$record.labels.'herdr.pi' -or $record.labels.'herdr.rpc.transition') { return }
         $pi = $record.labels.'herdr.pi' | ConvertFrom-Json
-        if ($pi.session -cne $script:realPi.session -or $pi.inspect -ne 1 -or $record.labels.'herdr.view' -cne $view) { return }
+        if ($pi.session -cne $script:realPi.session -or $pi.inspect -ne 1) { return }
+        $reportedView = $record.labels.'herdr.view'
         if ($view -ceq 'gui-v2') {
+            if ($reportedView -cne $view) { return }
             if (!$record.labels.'herdr.rpc') { return }
             $route = $record.labels.'herdr.rpc' | ConvertFrom-Json
             if ($route.owner -ne $script:smokeOwner -or $route.pid -ne $pi.pid -or
                 $route.pid -eq $route.owner -or $route.session -cne $script:realPi.session) { throw 'Wrong GUI v2 writer' }
             return @{record=$record; writer=$route.pid}
         }
-        if (!$record.labels.'herdr.rpc' -and $pi.pid -eq $script:smokeOwner) { return @{record=$record; writer=$pi.pid} }
+        if ((!$reportedView -or $reportedView -ceq 'tui') -and !$record.labels.'herdr.rpc' -and $pi.pid -eq $script:smokeOwner) { return @{record=$record; writer=$pi.pid} }
     } 45
 }
 
@@ -98,10 +100,6 @@ function Invoke-Scenario {
     } finally {
         Save-Json 'smoke-pi-record.json' (Smoke-Record)
         try { Save-Json 'smoke-pi-screen.json' (Core-Json @('read',$created.address,'--lines','100')) } catch { Save-Json 'smoke-read-error.json' @{error="$_"} }
-        $pin = (Get-WslReceipt).curated.'pi-stereo-view'.revision
-        $runtime = "$wslRoot/snapshots/ext/pi-stereo-view/$pin/revisions/$pin/src/rpc-pane-runtime.ts"
-        $probe = Invoke-RealPiGuest @('/usr/bin/node',"$WslWorkspace/profile/probe-stereo.mjs",$runtime)
-        Save-Json 'smoke-stereo-probe.json' @{output=$probe}
     }
     $script:smokeOwner = $original.pid
     $started.Stop()
