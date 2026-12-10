@@ -5,16 +5,23 @@ $script:RunSwitchSmoke = ${function:Invoke-Scenario}
 $script:OriginalAppDo = ${function:Invoke-AppDo}
 $script:OriginalPrepareHome = ${function:Prepare-Home}
 
-# Install the actual pane from the selected Pierdr source snapshot into this disposable home.
-# The stand still supplies its own plugins, layout shell, Stereo mod and synthetic Pi profile.
+# The LPT-2464 launcher stages mods/pierdr-pane from the selected Pierdr commit under
+# $standHome/pierdr-source and writes its full commit ID to pierdr-source.revision.
+# The stamp must match the stand profile receipt before this scenario uses the pane.
 function Prepare-Home([string]$phase) {
+    $source = Join-Path $standHome 'pierdr-source/mods/pierdr-pane'
+    $stamp = Join-Path $standHome 'pierdr-source.revision'
+    $profile = Read-Json (Join-Path $root 'profile/receipt.json')
+    if (!(Test-Path -LiteralPath (Join-Path $source 'reload-notice.js') -PathType Leaf) -or
+        !(Test-Path -LiteralPath $stamp -PathType Leaf)) {
+        throw 'Missing Pierdr pane or revision stamp; stage them with the LPT-2464 launcher'
+    }
+    if ((Get-Content -Raw -LiteralPath $stamp).Trim() -cne $profile.pierdrRevision) {
+        throw 'Pierdr source revision does not match the stand profile receipt; rerun the LPT-2464 launcher'
+    }
     & $script:OriginalPrepareHome $phase
     # The GUI v1 mod grants this data directory; it must exist before its capabilities resolve.
     $null = [IO.Directory]::CreateDirectory((Join-Path $appHome 'data/stereo-view'))
-    $source = Join-Path $standHome 'pierdr-source/mods/pierdr-pane'
-    if (!(Test-Path -LiteralPath (Join-Path $source 'reload-notice.js') -PathType Leaf)) {
-        throw 'Selected Pierdr snapshot does not contain the candidate reload notice'
-    }
     $dest = Join-Path $appHome 'mods/pierdr-pane'
     if (Test-Path -LiteralPath $dest) { throw 'Fixture unexpectedly already contains pierdr-pane' }
     Copy-Item -LiteralPath $source -Destination $dest -Recurse
