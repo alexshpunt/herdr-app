@@ -61,6 +61,8 @@ To use a different Stereo commit, set `STAND_STEREO_REVISION` before preparing s
 
 A scenario is a `scenarios/<name>.ps1` file with a matching `scenarios/<name>.provider.json`. Names contain lowercase letters, digits and hyphens, beginning with a letter or digit. The stand discovers and installs these pairs automatically.
 
+The private WSL Core prepends its run's `bin/` directory to `PATH`. A scenario may put a fixture executable there before starting the App; the directory is per-run and does not modify shared snapshots.
+
 ## Comparing two stands
 
 `compare-frames.py A1 A2 B1 B2` takes two runs of the reference stand and two of the stand under test. A pixel is noise when it differs between the two runs of one side (grown by 2 px); a frame is equal when the sides differ nowhere else. Differences that remain are printed with their bounding box and have to be explained by reading the frames. The ones met so far: a tooltip anchored to a pointer that sits 1 px elsewhere (an element's exact center, against a point measured from a frame), a notice card that has or has not timed out, and an agent's age label that has or has not rolled from `1m` to `2m`.
