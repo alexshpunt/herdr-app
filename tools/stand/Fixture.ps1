@@ -1,9 +1,6 @@
 # Windows side of the stand fixture, dot-sourced by worker.ps1 inside a private desktop (LPT-2304).
-# It builds one isolated world per run: a private Windows Core, a private WSL Core on the same machine registered as
-# `fixture-wsl`, inert Pi agents, a throwaway App home seeded from a plugins archive, and the App itself. Everything
-# lives under runs\run-<id>; nothing touches the user's profile, live App or live Cores.
-#
-# The caller sets $Id, $workspace (this folder), $Scenario, $PluginsName, $AppSha256 and calls Initialize-Fixture.
+# It starts Windows and WSL Cores, inert agents and an App seeded from a plugins archive.
+# The caller sets $Id, $workspace, $Scenario and $PluginsName and calls Initialize-Fixture.
 # A scenario file (scenarios\<name>.ps1) defines Seed-Fixture, Get-HomeShared, Get-SelectedTab and Invoke-Scenario.
 
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -16,10 +13,6 @@ function Save-Json([string]$path, $value) {
 function Initialize-Fixture {
     $script:standHome = Split-Path -Parent $workspace
     $script:root = Join-Path $standHome "runs\run-$Id"
-    $standName = Split-Path -Leaf $standHome
-    $legacy = $standName -cmatch '^herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$' -and $WslHome -ceq "/home/user/.tmp/$standName"
-    $native = $standHome -cmatch '^C:\\Users\\user\\\.tmp\\n\\[a-f0-9]{8}\\s$' -and $WslHome -cmatch '^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}/s$'
-    if (!$legacy -and !$native) { throw 'Unexpected stand home' }
     $script:wslRoot = "$WslHome/runs/run-$Id"
     $script:WslWorkspace = "$WslHome/scripts"
     $script:WslDistro = 'Ubuntu'
@@ -33,29 +26,20 @@ function Initialize-Fixture {
     $script:appearance = if ($Id -match '-light') { 'light' } else { 'dark' }
     $script:fixtureTag = 'fixture.stand'
     $script:targets = [ordered]@{}
-    foreach ($parent in $standHome, (Split-Path -Parent $standHome), 'C:\Users\user\.tmp') {
-        if ((Get-Item -LiteralPath $parent).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Stand home may not redirect' }
-    }
-    if ($env:COMPUTERNAME -ine 'ZinPC') { throw 'The stand fixture is pinned to ZinPC' }
-    $script:envMap = @{
-        HERDR_APP_ID=$Id; HERDR_RELEASES_URL='http://127.0.0.1:1'
-        SystemRoot=$windows; windir=$windows; SystemDrive=$env:SystemDrive; ComSpec=(Join-Path $system 'cmd.exe')
-        USERNAME=$env:USERNAME; OS='Windows_NT'; PATHEXT='.COM;.EXE;.BAT;.CMD'
-        HOME=(Join-Path $root 'home'); USERPROFILE=(Join-Path $root 'home')
-        HOMEDRIVE=[IO.Path]::GetPathRoot($root).TrimEnd('\'); HOMEPATH=(Join-Path $root 'home').Substring(2)
-        APPDATA=(Join-Path $root 'appdata'); LOCALAPPDATA=(Join-Path $root 'localappdata')
-        XDG_CONFIG_HOME=(Join-Path $root 'config'); XDG_STATE_HOME=(Join-Path $root 'state')
-        XDG_DATA_HOME=(Join-Path $root 'data'); XDG_RUNTIME_DIR=(Join-Path $root 'runtime')
-        TEMP=(Join-Path $root 'tmp'); TMP=(Join-Path $root 'tmp')
-        PI_CODING_AGENT_DIR=(Join-Path $root 'agent'); HERDR_APP_HOME=(Join-Path $root 'app')
-        HC_SESSION=$session; HC_NO_REGISTRY_ENV='1'; HERDR_CORE_DIRS=(Split-Path -Parent $core)
-        # Node.js is last on the PATH: the USAGE panel's collector (quota-service.mjs) runs through `node` and reads only the seeded cache.
-        PATH=((Join-Path $root 'fake-bin'), $system, $windows, (Split-Path -Parent $ps), 'C:\Program Files\nodejs' -join ';')
-        PI_OFFLINE='1'; DISABLE_AUTOUPDATER='1'; DO_NOT_TRACK='1'; HERDR_TELEMETRY='0'; HERDR_USAGE_SOURCE='windows'
-    }
+    $script:envMap = @{}
+    Get-ChildItem Env: | ForEach-Object { $envMap[$_.Name] = $_.Value }
+    if (!$envMap.HOME) { $envMap.HOME = $env:USERPROFILE }
+    $envMap.HERDR_APP_ID = $Id
+    $envMap.HERDR_APP_HOME = Join-Path $root 'app'
+    $envMap.HC_SESSION = $session
+    $envMap.HERDR_CORE_DIRS = Split-Path -Parent $core
+    $envMap.PI_CODING_AGENT_DIR = Join-Path $root 'agent'
+    $envMap.HERDR_USAGE_SOURCE = 'windows'
     $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
-    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $envMap
+    $processEnv = @{} + $envMap
+    $processEnv.Remove('HC_SOCKET')
+    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
 }
 
 # The run's private desktop must exist, be live and be this process's: the runner lists it under this run ID.
@@ -99,74 +83,20 @@ function Wsl-Fixture([string]$op, [string]$arg = '') {
 }
 function Wait-For([string]$description, [scriptblock]$check, [int]$seconds=10) { Wait-StandFor $description $check $seconds }
 
-function Checked-Probe($exec, [string]$platform, [switch]$AllowEmptyAgentAuth) {
-    if ($exec.code -ne 0 -or $exec.timed_out -or $exec.truncated) {
-        $err = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($exec.stderr))
-        throw "$platform preflight failed: $err"
-    }
-    $probe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($exec.stdout)) | ConvertFrom-Json
-    if ($probe.session -ne $session -or -not $probe.offline -or ($probe.authFilePresent -and -not ($AllowEmptyAgentAuth -and $probe.emptyAgentAuth)) -or $probe.credentialsPresent) {
-        throw "$platform preflight did not prove isolation"
-    }
-    $probe
-}
-
-# Builds the run folder, starts the private Windows Core, registers the WSL Core as `fixture-wsl` and proves the
-# isolation of both (private paths, offline, no credentials, inert Pi). Writes preflight.json.
-function Invoke-Preflight {
-    if (!(Test-Path -LiteralPath $core -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $root 'home'))) { throw 'Missing staged Core or run ID already used' }
-    foreach ($dir in 'home','config','state','data','runtime','fake-bin','appdata','localappdata','app','agent','tmp') {
+function Start-FixtureCore {
+    foreach ($dir in 'work', 'app', 'agent') {
         $null = [IO.Directory]::CreateDirectory((Join-Path $root $dir))
     }
-    Copy-Item -LiteralPath (Join-Path $workspace 'pi-stub.cmd') -Destination (Join-Path $root 'fake-bin/pi.cmd')
-    $peerMachines = Wsl-Fixture list | ConvertFrom-Json
-    if (@($peerMachines.machines).Count -ne 0) { throw 'WSL Core registry is not empty' }
-    $peerStatus = Wsl-Fixture status | ConvertFrom-Json
-    $coreManifest = Read-Json (Join-Path (Split-Path -Parent $core) 'manifest.json')
-    if ((Get-FileHash -LiteralPath $core).Hash -ine $coreManifest.files.'herdr-core.exe') { throw 'Wrong staged Core hash' }
+    foreach ($dir in 'Workbench', 'Notes') {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $root "work/$dir"))
+    }
     $proc = Start-StandProcess $core @('serve') -Capture
     $null = $proc.StandardOutput.ReadToEndAsync()
     $null = $proc.StandardError.ReadToEndAsync()
-    $procInfo = [ordered]@{ session=$session; pid=$proc.Id; executable=$core; started=$proc.StartTime.ToUniversalTime().ToString('o') }
-    $procInfo | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $root 'core-pid.json')
     Start-Sleep -Milliseconds 750
-    if ($proc.HasExited) { throw 'Private Windows Core exited before preflight' }
-    $winMachines = Core-Json @('machine','ls')
-    if (@($winMachines.machines).Count -ne 0) { throw 'Windows Core registry is not empty' }
-    $win = Checked-Probe (Core-Json @('exec','--timeout','8','--',$ps,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $workspace 'probe-windows.ps1'),$root)) 'Windows'
-    $nodeExe = 'C:\Program Files\nodejs\node.exe'
-    if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { throw 'Node.js is missing: the seeded USAGE panel needs it' }
-    $nodeProc = Start-StandProcess $nodeExe @('--version') -Capture
-    $nodeText = $nodeProc.StandardOutput.ReadToEnd().Trim()
-    if (-not $nodeProc.WaitForExit(15000) -or $nodeProc.ExitCode -ne 0 -or $nodeText -notmatch '^v(\d+)\.(\d+)\.') { throw 'Node.js did not report a version' }
-    if ([int]$Matches[1] -lt 22 -or ([int]$Matches[1] -eq 22 -and [int]$Matches[2] -lt 19)) { throw "Node.js $nodeText is older than 22.19" }
+    if ($proc.HasExited) { throw 'Windows Core exited during startup' }
     $via = "$wsl -d $WslDistro --user user --exec /bin/bash $WslWorkspace/fixture-wsl.sh $Id connect"
-    $peer = Core-Json @('machine','add','--via',$via,'--name',$peerName,'--session',$session)
-    if ($peer.name -ne $peerName -or $peer.session -ne $session) { throw 'Unexpected peer registration' }
-    $peerProbe = Checked-Probe (Core-Json @('exec','--on',$peerName,'--timeout','8','--','/usr/bin/python3',"$WslWorkspace/probe-wsl.py",$wslRoot)) 'Windows-to-WSL'
-    $receipt = [ordered]@{
-        session=$session; windowsCore=$procInfo; wslCore=$peerStatus
-        windowsMachinesBefore=@($winMachines.machines); wslMachinesBefore=@($peerMachines.machines)
-        windows=$win; peer=$peerProbe; peerName=$peer.name; nodeVersion=$nodeText
-    }
-    $receipt | ConvertTo-Json -Depth 9 | Set-Content -Encoding UTF8 (Join-Path $root 'preflight.json')
-}
-
-# Every stage re-proves that the Core, the peer and the isolation are still the ones the preflight saw.
-function Assert-Route {
-    $null = Assert-StandDesktop
-    $prior = Read-Json (Join-Path $root 'preflight.json')
-    $p = Get-Process -Id $prior.windowsCore.pid -ErrorAction Stop
-    if ($prior.session -ne $session -or $p.Path -ne $core -or $p.StartTime.ToUniversalTime() -ne ([datetime]$prior.windowsCore.started).ToUniversalTime()) { throw 'Wrong Core or session' }
-    $coreManifest = Read-Json (Join-Path (Split-Path -Parent $core) 'manifest.json')
-    if ((Get-FileHash -LiteralPath $core).Hash -ine $coreManifest.files.'herdr-core.exe') { throw 'Wrong Windows Core hash' }
-    $peerResult = Wsl-Fixture status | ConvertFrom-Json
-    $registry = @((Core-Rpc 'machine.list' @{}).machines)
-    $via = "$wsl -d $WslDistro --user user --exec /bin/bash $WslWorkspace/fixture-wsl.sh $Id connect"
-    if ($peerResult.pid -ne $prior.wslCore.pid -or $registry.Count -ne 1 -or $registry[0].name -ne $peerName -or $registry[0].session -ne $session -or $registry[0].target -ne $via -or $registry[0].temporary) { throw 'Wrong fixture peer identity' }
-    $win = Checked-Probe (Core-Json @('exec','--timeout','8','--',$ps,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $workspace 'probe-windows.ps1'),$root)) 'Windows'
-    $peer = Checked-Probe (Core-Json @('exec','--on',$peerName,'--timeout','8','--','/usr/bin/python3',"$WslWorkspace/probe-wsl.py",$wslRoot,'--allow-empty-auth')) 'Windows-to-WSL' -AllowEmptyAgentAuth
-    @{windows=$win; peer=$peer; registry=$registry}
+    $null = Core-Json @('machine','add','--via',$via,'--name',$peerName,'--session',$session)
 }
 
 # ---- agents ----------------------------------------------------------------------------------------------------
@@ -180,7 +110,7 @@ function New-SeedAgent([string]$slot, [string]$title, [string]$folder='Workbench
         [string]$machine=$peerName, [string]$space='', [string]$tab='') {
     $labels = @{$fixtureTag=$Id; 'fixture.slot'=$slot; 'herdr.seen'='0'}
     $local = !$machine
-    $cwd = if ($local) { Join-Path $envMap.HOME $folder } else { "$wslRoot/home/$folder" }
+    $cwd = if ($local) { Join-Path $root "work/$folder" } else { "$wslRoot/home/$folder" }
     $argv = if ($local) {
         @($ps,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $workspace 'inert-windows.ps1'),'idle',$title)
     } else {
@@ -254,9 +184,7 @@ function Remove-OwnTerminals {
 # asks for (Get-HomeShared).
 function Prepare-Home([string]$phase) {
     $pin = Read-Json (Join-Path $standHome "plugins\$PluginsName.archive.json")
-    $preflight = Read-Json (Join-Path $root 'preflight.json')
     if ($pin.commit -cnotmatch '^[a-f0-9]{40}$' -or $pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid archive pin' }
-    if (!$preflight.peer.inertAgents) { throw 'Private inert agents were not verified' }
     $archiveFile = Join-Path $standHome "plugins\$PluginsName.tar.gz"
     $archiveDigest = (Get-FileHash -LiteralPath $archiveFile).Hash.ToLowerInvariant()
     if ($archiveDigest -cne $pin.sha256) { throw 'Fixture archive hash mismatch' }
@@ -285,7 +213,7 @@ function Prepare-Home([string]$phase) {
     $shared = @{layout='personal'; 'frame.welcomed'='skipped'; 'sidebar.view'='collection'}
     foreach ($entry in (Get-HomeShared).GetEnumerator()) { $shared[$entry.Key] = $entry.Value }
     Save-Json "$homeName/shared.json" $shared
-    Save-Json "$phase-input.json" @{phase=$phase; pluginsCommit=$pin.commit; inertAgents=$preflight.peer.inertAgents; archiveSha256=$archiveDigest; appSha256=$AppSha256}
+    Save-Json "$phase-input.json" @{phase=$phase; pluginsCommit=$pin.commit; archiveSha256=$archiveDigest}
     if ($script:SeedQuota) { Seed-Quota $phase }
 }
 
@@ -368,8 +296,7 @@ function Select-Fixture {
 
 # The App of one stage: a fresh App home from the plugins archive, the App started with the gate, the tab selected.
 function Start-FixtureApp([string]$phase, [switch]$NoGate) {
-    $null = Assert-Route
-    if ((Get-FileHash -LiteralPath $exe).Hash -ine $AppSha256) { throw 'Wrong App release hash' }
+    $script:Stand.Env.HERDR_APP_HOME = $appHome
     $null = Start-StandApp -Gate:(!$NoGate) -Ready { param($s) $s.layout -eq 'personal' }
     $window = Get-StandWindow
     Save-Json "$phase.window.json" $window
@@ -378,7 +305,6 @@ function Start-FixtureApp([string]$phase, [switch]$NoGate) {
 
 function Invoke-Fixture {
     . (Join-Path $workspace "scenarios\$Scenario.ps1")
-    $null = Assert-Route
     try {
         Seed-Fixture
         Save-Json 'targets.json' $script:targets

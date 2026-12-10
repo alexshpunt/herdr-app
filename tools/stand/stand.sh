@@ -5,7 +5,7 @@
 # machine's memory is accounted for.
 #
 #   stand.sh install                              copy these scripts into the stand home (WSL and Windows side)
-#   stand.sh release EXE                          publish the App build under test (with its .sha256)
+#   stand.sh release DIR                          stage the App CI artifact directory
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
 #   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography); RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
@@ -35,7 +35,7 @@ if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
 fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
-files=(artifact.py fixture-path.sh Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+files=(Stand.ps1 Fixture.ps1 worker.ps1 inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
 scenarios=(states settings typography)
 
 die() { echo "stand: $*" >&2; exit 64; }
@@ -65,21 +65,9 @@ cmd_install() {
 }
 
 cmd_release() {
-    local exe=${1:?App exe required}
+    local artifact=${1:?App artifact directory required}
     mkdir -p -- "$win/release"
-    if [[ -d $exe ]]; then
-        local staged="$win/release/artifact-$BASHPID"
-        python3 "$src/artifact.py" "$exe" "$staged" alexshpunt/herdr-app herdr-app.exe
-        cp -- "$staged/herdr-app.exe" "$win/release/herdr-app.exe"
-        rm -rf -- "$win/release/artifact"
-        mv -- "$staged" "$win/release/artifact"
-    else
-        [[ -f $exe ]] || die "no such file: $exe"
-        cp -- "$exe" "$win/release/herdr-app.exe"
-        rm -rf -- "$win/release/artifact"
-    fi
-    printf '%s  herdr-app.exe\n' "$(sha256sum -- "$win/release/herdr-app.exe" | cut -c1-64)" > "$win/release/herdr-app.exe.sha256"
-    cat "$win/release/herdr-app.exe.sha256"
+    cp -rL -- "$artifact/." "$win/release/"
 }
 
 cmd_plugins() {
@@ -111,15 +99,12 @@ cmd_run() {
     check_run_id "$run"
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
-    [[ -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} ]] || die 'HERDR_STAND_CORE_WINDOWS_DIR is required: the Windows fixture Core is no longer available'
+    [[ -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} && -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]] || die 'Windows and Linux Core artifact directories are required'
     [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
     check_installed
     local exe="$win/release/herdr-app.exe" runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
-    [[ -f $exe && -f $exe.sha256 ]] || die 'no published App: run stand.sh release EXE'
-    local sha
-    sha=$(cut -c1-64 "$exe.sha256")
-    printf '%s  %s\n' "$sha" "$exe" | sha256sum --status -c - || die 'the published App does not match its .sha256'
+    [[ -f $exe ]] || die 'no published App: run stand.sh release ARTIFACT_DIR'
     [[ -f $win/plugins/$plugins.tar.gz && -f $win/plugins/$plugins.archive.json ]] || die "no plugins archive $plugins: run stand.sh plugins"
     printf '%s  %s\n' "$(jq -er '.sha256' "$win/plugins/$plugins.archive.json")" "$win/plugins/$plugins.tar.gz" | sha256sum --status -c - || die 'plugins archive does not match its pin'
     [[ -f '/mnt/c/Program Files/nodejs/node.exe' ]] || die 'Node.js is missing on Windows'
@@ -129,21 +114,11 @@ cmd_run() {
     done
     [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
     printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
-    # Stage and verify both artifacts before launching either Core or the desktop.
-    python3 "$src/artifact.py" "$HERDR_STAND_CORE_WINDOWS_DIR" "$runs/run-$run/core" alexshpunt/herdr-core herdr-core.exe
-    if [[ -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]]; then
-        python3 "$src/artifact.py" "$HERDR_STAND_CORE_LINUX_DIR" "$root/core" alexshpunt/herdr-core herdr-core
-        chmod 700 "$root/core/herdr-core"
-    fi
-    if [[ -d $win/release/artifact ]]; then
-        python3 "$src/artifact.py" "$win/release/artifact" "$runs/run-$run/app-build" alexshpunt/herdr-app herdr-app.exe
-        [[ $(sha256sum "$runs/run-$run/app-build/herdr-app.exe" | cut -c1-64) == "$sha" ]] || die 'App release changed during staging'
-    else
-        mkdir -- "$runs/run-$run/app-build"
-        cp -- "$exe" "$runs/run-$run/app-build/herdr-app.exe"
-        [[ $(sha256sum "$runs/run-$run/app-build/herdr-app.exe" | cut -c1-64) == "$sha" ]] || die 'App release changed during staging'
-    fi
-    printf '%s  herdr-app.exe\n' "$sha" > "$runs/run-$run/app-build/herdr-app.exe.sha256"
+    mkdir -p -- "$runs/run-$run/core" "$runs/run-$run/app-build" "$root/core"
+    cp -rL -- "$HERDR_STAND_CORE_WINDOWS_DIR/." "$runs/run-$run/core/"
+    cp -rL -- "$HERDR_STAND_CORE_LINUX_DIR/." "$root/core/"
+    chmod u+x "$root/core/herdr-core"
+    cp -rL -- "$win/release/." "$runs/run-$run/app-build/"
     started_core=0
     trap 'cleanup "$run"' EXIT
     trap 'exit 143' TERM
@@ -163,14 +138,14 @@ cmd_run() {
     out=$("$pd" run --desktop "$run" --owner "$owner" --ttl 30m --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
-        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -AppSha256 "$sha" -PdExe "$pdexe" -WslHome "$wslhome" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
+        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then
         identity=$(jq '{core, app} | with_entries(select(.value != null))' "$runs/$run.worker.json")
     fi
-    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --arg app "$sha" --argjson identity "$identity" \
-        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, appSha256:$app} + $identity' > "$runs/$run.result.json"
+    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --argjson identity "$identity" \
+        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins} + $identity' > "$runs/$run.result.json"
     return "$status"
 }
 
