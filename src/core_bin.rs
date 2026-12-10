@@ -132,6 +132,7 @@ pub fn version(bin: &Path) -> Option<String> {
 
 /// The first herdr-core found, or None; WSL reachability failures remain errors.
 pub fn find(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let configured = configured.filter(|value| !value.is_empty());
     if crate::wsl::active().is_some() {
         return crate::wsl::find_core(configured);
     }
@@ -479,7 +480,7 @@ mod tests {
         let invalid = dir.join("hc");
         let error = find(Some(invalid.to_str().unwrap())).unwrap_err();
         assert!(error.contains(invalid.to_str().unwrap()));
-        assert!(find(Some("")).is_err());
+        assert_eq!(find(Some("")), find(None));
     }
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.
