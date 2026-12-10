@@ -17,7 +17,9 @@ function Workflow-Scroll([int]$lines) {
 }
 function Open-Workflow {
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
-    $null = Wait-UiElement @{id='wf-role-feature'} 'stable' 10000
+    Save-Json 'workflow-ui-tree.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot 'workflow-open'
+    $null = Wait-UiElement @{id='wf-role-feature'} 'stable' 3000
     Workflow-Click 'wf-role-feature'
     $null = Wait-UiElement @{id='wf-back'} 'stable' 5000
 }
