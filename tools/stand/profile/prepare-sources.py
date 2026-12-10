@@ -28,8 +28,14 @@ def main() -> None:
     parser.add_argument('--pierdr', type=Path, required=True)
     parser.add_argument('--packages', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--app-checkout', type=Path, required=True)
+    parser.add_argument('--app-revision', required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    app_revision = git('-C', str(args.app_checkout), 'rev-parse', '--verify', f'{args.app_revision}^{{commit}}')
+    with (args.output / 'app-orchestration.tar').open('wb') as archive:
+        subprocess.run(['git', '-C', str(args.app_checkout), 'archive', '--format=tar', app_revision, 'integrations/orchestration'], stdout=archive, check=True)
+    (args.output / 'app-revision.txt').write_text(app_revision + '\n', encoding='ascii')
     pins = json.loads(git('-C', str(args.pierdr), 'show', f'{PIERDR_REVISION}:scripts/curated-packages.json'))
     pins['pi-stereo-view']['revision'] = STEREO_REVISION
     with tempfile.TemporaryDirectory() as temporary:

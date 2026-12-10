@@ -16,7 +16,7 @@ case $mode in
         mkdir -p -- "$root"/{home/Workbench,home/Notes,runtime}
         ;;
     serve)
-        node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" >"$root/provider.log" 2>&1 &
+        node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" "$here/scenarios/${3:?scenario required}.provider.json" >"$root/provider.log" 2>&1 &
         provider=$!
         trap 'kill "$provider" 2>/dev/null || true' EXIT
         for _ in {1..120}; do [[ -f $PI_CODING_AGENT_DIR/models.json ]] && break; kill -0 "$provider"; sleep .25; done

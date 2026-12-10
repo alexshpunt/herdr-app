@@ -54,20 +54,22 @@ check_installed() {
 }
 
 cmd_install() {
-    mkdir -p -- "$wslhome/scripts" "$wslhome/runs" "$win/scripts/scenarios" "$win/runs" "$win/plugins" "$win/release"
+    mkdir -p -- "$wslhome/scripts/scenarios" "$wslhome/runs" "$win/scripts/scenarios" "$win/runs" "$win/plugins" "$win/release"
     local f
     for f in "${files[@]}"; do
         install -m 755 -- "$src/$f" "$wslhome/scripts/$f"
         install -m 644 -- "$src/$f" "$win/scripts/$f"
     done
-    for f in "${scenarios[@]}"; do install -m 644 -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1"; done
+    for f in "${scenarios[@]}"; do
+        install -m 644 -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1"
+        install -m 644 -- "$src/scenarios/$f.provider.json" "$win/scripts/scenarios/$f.provider.json"
+        install -m 644 -- "$src/scenarios/$f.provider.json" "$wslhome/scripts/scenarios/$f.provider.json"
+    done
     [[ -d ${HERDR_STAND_BUNDLES_DIR:-} ]] || die 'set HERDR_STAND_BUNDLES_DIR to the prepared Pi source bundles'
     for dest in "$wslhome/scripts" "$win/scripts"; do
         cp -r -- "$src/profile" "$src/provider" "$dest/"
         mkdir -p "$dest/bundles"
-        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$dest/bundles/"
-        mkdir -p "$dest/orchestration"
-        cp -r -- "$src/../../integrations/orchestration/." "$dest/orchestration/"
+        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$dest/bundles/"
     done
     echo "installed ${#files[@]} scripts and ${#scenarios[@]} scenarios into $wslhome/scripts and $win/scripts"
 }
@@ -110,6 +112,13 @@ cmd_run() {
     [[ -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} && -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]] || die 'Windows and Linux Core artifact directories are required'
     [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
     check_installed
+    # Refresh the scripts used by this run, rather than silently retaining an older install.
+    for dest in "$wslhome/scripts" "$win/scripts"; do
+        cp -r -- "$src/profile/." "$dest/profile/"
+        cp -r -- "$src/provider/." "$dest/provider/"
+        cp -- "$src/scenarios/$scenario.provider.json" "$dest/scenarios/$scenario.provider.json"
+        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$dest/bundles/"
+    done
     local exe="$win/release/herdr-app.exe" runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
     [[ -f $exe ]] || die 'no published App: run stand.sh release ARTIFACT_DIR'
@@ -138,17 +147,17 @@ cmd_run() {
     local app_revision
     app_revision=$(jq -er '.commit' "$win/release/manifest.json")
     python3 "$wslhome/scripts/profile/create.py" --root "$root/profile" \
-        --app-source "$wslhome/scripts/orchestration" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles"
+        --app-source "$wslhome/scripts/bundles" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles"
     local win_profile win_create win_source win_bundles
     win_profile=$(wslpath -w "$runs/run-$run/profile")
     win_create=$(wslpath -w "$win/scripts/profile/create.py")
-    win_source=$(wslpath -w "$win/scripts/orchestration")
+    win_source=$(wslpath -w "$win/scripts/bundles")
     win_bundles=$(wslpath -w "$win/scripts/bundles")
     "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision' --bundles '$win_bundles'; exit \$LASTEXITCODE" </dev/null
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \
-        /bin/bash "$wslhome/scripts/fixture-wsl.sh" "$run" serve
+        /bin/bash "$wslhome/scripts/fixture-wsl.sh" "$run" serve "$scenario"
     for _ in {1..40}; do [[ -S "$root/runtime/core.sock" ]] && break; sleep .25; done
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
     local owner=${STAND_OWNER:-${HERDR_TERMINAL:-stand-$run}}

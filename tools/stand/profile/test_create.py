@@ -30,6 +30,15 @@ class ProfileContract(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 profile.create(run / 'profile', root, 'a' * 40, root)
 
+    def test_source_must_match_the_app_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / 'run-abcdef'
+            run.mkdir()
+            (root / 'app-revision.txt').write_text('b' * 40, encoding='ascii')
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                profile.create(run / 'profile', root, 'a' * 40, root)
+
     def test_sensitive_environment_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as directory:
             env = profile.clean_environment(Path(directory))

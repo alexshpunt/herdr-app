@@ -87,6 +87,9 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
         raise ValueError('App revision must be a full lowercase Git SHA')
     started = time.monotonic()
     root.mkdir(mode=0o700)  # Existing or partially created profiles are never reused.
+    source_revision = (app_source / 'app-revision.txt').read_text(encoding='ascii').strip()
+    if source_revision != app_revision:
+        raise ValueError('App source commit does not match the App artifact')
     for name in ('home', 'agent', 'appdata', 'localappdata', 'tmp'):
         (root / name).mkdir(mode=0o700)
     (root / 'user.npmrc').write_text('', encoding='utf-8')
@@ -144,9 +147,11 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     target_entry = root / 'agent/extensions/pierdr-target/index.ts'
     target_code = target_entry.read_text(encoding='utf-8')
     target_entry.write_text(target_code.replace('../../pierdr-target-revisions/', target_snapshot.as_uri() + '/'), encoding='utf-8')
+    with tarfile.open(app_source / 'app-orchestration.tar') as source_archive:
+        source_archive.extractall(work / 'orchestration', filter='data')
     revision_dir = snapshots / 'ext' / 'herdr-orchestration' / app_revision
     revision_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(app_source, revision_dir)
+    shutil.copytree(work / 'orchestration/integrations/orchestration', revision_dir)
     entry = root / 'agent/extensions/herdr-orchestration'
     entry.mkdir(parents=True)
     (entry / 'index.ts').write_text(f'export {{ default }} from {json.dumps((revision_dir / "index.ts").as_uri())};\n', encoding='utf-8')

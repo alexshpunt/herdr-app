@@ -23,7 +23,7 @@ try {
     $receipt.desktop = (Assert-StandDesktop).desktop
     $receipt.stage = 'start-provider'
     Save-Receipt
-    $provider = Start-StandProcess 'C:\Program Files\nodejs\node.exe' @((Join-Path $workspace 'provider/host.mjs'), (Join-Path $root 'profile/agent')) -Capture
+    $provider = Start-StandProcess 'C:\Program Files\nodejs\node.exe' @((Join-Path $workspace 'provider/host.mjs'), (Join-Path $root 'profile/agent'), (Join-Path $workspace "scenarios/$Scenario.provider.json")) -Capture
     $null = $provider.StandardOutput.ReadToEndAsync()
     $providerErrors = $provider.StandardError.ReadToEndAsync()
     $null = Wait-StandFor 'Windows fake provider' {

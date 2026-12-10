@@ -37,6 +37,6 @@ Configure the fixture's private `models.json` using the emitted base URL and a d
 }
 ```
 
-The fixture selects provider `stand`, model `stand-model`, and thinking off. Build the JSON programmatically with the actual port. No request or prompt data is logged by this provider. The caller must enforce any scenario timeout and clean up its child process.
+The stand host reads `scenarios/<scenario>.provider.json` on each side, so a scenario supplies its own reply sequence. The fixture selects provider `stand`, model `stand-model`, and thinking off. Build the JSON programmatically with the actual port. No request or prompt data is logged by this provider. The caller must enforce any scenario timeout and clean up its child process.
 
 Run the focused protocol unit tests with `node --test tools/stand/provider/provider.test.mjs`. A real-Pi/Windows/WSL end-to-end check belongs to the isolated stand; these unit tests do not establish that cross-process integration.
