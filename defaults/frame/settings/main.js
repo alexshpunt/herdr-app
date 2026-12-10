@@ -154,6 +154,7 @@ export default class Settings extends View {
     this.sectionHandle = cx.focus_handle();
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
+    this.listenToHost(cx);
     if (this.section === "workflow") this.workflow.refresh(cx);
     // Pages drawn from a schema: one set of controls, and a source for each kind of page. The mods' pages come first
     // in the navigation; the Pi extensions group is last.
@@ -270,9 +271,32 @@ export default class Settings extends View {
     return { title: "Not saved to settings.json", body: String(error?.message ?? error) };
   }
 
-  close() {
-    for (const source of this.providers ?? []) source.close();
-    closeOverlay(props().overlay);
+  // Host dismissals and deep links pass through the same draft guard as navigation.
+  listenToHost(cx) {
+    cx.spawn(async (cx) => {
+      for (;;) this.hostCommand(await herdr.nextCommand(), cx);
+    });
+  }
+
+  hostCommand(command, cx) {
+    if (command === "settings.close") return this.close(cx);
+    if (!command.startsWith("settings.section:")) return;
+    let section;
+    try { section = JSON.parse(command.slice("settings.section:".length)); }
+    catch { return; }
+    if (typeof section !== "string") return;
+    const valid = SECTIONS.some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
+      (isAccountSection(section) && hasAccountPages());
+    this.showSection(valid ? section : "look", cx);
+  }
+
+  close(cx) {
+    const close = () => {
+      for (const source of this.providers ?? []) source.close();
+      closeOverlay(props().overlay);
+    };
+    if (this.section === "workflow" && cx) return this.workflow.requestLeave(close, cx);
+    close();
   }
 
   // Pieces ---------------------------------------------------------------
@@ -1438,7 +1462,9 @@ export default class Settings extends View {
 
   showSection(section, cx) {
     if (this.section === section) return;
-    if (this.section === "workflow" && this.workflow.picking) this.workflow.closePicker(cx);
+    if (this.section === "workflow" && this.workflow.draft) {
+      return this.workflow.requestLeave(kx => this.showSection(section, kx), cx);
+    }
     this.pi.chrome.pageChanged();
     this.section = section;
     this.picking = null;
@@ -1502,7 +1528,11 @@ export default class Settings extends View {
       .when(narrow, el => el.w_full().overflow_x_scroll().border_b(1))
       .when(!narrow, el => el.w(uiSize(compact ? 148 : 190)).h_full().border_r(1).overflow_y_scrollbar())
       .child(nav.when(!narrow, el => el.child(div().flex_1())).child(
-        this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).flex_none().whitespace_nowrap(),
+        this.button(t, "st-feedback", "Send feedback", (_e, cx) => {
+          const open = () => { closeOverlay(props()?.overlay); run("app.feedback"); };
+          if (this.section === "workflow") this.workflow.requestLeave(open, cx);
+          else open();
+        }).flex_none().whitespace_nowrap(),
       ));
   }
 
@@ -1554,11 +1584,12 @@ export default class Settings extends View {
         this.panelWidth = width;
         kx.notify();
       })
-      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && this.workflow.canCancel()) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && (this.workflow.canCancel() || this.workflow.draft || this.workflow.busy)) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
         if (chrome.keyDown({ key: "escape" }, cx)) return;
         if (this.numberEdit) this.cancelNumber(cx);
         else if (owner?.escapable?.()) owner.keyDown({ key: "escape" }, cx);
         else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
+        else if (this.section === "workflow" && (this.workflow.draft || this.workflow.busy)) this.close(cx);
         else {
           this.picking = null;
           this.handle.focus();
@@ -1599,7 +1630,7 @@ export default class Settings extends View {
         }
         if (k === "escape") {
           if (this.picking) this.picking = null;
-          else return this.close();
+          else { this.close(cx); cx.stop_propagation(); return; }
           this.handle.focus();
         } else return;
         cx.stop_propagation();

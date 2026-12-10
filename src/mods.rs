@@ -682,7 +682,7 @@ pub enum Request {
     /// A mod's `run()` identifies the copy and the generation that called it.
     RunFromCopy { copy: u64, generation: Option<u64>, name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
-    CloseOverlay { id: String },
+    CloseOverlay { id: String, copy: u64, generation: Option<u64> },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -1868,7 +1868,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .async_function("workflow", move |a| {
             let action = a.string(0)?;
-            if !matches!(action, "get" | "set" | "add" | "remove" | "models") { return Err(HostError::new("workflow action is get, set, add, remove, or models")); }
+            if !matches!(action, "get" | "set" | "add" | "remove" | "models" | "defaults" | "restore_defaults") { return Err(HostError::new("Unknown workflow action")); }
+            if matches!(action, "defaults" | "restore_defaults") && (!settings_frame || !matches!(a.get(2), Some(HostValue::Bool(true)))) {
+                return Err(HostError::new("Workflow defaults are only available in Workflow settings"));
+            }
             let allow_catalog_error = action == "models";
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -2239,8 +2242,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::OpenOverlay { id: id.clone(), spec });
             Ok(id.into())
         })
-        .function("closeOverlay", |a| {
-            request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
+        .function("closeOverlay", move |a| {
+            let generation = herdr_shell::current_application_generation_id();
+            request(Request::CloseOverlay { id: a.string(0)?.to_owned(), copy, generation });
             Ok(HostValue::Null)
         })
         .function("notify", |a| {
