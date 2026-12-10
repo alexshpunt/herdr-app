@@ -131,6 +131,7 @@ cmd_run() {
     local cache_started=$SECONDS app_snapshot core_snapshot app_revision
     app_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" app "$HERDR_STAND_APP_COMMIT")
     core_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" core "$HERDR_STAND_CORE_COMMIT")
+    local binary_cache_seconds=$((SECONDS-cache_started))
     # The Linux CI artifact loses its executable bit; repair a scratch copy, not the cache.
     cp -- "$core_snapshot/linux-build/herdr-core" "$root/core/herdr-core"
     cp -- "$core_snapshot/linux-build/manifest.json" "$root/core/manifest.json"
@@ -141,8 +142,8 @@ cmd_run() {
     python3 "$wslhome/scripts/profile/snapshot.py" create --bundles "$HERDR_STAND_BUNDLES_DIR" \
         --cache-tool "$PI_SNAPSHOT_CACHE" --windows-root "$runs/run-$run/profile" \
         --linux-root "$root/profile" --app-revision "$app_revision" \
-        --session-size "${HERDR_STAND_SESSION_SIZE:-short}" "${snapshot_args[@]}"
-    RUN_CACHE_SECONDS=$((SECONDS-cache_started))
+        --session-size "${HERDR_STAND_SESSION_SIZE:-short}" --timing-file "$root/cache-timing.json" "${snapshot_args[@]}"
+    RUN_CACHE_SECONDS=$(jq --argjson binary "$binary_cache_seconds" '.cacheSeconds + $binary' "$root/cache-timing.json")
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \

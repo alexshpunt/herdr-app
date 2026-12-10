@@ -151,6 +151,7 @@ def main() -> None:
     create.add_argument('--app-revision', required=True)
     create.add_argument('--snapshot', type=Path, help='Override the snapshot.json bundled with the sources')
     create.add_argument('--session-size', default='short', choices=('short', 'small', 'large', 'huge'))
+    create.add_argument('--timing-file', type=Path)
     f = sub.add_parser('_fill')
     for name in ('kind', 'name', 'revision', 'bundles'):
         f.add_argument(name)
@@ -178,9 +179,11 @@ def main() -> None:
         raise ValueError('Pi version must be an exact version')
     if (bundles / 'app-revision.txt').read_text().strip() != args.app_revision:
         raise ValueError('Orchestration source does not match App commit')
+    cache_started = time.monotonic()
     runtime = cache(args.cache_tool, 'pi', 'pi', snapshot['piVersion'], bundles)
     revisions = {**snapshot['extensions'], 'pierdr-target': snapshot['pierdrRevision'], 'herdr-orchestration': args.app_revision}
     extensions = {name: cache(args.cache_tool, 'ext', name, revision, bundles) for name, revision in revisions.items()}
+    cache_seconds = time.monotonic() - cache_started
     args.linux_root = args.linux_root.resolve()
     args.windows_root = args.windows_root.resolve()
     assemble(args.linux_root, 'linux', runtime, extensions, snapshot, args.app_revision, args.session_size)
@@ -189,6 +192,8 @@ def main() -> None:
     mods.mkdir(parents=True)
     command(['node', str(extensions['pi-stereo-view'] / 'linux/scripts/install-herdr-mod.mjs'), str(mods),
              '--paste', str(extensions['pi-agent-paste'] / 'linux')])
+    if args.timing_file:
+        args.timing_file.write_text(json.dumps({'cacheSeconds': cache_seconds}), encoding='utf-8')
     print(json.dumps({'windows': str(args.windows_root / 'receipt.json'), 'linux': str(args.linux_root / 'receipt.json'), 'seconds': time.monotonic() - started}))
 
 
