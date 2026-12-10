@@ -76,7 +76,8 @@ export default function(pi) {
     $null = Invoke-AppDo 'app.test_scale' @{factor=1.5}
     $null = Invoke-AppDo 'window.resize' @{width=$clientWidth; height=1100}
     Select-Fixture
-    $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'}
+    # Loading a large synthetic history can take longer than an ordinary App command.
+    $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'} 120000
     $null = Wait-SmokeView 'gui-v2'
     $activity = Wait-For 'Activity viewport' {
         $matches = @((Invoke-AppDo 'ui.find' @{role='list'; label='Activity history'}).matches)
