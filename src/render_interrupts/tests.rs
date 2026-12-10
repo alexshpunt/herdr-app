@@ -295,3 +295,48 @@ fn same_home_processes_rotate_complete_json_records_under_the_cap() {
             .all(|&seq| seq == RECORDS_PER_PROCESS - 1)
     );
 }
+
+#[gpui::test]
+fn a_single_interrupted_render_retries_without_an_external_event(cx: &mut TestAppContext) {
+    use gpui::IntoElement as _;
+
+    let home = TestHome::new();
+    fs::write(
+        home.0.join("main.js"),
+        r#"
+        import { div, View } from 'gpui-kit';
+        export default class extends View {
+            init() { this.first = true; }
+            render() {
+                if (this.first) { this.first = false; while (true) {} }
+                return div().child('recovered');
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    cx.update(herdr_shell::init);
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let root = visual
+        .update(|window, app| runtime.try_load(&home.0, window, app))
+        .unwrap();
+    let draw = |visual: &mut VisualTestContext| {
+        let root = root.clone();
+        visual.draw(
+            gpui::Point::default(),
+            gpui::size(gpui::px(400.), gpui::px(300.)),
+            move |_, _| root.into_any_element(),
+        );
+    };
+    draw(&mut visual);
+    assert_eq!(runtime.read_metrics().script_renders(), 1);
+    visual.run_until_parked();
+    draw(&mut visual);
+    assert_eq!(
+        runtime.read_metrics().script_renders(),
+        2,
+        "interrupted view must retry without a user event"
+    );
+}
