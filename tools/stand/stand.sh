@@ -35,7 +35,7 @@ if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
 fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
-files=(artifact.py Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+files=(artifact.py fixture-path.sh Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
 scenarios=(states settings typography)
 
 die() { echo "stand: $*" >&2; exit 64; }
