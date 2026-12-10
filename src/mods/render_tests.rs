@@ -765,7 +765,6 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "LPT-2544: pre-existing CI failure; restore after investigation"]
 fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -774,7 +773,7 @@ fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut 
         values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
         let tree = describe_with_values(cx, &staged, "mods/workspace-chrome", values, None).unwrap();
         let root = tree.lines().next().unwrap();
-        assert_eq!(root.contains(".pl[Number(76.0)]"), inset, "fullscreen={fullscreen}: {tree}");
+        assert_eq!(root.contains(".pl[Str(\"5.428571428571429rem\")]"), inset, "fullscreen={fullscreen}: {tree}");
     }
 }
 
@@ -1407,7 +1406,6 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "LPT-2545: pre-existing CI failure; restore after investigation"]
 fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1416,7 +1414,7 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
     let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
     let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    assert!(root.contains(".rounded[Str(\"0.5714285714285714rem\")]"), "the dialog background must follow the frame's corners: {root}");
 }
 
 #[gpui::test]
@@ -1472,7 +1470,6 @@ fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "LPT-2547: pre-existing CI failure; restore after investigation"]
 fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1492,7 +1489,7 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     let label = lines[text - 1];
     assert!(!label.contains(".max_w"), "a wider sidebar must show more of the name: {label}");
     assert!(!label.contains(".flex_shrink[Number(0.0)]"), "the name must give way when the row is full: {label}");
-    assert!(label.contains(".min_w[Number(48.0)]"), "the name shrinks, but a short one stays readable: {label}");
+    assert!(label.contains(".min_w[Str(\"3.4285714285714284rem\")]"), "the name shrinks, but a short one stays readable: {label}");
     let tail = lines[text + 1..].iter().find(|l| l.contains(".justify_end")).unwrap();
     assert!(tail.contains(".flex_auto") && !tail.contains(".flex_1"), "the git tail must start from its text's width, so both sides give way in proportion: {tail}");
     assert!(tail.contains(".min_w[Number(48.0)]"), "the git tail shrinks, but a short one stays readable: {tail}");
@@ -1630,16 +1627,17 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "LPT-2548: pre-existing CI failure; restore after investigation"]
 fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
     p["section"] = json!("machines");
     let setup = r#"this.machineList = [{name:'remote', state:'online'}, {name:'offline', state:'offline'}];
-        this.sleep = {'': {value: 900}, remote: {value: 0}, offline: {error:'unavailable'}};"#;
+        this.sleep = {'': {value: 900}, remote: {value: 0}, offline: {error:'unavailable'}};
+        this.sleepNumbers.set('', this.numberEditor(() => ({value: 15, unit: ' min'}), () => {}));
+        this.sleepNumbers.set('remote', this.numberEditor(() => ({value: 0, unit: ' sec', label: 'Off'}), () => {}));"#;
     let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(setup)).unwrap();
-    for expected in ["st-sleep-off-local", "st-sleep-local-minus", "15 min", "st-sleep-off-remote", "st-sleep-remote-plus", "Off", "st-sleep-retry-offline", "unavailable"] {
+    for expected in ["st-sleep-off-local", "st-sleep-local-minus", "text \"15\"", "text \" min\"", "st-sleep-off-remote", "st-sleep-remote-plus", "Off", "st-sleep-retry-offline", "unavailable"] {
         assert!(tree.contains(expected), "missing {expected}: {tree}");
     }
 }
@@ -2172,7 +2170,6 @@ fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "LPT-2550: pre-existing CI failure; restore after investigation"]
 fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -2264,7 +2261,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let local_row = local_lines.next().expect("This computer row");
     let indent = local_row.len() - local_row.trim_start().len();
     let local = local_lines.take_while(|line| line.len() - line.trim_start().len() > indent).collect::<Vec<_>>().join("\n");
-    assert!(local.contains(".w[Number(7.0)] .h[Number(7.0)]"), "This computer's status dot must remain visible: {local}");
+    assert!(local.contains(".w[Str(\"0.5rem\")] .h[Str(\"0.5rem\")]"), "This computer's status dot must remain visible: {local}");
 }
 
 #[gpui::test]
