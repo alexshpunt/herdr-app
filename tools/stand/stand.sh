@@ -7,7 +7,7 @@
 #   stand.sh install                              copy these scripts into the stand home (WSL and Windows side)
 #   stand.sh release DIR                          stage the App CI artifact directory
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
-#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography); RUN_ID is lowercase letters,
+#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography | smoke | workflow); RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
 #   stand.sh stop RUN_ID                          stop the run's desktop and fixture Core (for a run that was cut off)
 #
@@ -36,7 +36,7 @@ fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
 files=(Stand.ps1 Fixture.ps1 worker.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
-scenarios=(states settings typography smoke)
+scenarios=(states settings typography smoke workflow)
 
 die() { echo "stand: $*" >&2; exit 64; }
 
