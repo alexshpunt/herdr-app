@@ -171,7 +171,7 @@ Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks g
 
 ### Contributing to the fork
 
-Build and test changes on the Windows build worker before merging. The fork only ships Windows releases; do not rerun or fix macOS and Linux CI jobs. Once the Windows checks pass on the worker, merge without waiting for CI or testing with CI artifacts. The release runs after the merge, and the installed app updates itself.
+Merge work into `develop`, not `master`. The `windows build` workflow produces a `windows-build` artifact for each develop commit. Before a release, run the **ZinPC check**: the pi-agent-skills runner (`native-check` with `fetch-build`) runs the check from `tools/stand` on that exact commit's artifact. After it passes, a repository administrator promotes that checked SHA by a fast-forward only: `git push origin <checked-develop-sha>:master`. Never squash, rebase or add a merge commit for promotion; nothing else moves `master`. The master push publishes the release offered by App Update. Checking that the SHA is the one tested is procedural: the administrator's ruleset bypass does not enforce it.
 
 Run Rust checks on the worker and stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
 
