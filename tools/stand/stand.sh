@@ -147,7 +147,8 @@ cmd_run() {
     local app_revision
     app_revision=$(jq -er '.commit' "$win/release/manifest.json")
     python3 "$wslhome/scripts/profile/create.py" --root "$root/profile" \
-        --app-source "$wslhome/scripts/bundles" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles"
+        --app-source "$wslhome/scripts/bundles" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles" \
+        --session-size "${HERDR_STAND_SESSION_SIZE:-short}"
     local win_profile win_create win_source win_bundles
     win_profile=$(wslpath -w "$runs/run-$run/profile")
     win_create=$(wslpath -w "$win/scripts/profile/create.py")

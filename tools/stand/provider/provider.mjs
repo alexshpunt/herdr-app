@@ -2,7 +2,8 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
+// A generated large session is about 82 MB before request serialization.
+const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 
 /** Validate a finite sequence of assistant replies before opening a port. */
 export function parseScript(value) {
