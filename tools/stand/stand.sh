@@ -44,7 +44,7 @@ for scenario_file in "$src"/scenarios/*.ps1; do
     scenarios+=("$scenario")
 done
 
-check_run_id() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || die "invalid run ID: $1"; }
+check_run_id() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || die "invalid run ID"; }
 
 # The installed scripts must be the ones of this checkout: a stale copy is the commonest way to test the wrong thing.
 check_installed() {
@@ -112,19 +112,19 @@ cmd_run() {
     run=${1:?run ID required}   # global: the EXIT trap reads it
     local scenario=${2:?scenario required} plugins=${3:?plugins name required}
     check_run_id "$run"
-    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name: $scenario"
-    [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
+    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name"
+    [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
     [[ -n ${PI_NATIVE_DESKTOP:-} && -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
-    [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name: $plugins"
+    [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name"
     local runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
     # Never overwrite an earlier run's result, even if a run ID is reused.
     local f
     for f in "$runs/$run.result.json" "$runs/$run.worker.json" "$runs/run-$run" "$root"; do
-        [[ ! -e $f ]] || die "already used: $f"
+        [[ ! -e $f ]] || die "run ID already used"
     done
-    [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
+    [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "run unit already exists"
     mkdir -p -- "$runs"
     RUN_STARTED=$SECONDS
     RUN_SCENARIO=$scenario
@@ -171,13 +171,15 @@ cmd_run() {
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
     local desktop=$PI_NATIVE_DESKTOP
     local pdexe worker status=0 out
+    local worker_log_args=()
+    if [[ -n ${HERDR_APP_LOG:-} ]]; then worker_log_args=(-AppLog "$HERDR_APP_LOG"); fi
     pdexe=$("$pd" exe)
     worker=$(wslpath -w "$win/scripts/worker.ps1")
     out=$("$pd" run --desktop "$desktop" --join --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
-        -AppBuild "$(wslpath -w "$app_snapshot/windows-build")" -CoreBuild "$(wslpath -w "$core_snapshot/windows-build")" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
+        -AppBuild "$(wslpath -w "$app_snapshot/windows-build")" -CoreBuild "$(wslpath -w "$core_snapshot/windows-build")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then
@@ -197,6 +199,7 @@ cleanup() {
     local status=$? run=$1 unit
     trap - EXIT
     trap '' TERM INT
+    : > "$RUN_CONSOLE_DIR/cleanup-started"
     unit=$(core_unit "$run")
     if [[ ${started_core:-0} == 1 ]]; then
         until ! systemctl --user is-active --quiet "$unit" || systemctl --user stop "$unit"; do status=98; sleep 2; done
@@ -211,23 +214,82 @@ cleanup() {
     python3 "$src/profile/result.py" "$RUN_RESULTS/$run.result.json" \
         "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
     if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
-        mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
-        cp -- "$RUN_RESULTS/$run.result.json" "$PI_NATIVE_RESULT_DIR/stand/result.json"
-        for f in "$RUN_RESULTS/$run.worker.json" "$RUN_RESULTS/$run.stdout.txt" "$RUN_RESULTS/$run.stderr.txt"; do
-            [[ ! -f $f ]] || cp -- "$f" "$PI_NATIVE_RESULT_DIR/stand/"
+        local stage="$wslhome/runs/run-$run/text-evidence" output="$PI_NATIVE_RESULT_DIR/stand" f
+        local state_wsl="$wslhome/runs/run-$run/home/.local/state/herdr-core/$run"
+        local state_win="$RUN_RESULTS/run-$run/profile/localappdata/herdr-core/$run"
+        mkdir -p -- "$stage"
+        journalctl --user --no-pager -u "$unit" -o short-iso > "$stage/core-wsl.log" 2>&1 || true
+        for f in core.log holder.log; do
+            [[ ! -f $state_wsl/$f ]] || cp -- "$state_wsl/$f" "$stage/wsl-$f"
+            [[ ! -f $state_win/$f ]] || cp -- "$state_win/$f" "$stage/windows-$f"
         done
-        if [[ -d $RUN_RESULTS/run-$run ]]; then
-            find "$RUN_RESULTS/run-$run" -maxdepth 1 -type f \( -name '*.png' -o -name 'checks.json' \) -exec cp -- '{}' "$PI_NATIVE_RESULT_DIR/stand/" \;
+        for f in "$RUN_RESULTS/run-$run"/*.stdout.log "$RUN_RESULTS/run-$run"/*.stderr.log "$RUN_RESULTS/run-$run"/*.json \
+            "$RUN_RESULTS/$run.stdout.txt" "$RUN_RESULTS/$run.stderr.txt" "$RUN_RESULTS/$run.worker.json" \
+            "$wslhome/runs/run-$run/provider.log"; do
+            [[ ! -f $f ]] || cp -- "$f" "$stage/"
+        done
+        # The runner also records this script's streams. Capture them privately
+        # and sanitize them together with the other artifacts, not after export.
+        cp -- "$RUN_CONSOLE_DIR/stdout.log" "$stage/stand.stdout.log"
+        cp -- "$RUN_CONSOLE_DIR/stderr.log" "$stage/stand.stderr.log"
+        cp -- "$RUN_RESULTS/$run.result.json" "$stage/result.json"
+        # Never put raw text in the result archive, including when redaction fails.
+        if python3 "$src/profile/redact.py" "$stage" "$output" --secrets "$RUN_RESULTS/run-$run/.stand-routing-secrets"; then
+            for f in "$RUN_RESULTS/run-$run"/*.png; do [[ ! -f $f ]] || cp -- "$f" "$output/"; done
+        else
+            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
+            status=98
         fi
     fi
     printf 'stand run %s cleared (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"
     exit "$status"
 }
 
+run_private() {
+    local scratch status=0 child interrupted=0 monitor_was_set=0
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
+    export RUN_CONSOLE_DIR=$scratch
+    # A separate process group lets a timeout reach both Bash and its current
+    # foreground command; cmd_run's EXIT trap then stops the fixture Core.
+    [[ $- != *m* ]] || monitor_was_set=1
+    set -m
+    ( cmd_run "$@" ) >"$scratch/stdout.log" 2>"$scratch/stderr.log" &
+    child=$!
+    trap 'trap "" TERM INT; interrupted=143; kill -TERM -- "-$child" 2>/dev/null || true' TERM
+    trap 'trap "" TERM INT; interrupted=130; kill -INT -- "-$child" 2>/dev/null || true' INT
+    wait "$child" || status=$?
+    # A trapped signal interrupts wait before the child has finished cleanup.
+    if (( interrupted )); then
+        wait "$child" || true
+        status=$interrupted
+    fi
+    trap - TERM INT
+    (( monitor_was_set )) || set +m
+
+    # Before cmd_run has installed its cleanup trap, there is no evidence stage.
+    # Sanitize the captured streams separately and publish only on success.
+    if [[ ! -f $scratch/cleanup-started ]]; then
+        if python3 "$src/profile/redact.py" "$scratch" "$scratch/sanitized"; then
+            if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
+                mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
+                cp -- "$scratch/sanitized/stdout.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stdout.log"
+                cp -- "$scratch/sanitized/stderr.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stderr.log"
+            fi
+            cat -- "$scratch/sanitized/stderr.log" >&2
+        else
+            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
+            status=98
+        fi
+    fi
+    rm -rf -- "$scratch"
+    printf 'stand run finished with exit %s\n' "$status"
+    return "$status"
+}
+
 case ${1:-} in
     install) shift; cmd_install "$@" ;;
     plugins) shift; cmd_plugins "$@" ;;
-    run) shift; cmd_run "$@" ;;
+    run) shift; run_private "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac

@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory=$true)][string]$WslHome,
     [Parameter(Mandatory=$true)][string]$AppBuild,
     [Parameter(Mandatory=$true)][string]$CoreBuild,
-    [string]$PdHome = ''
+    [string]$PdHome = '',
+    [string]$AppLog = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($PdHome) { $env:PRIVATE_DESKTOP_HOME = $PdHome }
@@ -118,4 +119,10 @@ try {
     exit 1
 } finally {
     if ($provider -and !$provider.HasExited) { $provider.Kill(); $provider.WaitForExit() }
+    if ($script:coreProcess) {
+        if (!$script:coreProcess.HasExited -and !$script:coreProcess.WaitForExit(5000)) {
+            $script:coreProcess.Kill(); $script:coreProcess.WaitForExit()
+        }
+        Finish-StandLog $script:coreProcess
+    }
 }
