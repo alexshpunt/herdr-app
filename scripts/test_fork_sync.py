@@ -72,6 +72,17 @@ class ForkSync(unittest.TestCase):
         self.assertEqual(git(self.fork, "rev-parse", "master"), candidate["sha"])
         self.assertEqual(git(self.fork, "show", "master:upstream.txt"), "new upstream")
 
+    def test_verified_candidate_lands_on_develop_without_moving_master(self):
+        git(self.work, "push", "origin", "master:develop")
+        git(self.work, "switch", "-c", "develop")
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        landed = self.sync("land", "--base", "develop", "--branch", candidate["branch"], "--sha", candidate["sha"])
+        self.assertTrue(landed["landed"])
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), candidate["sha"])
+        self.assertEqual(git(self.fork, "rev-parse", "master"), self.before)
+
     def test_no_upstream_change_creates_no_candidate(self):
         result = self.prepare()
         self.assertFalse(result["changed"])
@@ -86,6 +97,12 @@ class ForkSync(unittest.TestCase):
         sha = candidate["sha"]
         self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
         self.assertEqual(git(self.work, "show", sha + ":defaults/AGENTS.md"), "installed guide")
+
+    def test_upstream_merge_preserves_the_fork_root_agent_guide(self):
+        self.commit(self.work, "AGENTS.md", "fork release instructions")
+        self.commit(self.upstream, "AGENTS.md", "upstream contributor rules")
+        candidate = self.prepare()
+        self.assertEqual(git(self.work, "show", candidate["sha"] + ":AGENTS.md"), "fork release instructions")
 
     def root_agent_guide_conflict(self):
         self.commit(self.upstream, "AGENTS.md", "original contributor rules")
