@@ -8,13 +8,23 @@ base=${here%/scripts}
 root="$base/runs/run-$id"
 core="$root/core/herdr-core"
 export HC_SESSION="$id" HC_SOCKET="$root/runtime/core.sock"
+export HOME="$root/home" PI_CODING_AGENT_DIR="$root/profile/agent" PI_OFFLINE=1 HC_BIN="$core"
+export PATH="$root/snapshots/pi/1.8.0/node_modules/.bin:$PATH"
 
 case $mode in
     init)
-        mkdir -p -- "$root"/{home/Workbench,home/Notes,runtime,bin/node_modules/@earendil-works/pi-coding-agent/dist}
-        cp -- "$here/inert-pi.cjs" "$root/bin/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+        mkdir -p -- "$root"/{home/Workbench,home/Notes,runtime}
         ;;
-    serve) cd -- "$root/home"; exec "$core" serve ;;
+    serve)
+        node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" "$here/scenarios/${3:?scenario required}.provider.json" >"$root/provider.log" 2>&1 &
+        provider=$!
+        trap 'kill "$provider" 2>/dev/null || true' EXIT
+        for _ in {1..120}; do [[ -f $PI_CODING_AGENT_DIR/models.json ]] && break; kill -0 "$provider"; sleep .25; done
+        [[ -f $PI_CODING_AGENT_DIR/models.json ]] || { echo 'WSL provider did not start' >&2; exit 1; }
+        cd -- "$root/home"
+        env -i HOME="$HOME" PATH="$PATH" HC_SESSION="$HC_SESSION" HC_SOCKET="$HC_SOCKET" \
+            PI_CODING_AGENT_DIR="$PI_CODING_AGENT_DIR" PI_OFFLINE=1 HC_BIN="$core" "$core" serve
+        ;;
     identity)
         version=$("$core" --version)
         jq --arg version "$version" '{commit, run_id, version:$version}' "$root/core/manifest.json"
