@@ -99,8 +99,8 @@ export function checkMarkdown(file: string, source: string, ref: Reference): str
   return errors;
 }
 
-async function run(binary: string, arg: string): Promise<string> {
-  const result = Bun.spawnSync([resolve(binary), arg], { env: { ...process.env, HERDR_APP_HOME: resolve("target/docs-no-window") } });
+async function run(binary: string, arg: string, testInput = false): Promise<string> {
+  const result = Bun.spawnSync([resolve(binary), arg], { env: { ...process.env, HERDR_APP_HOME: resolve("target/docs-no-window"), HERDR_TEST_INPUT: testInput ? "1" : "0" } });
   if (result.exitCode !== 0) throw new Error(`${binary} ${arg}: ${result.stderr.toString()}`);
   return result.stdout.toString();
 }
@@ -108,8 +108,11 @@ async function run(binary: string, arg: string): Promise<string> {
 async function main() {
   const [mode, binary = `target/debug/herdr-app${process.platform === "win32" ? ".exe" : ""}`] = process.argv.slice(2);
   if (mode !== "generate" && mode !== "check") throw new Error("usage: bun scripts/docs.ts <generate|check> [binary]");
-  const ref = { help: await run(binary, "--help"), commands: JSON.parse(await run(binary, "commands")) as Command[] };
-  const pages = { "docs/commands.md": commandPage(ref.commands) };
+  const help = await run(binary, "--help");
+  const commands = JSON.parse(await run(binary, "commands")) as Command[];
+  // Test-surface commands are hidden from the public page but valid in examples.
+  const ref = { help, commands: JSON.parse(await run(binary, "commands", true)) as Command[] };
+  const pages = { "docs/commands.md": commandPage(commands) };
   const errors: string[] = [];
   for (const [file, content] of Object.entries(pages)) {
     if (mode === "generate") await writeFile(file, content);
