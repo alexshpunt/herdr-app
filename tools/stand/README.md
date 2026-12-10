@@ -39,7 +39,7 @@ The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herd
 
 `HERDR_STAND_CORE_WINDOWS_DIR` is required; the old Windows fixture no longer exists. If `HERDR_STAND_CORE_LINUX_DIR` is unset, the stand retains the pinned `/home/user/herdr-fixture-core/herdr-core` fallback. The result records each Core's commit, run ID, binary SHA-256 and version; it records the same App identity when the release came from a manifest. A bare executable remains supported without App CI identity.
 
-Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances.
+Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances. Inside native-check, the stand uses the job's `PI_NATIVE_WINDOWS_TMP` and `PI_NATIVE_WSL_TMP` scratch roots instead; the runner removes them after the job.
 
 A run takes about three minutes. Two scenarios (or four) run at once on separate desktops.
 

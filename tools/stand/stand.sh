@@ -25,6 +25,14 @@ if [[ -n ${HERDR_STAND_INSTANCE:-} ]]; then
 fi
 wslhome=/home/user/.tmp/$stand
 win=/mnt/c/Users/user/.tmp/$stand
+if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
+    [[ ${PI_NATIVE_WINDOWS_TMP:-} =~ ^/mnt/c/Users/user/\.tmp/n/[a-f0-9]{8}$ && ${PI_NATIVE_WSL_TMP:-} =~ ^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}$ ]] || { echo 'Invalid native-check scratch roots' >&2; exit 64; }
+    win=$PI_NATIVE_WINDOWS_TMP/s
+    wslhome=$PI_NATIVE_WSL_TMP/s
+    export PRIVATE_DESKTOP_HOME
+    PRIVATE_DESKTOP_HOME=$(wslpath -w "$win/pd")
+    export WSLENV="${WSLENV:+$WSLENV:}PRIVATE_DESKTOP_HOME"
+fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
 files=(artifact.py Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
@@ -155,7 +163,7 @@ cmd_run() {
     out=$("$pd" run --desktop "$run" --owner "$owner" --ttl 30m --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
-        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -AppSha256 "$sha" -PdExe "$pdexe") || status=$?
+        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -AppSha256 "$sha" -PdExe "$pdexe" -WslHome "$wslhome" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then

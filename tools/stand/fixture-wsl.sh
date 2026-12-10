@@ -7,7 +7,7 @@ mode=${2:?mode required}
 [[ $id =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || { echo 'Invalid fixture run ID' >&2; exit 64; }
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 base=${here%/scripts}
-[[ $base =~ ^/home/user/\.tmp/herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$ ]]
+[[ $base =~ ^/home/user/\.tmp/herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$ || $base =~ ^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}/s$ ]]
 root="$base/runs/run-$id"
 session="$id"
 core="$root/core/herdr-core"

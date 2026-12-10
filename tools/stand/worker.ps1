@@ -6,9 +6,12 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$AppSha256,
-    [Parameter(Mandatory=$true)][string]$PdExe
+    [Parameter(Mandatory=$true)][string]$PdExe,
+    [Parameter(Mandatory=$true)][string]$WslHome,
+    [string]$PdHome = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($PdHome) { $env:PRIVATE_DESKTOP_HOME = $PdHome }
 $workspace = $PSScriptRoot
 $log = Join-Path (Split-Path -Parent $workspace) "runs\$Id.worker.json"
 $receipt = [ordered]@{ id=$Id; scenario=$Scenario; windowsSession=[Diagnostics.Process]::GetCurrentProcess().SessionId; pid=$PID; stage='start' }

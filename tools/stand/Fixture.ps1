@@ -17,9 +17,11 @@ function Initialize-Fixture {
     $script:standHome = Split-Path -Parent $workspace
     $script:root = Join-Path $standHome "runs\run-$Id"
     $standName = Split-Path -Leaf $standHome
-    if ($standName -cnotmatch '^herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$') { throw 'Unexpected stand home' }
-    $script:wslRoot = "/home/user/.tmp/$standName/runs/run-$Id"
-    $script:WslWorkspace = "/home/user/.tmp/$standName/scripts"
+    $legacy = $standName -cmatch '^herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$' -and $WslHome -ceq "/home/user/.tmp/$standName"
+    $native = $standHome -cmatch '^C:\\Users\\user\\\.tmp\\n\\[a-f0-9]{8}\\s$' -and $WslHome -cmatch '^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}/s$'
+    if (!$legacy -and !$native) { throw 'Unexpected stand home' }
+    $script:wslRoot = "$WslHome/runs/run-$Id"
+    $script:WslWorkspace = "$WslHome/scripts"
     $script:WslDistro = 'Ubuntu'
     $script:session = $Id
     $script:core = Join-Path $root 'core/herdr-core.exe'
