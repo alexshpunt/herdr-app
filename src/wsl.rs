@@ -1062,7 +1062,7 @@ mod tests {
         assert!(out.stdout.is_empty());
         assert!(!discovery_marker.exists());
         assert!(!core_marker.exists());
-        // A Windows core left in settings must be skipped, without even running it.
+        // A configured Windows path is an error, not a reason to discover another core.
         let windows = root.join("hc.ExE");
         let marker = root.join("host-was-run");
         std::fs::write(
@@ -1074,11 +1074,12 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&windows, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = Command::new("/bin/sh")
-            .args(["-c", find_core_script(), "sh", r"C:\Program Files\Herdr\hc.ExE", "configured"])
-            .env("HOME", &home).env("SHELL", "/bin/false").env("PATH", "/nonexistent")
-            .env("CORE_MARKER", &core_marker).output().unwrap();
-        assert_eq!(core_probe_result(&out).unwrap().as_deref(), core.to_str());
+        let windows_path = r"C:\Program Files\Herdr\hc.ExE";
+        let out = probe(windows_path, &login);
+        assert!(core_probe_result(&out).unwrap_err().contains(windows_path));
+        assert!(out.stdout.is_empty());
+        assert!(!discovery_marker.exists());
+        assert!(!core_marker.exists());
         let out = probe(windows.to_str().unwrap(), Path::new("/bin/false"));
         assert!(core_probe_result(&out).is_err());
         assert!(!marker.exists());
