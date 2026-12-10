@@ -38,10 +38,12 @@ class StereoRevisionContract(unittest.TestCase):
 
 class ScenarioDiscoveryContract(unittest.TestCase):
     def test_custom_scenario_is_discovered_and_path_traversal_is_rejected(self):
-        source = Path(__file__).resolve().parents[1] / 'stand.sh'
+        source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            shutil.copyfile(source, root / 'stand.sh')
+            _ = shutil.copyfile(source / 'stand.sh', root / 'stand.sh')
+            (root / 'profile').mkdir()
+            _ = shutil.copyfile(source / 'profile' / 'redact.py', root / 'profile' / 'redact.py')
             scenarios = root / 'scenarios'
             scenarios.mkdir()
             (scenarios / 'custom-example.ps1').write_text('', encoding='ascii')
@@ -49,7 +51,7 @@ class ScenarioDiscoveryContract(unittest.TestCase):
             env = {'PATH': os.environ['PATH'], 'HOME': directory}
             valid = subprocess.run(['bash', str(root / 'stand.sh'), 'run', 'run-abcdef', 'custom-example', 'main'],
                                    env=env, text=True, capture_output=True, check=False)
-            self.assertNotEqual(valid.returncode, 0)
+            self.assertEqual(valid.returncode, 64)
             self.assertNotIn('unknown scenario', valid.stderr)
             invalid = subprocess.run(['bash', str(root / 'stand.sh'), 'run', 'run-abcdef', '../custom-example', 'main'],
                                      env=env, text=True, capture_output=True, check=False)
