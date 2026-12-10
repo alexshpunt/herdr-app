@@ -24,7 +24,10 @@ On ZinPC, in WSL, from a checkout of this folder:
 
 ```bash
 bash tools/stand/stand.sh install                      # copies the scripts to the stand home (both sides)
-bash tools/stand/stand.sh release /path/herdr-app.exe  # the App build under test, with its .sha256
+bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
+# Alternatively: bash tools/stand/stand.sh release /path/herdr-app.exe
+export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
+export HERDR_STAND_CORE_LINUX_DIR=/path/build/core-linux
 bash tools/stand/stand.sh plugins main COMMIT          # a herdr-app-plugins commit as plugins/main.tar.gz + pin
 bash tools/stand/stand.sh run stand-dark-states-1 states main
 bash tools/stand/stand.sh run stand-dark-set-1 settings main
@@ -32,7 +35,9 @@ bash tools/stand/stand.sh run stand-dark-set-1 settings main
 
 `run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
 
-The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. The fixture Cores are the pinned binaries in `C:\Users\user\herdr-fixture-core` and `/home/user/herdr-fixture-core`.
+The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. Fetch the App `windows-build` and Core `windows-build` and `linux-build` artifacts with the remote-machines `fetch-build.mjs` script; the native-check runner can deliver them under `build/app`, `build/core-windows` and `build/core-linux`. Each directory must retain its CI `manifest.json`. Every listed file is checked before either Core starts and copied into the run's private folder. Use a Core build with `HC_NO_REGISTRY_ENV` support: the stand sets it to prevent the Windows registry from replacing private environment paths.
+
+`HERDR_STAND_CORE_WINDOWS_DIR` is required; the old Windows fixture no longer exists. If `HERDR_STAND_CORE_LINUX_DIR` is unset, the stand retains the pinned `/home/user/herdr-fixture-core/herdr-core` fallback. The result records each Core's commit, run ID, binary SHA-256 and version; it records the same App identity when the release came from a manifest. A bare executable remains supported without App CI identity.
 
 Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances.
 

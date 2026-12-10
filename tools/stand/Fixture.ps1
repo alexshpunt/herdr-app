@@ -22,7 +22,7 @@ function Initialize-Fixture {
     $script:WslWorkspace = "/home/user/.tmp/$standName/scripts"
     $script:WslDistro = 'Ubuntu'
     $script:session = $Id
-    $script:core = 'C:\Users\user\herdr-fixture-core\herdr-core.exe'
+    $script:core = Join-Path $root 'core/herdr-core.exe'
     $script:system = Join-Path $env:SystemRoot 'System32'
     $script:windows = $env:SystemRoot
     $script:ps = Join-Path $system 'WindowsPowerShell/v1.0/powershell.exe'
@@ -46,12 +46,12 @@ function Initialize-Fixture {
         XDG_DATA_HOME=(Join-Path $root 'data'); XDG_RUNTIME_DIR=(Join-Path $root 'runtime')
         TEMP=(Join-Path $root 'tmp'); TMP=(Join-Path $root 'tmp')
         PI_CODING_AGENT_DIR=(Join-Path $root 'agent'); HERDR_APP_HOME=(Join-Path $root 'app')
-        HC_SESSION=$session; HERDR_CORE_DIRS=(Split-Path -Parent $core)
+        HC_SESSION=$session; HC_NO_REGISTRY_ENV='1'; HERDR_CORE_DIRS=(Split-Path -Parent $core)
         # Node.js is last on the PATH: the USAGE panel's collector (quota-service.mjs) runs through `node` and reads only the seeded cache.
         PATH=((Join-Path $root 'fake-bin'), $system, $windows, (Split-Path -Parent $ps), 'C:\Program Files\nodejs' -join ';')
         PI_OFFLINE='1'; DISABLE_AUTOUPDATER='1'; DO_NOT_TRACK='1'; HERDR_TELEMETRY='0'; HERDR_USAGE_SOURCE='windows'
     }
-    $script:exe = (Resolve-Path -LiteralPath (Join-Path $standHome 'release/herdr-app.exe')).ProviderPath
+    $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
     Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $envMap
 }
@@ -112,8 +112,7 @@ function Checked-Probe($exec, [string]$platform, [switch]$AllowEmptyAgentAuth) {
 # Builds the run folder, starts the private Windows Core, registers the WSL Core as `fixture-wsl` and proves the
 # isolation of both (private paths, offline, no credentials, inert Pi). Writes preflight.json.
 function Invoke-Preflight {
-    if (Test-Path $root) { throw 'Run ID already used; inspect or stop the existing fixture' }
-    $null = New-Item -ItemType Directory -Path $root
+    if (!(Test-Path -LiteralPath $core -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $root 'home'))) { throw 'Missing staged Core or run ID already used' }
     foreach ($dir in 'home','config','state','data','runtime','fake-bin','appdata','localappdata','app','agent','tmp') {
         $null = [IO.Directory]::CreateDirectory((Join-Path $root $dir))
     }
@@ -121,13 +120,8 @@ function Invoke-Preflight {
     $peerMachines = Wsl-Fixture list | ConvertFrom-Json
     if (@($peerMachines.machines).Count -ne 0) { throw 'WSL Core registry is not empty' }
     $peerStatus = Wsl-Fixture status | ConvertFrom-Json
-    $pinned = [IO.File]::ReadAllLines((Join-Path (Split-Path -Parent $core) 'SHA256SUMS'))
-    foreach ($pin in $pinned) {
-        if ($pin -notmatch '^([a-f0-9]{64})  (herdr-core\.exe|hc\.exe|conpty/conpty\.dll|conpty/x64/OpenConsole\.exe)$') { throw 'Unexpected shared fixture binary manifest' }
-        $hash, $relative = $Matches[1], $Matches[2]
-        if ((Get-FileHash -LiteralPath (Join-Path (Split-Path -Parent $core) $relative)).Hash -ne $hash) { throw "Binary manifest mismatch for $relative" }
-    }
-    if (@($pinned).Count -ne 4 -or (Get-FileHash -LiteralPath $core).Hash -ne '20EF5DE5267DD799D9D236AEF98C184B5E8C35E662CE37D617534820F00A84F3') { throw 'Unexpected fixture Core pin' }
+    $coreManifest = Read-Json (Join-Path (Split-Path -Parent $core) 'manifest.json')
+    if ((Get-FileHash -LiteralPath $core).Hash -ine $coreManifest.files.'herdr-core.exe') { throw 'Wrong staged Core hash' }
     $proc = Start-StandProcess $core @('serve') -Capture
     $null = $proc.StandardOutput.ReadToEndAsync()
     $null = $proc.StandardError.ReadToEndAsync()
@@ -162,7 +156,8 @@ function Assert-Route {
     $prior = Read-Json (Join-Path $root 'preflight.json')
     $p = Get-Process -Id $prior.windowsCore.pid -ErrorAction Stop
     if ($prior.session -ne $session -or $p.Path -ne $core -or $p.StartTime.ToUniversalTime() -ne ([datetime]$prior.windowsCore.started).ToUniversalTime()) { throw 'Wrong Core or session' }
-    if ((Get-FileHash -LiteralPath $core).Hash -ne '20EF5DE5267DD799D9D236AEF98C184B5E8C35E662CE37D617534820F00A84F3') { throw 'Wrong Windows Core hash' }
+    $coreManifest = Read-Json (Join-Path (Split-Path -Parent $core) 'manifest.json')
+    if ((Get-FileHash -LiteralPath $core).Hash -ine $coreManifest.files.'herdr-core.exe') { throw 'Wrong Windows Core hash' }
     $peerResult = Wsl-Fixture status | ConvertFrom-Json
     $registry = @((Core-Rpc 'machine.list' @{}).machines)
     $via = "$wsl -d $WslDistro --user user --exec /bin/bash $WslWorkspace/fixture-wsl.sh $Id connect"

@@ -25,7 +25,21 @@ try {
     foreach ($stage in 'preflight', 'run') {
         $receipt.stage = $stage
         Save-Receipt
-        if ($stage -eq 'preflight') { Invoke-Preflight } else { Invoke-Fixture }
+        if ($stage -eq 'preflight') {
+            Invoke-Preflight
+            $coreManifest = Read-Json (Join-Path $root 'core/manifest.json')
+            $winVersion = (Invoke-Private $core @('--version')).Trim()
+            $linux = Wsl-Fixture identity | ConvertFrom-Json
+            if (!$winVersion -or !$linux.version) { throw 'Core version output is empty' }
+            $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; sha256=$coreManifest.files.'herdr-core.exe'; version=$winVersion}; linux=$linux}
+            $appManifestPath = Join-Path $root 'app-build/manifest.json'
+            if (Test-Path -LiteralPath $appManifestPath) {
+                $appManifest = Read-Json $appManifestPath
+                $appVersion = (Invoke-Private $exe @('--version')).Trim()
+                if (!$appVersion) { throw 'App version output is empty' }
+                $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id; sha256=$expected; version=$appVersion}
+            }
+        } else { Invoke-Fixture }
     }
     $receipt.stage = 'complete'
     Save-Receipt
