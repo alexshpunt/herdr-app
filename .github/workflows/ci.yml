@@ -63,6 +63,29 @@ jobs:
           manifest-path: target/gpui-base-test-ws/Cargo.toml
           rust-version: ${{ env.RUST_TOOLCHAIN }}
 
+  typography:
+    if: ${{ !inputs.windows_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install Bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4" || {
+            npm install --prefix ~/.bun-npm bun@1.4.4
+            mkdir -p ~/.bun/bin
+            ln -sf ~/.bun-npm/node_modules/.bin/bun ~/.bun/bin/bun
+          }
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Check App typography literals
+        run: |
+          bun install --frozen-lockfile
+          bun run lint:typography
+          bun test scripts/typography.test.mjs scripts/typography-rust-review.test.mjs
+
   platform-tests:
     strategy:
       fail-fast: false
@@ -228,11 +251,6 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run test:scripts
-      - name: Check App typography literals
-        if: matrix.platform == 'linux-x86_64'
-        run: |
-          bun run lint:typography
-          bun test scripts/typography.test.mjs scripts/typography-rust-review.test.mjs
       - name: Check browser targets
         if: matrix.platform == 'linux-x86_64'
         run: bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs

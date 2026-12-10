@@ -4,6 +4,33 @@ import { scanRust } from './typography-rust.mjs';
 
 const scan = source => scanRust('src/guard-probe.rs', source);
 
+test('mutable typography aliases fail closed even when their initializer is a central token', () => {
+  const findings = scan([
+    'fn paint() {',
+    ' let mut size = crate::theme_tokens::BODY_SIZE;',
+    ' size = gpui::px(14.);',
+    ' div().text_size(size);',
+    ' let alias = size;',
+    ' let _ = Style { font_size: alias };',
+    '}',
+  ].join('\n'));
+  expect(findings.map(f => [f.line, f.rule])).toEqual([[4, 'font-size'], [6, 'font-size']]);
+});
+
+test('shadowing keeps the closest binding, including an uninitialized local', () => {
+  const findings = scan([
+    'fn paint() {',
+    ' let size = crate::theme_tokens::BODY_SIZE;',
+    ' div().text_size(size);',
+    ' { let mut size = crate::theme_tokens::BODY_SIZE; size = gpui::px(14.); div().text_size(size); }',
+    ' { let size; size = gpui::px(14.); div().text_size(size); }',
+    ' div().text_size(size);',
+    ' { let mut size = gpui::px(14.); let size = crate::theme_tokens::BODY_SIZE; div().text_size(size); }',
+    '}',
+  ].join('\n'));
+  expect(findings.map(f => [f.line, f.rule])).toEqual([[4, 'font-size'], [5, 'font-size']]);
+});
+
 test('style struct initializers fail closed on imported constants and helper calls', () => {
   const findings = scan([
     'use crate::values::SIZE;',

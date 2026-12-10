@@ -48,10 +48,15 @@ function aliases(tokens) {
     if (tokens[next]?.value === ':') {
       while (tokens[next] && !['=', ';', '{', '}'].includes(tokens[next].value)) next++;
     }
-    if (tokens[next]?.value !== '=') continue;
-    const end = boundary(tokens, next + 1, new Set([';', '}']));
+    const initialized = tokens[next]?.value === '=';
+    if (!initialized && tokens[next]?.value !== ';') continue;
+    const expressionStart = initialized ? next + 1 : next;
+    const end = initialized ? boundary(tokens, expressionStart, new Set([';', '}'])) : next;
     const bindings = found.get(name) ?? [];
-    bindings.push({ start: next + 1, end, scope: start.scope, constant: start.value === 'const' });
+    bindings.push({
+      start: expressionStart, end, scope: start.scope, constant: start.value === 'const',
+      opaque: tokens[i + 1]?.value === 'mut' || !initialized,
+    });
     found.set(name, bindings);
   }
   return found;
@@ -166,7 +171,7 @@ function nativeThemeAlias(tokens, index, names, central) {
   if (!central.has('__native_theme_bindings')) return false;
   const token = tokens[index];
   const visible = name => names.get(name)?.findLast(binding => binding.end <= index && inScope(token, binding.scope));
-  const expression = binding => binding && tokens.slice(binding.start, binding.end).map(part => part.value).join('');
+  const expression = binding => binding && !binding.opaque && tokens.slice(binding.start, binding.end).map(part => part.value).join('');
   const chain = tokens.slice(index, index + 12).map(part => part.value).join('');
   if (token.value === 'typography' && chain.startsWith('typography.')
       && expression(visible('typography')) !== 'tokens.typography') return false;
@@ -266,6 +271,9 @@ function literal(tokens, start, end, names, rule, depth = 0, strict = false, cen
       const value = names.get(t.value)?.findLast(binding => (binding.constant || binding.end <= i)
         && inScope(t, binding.scope));
       if (value) {
+        // A mutable or deferred binding may have been assigned since its
+        // declaration. Initializer provenance alone is not safe to reuse.
+        if (strict && value.opaque) return t;
         const evidence = literal(tokens, value.start, value.end, names, rule, depth + 1, strict, central);
         if (evidence) return evidence;
       } else if (strict && !central.has(t.value) && !['true', 'false', 'None', 'Some', 'self'].includes(t.value)) {
