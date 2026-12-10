@@ -1109,7 +1109,7 @@ impl Element for TextView {
             state.hover_cursor = self.style.mouse_cursor;
             state.selection_format = self.selection_format;
             state.scrollable = self.scrollable;
-            let keyboard_focusable = self.scrollable && !self.selectable;
+            let keyboard_focusable = self.scrollable;
             if state.focus_handle.tab_stop != keyboard_focusable {
                 state.focus_handle = state.focus_handle.clone().tab_stop(keyboard_focusable);
             }
@@ -1225,8 +1225,7 @@ impl Element for TextView {
             })
             // Paint above the document without changing its layout or capturing input.
             .when(
-                self.scrollable && !self.selectable
-                    && focus_handle.is_focused(window) && window.last_input_was_keyboard(),
+                self.scrollable && focus_handle.is_focused(window) && window.last_input_was_keyboard(),
                 |this| this.child(
                     div().absolute().inset_0().border_2()
                         .border_color(crate::Theme::global(cx).tokens.colors.ring),
@@ -2350,6 +2349,14 @@ mod tests {
             assert!(text.read(cx).focus_handle().is_focused(window), "Tab enters document");
             window.draw(cx).clear(cx);
         });
+        cx.update(|window, cx| {
+            let ring = crate::Theme::global(cx).tokens.colors.ring;
+            assert!(window.painted_quads().iter().any(|quad| quad.border_color == ring), "keyboard focus shows the theme ring");
+        });
+        let before = text.read_with(cx, |state, _| state.list_state().logical_scroll_top());
+        cx.simulate_keystrokes("pagedown");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_ne!(text.read_with(cx, |state, _| state.list_state().logical_scroll_top()), before, "PageDown scrolls the focused document");
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             assert!(root.read(cx).after.is_focused(window), "Tab leaves document");
