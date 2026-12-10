@@ -50,7 +50,10 @@ jobs:
       - name: Run App scenario under Xvfb and lavapipe
         run: |
           set -euo pipefail
-          export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          # Ubuntu changed lavapipe's manifest filename across releases.
+          mapfile -t lavapipe < <(dpkg -L mesa-vulkan-drivers | grep -E '/lvp_icd[^/]*\.json$')
+          test "${#lavapipe[@]}" -eq 1
+          export VK_ICD_FILENAMES="${lavapipe[0]}"
           export LIBGL_ALWAYS_SOFTWARE=1
           export HOME="$RUNNER_TEMP/spike-home"
           export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state" XDG_RUNTIME_DIR="$HOME/runtime"
