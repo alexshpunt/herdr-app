@@ -10,7 +10,23 @@ function Get-HomeShared { @{} }
 function Check([string]$name, [bool]$ok) { $script:Checks[$name] = $ok }
 function Workflow-File { Join-Path $script:appHome 'workflow.json' }
 function Read-Workflow { Read-Json (Workflow-File) }
-function Workflow-Click([string]$id) { $null = Invoke-UiClick @{id=$id} }
+function Workflow-Selector([string]$id) {
+    switch ($id) {
+        'wf-role-feature' { @{label='Edit Custom features'} }
+        'wf-back' { @{contains='Back'; role='button'} }
+        'wf-revert' { @{label='Revert'} }
+        'wf-save' { @{label='Save role'} }
+        'wf-restore' { @{contains='Restore shipped defaults'; role='button'} }
+        'wf-restore-confirm' { @{label='Restore defaults'} }
+        'wf-restore-all' { @{label='Restore shipped roles'} }
+        'wf-prompt-mode-append' { @{contains='Append:'; role='radio_button'} }
+        'wf-prompt-mode-replace' { @{contains='Replace:'; role='radio_button'} }
+        'wf-prompt-mode-none' { @{contains='None:'; role='radio_button'} }
+        default { throw "Unknown workflow control: $id" }
+    }
+}
+function Workflow-Click([string]$id) { $null = Invoke-UiClick (Workflow-Selector $id) }
+function Wait-Workflow([string]$id) { $null = Wait-UiElement (Workflow-Selector $id) 'stable' 3000 }
 function Workflow-Scroll([int]$lines) {
     $state = Invoke-AppDo 'window.state' @{}
     $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=($state.client.width * 0.65); y=($state.client.height * 0.65); dy=$lines; unit='lines'; settle_ms=500}
@@ -19,11 +35,11 @@ function Open-Workflow {
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
     Save-Json 'workflow-ui-tree.json' (Invoke-AppDo 'ui.tree' @{})
     $null = Save-StandShot 'workflow-open'
-    $null = Wait-UiElement @{id='wf-role-feature'} 'stable' 3000
+    Wait-Workflow 'wf-role-feature'
     Workflow-Click 'wf-role-feature'
-    $null = Wait-UiElement @{id='wf-back'} 'stable' 5000
+    Wait-Workflow 'wf-back'
 }
-function Prompt-Mode([string]$mode) { Get-UiElement @{id="wf-prompt-mode-$mode"} }
+function Prompt-Mode([string]$mode) { Get-UiElement (Workflow-Selector "wf-prompt-mode-$mode") }
 function Assert-Mode([string]$name, [string]$mode) {
     $item = Prompt-Mode $mode
     Check $name ($null -ne $item -and $item.selected -eq $true)
@@ -44,14 +60,14 @@ function Invoke-Scenario {
         Open-Workflow
         $null = Save-StandShot "workflow-$scale-editor"
         Workflow-Scroll -8
-        $null = Wait-UiElement @{id='wf-prompt-mode-append'} 'stable' 5000
+        Wait-Workflow 'wf-prompt-mode-append'
         Assert-Mode "$scale-initial-append" 'append'
         $null = Save-StandShot "workflow-$scale-prompt"
         Workflow-Click 'wf-prompt-mode-replace'
         Assert-Mode "$scale-replace" 'replace'
         $null = Save-StandShot "workflow-$scale-replace"
         Workflow-Scroll 12
-        $null = Wait-UiElement @{id='wf-revert'} 'stable' 5000
+        Wait-Workflow 'wf-revert'
         Workflow-Click 'wf-revert'
         Workflow-Scroll -8
         Assert-Mode "$scale-reverted-append" 'append'
@@ -65,15 +81,15 @@ function Invoke-Scenario {
     Set-StandScale 1.0
     Open-Workflow
     Workflow-Scroll -20
-    $null = Wait-UiElement @{id='wf-restore'} 'stable' 5000
+    Wait-Workflow 'wf-restore'
     Workflow-Click 'wf-restore'
-    $null = Wait-UiElement @{id='wf-restore-confirm'} 'stable' 5000
+    Wait-Workflow 'wf-restore-confirm'
     $null = Save-StandShot 'workflow-restore-confirm'
     Workflow-Click 'wf-restore-confirm'
     $saved = Read-Workflow
     Check 'restore-only-draft' ($saved.profiles[0].name -ceq 'Custom features' -and $saved.profiles[0].systemPromptMode -ceq 'append')
     Workflow-Scroll 20
-    $null = Wait-UiElement @{id='wf-save'} 'stable' 5000
+    Wait-Workflow 'wf-save'
     Workflow-Click 'wf-save'
     $null = Wait-For 'shipped role saved' { (Read-Workflow).profiles[0].name -ceq 'Features' } 8
     $saved = Read-Workflow
@@ -86,7 +102,7 @@ function Invoke-Scenario {
     $null = Start-FixtureApp "$stage-empty"
     Select-Fixture
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
-    $null = Wait-UiElement @{id='wf-restore-all'} 'stable' 10000
+    Wait-Workflow 'wf-restore-all'
     $null = Save-StandShot 'workflow-empty'
     Workflow-Click 'wf-restore-all'
     $null = Wait-For 'shipped roles restored' { @((Read-Workflow).profiles).Count -ge 2 } 8
