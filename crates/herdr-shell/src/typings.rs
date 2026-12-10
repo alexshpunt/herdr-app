@@ -2531,7 +2531,7 @@ const BASE: &str = r#"  /** A row. */
     scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
     release(): boolean;
   }
-  export const TextViewScrollHandle: { new(): TextViewScrollHandle };
+  export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
@@ -2550,6 +2550,8 @@ const BASE: &str = r#"  /** A row. */
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /** Override the keyboard focus outline color; defaults to the kit theme ring. */
+    focus_ring_color(color: Color): this;
     /** Attach a retained handle for programmatic scrolling. */
     scroll_handle(handle: TextViewScrollHandle): this;
     /**

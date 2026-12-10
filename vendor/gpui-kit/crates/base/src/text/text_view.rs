@@ -284,6 +284,7 @@ pub struct TextView {
     selectable: bool,
     selection_format: SelectionFormat,
     scrollable: bool,
+    focus_ring_color: Option<gpui::Hsla>,
     scroll_handle: Option<TextViewScrollHandle>,
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
@@ -406,6 +407,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            focus_ring_color: None,
             scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
@@ -440,6 +442,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            focus_ring_color: None,
             scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
@@ -474,6 +477,7 @@ impl TextView {
             selectable: true,
             selection_format: SelectionFormat::default(),
             scrollable: false,
+            focus_ring_color: None,
             scroll_handle: None,
             max_lines: None,
             code_block_actions: None,
@@ -587,6 +591,12 @@ impl TextView {
         self
     }
 
+    /// Override the theme color of the keyboard focus outline.
+    pub fn focus_ring_color(mut self, color: gpui::Hsla) -> Self {
+        self.focus_ring_color = Some(color);
+        self
+    }
+
     /// Set the text view to be scrollable, default is false.
     ///
     /// ## If true for `scrollable`
@@ -602,11 +612,6 @@ impl TextView {
     ///
     /// The TextView will expand to fit all content, no scrollbar.
     /// This mode is suitable for small content, such as a few lines of text, a label, etc.
-    /// Set the color of the keyboard focus outline.
-    pub fn focus_ring_color(self, _color: gpui::Hsla) -> Self {
-        self
-    }
-
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
@@ -1233,7 +1238,7 @@ impl Element for TextView {
                 self.scrollable && focus_handle.is_focused(window) && window.last_input_was_keyboard(),
                 |this| this.child(
                     div().absolute().inset_0().border_2()
-                        .border_color(crate::Theme::global(cx).tokens.colors.ring),
+                        .border_color(self.focus_ring_color.unwrap_or(crate::Theme::global(cx).tokens.colors.ring)),
                 ),
             )
             .refine_style(&self.style)

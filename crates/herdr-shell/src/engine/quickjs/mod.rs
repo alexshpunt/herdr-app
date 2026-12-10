@@ -7800,6 +7800,7 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "focus_ring_color",
                 "scrollable",
                 "raw_html",
                 "static_code",
@@ -8840,6 +8841,7 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "focus_ring_color"
             | "scrollable"
             | "raw_html"
             | "static_code"
@@ -8905,6 +8907,7 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",

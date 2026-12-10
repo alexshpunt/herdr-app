@@ -20842,6 +20842,8 @@ declare module "gpui-base" {
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /** Override the keyboard focus outline color; defaults to the kit theme ring. */
+    focus_ring_color(color: Color): this;
     /** Attach a retained handle for programmatic scrolling. */
     scroll_handle(handle: TextViewScrollHandle): this;
     /**

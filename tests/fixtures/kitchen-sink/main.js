@@ -996,6 +996,7 @@ export default class KitchenSink extends View {
             TextView.markdown("ks-md", "**bold** `inline` [link](https://example.com)")
               .selectable(true)
               .scrollable(true)
+              .focus_ring_color("#3569ff")
               .w(200)
               .scroll_handle(this.textViewHandle)
               .raw_html(false)

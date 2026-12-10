@@ -307,7 +307,7 @@ export default class ScrollDocument extends View {
       div().id(command).w(60).h(24).on_click((_, cx) => this.run(command, cx)).child(command)));
     const root = v_flex().child(controls).child(div().h(24).child(this.result));
     if (this.visible) root.child(div().w(500).h(120).child(
-      TextView.markdown("document", this.markdown).scrollable(true)
+      TextView.markdown("document", this.markdown).scrollable(true).focus_ring_color("#1876ff")
         .inline_code_style("#234567", 0).scroll_handle(this.handle)));
     return root;
   }
@@ -329,6 +329,13 @@ export default class ScrollDocument extends View {
         })
     };
 
+    context.simulate_click(point(px(20.), px(60.)), Modifiers::default());
+    context.simulate_keystrokes("down");
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.painted_quads().iter().any(|quad| quad.border_color == gpui::Hsla::from(gpui::rgb(0x1876ff))), "script color reaches the focus ring");
+    });
+    press(4, &mut context); // restore the top after testing keyboard focus
     let top = marker(&mut context).expect("first marker is initially visible");
     press(1, &mut context); // down
     assert!(result(&mut context).contains("down:true"));
