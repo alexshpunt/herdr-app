@@ -9,6 +9,8 @@ $script:OriginalPrepareHome = ${function:Prepare-Home}
 # The stand still supplies its own plugins, layout shell, Stereo mod and synthetic Pi profile.
 function Prepare-Home([string]$phase) {
     & $script:OriginalPrepareHome $phase
+    # The GUI v1 mod grants this data directory; it must exist before its capabilities resolve.
+    $null = [IO.Directory]::CreateDirectory((Join-Path $appHome 'data/stereo-view'))
     $source = Join-Path $standHome 'pierdr-source/mods/pierdr-pane'
     if (!(Test-Path -LiteralPath (Join-Path $source 'reload-notice.js') -PathType Leaf)) {
         throw 'Selected Pierdr snapshot does not contain the candidate reload notice'
