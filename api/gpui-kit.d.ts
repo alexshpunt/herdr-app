@@ -20824,6 +20824,16 @@ declare module "gpui-base" {
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /**
+   * Controls one scrollable TextView after it has been rendered.
+   * Mods supporting older App versions must feature-detect this export before using it.
+   */
+  export interface TextViewScrollHandle {
+    /** Scroll by a line, a viewport, or to an edge. Returns false if the view is not attached or scrollable. */
+    scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
+    release(): boolean;
+  }
+  export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
   /** Font values in logical pixels (DIP) at App zoom 1. */
   export interface NativeFontRole {
     family: string;
@@ -20864,6 +20874,15 @@ declare module "gpui-base" {
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /**
+     * Cap a non-scrollable view to `count` body-line heights (a nonnegative integer),
+     * snapping the text clip to whole lines when possible. Ignored when scrollable.
+     */
+    max_lines(count: number): this;
+    /** Override the keyboard focus outline color; defaults to the kit theme ring. */
+    focus_ring_color(color: Color): this;
+    /** Attach a retained handle for programmatic scrolling. */
+    scroll_handle(handle: TextViewScrollHandle): this;
     /**
      * Whether raw HTML in Markdown renders as HTML (the default). `false`
      * shows HTML tags and blocks as literal text. Markdown autolinks outside
