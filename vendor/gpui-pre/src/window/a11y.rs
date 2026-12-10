@@ -147,6 +147,8 @@ pub struct A11yNodeInfo {
     pub tooltip: Option<String>,
     /// Left, top, right, bottom in physical window pixels, the same grid as a shot.
     pub bounds: Option<[f64; 4]>,
+    /// Effective content clip in physical window pixels, when captured from an element.
+    pub clip: Option<[f64; 4]>,
     pub toggled: Option<String>,
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
@@ -188,6 +190,7 @@ pub(crate) struct A11y {
     pub(crate) nodes: A11yNodeBuilder,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    pub(crate) node_clips: FxHashMap<NodeId, [f64; 4]>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
@@ -216,6 +219,7 @@ impl A11y {
             nodes: A11yNodeBuilder::new(),
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
+            node_clips: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
             window_title,
             last_focus_without_node: None,
@@ -322,6 +326,7 @@ impl A11y {
     pub(crate) fn begin_frame(&mut self) {
         self.focus_ids.clear();
         self.node_bounds.clear();
+        self.node_clips.clear();
         self.action_listeners.clear();
         self.nodes.begin_frame(self.window_title.as_ref());
     }
@@ -335,6 +340,7 @@ impl A11y {
             self.nodes.active_descendant,
             self.window_title.as_ref(),
             frame,
+            &self.node_clips,
         );
         #[cfg(debug_assertions)]
         self.debug.capture_node_info(&self.nodes.node_info);

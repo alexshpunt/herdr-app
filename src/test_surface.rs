@@ -148,7 +148,7 @@ const STABLE_MS: u64 = 100;
 /// How often `ui.wait` looks at the tree.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 const DEFAULT_WAIT_MS: u64 = 3000;
-const MAX_WAIT_MS: u64 = 30_000;
+pub(crate) const MAX_WAIT_MS: u64 = 30_000;
 
 fn selector(args: &Value, name: &str) -> Result<Selector, String> {
     let nth = match number(args, "nth")? {
@@ -817,9 +817,9 @@ async fn execute(plan: Plan, cx: &mut AsyncWindowContext) -> Result<Value, Strin
             }))
         }
         Plan::Act { selector, mut pointer } => {
-            let (nodes, _) = snapshot(cx).await?;
+            let (nodes, client) = snapshot(cx).await?;
             let node = test_tree::pick(&nodes, &selector).map_err(|e| format!("{}: {e}", act_name(&pointer)))?;
-            let (x, y) = test_tree::center(node).ok_or("the element has no bounds")?;
+            let (x, y) = test_tree::visible_center(node, client).map_err(|e| format!("{}: {e}", act_name(&pointer)))?;
             let element = test_tree::node_json(node, None);
             (pointer.x, pointer.y) = (x, y);
             let mut done = Box::pin(execute(Plan::Pointer(pointer), cx)).await?;

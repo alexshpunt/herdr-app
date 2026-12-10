@@ -194,6 +194,18 @@ pub fn center(node: &A11yNodeInfo) -> Option<(f64, f64)> {
     Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
 }
 
+/// Reject a center that the window or an ancestor's content mask clips.
+pub fn visible_center(node: &A11yNodeInfo, client: (u32, u32)) -> Result<(f64, f64), String> {
+    let bounds = node.bounds.ok_or("the element has no bounds")?;
+    let (x, y) = center(node).ok_or("the element has no bounds")?;
+    let clip = node.clip.unwrap_or([0.0, 0.0, client.0 as f64, client.1 as f64]);
+    let clip = [clip[0].max(0.0), clip[1].max(0.0), clip[2].min(client.0 as f64), clip[3].min(client.1 as f64)];
+    if x < clip[0] || x >= clip[2] || y < clip[1] || y >= clip[3] {
+        return Err(format!("node is outside the visible viewport; scroll it into view first (bounds: {bounds:?}, clip rect: {clip:?})"));
+    }
+    Ok((x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +282,19 @@ mod tests {
         assert_eq!(value["center"], json!({ "x": 30.0, "y": 40.0 }));
         assert_eq!(value["parent"], 1);
         assert_eq!(center(&nodes[1]), Some((30.0, 40.0)));
+    }
+
+    #[test]
+    fn actions_refuse_a_center_clipped_by_the_viewport_or_window() {
+        let mut item = node(1, Some("item"), "Button", None, Some([10.0, 110.0, 50.0, 130.0]));
+        item.clip = Some([0.0, 0.0, 100.0, 100.0]);
+        let error = visible_center(&item, (200, 200)).unwrap_err();
+        assert!(error.contains("scroll it into view") && error.contains("bounds") && error.contains("clip rect"));
+        item.clip = Some([0.0, 0.0, 200.0, 200.0]);
+        assert!(visible_center(&item, (200, 100)).is_err());
+        assert_eq!(visible_center(&item, (200, 200)).unwrap(), (30.0, 120.0));
+        item.bounds = Some([10.0, 90.0, 50.0, 130.0]);
+        assert!(visible_center(&item, (200, 100)).is_err());
     }
 
     #[test]
