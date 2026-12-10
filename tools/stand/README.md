@@ -25,6 +25,8 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 
 Run the stand inside an admitted `native-check` job on ZinPC. The runner supplies its private desktop, scratch directories, and leased snapshot cache. Prepare the Pi source bundles on the controller as described in [profile/README.md](profile/README.md), and provide them to the job with the pinned plugins archive.
 
+When selecting source paths for `native-check`, stage both `--path tools/stand` and `--path defaults/frame/settings`. The latter contains the Settings specimen installed for typography scenarios; `stand.sh install` requires it for every scenario. The prepared Pi bundles and pinned plugins archive are separate inputs, not repository source paths.
+
 ```bash
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
 export HERDR_STAND_APP_COMMIT=<full-app-commit>

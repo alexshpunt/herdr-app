@@ -62,6 +62,8 @@ check_installed() {
 }
 
 cmd_install() {
+    [[ -d $src/../../defaults/frame/settings ]] ||
+        die 'missing defaults/frame/settings in staged source; add --path defaults/frame/settings to native-check'
     mkdir -p -- "$wslhome/scripts/scenarios" "$wslhome/runs" "$win/scripts/scenarios" "$win/runs" "$win/plugins"
     local f
     for f in "${files[@]}"; do
