@@ -2,6 +2,15 @@
 # Run IDs contain -w280 or -w520; -light selects Paper, otherwise Ink.
 . (Join-Path $workspace 'scenarios/smoke.ps1')
 
+function Get-NoticeSwitchDiagnostic {
+    $record = Smoke-Record
+    $pi = if ($record.labels.'herdr.pi') { $record.labels.'herdr.pi' | ConvertFrom-Json } else { $null }
+    @{state=$record.state; pid=$record.pid; view=$record.labels.'herdr.view';
+        rpcPresent=[bool]$record.labels.'herdr.rpc'; transition=[bool]$record.labels.'herdr.rpc.transition';
+        rpcError=[bool]$record.labels.'herdr.rpc.error'; piPid=$pi.pid;
+        sessionMatches=($null -ne $pi -and $pi.session -ceq $realPi.session)}
+}
+
 function Invoke-Scenario {
     if ($Id -notmatch '-w(280|520)(-|$)') { throw 'Run ID must include -w280 or -w520' }
     $activityWidth = [int]$Matches[1]
@@ -75,6 +84,7 @@ export default function(pi) {
     $null = Start-FixtureApp 'notice-restart'
     $null = Invoke-AppDo 'app.test_scale' @{factor=1.5}
     $null = Invoke-AppDo 'window.resize' @{width=$clientWidth; height=1100}
+    Set-SidebarWidth 240
     Select-Fixture
     # The App can report an unknown outcome while a long-history switch is still in flight.
     # Inspect the original terminal before continuing; never issue the switch again blindly.
@@ -82,15 +92,15 @@ export default function(pi) {
         $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'} 120000
     } catch {
         $switchError = "$_"
-        Save-Json 'notice-switch-error.json' @{error=$switchError; terminal=(Smoke-Record)}
+        Save-Json 'notice-switch-error.json' @{error=$switchError; terminal=(Get-NoticeSwitchDiagnostic)}
         try { $null = Save-StandShot 'notice-switch-unknown' } catch { }
         if ($switchError -notmatch '"outcome"\s*:\s*"unknown"') { throw }
     }
     try {
         $null = Wait-SmokeView 'gui-v2' 120
     } catch {
-        Save-Json 'notice-switch-final.json' @{error="$_"; terminal=(Smoke-Record)}
-        try { $null = Save-StandShot 'notice-switch-final' } catch { }
+        Save-Json 'notice-switch-final.json' @{error="$_"; terminal=(Get-NoticeSwitchDiagnostic)}
+        try { $null = Save-StandShot 'notice-switch-final-frame' } catch { }
         throw
     }
     $activity = Wait-For 'Activity viewport' {
