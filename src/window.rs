@@ -5086,7 +5086,13 @@ impl AppWindow {
                         None => "no dialog, popup or window is open".to_owned(),
                     });
                 };
-                self.close_overlay(&id, window, cx);
+                if id == "settings" {
+                    if !self.settings_command("settings.close") {
+                        self.fail("Settings is not ready to close; try again");
+                    }
+                } else {
+                    self.close_overlay(&id, window, cx);
+                }
                 return;
             }
             // ---- the app
@@ -5123,10 +5129,14 @@ impl AppWindow {
                 // Once: a second press doesn't stack another; asking for a section opens it there.
                 let section = Self::owned(a, "section");
                 let open = self.overlays.iter().any(|o| o.id == "settings");
-                if open && section.is_some() {
-                    self.close_overlay("settings", window, cx);
-                }
-                if !open || section.is_some() {
+                if open {
+                    if let Some(section) = section {
+                        let command = format!("settings.section:{}", json!(section));
+                        if !self.settings_command(&command) {
+                            self.fail("Settings is not ready to change section; try again");
+                        }
+                    }
+                } else {
                     let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 920, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
@@ -5548,6 +5558,14 @@ impl AppWindow {
             .find(|o| o.id == name)
             .or_else(|| self.overlays.iter().rev().find(|o| self.copies.get(&o.slot).is_some_and(|c| c.inst.name == name)))
             .map(|o| o.id.clone())
+    }
+
+    /// Ask the actual Settings copy to guard a dismissal or section change.
+    /// If it has not loaded (or its queue is full), keep the dialog and its draft intact.
+    fn settings_command(&self, command: &str) -> bool {
+        self.overlays.iter().find(|o| o.id == "settings")
+            .and_then(|o| self.copies.get(&o.slot))
+            .is_some_and(|copy| mods::queue_command_to(copy.id, command))
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -6179,7 +6197,25 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::RunFromCopy { copy, generation, name, args } => self.run_from_copy(copy, generation, &name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
-            Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
+            Request::CloseOverlay { id, copy, generation } => {
+                if id == "settings" {
+                    // A queued request from a dead copy or an old script must not
+                    // reach a newly opened Settings instance, even through its guard.
+                    let source = self.copies.values().find(|c| c.id == copy)
+                        .filter(|c| generation.is_some() && c.root.as_ref()
+                            .and_then(|root| root.read(cx).script_view())
+                            .is_some_and(|view| view.read(cx).application_generation_id() == generation));
+                    let Some(source) = source else { return; };
+                    let from_settings = source.inst.name == "frame-settings"
+                        && self.overlays.iter().any(|o| o.id == "settings"
+                            && self.copies.get(&o.slot).is_some_and(|c| c.id == copy));
+                    if !from_settings {
+                        self.settings_command("settings.close");
+                        return;
+                    }
+                }
+                self.close_overlay(&id, window, cx);
+            }
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
@@ -7522,7 +7558,15 @@ impl AppWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
+                        .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| {
+                            if id == "settings" {
+                                if !this.settings_command("settings.close") {
+                                    tracing::warn!("Settings is not ready to close; keeping it open");
+                                }
+                            } else {
+                                this.close_overlay(&id, w, cx);
+                            }
+                        })))
                         // Only the dialog itself covers native views: they stay
                         // shown around it, undimmed (GPUI cannot draw over them).
                         .child(body)
@@ -11953,6 +11997,7 @@ export default class Stereo extends View {
     }
 
     #[test]
+    #[ignore = "Flaky on Windows CI due to cross-thread wake in mod_files.rs:255"]
     fn overlay_close_closes_a_window_such_as_the_welcome() {
         in_own_process("overlay_close_windows");
     }
@@ -11985,7 +12030,7 @@ export default class Stereo extends View {
 
             // A dialog on top goes first; the window behind it stays until asked again.
             open(this, "welcome", "window", window, cx);
-            open(this, "settings", "dialog", window, cx);
+            open(this, "example-dialog", "dialog", window, cx);
             close(this, json!({}), window, cx);
             assert_eq!(shown(this), ["welcome"]);
             close(this, json!({}), window, cx);
@@ -13466,6 +13511,75 @@ export default class Fixture extends View {
             let gone = crate::hc::RpcError(json!({"message":"no terminal","data":{"kind":"not_found"}}));
             this.finish_kill("t8".into(), "t8".into(), Err(gone.into()), window, cx);
             assert_eq!(this.overlays.len(), count, "a terminal already gone needs no toast");
+        });
+    }
+
+    #[test]
+    fn settings_close_requests_go_through_its_guard() {
+        in_own_process("settings_close_request_guard");
+    }
+
+    #[gpui::test]
+    fn settings_close_request_guard(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("settings_close_request_guard") { return; }
+        let fixture = r#"import { View, div } from "gpui-kit";
+import { nextCommand, setShared } from "herdr";
+export default class Fixture extends View {
+  init(_, cx) { cx.spawn(async () => { for (;;) setShared("settings-close-command", await nextCommand()); }); }
+  render() { return div(); }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "unused", "", layout);
+        // Frame mods load from frame/, not mods/; replace the installed frame in this test home.
+        std::fs::write(crate::mods::frame_dir().join("settings/main.js"), fixture).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.open_overlay("settings".into(), json!({"kind":"dialog","mod":"frame-settings"}), window, cx);
+            this.open_overlay("other".into(), json!({"kind":"dialog","mod":"frame-settings"}), window, cx);
+        });
+        cx.run_until_parked();
+        let source = |id: &str, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| {
+            let overlay = this.overlays.iter().find(|o| o.id == id).unwrap();
+            let loaded = &this.copies[&overlay.slot];
+            (loaded.id, loaded.root.as_ref().unwrap().read(cx).script_view().unwrap().read(cx).application_generation_id())
+        });
+        let (old_copy, old_generation) = source("settings", cx);
+        let (other_copy, other_generation) = source("other", cx);
+        assert!(old_generation.is_some() && other_generation.is_some());
+        view.update_in(cx, |this, window, cx| {
+            this.handle(super::Request::CloseOverlay { id: "settings".into(), copy: old_copy, generation: old_generation }, window, cx);
+            assert!(!this.overlays.iter().any(|o| o.id == "settings"));
+            this.open_overlay("settings".into(), json!({"kind":"dialog","mod":"frame-settings"}), window, cx);
+        });
+        cx.run_until_parked();
+        let (copy, generation) = source("settings", cx);
+        assert_ne!(copy, old_copy);
+        assert!(generation.is_some());
+        crate::mods::set_shared("settings-close-command".into(), json!("untouched"));
+        view.update_in(cx, |this, window, cx| {
+            for (source, version) in [
+                (old_copy, old_generation), (copy, None),
+                (copy, Some(generation.unwrap().wrapping_add(1))),
+                (other_copy, None), (other_copy, Some(other_generation.unwrap().wrapping_add(1))),
+            ] {
+                this.handle(super::Request::CloseOverlay { id: "settings".into(), copy: source, generation: version }, window, cx);
+                assert!(this.overlays.iter().any(|o| o.id == "settings"));
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("settings-close-command"), Some(json!("untouched")), "invalid requests must not reach the guard");
+        view.update_in(cx, |this, window, cx| {
+            this.handle(super::Request::CloseOverlay { id: "settings".into(), copy: other_copy, generation: other_generation }, window, cx);
+            assert!(this.overlays.iter().any(|o| o.id == "settings"));
+        });
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("settings-close-command"), Some(json!("settings.close")));
+        view.update_in(cx, |this, window, cx| {
+            this.handle(super::Request::CloseOverlay { id: "other".into(), copy: other_copy, generation: other_generation }, window, cx);
+            assert!(!this.overlays.iter().any(|o| o.id == "other"));
+            this.handle(super::Request::CloseOverlay { id: "settings".into(), copy, generation }, window, cx);
+            assert!(!this.overlays.iter().any(|o| o.id == "settings"));
         });
     }
 

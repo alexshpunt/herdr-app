@@ -7,14 +7,6 @@ pub(super) struct DiagnosticType {
     leading: f32,
 }
 
-pub(super) const BANNER: DiagnosticType = DiagnosticType {
-    size_rem: 0.75,
-    leading: 1.4,
-};
-pub(super) const BANNER_DETAIL: DiagnosticType = DiagnosticType {
-    size_rem: 0.6875,
-    leading: 1.45,
-};
 pub(super) const HEADING: DiagnosticType = DiagnosticType {
     size_rem: 0.875,
     leading: 1.4,

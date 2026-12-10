@@ -11315,7 +11315,6 @@ pub(crate) fn report_render_failure(
     error: &anyhow::Error,
     policy: &crate::policy::Policy,
     view_id: u64,
-    banner_requested: bool,
     retry_scheduled: bool,
 ) {
     let code = error.downcast_ref::<CodeError>();
@@ -11332,7 +11331,7 @@ pub(crate) fn report_render_failure(
         message_text = message,
         stack,
         interrupted,
-        banner_requested,
+        banner_requested = false,
         retry_scheduled,
         budget_kind = deadline.map(|_| "render"),
         reason = deadline.map(|info| info.reason),
