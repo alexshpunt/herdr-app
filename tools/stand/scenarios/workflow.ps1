@@ -29,7 +29,7 @@ function Workflow-Click([string]$id) { $null = Invoke-UiClick (Workflow-Selector
 function Wait-Workflow([string]$id) { $null = Wait-UiElement (Workflow-Selector $id) 'stable' 3000 }
 function Workflow-Scroll([int]$lines) {
     $state = Invoke-AppDo 'window.state' @{}
-    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=($state.client.width * 0.65); y=($state.client.height * 0.65); dy=$lines; unit='lines'; settle_ms=500}
+    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=($state.client.width * 0.58); y=($state.client.height * 0.58); dy=$lines; unit='lines'; settle_ms=500}
 }
 function Open-Workflow {
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
@@ -82,6 +82,8 @@ function Invoke-Scenario {
     Open-Workflow
     Workflow-Scroll -20
     Wait-Workflow 'wf-restore'
+    Save-Json 'workflow-before-restore-tree.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot 'workflow-before-restore'
     Workflow-Click 'wf-restore'
     Workflow-Scroll -10
     Save-Json 'workflow-restore-tree.json' (Invoke-AppDo 'ui.tree' @{})
