@@ -6,9 +6,12 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$AppSha256,
-    [Parameter(Mandatory=$true)][string]$PdExe
+    [Parameter(Mandatory=$true)][string]$PdExe,
+    [Parameter(Mandatory=$true)][string]$WslHome,
+    [string]$PdHome = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($PdHome) { $env:PRIVATE_DESKTOP_HOME = $PdHome }
 $workspace = $PSScriptRoot
 $log = Join-Path (Split-Path -Parent $workspace) "runs\$Id.worker.json"
 $receipt = [ordered]@{ id=$Id; scenario=$Scenario; windowsSession=[Diagnostics.Process]::GetCurrentProcess().SessionId; pid=$PID; stage='start' }
@@ -25,7 +28,21 @@ try {
     foreach ($stage in 'preflight', 'run') {
         $receipt.stage = $stage
         Save-Receipt
-        if ($stage -eq 'preflight') { Invoke-Preflight } else { Invoke-Fixture }
+        if ($stage -eq 'preflight') {
+            Invoke-Preflight
+            $coreManifest = Read-Json (Join-Path $root 'core/manifest.json')
+            $winVersion = (Invoke-Private $core @('--version')).Trim()
+            $linux = Wsl-Fixture identity | ConvertFrom-Json
+            if (!$winVersion -or !$linux.version) { throw 'Core version output is empty' }
+            $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; sha256=$coreManifest.files.'herdr-core.exe'; version=$winVersion}; linux=$linux}
+            $appManifestPath = Join-Path $root 'app-build/manifest.json'
+            if (Test-Path -LiteralPath $appManifestPath) {
+                $appManifest = Read-Json $appManifestPath
+                $appVersion = (Invoke-Private $exe @('--version')).Trim()
+                if (!$appVersion) { throw 'App version output is empty' }
+                $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id; sha256=$expected; version=$appVersion}
+            }
+        } else { Invoke-Fixture }
     }
     $receipt.stage = 'complete'
     Save-Receipt

@@ -15,6 +15,7 @@
 # /home/user/.tmp/herdr-stand/runs/run-RUN_ID (the WSL Core's world); <run>.worker.json and <run>.result.json sit in
 # runs\. Exit code 0 means the worker passed every check.
 set -euo pipefail
+umask 077
 
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 stand=herdr-stand
@@ -24,9 +25,17 @@ if [[ -n ${HERDR_STAND_INSTANCE:-} ]]; then
 fi
 wslhome=/home/user/.tmp/$stand
 win=/mnt/c/Users/user/.tmp/$stand
+if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
+    [[ ${PI_NATIVE_WINDOWS_TMP:-} =~ ^/mnt/c/Users/user/\.tmp/n/[a-f0-9]{8}$ && ${PI_NATIVE_WSL_TMP:-} =~ ^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}$ ]] || { echo 'Invalid native-check scratch roots' >&2; exit 64; }
+    win=$PI_NATIVE_WINDOWS_TMP/s
+    wslhome=$PI_NATIVE_WSL_TMP/s
+    export PRIVATE_DESKTOP_HOME
+    PRIVATE_DESKTOP_HOME=$(wslpath -w "$win/pd")
+    export WSLENV="${WSLENV:+$WSLENV:}PRIVATE_DESKTOP_HOME"
+fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
-pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/pi-agent-skills/src/skills/infra/windows-desktops/scripts/private-desktop.sh}
-files=(Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
+files=(artifact.py fixture-path.sh Stand.ps1 Fixture.ps1 worker.ps1 probe-windows.ps1 probe-wsl.py pi-stub.cmd pi-stub.sh inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
 scenarios=(states settings typography)
 
 die() { echo "stand: $*" >&2; exit 64; }
@@ -57,9 +66,18 @@ cmd_install() {
 
 cmd_release() {
     local exe=${1:?App exe required}
-    [[ -f $exe ]] || die "no such file: $exe"
     mkdir -p -- "$win/release"
-    cp -- "$exe" "$win/release/herdr-app.exe"
+    if [[ -d $exe ]]; then
+        local staged="$win/release/artifact-$BASHPID"
+        python3 "$src/artifact.py" "$exe" "$staged" alexshpunt/herdr-app herdr-app.exe
+        cp -- "$staged/herdr-app.exe" "$win/release/herdr-app.exe"
+        rm -rf -- "$win/release/artifact"
+        mv -- "$staged" "$win/release/artifact"
+    else
+        [[ -f $exe ]] || die "no such file: $exe"
+        cp -- "$exe" "$win/release/herdr-app.exe"
+        rm -rf -- "$win/release/artifact"
+    fi
     printf '%s  herdr-app.exe\n' "$(sha256sum -- "$win/release/herdr-app.exe" | cut -c1-64)" > "$win/release/herdr-app.exe.sha256"
     cat "$win/release/herdr-app.exe.sha256"
 }
@@ -93,6 +111,7 @@ cmd_run() {
     check_run_id "$run"
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
+    [[ -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} ]] || die 'HERDR_STAND_CORE_WINDOWS_DIR is required: the Windows fixture Core is no longer available'
     [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
     check_installed
     local exe="$win/release/herdr-app.exe" runs="$win/runs" root="$wslhome/runs/run-$run" unit
@@ -109,11 +128,26 @@ cmd_run() {
         [[ ! -e $f ]] || die "already used: $f"
     done
     [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
+    printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
+    # Stage and verify both artifacts before launching either Core or the desktop.
+    python3 "$src/artifact.py" "$HERDR_STAND_CORE_WINDOWS_DIR" "$runs/run-$run/core" alexshpunt/herdr-core herdr-core.exe
+    if [[ -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]]; then
+        python3 "$src/artifact.py" "$HERDR_STAND_CORE_LINUX_DIR" "$root/core" alexshpunt/herdr-core herdr-core
+        chmod 700 "$root/core/herdr-core"
+    fi
+    if [[ -d $win/release/artifact ]]; then
+        python3 "$src/artifact.py" "$win/release/artifact" "$runs/run-$run/app-build" alexshpunt/herdr-app herdr-app.exe
+        [[ $(sha256sum "$runs/run-$run/app-build/herdr-app.exe" | cut -c1-64) == "$sha" ]] || die 'App release changed during staging'
+    else
+        mkdir -- "$runs/run-$run/app-build"
+        cp -- "$exe" "$runs/run-$run/app-build/herdr-app.exe"
+        [[ $(sha256sum "$runs/run-$run/app-build/herdr-app.exe" | cut -c1-64) == "$sha" ]] || die 'App release changed during staging'
+    fi
+    printf '%s  herdr-app.exe\n' "$sha" > "$runs/run-$run/app-build/herdr-app.exe.sha256"
     started_core=0
     trap 'cleanup "$run"' EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
-    printf 'stand run %s (%s) started %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \
@@ -129,10 +163,14 @@ cmd_run() {
     out=$("$pd" run --desktop "$run" --owner "$owner" --ttl 30m --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
-        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -AppSha256 "$sha" -PdExe "$pdexe") || status=$?
+        -Id "$run" -Scenario "$scenario" -PluginsName "$plugins" -AppSha256 "$sha" -PdExe "$pdexe" -WslHome "$wslhome" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
     printf '%s\n' "$out"
-    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --arg app "$sha" \
-        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, appSha256:$app}' > "$runs/$run.result.json"
+    local identity='{}'
+    if [[ -f $runs/$run.worker.json ]]; then
+        identity=$(jq '{core, app} | with_entries(select(.value != null))' "$runs/$run.worker.json")
+    fi
+    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --arg app "$sha" --argjson identity "$identity" \
+        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, appSha256:$app} + $identity' > "$runs/$run.result.json"
     return "$status"
 }
 

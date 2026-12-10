@@ -7,16 +7,22 @@ mode=${2:?mode required}
 [[ $id =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || { echo 'Invalid fixture run ID' >&2; exit 64; }
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 base=${here%/scripts}
-[[ $base =~ ^/home/user/\.tmp/herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$ ]]
+[[ $base =~ ^/home/user/\.tmp/herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?$ || $base =~ ^/home/user/\.tmp/pi-worker/n/[a-f0-9]{8}/s$ ]]
 root="$base/runs/run-$id"
 session="$id"
-core="/home/user/herdr-fixture-core/herdr-core"
+core="$root/core/herdr-core"
+[[ -d $root/core ]] || core="/home/user/herdr-fixture-core/herdr-core"
 [[ $(hostname) == ZinPC && $(id -un) == user && $here == "$base/scripts" ]]
 [[ $(realpath -- "$base") == "$base" && -f $core && ! -L $core && -x $core ]]
 if [[ $mode == init ]]; then
-    [[ $# == 2 && ! -e $root ]]
-    [[ $(sha256sum -- "$core" | cut -d' ' -f1) == 78f903ae15c01a0933134cf0fc11998db5f82942451a41694103c3895be843f2 ]]
-    mkdir -m 700 -- "$root"
+    [[ $# == 2 ]]
+    if [[ $core == /home/user/herdr-fixture-core/herdr-core ]]; then
+        [[ ! -e $root ]]
+        [[ $(sha256sum -- "$core" | cut -d' ' -f1) == 78f903ae15c01a0933134cf0fc11998db5f82942451a41694103c3895be843f2 ]]
+        mkdir -m 700 -- "$root"
+    else
+        [[ -d $root/core && ! -L $root && ! -e $root/home ]]
+    fi
     mkdir -m 700 -- "$root"/{home,agent,bin,config,state,data,appdata,app,runtime,tmp}
     mkdir -m 700 -- "$root/home/"{Workbench,Notes}
     install -m 700 -- "$here/pi-stub.sh" "$root/bin/pi"
@@ -37,6 +43,14 @@ clean=(/usr/bin/env -i "HOME=$root/home" "USERPROFILE=$root/home"
 cd -- "$root/home"
 case $mode in
     serve) [[ $# == 2 ]]; exec "${clean[@]}" "$core" serve ;;
+    identity)
+        [[ $# == 2 ]]
+        version=$("${clean[@]}" "$core" --version)
+        if [[ -f $root/core/manifest.json ]]; then
+            jq --arg version "$version" '{commit, run_id, sha256:.files["herdr-core"], version:$version}' "$root/core/manifest.json"
+        else
+            jq -n --arg version "$version" '{commit:null, run_id:null, sha256:"78f903ae15c01a0933134cf0fc11998db5f82942451a41694103c3895be843f2", version:$version}'
+        fi ;;
     connect)
         # The Windows Core appends its normal `connect` shell line. Do not execute it.
         [[ $# == 3 && $3 == *"HC_SESSION=$session"* && $3 == *'connect'* ]]
