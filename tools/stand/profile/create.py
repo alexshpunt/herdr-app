@@ -70,8 +70,9 @@ def make_session(root: Path, stereo: Path, runtime: Path, env: dict[str, str], s
     ]
     if size != 'short':
         # Run the pinned generator under Pi's runtime so Node resolves its Pi dependency.
-        with tempfile.TemporaryDirectory(dir=runtime) as temporary:
+        with tempfile.TemporaryDirectory(dir=root) as temporary:
             generator = Path(temporary)
+            (generator / 'node_modules').symlink_to(runtime / 'node_modules', target_is_directory=True)
             (generator / 'scripts').mkdir()
             (generator / 'test/fixtures').mkdir(parents=True)
             shutil.copy(stereo / 'scripts/generate-session.ts', generator / 'scripts')

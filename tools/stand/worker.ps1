@@ -6,7 +6,10 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography','smoke')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][string]$PdExe,
+    [Parameter(Mandatory=$true)][string]$Desktop,
     [Parameter(Mandatory=$true)][string]$WslHome,
+    [Parameter(Mandatory=$true)][string]$AppBuild,
+    [Parameter(Mandatory=$true)][string]$CoreBuild,
     [string]$PdHome = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -33,11 +36,11 @@ try {
     $receipt.stage = 'start-core'
     Save-Receipt
     Start-FixtureCore
-    $coreManifest = Read-Json (Join-Path $root 'core/manifest.json')
+    $coreManifest = Read-Json (Join-Path $CoreBuild 'manifest.json')
     $winVersion = (Invoke-Private $core @('--version')).Trim()
     $linux = Wsl-Fixture identity | ConvertFrom-Json
     $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; version=$winVersion}; linux=$linux}
-    $appManifest = Read-Json (Join-Path $root 'app-build/manifest.json')
+    $appManifest = Read-Json (Join-Path $AppBuild 'manifest.json')
     $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id}
     $receipt.pi = @{ windows=(Read-Json (Join-Path $root 'profile/receipt.json')); wsl=(Get-WslReceipt) }
     $receipt.stage = 'run'

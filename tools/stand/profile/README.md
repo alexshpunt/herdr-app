@@ -1,11 +1,33 @@
-# Stand Pi snapshot and profile
+# Stand Pi snapshots and profiles
 
-`create.py` installs Pi 1.8.0 and the curated packages from the pinned Pierdr commit for one run. It reads the exact Git commits from local bundles and installs locked runtime dependencies. Stereo View is pinned separately at 6a64c37cbb2b25b273d6e7f6f35c708a838c4f02 because the older Pierdr pin does not support the App's GUI v2 handoff contract. It runs once on Windows and once in WSL. Node, npm, Git and Python 3.12 or later must be available on each side.
+Prepare source bundles on the controller, using the App artifact's exact commit:
 
 ```text
-python create.py --root <run>/profile --app-source <source-directory> --app-revision <app-commit> --bundles <source-directory>
+python prepare-sources.py --pierdr <checkout> --packages <checkout-parent> --app-checkout <checkout> --app-revision <app-commit> --output <new-directory> [--snapshot <snapshot.json>]
 ```
 
-Prepare the source inputs on the controller with `python prepare-sources.py --pierdr <checkout> --packages <checkout-parent> --app-checkout <checkout> --app-revision <app-artifact-commit> --output <new-directory>` and transfer them to the stand; no GitHub credentials travel with them. This exports the orchestration source at the App artifact's commit, and the installer refuses a source commit that does not match the artifact. The script creates `snapshots/pi/<version>` and `snapshots/ext/<name>/<commit>` next to the profile, then stages the matching Stereo View App mod with its embedded Paste Composer and writes package paths and a synthetic session to the profile. It does not read a real Pi profile or session. `receipt.json` records the Pi version, extension commits, install time and session and entry-point paths. The caller supplies `PI_CODING_AGENT_DIR` to the Core and configures the fake provider before launching Pi. `stand.sh run` performs these steps.
+The optional snapshot specifies exact revisions. Without it, the script selects the stand's default Pi, Pierdr and curated package pins. It writes the selected `snapshot.json`, a bundle per repository and the App orchestration source; no GitHub credentials travel with them. A custom file has this shape:
 
-These snapshots belong to one run. They are not yet a shared cache. The stand uses a dummy key for its loopback provider; it does not establish a network boundary.
+```json
+{
+  "piVersion": "1.8.0",
+  "pierdrRevision": "<full-commit>",
+  "extensions": {
+    "pi-stereo-view": "<full-commit>",
+    "pi-agent-paste": "<full-commit>",
+    "pi-agent-ask": "<full-commit>"
+  }
+}
+```
+
+Inside a native-runner job, assemble both profiles in WSL:
+
+```text
+python3 snapshot.py create --bundles <source-directory> --cache-tool <snapshot-cache.py> --windows-root <run>/profile --linux-root <wsl-run>/profile --app-revision <app-commit> [--snapshot <snapshot.json>]
+```
+
+Paths supplied to this command are WSL paths. The optional snapshot overrides the file in the bundle directory. The necessary commits must be in the matching bundles or already cached; prepare the bundles with the same snapshot when requesting an uncached revision. `PI_NATIVE_WINDOWS_TMP` must name a Windows-volume scratch directory as a WSL path. Windows and WSL need Python 3.12+, Node, npm and Git. Windows installs happen in scratch, then are copied into the shared cache; this avoids running npm from a UNC working directory.
+
+The native-runner cache leases immutable Pi and extension snapshots for the duration of the job. A cache entry contains separate Windows and Linux installations. The profile settings and extension entrypoints reference those snapshots; mutable home, agent, app data, temporary directory and synthetic session are private to each run. Stereo View's App mod is staged at `<run>/snapshots/app-mods`. `receipt.json` records pins, session, and absolute native `piEntrypoint` and `piBinDir` paths; the caller sets `PI_CODING_AGENT_DIR`, adds `piBinDir` to Core's PATH, and configures the fake provider. The App orchestration source must match the App artifact commit. The stand uses a dummy key for its loopback provider; it does not establish a network boundary.
+
+`create.py` remains the older per-run, per-platform installer and is not the shared-cache path.

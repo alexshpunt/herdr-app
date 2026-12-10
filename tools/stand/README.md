@@ -21,30 +21,22 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 
 ## Running
 
-On ZinPC, in WSL, from a checkout of this folder:
+Run the stand inside an admitted `native-check` job on ZinPC. The runner supplies its private desktop, scratch directories, and leased snapshot cache. Prepare the Pi source bundles on the controller as described in [profile/README.md](profile/README.md), and provide them to the job with the pinned plugins archive.
 
 ```bash
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
+export HERDR_STAND_APP_COMMIT=<full-app-commit>
+export HERDR_STAND_CORE_COMMIT=<full-core-commit>
 # Optional: use the Stereo kit's real-size synthetic history for smoke.
 export HERDR_STAND_SESSION_SIZE=large
-bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
-bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
-export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
-export HERDR_STAND_CORE_LINUX_DIR=/path/build/core-linux
-bash tools/stand/stand.sh plugins main COMMIT          # a herdr-app-plugins commit as plugins/main.tar.gz + pin
-bash tools/stand/stand.sh run stand-dark-states-1 states main
-bash tools/stand/stand.sh run stand-dark-set-1 settings main
+bash tools/stand/stand.sh install
+bash tools/stand/stand.sh plugins main <plugins-commit> /path/to/herdr-app-plugins
+bash tools/stand/stand.sh run <run-id> smoke main
 ```
 
-`run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
+The job requests the App and Core CI artifacts from the runner's cache. Pi and extension versions are named by `snapshot.json` in the bundles; set `HERDR_STAND_SNAPSHOT` to select another snapshot file. Cache entries are shared and read-only; each run has its own App home, Pi profiles, Core state, and Core session named for the run ID. The Windows worker joins the runner's desktop rather than creating another one.
 
-The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. Fetch the App `windows-build` and Core `windows-build` and `linux-build` artifacts with `fetch-build.mjs`; native-check can deliver them under `build/app`, `build/core-windows` and `build/core-linux`. Each directory needs its CI `manifest.json`: the result records the commit and run ID for each artifact and the Windows and Linux Core versions. The stand copies the artifacts without validating their manifests or hashes. Both Core directories are required.
-
-A run installs Pi and the pinned Pierdr extensions separately on Windows and WSL, with a small private profile and synthetic sessions. A local scripted provider supplies the smoke reply with a dummy key. No real Pi credentials or sessions are needed; this is not a network-isolation boundary. `result.json` records the Pi and extension versions, installation and scenario times, per-agent startup times and screenshots. See [profile/README.md](profile/README.md).
-
-Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances. Inside native-check, the stand uses the job's `PI_NATIVE_WINDOWS_TMP` and `PI_NATIVE_WSL_TMP` scratch roots instead; the runner removes them after the job.
-
-Installing the snapshots is part of every run; they are not yet a shared cache. Scenarios run on separate desktops.
+A run ID is 6–32 lowercase letters, digits and dashes. `-light` selects the light theme. The result is `stand/result.json` under `PI_NATIVE_RESULT_DIR`, alongside screenshots and worker logs; the native runner can return these with `--results`. Check its `code`, not only the launch receipt. The result includes cache hit/miss and CI run records, snapshot identities, timings and screenshots. Scenarios run on separate desktops.
 
 ## The driver library (`Stand.ps1`)
 
