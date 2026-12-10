@@ -20,7 +20,8 @@ function Invoke-Scenario {
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'notice'
     $null = Invoke-AppDo 'app.test_scale' @{factor=1.5}
-    $clientWidth = if ($activityWidth -eq 280) { 1350 } else { 1710 }
+    # Leave room for the pane chrome as well as the minimum Chat and requested Activity widths.
+    $clientWidth = if ($activityWidth -eq 280) { 1370 } else { 1730 }
     $null = Invoke-AppDo 'window.resize' @{width=$clientWidth; height=1100}
 
     $install = Wait-For 'App-managed Pi integration' {
