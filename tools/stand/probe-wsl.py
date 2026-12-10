@@ -8,6 +8,8 @@ import subprocess
 import sys
 
 root = Path(sys.argv[1]).resolve(strict=True)
+_ = subprocess.run(['/bin/bash', str(root / '../../scripts/fixture-path.sh'), str(root),
+                os.environ.get('HC_SESSION', '')], check=True)
 expected = {
     "HERDR_APP_HOME": root / "app", "HOME": root / "home", "USERPROFILE": root / "home",
     "PI_CODING_AGENT_DIR": root / "agent", "XDG_CONFIG_HOME": root / "config",

@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const { resolve } = require('node:path');
 const root = resolve(__dirname, '../../../../..');
-const privateRun = /^\/home\/user\/\.tmp\/herdr-stand(-[a-z0-9][a-z0-9-]{0,20})?\/runs\/run-[a-z0-9][a-z0-9-]{5,31}$/;
+const privateRun = /^\/home\/user\/\.tmp\/(?:herdr-stand(?:-[a-z0-9][a-z0-9-]{0,20})?|pi-worker\/n\/[a-f0-9]{8}\/s)\/runs\/run-[a-z0-9][a-z0-9-]{5,31}$/;
 const { HOME, HC_SESSION, PI_OFFLINE } = process.env;
 const [slot, title] = process.argv.slice(2);
 if (PI_OFFLINE !== '1' || !/^[a-z0-9][a-z0-9-]{5,31}$/.test(HC_SESSION || '') ||
