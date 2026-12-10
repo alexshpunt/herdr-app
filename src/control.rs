@@ -13,18 +13,22 @@ use std::time::Duration;
 use uds_windows::{UnixListener, UnixStream};
 
 pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
-    cmd["do"].as_str().is_some_and(|name| name.split(':').next() == Some("pane.view"))
+    cmd["do"].as_str().map(crate::keys::current).is_some_and(|name| name.split(':').next() == Some("pane.view"))
 }
 
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
+    // A queued request waits for its predecessor, then gets its own verification window.
+    if is_pane_view_command(cmd) {
+        return crate::commands::PANE_VIEW_TIMEOUT * 2 + Duration::from_secs(6);
+    }
+    let name = cmd["do"].as_str().map(crate::keys::current);
+    let action = name.as_deref().map(|name| name.split_once(':').map_or(name, |(action, _)| action));
+    let seconds = match action {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
-        // A queued request waits for its predecessor, then gets its own verification window.
-        _ if is_pane_view_command(cmd) => return crate::commands::PANE_VIEW_TIMEOUT * 2 + Duration::from_secs(6),
         // Test input waits a frame per event and up to its own settle time.
         Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
