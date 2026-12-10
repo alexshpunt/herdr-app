@@ -11,10 +11,10 @@ export HC_SESSION="$id" HC_SOCKET="$root/runtime/core.sock"
 
 case $mode in
     init)
-        mkdir -p -- "$root"/{work/Workbench,work/Notes,runtime,bin/node_modules/@earendil-works/pi-coding-agent/dist}
+        mkdir -p -- "$root"/{home/Workbench,home/Notes,runtime,bin/node_modules/@earendil-works/pi-coding-agent/dist}
         cp -- "$here/inert-pi.cjs" "$root/bin/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
         ;;
-    serve) cd -- "$root/work"; exec "$core" serve ;;
+    serve) cd -- "$root/home"; exec "$core" serve ;;
     identity)
         version=$("$core" --version)
         jq --arg version "$version" '{commit, run_id, version:$version}' "$root/core/manifest.json"
@@ -22,8 +22,8 @@ case $mode in
     connect) exec "$core" connect ;;
     set-state)
         slot=${3%%=*}
-        printf '%s\n' "${3#*=}" > "$root/work/.$slot-state.tmp"
-        mv -T -- "$root/work/.$slot-state.tmp" "$root/work/.$slot-state"
+        printf '%s\n' "${3#*=}" > "$root/home/.$slot-state.tmp"
+        mv -T -- "$root/home/.$slot-state.tmp" "$root/home/.$slot-state"
         ;;
     status) exec "$core" --json server status ;;
     list) exec "$core" --json machine ls ;;

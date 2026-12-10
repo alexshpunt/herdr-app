@@ -28,7 +28,7 @@ function Initialize-Fixture {
     $script:targets = [ordered]@{}
     $script:envMap = @{}
     Get-ChildItem Env: | ForEach-Object { $envMap[$_.Name] = $_.Value }
-    $envMap.HOME = $env:USERPROFILE
+    $envMap.HOME = Join-Path $root 'work'
     $envMap.HERDR_APP_ID = $Id
     $envMap.HERDR_APP_HOME = Join-Path $root 'app'
     $envMap.HC_SESSION = $session
@@ -37,7 +37,10 @@ function Initialize-Fixture {
     $envMap.HERDR_USAGE_SOURCE = 'windows'
     $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
-    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $envMap
+    $processEnv = @{} + $envMap
+    $processEnv.HOME = $env:USERPROFILE
+    $processEnv.Remove('HC_SOCKET')
+    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
 }
 
 # The run's private desktop must exist, be live and be this process's: the runner lists it under this run ID.
@@ -108,7 +111,7 @@ function New-SeedAgent([string]$slot, [string]$title, [string]$folder='Workbench
         [string]$machine=$peerName, [string]$space='', [string]$tab='') {
     $labels = @{$fixtureTag=$Id; 'fixture.slot'=$slot; 'herdr.seen'='0'}
     $local = !$machine
-    $cwd = if ($local) { Join-Path $root "work/$folder" } else { "$wslRoot/work/$folder" }
+    $cwd = if ($local) { Join-Path $root "work/$folder" } else { "$wslRoot/home/$folder" }
     $argv = if ($local) {
         @($ps,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $workspace 'inert-windows.ps1'),'idle',$title)
     } else {
@@ -294,6 +297,7 @@ function Select-Fixture {
 
 # The App of one stage: a fresh App home from the plugins archive, the App started with the gate, the tab selected.
 function Start-FixtureApp([string]$phase, [switch]$NoGate) {
+    $script:Stand.Env.HERDR_APP_HOME = $appHome
     $null = Start-StandApp -Gate:(!$NoGate) -Ready { param($s) $s.layout -eq 'personal' }
     $window = Get-StandWindow
     Save-Json "$phase.window.json" $window
