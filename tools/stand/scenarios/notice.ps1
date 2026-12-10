@@ -114,6 +114,8 @@ export default function(pi) {
     } 20
     $window = Invoke-AppDo 'window.state' @{}
     $actualActivity = $activity.bounds.width / $window.scale
+    Save-Json 'notice-activity-geometry.json' @{requested=$activityWidth; measured=$actualActivity; bounds=$activity.bounds; scale=$window.scale}
+    $null = Save-StandShot 'notice-activity-geometry-frame'
     Smoke-Assert 'activity-width' ([Math]::Abs($actualActivity - $activityWidth) -lt 2)
     Wait-SmokeRendered 'notice-saved-history' 'Saved history marker'
     $null = Invoke-AppDo 'ui.key' @{text='/fixture-notices'; settle_ms=200}
