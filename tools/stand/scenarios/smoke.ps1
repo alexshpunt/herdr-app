@@ -22,7 +22,7 @@ function Get-SelectedTab { $script:targets.smoke.tab }
 
 function Smoke-Record { Core-Rpc 'terminal.get' @{terminal=$script:targets.smoke.address} }
 
-function Wait-SmokeView([string]$view) {
+function Wait-SmokeView([string]$view, [int]$Seconds=45) {
     Wait-For "real Pi in $view on the saved session" {
         $record = Smoke-Record
         if ($record.state -cne 'live' -or !$record.keep -or $record.pid -ne $script:smokeOwner) {
@@ -42,7 +42,7 @@ function Wait-SmokeView([string]$view) {
             return @{record=$record; writer=$route.pid}
         }
         if ((!$reportedView -or $reportedView -ceq 'tui') -and !$record.labels.'herdr.rpc' -and $pi.pid -eq $script:smokeOwner) { return @{record=$record; writer=$pi.pid} }
-    } 45
+    } $Seconds
 }
 
 # TUI and message text have no stable test-surface nodes. OCR asserts the text is
@@ -131,8 +131,6 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-history-after-app-restart' $true
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $null = Wait-SmokeView 'tui'
-    Wait-SmokeRendered 'smoke-tui-reswitch' 'Saved history marker'
-    Start-Sleep -Seconds 3
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
@@ -143,6 +141,12 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'yes'
     Smoke-Assert 'one-complete-saved-turn' $true
 
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+    $back = Wait-SmokeView 'tui'
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $again = Wait-SmokeView 'gui-v2'
+    Smoke-Assert 'immediate-return-to-gui-writer' ($again.writer -ne $script:smokeOwner)
+    Wait-SmokeRendered 'smoke-gui-reswitch-after-turn' 'reply confirmed'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $back = Wait-SmokeView 'tui'
     Wait-SmokeRendered 'smoke-tui-return' 'reply confirmed'

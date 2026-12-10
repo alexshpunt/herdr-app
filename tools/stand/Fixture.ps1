@@ -17,7 +17,7 @@ function Initialize-Fixture {
     $script:WslWorkspace = "$WslHome/scripts"
     $script:WslDistro = 'Ubuntu'
     $script:session = $Id
-    $script:core = Join-Path $root 'core/herdr-core.exe'
+    $script:core = Join-Path $CoreBuild 'herdr-core.exe'
     $script:system = Join-Path $env:SystemRoot 'System32'
     $script:windows = $env:SystemRoot
     $script:ps = Join-Path $system 'WindowsPowerShell/v1.0/powershell.exe'
@@ -34,7 +34,7 @@ function Initialize-Fixture {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $envMap[$name] = $value }
     }
-    $envMap.PATH = (Join-Path $root 'snapshots/pi/1.8.0/node_modules/.bin') + ';' + $envMap.PATH
+    $envMap.PATH = (Read-Json (Join-Path $root 'profile/receipt.json')).piBinDir + ';' + $envMap.PATH
     $envMap.HOME = Join-Path $root 'profile/home'
     $envMap.USERPROFILE = $envMap.HOME
     $envMap.APPDATA = Join-Path $root 'profile/appdata'
@@ -50,18 +50,19 @@ function Initialize-Fixture {
     $envMap.HC_BIN = $core
     $envMap.PI_CODING_AGENT_DIR = Join-Path $root 'profile/agent'
     $envMap.HERDR_USAGE_SOURCE = 'windows'
-    $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
+    $script:exe = (Resolve-Path -LiteralPath (Join-Path $AppBuild 'herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
     $processEnv = @{} + $envMap
     $processEnv.Remove('HC_SOCKET')
-    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
+    Initialize-Stand -Id $Desktop -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
 }
 
 # The run's private desktop must exist, be live and be this process's: the runner lists it under this run ID.
 function Assert-StandDesktop {
     $list = Invoke-StandPd @('list')
-    $mine = @($list.desktops | Where-Object { $_.desktop -ceq "pd-$Id" })
-    if ($mine.Count -ne 1 -or $mine[0].state -cne 'live') { throw "No live private desktop pd-$Id" }
+    $desktopName = if ($Desktop.StartsWith('pd-')) { $Desktop } else { "pd-$Desktop" }
+    $mine = @($list.desktops | Where-Object { $_.desktop -ceq $desktopName })
+    if ($mine.Count -ne 1 -or $mine[0].state -cne 'live') { throw "No live private desktop $desktopName" }
     $mine[0]
 }
 
