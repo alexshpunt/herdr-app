@@ -18,6 +18,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
 | `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |
+| `scenarios/notice.ps1` | Pi notifications in Stereo GUI v2, with peer and notice hover captures and App-remount replay. |
 
 ## Running
 
@@ -27,6 +28,8 @@ On ZinPC, in WSL, from a checkout of this folder:
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
 # Optional: use the Stereo kit's real-size synthetic history for smoke.
 export HERDR_STAND_SESSION_SIZE=large
+# Optional: select the exact Stereo commit for source bundles and both profiles.
+export STAND_STEREO_REVISION=0123456789abcdef0123456789abcdef01234567
 bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
 bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
 export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
@@ -62,6 +65,10 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 | `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
+
+Set `STAND_STEREO_REVISION` before `profile/prepare-sources.py` to bundle a different Stereo commit. Use a full lowercase SHA. The generated `stereo-revision.txt` selects the same revision for the Windows and WSL profiles; a conflicting run-time override fails before either profile is created. The profile receipts record the Pierdr pin and effective revision in `stereoOverride`. Without an override, source preparation uses the built-in pin.
+
+A scenario is a `scenarios/<name>.ps1` file with a matching `scenarios/<name>.provider.json`. Names contain lowercase letters, digits and hyphens, beginning with a letter or digit. The stand discovers and installs these pairs automatically.
 
 ## Comparing two stands
 
