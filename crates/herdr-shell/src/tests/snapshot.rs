@@ -805,10 +805,13 @@ export default class Empty extends View { render() { return div(); } }
 const PAINTED_WALL_CAP: &str = r##"
 import { div, View } from "gpui-kit";
 export default class PaintedWallCap extends View {
-  init() { this.stuck = false; }
+  init() { this.first = true; }
   render() {
-    if (this.stuck) { while (true) {} }
-    return div().w(80).h(40).bg("#123456");
+    if (this.first) {
+      this.first = false;
+      return div().w(80).h(40).bg("#123456");
+    }
+    while (true) {}
   }
 }
 "##;
@@ -827,31 +830,44 @@ fn consecutive_wall_cap_failures_keep_painting_the_previous_interface(cx: &mut T
         let attempts = runtime.metrics().read().script_renders();
         assert_eq!(attempts, 1, "the initial frame must build successfully");
 
-        // The successful render does no busy work. The failing incarnation
-        // loops until the injected wall-cap reading interrupts it, avoiding a
-        // timeout during setup on a loaded CI runner.
-        let stuck = PAINTED_WALL_CAP.replace("this.stuck = false", "this.stuck = true");
-        replace_script(&mut context, &view, &runtime, "wall-cap", &stuck);
-        crate::engine::quickjs::sandbox::starve_next_render_for_test();
+        // Re-render the same instance: its first pass was fast and warmed the
+        // view; later passes loop until the injected wall-cap interrupts them.
         let first = context.update(|window, cx| {
+            crate::engine::quickjs::sandbox::starve_next_render_for_test();
+            view.update(cx, |view, cx| view.refresh(cx));
             window.draw(cx).clear(cx);
             assert_eq!(runtime.metrics().read().script_renders(), attempts + 1);
             assert!(
                 view.read(cx).is_dirty(),
                 "the first interruption schedules a retry"
             );
-            assert!(!view.read(cx).render_failed());
+            assert!(
+                !view.read(cx).render_failed(),
+                "the first wall-only interruption must leave render health unchanged; error={:?}, events={:?}",
+                view.read(cx).build_error(),
+                *events.lock().unwrap(),
+            );
             painted_scene(window.rendered_scene())
         });
         assert_eq!(
             first, good,
             "the first interruption must not change the frame"
         );
+        {
+            let events = events.lock().unwrap();
+            let first_event = events.last().expect("the first failure was logged");
+            assert!(
+                first_event["reason"].contains("wall_cap"),
+                "{first_event:?}"
+            );
+            assert_eq!(first_event["retry_scheduled"], "true");
+            assert_eq!(first_event["banner_requested"], "false");
+        }
 
+        // The retry may render while the executor is drained, so arm the
+        // reading before allowing any pending work to run.
         crate::engine::quickjs::sandbox::starve_next_render_for_test();
         context.run_until_parked();
-        // Observe the actual second failure in the same update as its draw,
-        // before any later scheduled activity could replace the frame.
         let second = context.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert_eq!(runtime.metrics().read().script_renders(), attempts + 2);
