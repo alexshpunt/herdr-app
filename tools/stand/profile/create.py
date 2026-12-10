@@ -70,9 +70,11 @@ def make_session(root: Path) -> dict[str, str]:
     return {'id': session_id, 'path': str(session), 'markerId': '00000002'}
 
 
-def fetch_checkout(bundle: Path, checkout: Path, env: dict[str, str]) -> None:
+def fetch_checkout(bundle: Path, revision: str, checkout: Path, env: dict[str, str]) -> None:
     checkout.mkdir(parents=True)
     run(['git', 'init', '--quiet', str(checkout)], env=env)
+    # Bundles contain only the pinned commit and tree, not its history.
+    (checkout / '.git/shallow').write_text(revision + '\n', encoding='ascii')
     run(['git', '-C', str(checkout), 'fetch', '--quiet', str(bundle), 'refs/heads/snapshot'], env=env)
 
 
@@ -101,12 +103,12 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     if json.loads(pi_package.read_text(encoding='utf-8'))['version'] != PI_VERSION:
         raise ValueError('Installed Pi version differs from the pin')
     pierdr = work / 'checkouts/pierdr'
-    fetch_checkout(bundles / 'pierdr.bundle', pierdr, env)
+    fetch_checkout(bundles / 'pierdr.bundle', PIERDR_REVISION, pierdr, env)
     archive(pierdr, PIERDR_REVISION, work / 'source', env)
     pins = json.loads((work / 'source/scripts/curated-packages.json').read_text(encoding='utf-8'))
     sources = work / 'checkouts/packages'
     for name in PACKAGES:
-        fetch_checkout(bundles / f'{name}.bundle', sources / name, env)
+        fetch_checkout(bundles / f'{name}.bundle', pins[name]['revision'], sources / name, env)
     installer = work / 'source/scripts/install.py'
     run([sys.executable, str(installer), '--pi-only', '--root', str(work / 'pierdr'), '--sources', str(sources)], env=env, cwd=root)
     install_receipt = json.loads((work / 'pierdr/install-receipt.json').read_text(encoding='utf-8'))
