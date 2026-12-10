@@ -11,6 +11,10 @@ function Smoke-Assert([string]$name, [bool]$condition) {
 
 function Seed-Fixture {
     $script:realPi = Prepare-RealPi
+    # The Windows App sees the run's WSL Core as This computer, not as an SSH peer.
+    $wrapper = "#!/bin/sh`nexport HC_SESSION='$Id' HC_SOCKET='$wslRoot/runtime/core.sock'`nexec '$wslRoot/core/herdr-core' `"`$@`"`n"
+    Write-WslFixtureFile "$wslRoot/core/app-core" $wrapper
+    $null = Invoke-RealPiGuest @('/bin/chmod','u+x',"$wslRoot/core/app-core")
 }
 
 function Get-HomeShared { @{} }
@@ -74,7 +78,7 @@ function Invoke-Scenario {
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'smoke'
     $install = Wait-For 'App-managed Pi integration' {
-        $value = (Invoke-AppDo 'workflow.models' @{machine=$peerName}).installation
+        $value = (Invoke-AppDo 'workflow.models' @{}).installation
         if ($value.state -eq 'error') { throw $value.error }
         if ($value.state -eq 'ready') { $value }
     } 45
@@ -87,7 +91,7 @@ function Invoke-Scenario {
         no_parent=$true; no_notify=$true; labels=$labels;
         argv=@($realPi.pi,$realPi.cli,'--offline','--session',$realPi.sessionFile,'--no-builtin-tools','--no-skills','--no-prompt-templates',
             '--provider','stand','--model',$realPi.model,'--thinking','off')}
-    $script:targets.smoke = @{address=$created.address; tab="$peerName/tb-smoke"}
+    $script:targets.smoke = @{address=$created.address; tab='tb-smoke'}
     Save-Json 'targets.json' $script:targets
     try {
         $original = Wait-For 'real saved Pi ready' {
@@ -109,7 +113,7 @@ function Invoke-Scenario {
     $placement = Wait-For 'real Pi pane' {
         $world = Invoke-App @('ls') | ConvertFrom-Json
         $terms = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
-            Where-Object { $_.terminal -ceq $script:targets.smoke.address })
+            Where-Object { $_.terminal -ceq ($script:targets.smoke.address.Split('/')[-1]) })
         if ($terms.Count -eq 1) { $terms[0] }
     } 25
     $script:smokePane = $placement.pane

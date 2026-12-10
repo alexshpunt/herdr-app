@@ -296,8 +296,10 @@ function Prepare-Home([string]$phase) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $appHome -Recurse
     }
     $settings = Read-Json (Join-Path $source 'settings.json')
+    $appCore = if ($phase -eq 'smoke') { "$wslRoot/core/app-core" } else { $core }
+    $appWsl = if ($phase -eq 'smoke') { $WslDistro } else { '' }
     $settings | Add-Member -NotePropertyMembers @{
-        core=$core; wsl=''; telemetry=$false; usage_enabled=$false; workflow_enabled=$true
+        core=$appCore; wsl=$appWsl; telemetry=$false; usage_enabled=$false; workflow_enabled=$true
         font='Cascadia Mono'; clipboard_write=$false; appearance=$appearance; copy_on_select=$false; sleep_enabled=$false
     } -Force
     $layout = Read-Json (Join-Path $source 'layouts/personal.json')
