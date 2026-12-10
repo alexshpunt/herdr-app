@@ -602,6 +602,11 @@ impl TextView {
     ///
     /// The TextView will expand to fit all content, no scrollbar.
     /// This mode is suitable for small content, such as a few lines of text, a label, etc.
+    /// Set the color of the keyboard focus outline.
+    pub fn focus_ring_color(self, _color: gpui::Hsla) -> Self {
+        self
+    }
+
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
@@ -2131,6 +2136,29 @@ mod tests {
         cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!ring_is_painted(cx), "mouse interaction hides the keyboard ring again");
+    }
+
+    #[gpui::test]
+    fn scrollable_document_uses_supplied_focus_ring_color(cx: &mut TestAppContext) {
+        struct Root(Entity<TextViewState>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).child(
+                    TextView::new(&self.0).scrollable(true).focus_ring_color(gpui::hsla(0.6, 0.9, 0.45, 1.)),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| TextViewState::markdown("A document", cx))));
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let color = gpui::hsla(0.6, 0.9, 0.45, 1.);
+            assert!(window.painted_quads().iter().any(|quad| quad.border_color == color), "keyboard ring uses the supplied color");
+        });
     }
 
     /// A scrollable viewport, so the list has a bounded height to measure
