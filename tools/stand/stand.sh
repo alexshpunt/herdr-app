@@ -44,7 +44,7 @@ for scenario_file in "$src"/scenarios/*.ps1; do
     scenarios+=("$scenario")
 done
 
-check_run_id() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || die "invalid run ID: $1"; }
+check_run_id() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || die "invalid run ID"; }
 
 # The installed scripts must be the ones of this checkout: a stale copy is the commonest way to test the wrong thing.
 check_installed() {
@@ -106,19 +106,19 @@ cmd_run() {
     run=${1:?run ID required}   # global: the EXIT trap reads it
     local scenario=${2:?scenario required} plugins=${3:?plugins name required}
     check_run_id "$run"
-    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name: $scenario"
-    [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
+    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name"
+    [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
     [[ -n ${PI_NATIVE_DESKTOP:-} && -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
-    [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name: $plugins"
+    [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name"
     local runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
     # Never overwrite an earlier run's result, even if a run ID is reused.
     local f
     for f in "$runs/$run.result.json" "$runs/$run.worker.json" "$runs/run-$run" "$root"; do
-        [[ ! -e $f ]] || die "already used: $f"
+        [[ ! -e $f ]] || die "run ID already used"
     done
-    [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
+    [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "run unit already exists"
     mkdir -p -- "$runs"
     RUN_STARTED=$SECONDS
     RUN_SCENARIO=$scenario
@@ -193,6 +193,7 @@ cleanup() {
     local status=$? run=$1 unit
     trap - EXIT
     trap '' TERM INT
+    : > "$RUN_CONSOLE_DIR/cleanup-started"
     unit=$(core_unit "$run")
     if [[ ${started_core:-0} == 1 ]]; then
         until ! systemctl --user is-active --quiet "$unit" || systemctl --user stop "$unit"; do status=98; sleep 2; done
@@ -239,13 +240,41 @@ cleanup() {
 }
 
 run_private() {
-    local scratch status=0
+    local scratch status=0 child interrupted=0 monitor_was_set=0
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
     export RUN_CONSOLE_DIR=$scratch
-    # Run as a job, not in an if/|| condition: Bash would disable errexit
-    # throughout cmd_run and silently continue after failed commands.
+    # A separate process group lets a timeout reach both Bash and its current
+    # foreground command; cmd_run's EXIT trap then stops the fixture Core.
+    [[ $- != *m* ]] || monitor_was_set=1
+    set -m
     ( cmd_run "$@" ) >"$scratch/stdout.log" 2>"$scratch/stderr.log" &
-    wait "$!" || status=$?
+    child=$!
+    trap 'trap "" TERM INT; interrupted=143; kill -TERM -- "-$child" 2>/dev/null || true' TERM
+    trap 'trap "" TERM INT; interrupted=130; kill -INT -- "-$child" 2>/dev/null || true' INT
+    wait "$child" || status=$?
+    # A trapped signal interrupts wait before the child has finished cleanup.
+    if (( interrupted )); then
+        wait "$child" || true
+        status=$interrupted
+    fi
+    trap - TERM INT
+    (( monitor_was_set )) || set +m
+
+    # Before cmd_run has installed its cleanup trap, there is no evidence stage.
+    # Sanitize the captured streams separately and publish only on success.
+    if [[ ! -f $scratch/cleanup-started ]]; then
+        if python3 "$src/profile/redact.py" "$scratch" "$scratch/sanitized"; then
+            if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
+                mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
+                cp -- "$scratch/sanitized/stdout.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stdout.log"
+                cp -- "$scratch/sanitized/stderr.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stderr.log"
+            fi
+            cat -- "$scratch/sanitized/stderr.log" >&2
+        else
+            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
+            status=98
+        fi
+    fi
     rm -rf -- "$scratch"
     printf 'stand run finished with exit %s\n' "$status"
     return "$status"
