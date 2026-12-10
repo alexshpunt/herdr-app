@@ -554,13 +554,22 @@ fn an_interrupted_render_retries_once_and_recovers_without_external_activity(
     cx: &mut TestAppContext,
 ) {
     let (runtime, mut context, view) = script_view(cx, INTERRUPTED_ONCE);
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notifications.clone();
+    let _subscription =
+        context.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
     render_once(&mut context, &view);
     assert!(view.read_with(&context, |view, _| view.render_failed()));
     assert!(
         view.read_with(&context, |view, _| view.is_dirty()),
         "one retry must be scheduled"
     );
+    notifications.set(0);
     context.run_until_parked();
+    assert!(
+        notifications.get() > 0,
+        "the retry must notify the view to request a frame"
+    );
     render_once(&mut context, &view);
     assert!(!view.read_with(&context, |view, _| view.render_failed()));
     assert!(snapshot_text(&mut context, &view).contains("recovered"));
@@ -576,6 +585,53 @@ fn a_persistently_interrupted_render_stays_visible_without_a_retry_loop(cx: &mut
     assert!(view.read_with(&context, |view, _| view.render_failed()));
     let attempts = runtime.metrics().read().script_renders();
     assert_eq!(attempts, 2);
+    for _ in 0..8 {
+        render_once(&mut context, &view);
+    }
+    assert_eq!(runtime.metrics().read().script_renders(), attempts);
+}
+
+const STARVABLE: &str = r#"
+import { div, View } from "gpui-kit";
+export default class Starvable extends View {
+  render() {
+    let total = 0;
+    for (let i = 0; i < 20000; i++) total += i;
+    return div().child(`good: ${total}`);
+  }
+}
+"#;
+
+#[gpui::test]
+fn a_wall_cap_with_unused_cpu_retries_without_a_banner(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, STARVABLE);
+    render_once(&mut context, &view);
+    let before = snapshot_text(&mut context, &view);
+    view.update(&mut context, |view, _| view.invalidate());
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert!(view.read_with(&context, |view, _| view.is_dirty()));
+    assert_eq!(snapshot_text(&mut context, &view), before);
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert_eq!(runtime.metrics().read().script_renders(), 3);
+}
+
+#[gpui::test]
+fn two_consecutive_wall_cap_failures_show_the_error(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, STARVABLE);
+    render_once(&mut context, &view);
+    view.update(&mut context, |view, _| view.invalidate());
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    let attempts = runtime.metrics().read().script_renders();
     for _ in 0..8 {
         render_once(&mut context, &view);
     }
