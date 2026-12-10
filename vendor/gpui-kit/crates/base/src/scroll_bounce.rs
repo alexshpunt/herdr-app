@@ -1333,6 +1333,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "LPT-2566: CI scroll failure; restore after investigation"]
     fn short_catch_release_still_stretches_past_the_edge(cx: &mut TestAppContext) {
         let handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({

@@ -189,6 +189,7 @@ fn main() {
     tracing_subscriber::registry()
         .with(console)
         .with(render_interrupts::layer(mods::app_dir(), started))
+        .with(render_interrupts::failure_layer(mods::app_dir(), started))
         .init();
 
     update::leave_install_folder();

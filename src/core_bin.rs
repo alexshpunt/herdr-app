@@ -132,26 +132,28 @@ pub fn version(bin: &Path) -> Option<String> {
 
 /// The first herdr-core found, or None; WSL reachability failures remain errors.
 pub fn find(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let configured = configured.filter(|value| !value.is_empty());
     if crate::wsl::active().is_some() {
         return crate::wsl::find_core(configured);
     }
-    Ok(find_host(configured))
+    find_host(configured)
 }
 
-fn find_host(configured: Option<&str>) -> Option<PathBuf> {
+fn find_host(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
     let home = crate::mods::home();
     let pick = |candidates: Vec<PathBuf>| candidates.into_iter().filter(|c| c.is_file()).find(|c| version(c).is_some());
-    if let Some(found) = pick(configured.map(|c| vec![expand(c, &home)]).unwrap_or_default()) {
-        return Some(found);
+    if let Some(configured) = configured {
+        let bin = expand(configured, &home);
+        return pick(vec![bin]).map(Some).ok_or_else(|| format!("Configured core {configured} failed: not executable or --version did not return hc …"));
     }
     // Tests: HERDR_CORE_DIRS replaces every place Herdr would look.
     if let Some(dirs) = std::env::var_os("HERDR_CORE_DIRS") {
-        return pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect());
+        return Ok(pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect()));
     }
     // The quick places first; the login shell (slow) only if they have none.
     let path = std::env::var_os("PATH").unwrap_or_default();
     let quick: Vec<PathBuf> = dirs_on(&path).chain(usual_dirs(&home)).flat_map(|d| names(&d)).collect();
-    pick(quick).or_else(|| pick(dirs_on(&login_shell_path()?).flat_map(|d| names(&d)).collect()))
+    Ok(pick(quick).or_else(|| pick(dirs_on(&login_shell_path()?).flat_map(|d| names(&d)).collect())))
 }
 
 fn expand(p: &str, home: &Path) -> PathBuf {
@@ -475,6 +477,10 @@ mod tests {
         let real = dir.join("herdr-core");
         assert_eq!(version(&real).as_deref(), Some("hc 0.1.1"));
         assert_eq!(find(Some(real.to_str().unwrap())), Ok(Some(real)));
+        let invalid = dir.join("hc");
+        let error = find(Some(invalid.to_str().unwrap())).unwrap_err();
+        assert!(error.contains(invalid.to_str().unwrap()));
+        assert_eq!(find(Some("")), find(None));
     }
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.

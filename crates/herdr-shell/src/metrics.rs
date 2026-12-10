@@ -43,6 +43,8 @@ use std::{cell::Cell, time::{Duration, Instant}};
 
 /// Tracing target for a script interrupted by its render, layout, or event deadline.
 pub const RENDER_INTERRUPT_TARGET: &str = "gpui_shell::script::render_interrupt";
+/// Tracing target emitted after a failed script view render has unwound.
+pub const RENDER_FAILURE_TARGET: &str = "gpui_shell::script::render_failure";
 
 #[cfg(all(feature = "quickjs", feature = "render-test-support"))]
 #[doc(hidden)]

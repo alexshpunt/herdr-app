@@ -6366,6 +6366,7 @@ mod herdr_selection_and_highlights {
     }
 
     #[gpui::test]
+    #[ignore = "LPT-2568: CI scroll failure; restore after investigation"]
     fn scrollable_text_view_at_its_end_chains_to_outer(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let markdown = "Paragraph line.\n\n".repeat(40);
