@@ -10,9 +10,16 @@ from pathlib import Path
 JSON_SECRET = re.compile(
     r'(?i)(\\*"(?:[a-z0-9_.-]*token|password|secret|credential|api[_-]?key)\\*"\s*:\s*\\*")([^"\\]*)(?=\\*")'
 )
-ASSIGNMENT_SECRET = re.compile(
-    r'(?i)(\b(?:[a-z0-9_.-]*token|password|secret|credential|api[_-]?key)\s*=\s*)([^\s,;"\\]+)'
+# Text logs commonly use either delimiter and either quote style.
+FIELD = r'(?:[a-z0-9_.-]*token|password|secret|credential|api[_-]?key)'
+QUOTED_SECRET = re.compile(
+    rf'''(?i)(\b{FIELD}\s*[:=]\s*["'])([^"'\r\n]*)(?=["'])'''
 )
+ASSIGNMENT_SECRET = re.compile(
+    rf'''(?i)(\b{FIELD}\s*[:=]\s*)([^\s,;"'\\]+)'''
+)
+BEARER_SECRET = re.compile(r'''(?i)(\bauthorization\s*[:=]\s*["']?bearer\s+)([^\s,;"'\\]+)''')
+PATTERNS = (JSON_SECRET, QUOTED_SECRET, ASSIGNMENT_SECRET, BEARER_SECRET)
 WINDOWS_PIPE = re.compile(r'(?i)herdr-agent-\d+-([a-f0-9]{64})')
 REDACTED = '[redacted]'
 
@@ -30,8 +37,8 @@ def redact_directory(source: Path, target: Path, known_secrets: list[str]) -> No
     secrets = {value for value in known_secrets if len(value) >= 8 and value != REDACTED}
     for path in files:
         text = decode_text(path)
-        secrets.update(match.group(2) for match in JSON_SECRET.finditer(text) if len(match.group(2)) >= 8)
-        secrets.update(match.group(2) for match in ASSIGNMENT_SECRET.finditer(text) if len(match.group(2)) >= 8)
+        for pattern in PATTERNS:
+            secrets.update(match.group(2) for match in pattern.finditer(text) if len(match.group(2)) >= 8)
         secrets.update(match.group(1) for match in WINDOWS_PIPE.finditer(text))
     secrets.discard(REDACTED)
     target.mkdir(parents=True, exist_ok=True)
@@ -40,8 +47,8 @@ def redact_directory(source: Path, target: Path, known_secrets: list[str]) -> No
         # Longer values first so overlapping secrets cannot leave a suffix behind.
         for secret in sorted(secrets, key=len, reverse=True):
             text = text.replace(secret, REDACTED)
-        text = JSON_SECRET.sub(lambda match: match.group(1) + REDACTED, text)
-        text = ASSIGNMENT_SECRET.sub(lambda match: match.group(1) + REDACTED, text)
+        for pattern in PATTERNS:
+            text = pattern.sub(lambda match: match.group(1) + REDACTED, text)
         _ = (target / path.name).write_text(text, encoding='utf-8')
 
 

@@ -221,6 +221,10 @@ cleanup() {
             "$wslhome/runs/run-$run/provider.log"; do
             [[ ! -f $f ]] || cp -- "$f" "$stage/"
         done
+        # The runner also records this script's streams. Capture them privately
+        # and sanitize them together with the other artifacts, not after export.
+        cp -- "$RUN_CONSOLE_DIR/stdout.log" "$stage/stand.stdout.log"
+        cp -- "$RUN_CONSOLE_DIR/stderr.log" "$stage/stand.stderr.log"
         cp -- "$RUN_RESULTS/$run.result.json" "$stage/result.json"
         # Never put raw text in the result archive, including when redaction fails.
         if python3 "$src/profile/redact.py" "$stage" "$output" --secrets "$RUN_RESULTS/run-$run/.stand-routing-secrets"; then
@@ -234,10 +238,23 @@ cleanup() {
     exit "$status"
 }
 
+run_private() {
+    local scratch status=0
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
+    export RUN_CONSOLE_DIR=$scratch
+    # Run as a job, not in an if/|| condition: Bash would disable errexit
+    # throughout cmd_run and silently continue after failed commands.
+    ( cmd_run "$@" ) >"$scratch/stdout.log" 2>"$scratch/stderr.log" &
+    wait "$!" || status=$?
+    rm -rf -- "$scratch"
+    printf 'stand run finished with exit %s\n' "$status"
+    return "$status"
+}
+
 case ${1:-} in
     install) shift; cmd_install "$@" ;;
     plugins) shift; cmd_plugins "$@" ;;
-    run) shift; cmd_run "$@" ;;
+    run) shift; run_private "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac

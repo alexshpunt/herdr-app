@@ -55,6 +55,26 @@ class RedactArtifactsTest(unittest.TestCase):
             self.assertEqual(json.loads((target / 'record.json').read_text(encoding='utf-8')),
                              {'token': '[redacted]', 'status': 'yes'})
 
+    def test_redacts_common_log_credential_formats_and_bare_repetitions(self):
+        samples = [
+            ('token="sensitive-value-one"', 'sensitive-value-one'),
+            ("token='sensitive-value-two'", 'sensitive-value-two'),
+            ('Authorization: Bearer sensitive-value-three', 'sensitive-value-three'),
+            ('api_key: sensitive-value-four', 'sensitive-value-four'),
+            ('API-KEY = "sensitive-value-five"', 'sensitive-value-five'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root / 'source', root / 'output'
+            source.mkdir()
+            _ = (source / 'app.log').write_text('\n'.join(item[0] for item in samples), encoding='utf-8')
+            _ = (source / 'worker.log').write_text('\n'.join(item[1] for item in samples), encoding='utf-8')
+            redact_directory(source, target, [])
+            for path in target.iterdir():
+                content = path.read_text(encoding='utf-8')
+                for _, secret in samples:
+                    self.assertNotIn(secret, content)
+
     def test_unmarked_utf16_is_not_mistaken_for_safe_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
