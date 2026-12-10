@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Fetch the latest successful develop Core artifact without credentials.
+"""Fetch the latest successful develop Core artifact.
 
-GitHub's artifact download endpoint requires authentication even for public
-repositories. The public mirror supplies bytes only; GitHub's API supplies
-and authenticates the expected archive digest over HTTPS.
+GitHub's API authenticates artifact metadata; the public mirror supplies only
+archive bytes, checked against the GitHub-published digest.
 """
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -17,10 +19,45 @@ REPO = "alexshpunt/herdr-core"
 API = f"https://api.github.com/repos/{REPO}"
 
 
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep GitHub credentials off redirects to another origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if redirected and (old.scheme, old.netloc) != (new.scheme, new.netloc):
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+def log_rate_limit(headers) -> None:
+    values = []
+    for key in ("Limit", "Remaining", "Reset"):
+        value = headers.get(f"X-RateLimit-{key}", "")
+        if value.isascii() and value.isdigit():
+            values.append(f"{key.lower()}={value}")
+    if values:
+        print("GitHub rate limit: " + " ".join(values), file=sys.stderr)
+
+
 def get(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "herdr-linux-ci-spike"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    github_api = url.startswith(API + "/")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "herdr-linux-ci-spike"}
+    token = os.environ.get("GH_TOKEN")
+    if github_api and token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(SafeRedirectHandler())
+    try:
+        with opener.open(request, timeout=60) as response:
+            if github_api:
+                log_rate_limit(response.headers)
+            return response.read()
+    except urllib.error.HTTPError as error:
+        if github_api:
+            log_rate_limit(error.headers)
+        raise
 
 
 def main() -> None:
