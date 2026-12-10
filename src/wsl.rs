@@ -492,7 +492,8 @@ fn find_core_script() -> &'static str {
 
 /// Finds `herdr-core` (`hc`) inside the active WSL distribution.
 pub fn find_core(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
-    probe_core(OsStr::new(configured.unwrap_or("")), "find").map(|bin| bin.map(PathBuf::from))
+    let mode = if configured.is_some() { "configured" } else { "find" };
+    probe_core(OsStr::new(configured.unwrap_or("")), mode).map(|bin| bin.map(PathBuf::from))
 }
 
 fn probe_core(candidate: &OsStr, mode: &str) -> Result<Option<String>, String> {
@@ -506,6 +507,10 @@ fn probe_core(candidate: &OsStr, mode: &str) -> Result<Option<String>, String> {
 fn core_probe_result(out: &Output) -> Result<Option<String>, String> {
     if out.status.code() == Some(3) {
         return Ok(None);
+    }
+    let detail = decode_output(&out.stderr);
+    if out.status.code() == Some(4) && detail.starts_with("Configured WSL core ") {
+        return Err(detail.trim().to_owned());
     }
     require_success(out, "Cannot reach the selected WSL distribution")?;
     let text = decode_output(&out.stdout);
@@ -1004,7 +1009,8 @@ mod tests {
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let core = bin.join("hc");
-        std::fs::write(&core, "#!/bin/sh\nprintf 'hc 0.1.0\\n'\n").unwrap();
+        let core_marker = root.join("core-ran");
+        std::fs::write(&core, "#!/bin/sh\nprintf ran > \"$CORE_MARKER\"\nprintf 'hc 0.1.0\\n'\n").unwrap();
         std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
         let probe = |configured: &str, shell: &Path| {
             Command::new("/bin/sh")
@@ -1013,6 +1019,7 @@ mod tests {
                 .env("SHELL", shell)
                 .env("PATH", "/nonexistent")
                 .env("PROBE_CORE", &core)
+                .env("CORE_MARKER", &core_marker)
                 .output()
                 .unwrap()
         };
@@ -1042,15 +1049,19 @@ mod tests {
                 .trim_end_matches('\n'),
             core.to_str().unwrap()
         );
-        // A configured executable that isn't hc must not prevent usual-dir discovery.
+        // A bad configured core is an error, even when another core is discoverable.
         let fake = root.join("not hc");
-        std::fs::write(&fake, "#!/bin/sh\necho other\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\necho probe-failed >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            probe(fake.to_str().unwrap(), Path::new("/bin/false"))
-                .status
-                .success()
-        );
+        let discovery_marker = root.join("discovery-ran");
+        std::fs::write(&login, format!("#!/bin/sh\nprintf ran > '{}'\nprintf '%s\\n' \"$PROBE_CORE\"\n", discovery_marker.display())).unwrap();
+        std::fs::remove_file(&core_marker).unwrap();
+        let out = probe(fake.to_str().unwrap(), &login);
+        let error = core_probe_result(&out).unwrap_err();
+        assert!(error.contains(fake.to_str().unwrap()));
+        assert!(out.stdout.is_empty());
+        assert!(!discovery_marker.exists());
+        assert!(!core_marker.exists());
         // A Windows core left in settings must be skipped, without even running it.
         let windows = root.join("hc.ExE");
         let marker = root.join("host-was-run");
@@ -1064,20 +1075,16 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&windows, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = probe(windows.to_str().unwrap(), Path::new("/bin/false"));
-        assert!(out.status.success());
-        assert_eq!(
-            String::from_utf8(out.stdout)
-                .unwrap()
-                .trim_end_matches('\n'),
-            core.to_str().unwrap()
-        );
+        assert!(core_probe_result(&out).is_err());
+        assert!(out.stdout.is_empty());
         assert!(!marker.exists());
         // An extensionless symlink must not execute PE bytes, in either probe mode.
         std::fs::write(&windows, format!("MZ=1\nprintf ran > '{}'\necho 'hc 0.1.0'\n", marker.display())).unwrap();
         let alias = root.join("renamed hc");
         std::os::unix::fs::symlink(&windows, &alias).unwrap();
         let out = probe(alias.to_str().unwrap(), Path::new("/bin/false"));
-        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), core.to_str().unwrap());
+        assert!(core_probe_result(&out).is_err());
+        assert!(out.stdout.is_empty());
         let version = |bin: &Path| Command::new("/bin/sh")
             .args(["-c", find_core_script(), "sh"]).arg(bin).arg("version").output().unwrap();
         assert_eq!(version(&alias).status.code(), Some(3));
