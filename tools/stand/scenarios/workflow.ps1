@@ -52,11 +52,9 @@ function Assert-Mode([string]$name, [string]$mode) {
 
 function Invoke-Scenario {
     $stage = 'workflow'
-    $script:appHome = Join-Path $root "app-$stage"
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home $stage
     $seed = @{version=1; profiles=@(@{id='feature'; name='Custom features'; description='Custom description'; model='fixture/model'; thinking='medium'; systemPromptMode='append'; systemPrompt='Keep this custom instruction.'})}
-    Save-Json "app-$stage/workflow.json" $seed
+    Save-Json "profile/home/app-$stage/workflow.json" $seed
     $null = Start-FixtureApp $stage
     Select-Fixture
 
@@ -125,7 +123,7 @@ function Invoke-Scenario {
     $null = Stop-StandApp
 
     # An empty file is distinct from a missing file: the latter implicitly loads defaults.
-    Save-Json "app-$stage/workflow.json" @{version=1; profiles=@()}
+    Save-Json "profile/home/app-$stage/workflow.json" @{version=1; profiles=@()}
     $null = Start-FixtureApp "$stage-empty"
     Select-Fixture
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}

@@ -2467,7 +2467,10 @@ const INLINE_TOKEN_TYPES: &str = r#"
   }
 "#;
 
-const BASE: &str = r#"  /** A row. */
+const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested in a virtual list item. */
+  export const supports_nested_scroll_reveal: true;
+
+  /** A row. */
   export function h_flex(): NativeElement;
   /** A column. */
   export function v_flex(): NativeElement;

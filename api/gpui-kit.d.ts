@@ -20759,6 +20759,9 @@ declare module "gpui-base" {
     hovered: boolean;
     bounds: { x: number; y: number; width: number; height: number };
   }
+  /** Whether scroll_to_item reveals a scroll area nested in a virtual list item. */
+  export const supports_nested_scroll_reveal: true;
+
   /** A row. */
   export function h_flex(): NativeElement;
   /** A column. */

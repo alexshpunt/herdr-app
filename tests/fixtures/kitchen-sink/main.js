@@ -61,6 +61,7 @@ import {
   h_virtual_list,
   ScrollHandle,
   VirtualListScrollHandle,
+  supports_nested_scroll_reveal,
   InputState,
   Input,
   NumberInput,
@@ -510,6 +511,7 @@ export default class KitchenSink extends View {
     void shared("ks-key");
     void env("HOME");
     void frameStats();
+    if (supports_nested_scroll_reveal !== true) throw new Error("Nested scroll reveal capability missing");
     void folderPickerSupportsDirectory();
     void finishedHelpers();
     void helperRelationsRevision();

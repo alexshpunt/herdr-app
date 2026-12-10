@@ -64,7 +64,7 @@ function Initialize-Fixture {
     $envMap.TEMP = Join-Path $root 'profile/tmp'
     $envMap.TMP = $envMap.TEMP
     $envMap.HERDR_APP_ID = $Id
-    $envMap.HERDR_APP_HOME = Join-Path $root 'app'
+    $envMap.HERDR_APP_HOME = Join-Path $envMap.HOME 'app'
     $envMap.HC_SESSION = $session
     $envMap.HC_NO_REGISTRY_ENV = '1'
     $envMap.PI_OFFLINE = '1'
@@ -305,6 +305,9 @@ function Remove-OwnTerminals {
 # Extracts the pinned plugins archive into the App home and writes settings, layout and the shared keys the scenario
 # asks for (Get-HomeShared).
 function Prepare-Home([string]$phase) {
+    $homeName = "profile/home/app-$phase"
+    $script:appHome = Join-Path $root $homeName
+    $envMap.HERDR_APP_HOME = $script:appHome
     $pin = Read-Json (Join-Path $standHome "plugins\$PluginsName.archive.json")
     if ($pin.commit -cnotmatch '^[a-f0-9]{40}$' -or $pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid archive pin' }
     $archiveFile = Join-Path $standHome "plugins\$PluginsName.tar.gz"
@@ -329,7 +332,6 @@ function Prepare-Home([string]$phase) {
     $layout = Read-Json (Join-Path $source 'layouts/personal.json')
     $work = $layout.children | Where-Object id -eq 'work-area'
     $work.children = @($work.children | Where-Object id -ne 'paste-composer-capability')
-    $homeName = Split-Path -Leaf $appHome
     Save-Json "$homeName/layouts/personal.json" $layout
     Save-Json "$homeName/settings.json" $settings
     Save-Json "$homeName/machines.json" @{}

@@ -1317,6 +1317,7 @@ pub(crate) mod exports {
         "VirtualListScrollHandle",
         "TextViewScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -7601,6 +7602,7 @@ globalThis.__gpui = (() => {
       const handle = __text_view_scroll_new();
       return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
     } },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group

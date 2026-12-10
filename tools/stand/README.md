@@ -25,6 +25,8 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 
 Run the stand inside an admitted `native-check` job on ZinPC. The runner supplies its private desktop, scratch directories, and leased snapshot cache. Prepare the Pi source bundles on the controller as described in [profile/README.md](profile/README.md), and provide them to the job with the pinned plugins archive.
 
+When selecting source paths for `native-check`, stage both `--path tools/stand` and `--path defaults/frame/settings`. The latter contains the Settings specimen installed for typography scenarios; `stand.sh install` requires it for every scenario. The prepared Pi bundles and pinned plugins archive are separate inputs, not repository source paths.
+
 ```bash
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
 export HERDR_STAND_APP_COMMIT=<full-app-commit>
@@ -36,7 +38,7 @@ bash tools/stand/stand.sh plugins main <plugins-commit> /path/to/herdr-app-plugi
 bash tools/stand/stand.sh run <run-id> smoke main
 ```
 
-The job requests the App and Core CI artifacts from the runner's cache. Pi and extension versions are named by `snapshot.json` in the bundles; set `HERDR_STAND_SNAPSHOT` to select another snapshot file. Cache entries are shared and read-only; each run has its own App home, Pi profiles, Core state, and Core session named for the run ID. The Windows worker joins the runner's desktop rather than creating another one.
+The job requests the App and Core CI artifacts from the runner's cache. Pi and extension versions are named by `snapshot.json` in the bundles; set `HERDR_STAND_SNAPSHOT` to select another snapshot file. Cache entries are shared and read-only; each run has its own App homes under `profile/home/app-<stage>`, Pi profiles, Core state, and Core session named for the run ID. Keeping each App home inside the private HOME lets mods read its data through the App's home-scoped file capabilities. The Windows worker joins the runner's desktop rather than creating another one.
 
 A run ID is 6–32 lowercase letters, digits and dashes. `-light` selects the light theme. The result is `stand/result.json` under `PI_NATIVE_RESULT_DIR`, alongside screenshots and worker logs; the native runner can return these with `--results`. Check its `code`, not only the launch receipt. The result includes cache hit/miss and CI run records, snapshot identities, timings and screenshots. `requestedSnapshot` records the selected Pi and extension pins even if preparation fails; it is null if the snapshot file could not be read. App and Core commit fields also record the requested commits when a worker fails before reporting its artifact identities. Scenarios run on separate desktops.
 
