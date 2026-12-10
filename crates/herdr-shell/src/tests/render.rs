@@ -6912,7 +6912,7 @@ import { View } from "gpui-kit";
 
 export default class Panel extends View {
   init(_props, cx) {
-    this.task = cx.spawn(async () => {});
+    this.task = cx.spawn(async () => { await new Promise(() => {}); });
   }
   render() {
     return "started";
