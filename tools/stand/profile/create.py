@@ -53,7 +53,7 @@ def clean_environment(root: Path) -> dict[str, str]:
 def make_session(root: Path) -> dict[str, str]:
     session_id = str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-    cwd = str(root / 'home')
+    cwd = str((root / 'home' if os.name == 'nt' else root.parent / 'home') / 'Workbench')
     session = root / 'synthetic-session.jsonl'
     records = [
         {'type': 'session', 'version': 3, 'id': session_id, 'timestamp': timestamp, 'cwd': cwd},
@@ -140,7 +140,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     receipt = {'version': 1, 'installSeconds': time.monotonic() - started, 'piVersion': PI_VERSION, 'pierdrRevision': PIERDR_REVISION,
                'orchestrationRevision': app_revision, 'curated': install_receipt['packages'],
                'session': make_session(root), 'agentDir': str(root / 'agent'),
-               'piEntrypoint': str(runtime / 'node_modules/@earendil-works/pi-coding-agent/dist/cli.js')}
+               'piEntrypoint': str(runtime / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')}
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(receipt))
 
