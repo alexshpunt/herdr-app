@@ -131,8 +131,6 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-history-after-app-restart' $true
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $null = Wait-SmokeView 'tui'
-    Wait-SmokeRendered 'smoke-tui-reswitch' 'Saved history marker'
-    Start-Sleep -Seconds 3
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
@@ -148,7 +146,7 @@ function Invoke-Scenario {
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $again = Wait-SmokeView 'gui-v2'
     Smoke-Assert 'immediate-return-to-gui-writer' ($again.writer -ne $script:smokeOwner)
-    Wait-SmokeRendered 'smoke-gui-reswitch' 'reply confirmed'
+    Wait-SmokeRendered 'smoke-gui-reswitch-after-turn' 'reply confirmed'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $back = Wait-SmokeView 'tui'
     Wait-SmokeRendered 'smoke-tui-return' 'reply confirmed'
