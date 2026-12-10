@@ -25,6 +25,8 @@ On ZinPC, in WSL, from a checkout of this folder:
 
 ```bash
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
+# Optional: use the Stereo kit's real-size synthetic history for smoke.
+export HERDR_STAND_SESSION_SIZE=large
 bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
 bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
 export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows

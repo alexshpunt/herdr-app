@@ -51,7 +51,7 @@ def clean_environment(root: Path) -> dict[str, str]:
     return env
 
 
-def make_session(root: Path) -> dict[str, str]:
+def make_session(root: Path, stereo: Path, runtime: Path, env: dict[str, str], size: str) -> dict[str, str]:
     session_id = str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     cwd = str((root / 'home' if os.name == 'nt' else root.parent / 'home') / 'Workbench')
@@ -68,7 +68,30 @@ def make_session(root: Path) -> dict[str, str]:
                      'stopReason': 'stop', 'timestamp': 0}},
         {'type': 'session_info', 'id': '00000003', 'parentId': '00000002', 'timestamp': timestamp, 'name': 'Stand smoke'},
     ]
-    session.write_text(''.join(json.dumps(record) + '\n' for record in records), encoding='utf-8')
+    if size != 'short':
+        # Run the pinned generator under Pi's runtime so Node resolves its Pi dependency.
+        with tempfile.TemporaryDirectory(dir=runtime) as temporary:
+            generator = Path(temporary)
+            (generator / 'scripts').mkdir()
+            (generator / 'test/fixtures').mkdir(parents=True)
+            shutil.copy(stereo / 'scripts/generate-session.ts', generator / 'scripts')
+            shutil.copy(stereo / 'test/fixtures/big-session.ts', generator / 'test/fixtures')
+            output = subprocess.check_output(['node', '--experimental-strip-types', str(generator / 'scripts/generate-session.ts'),
+                                              size, str(root / 'generated'), cwd], env=env, text=True, timeout=600)
+        generated = json.loads(output)
+        source = Path(generated['file'])
+        with source.open(encoding='utf-8') as stream:
+            header = json.loads(next(stream))
+            last = header
+            for line in stream:
+                last = json.loads(line)
+        session_id = header['id']
+        records[1]['parentId'] = last.get('id')
+        shutil.move(str(source), session)
+        with session.open('a', encoding='utf-8') as stream:
+            stream.write(''.join(json.dumps(record) + '\n' for record in records[1:]))
+    else:
+        session.write_text(''.join(json.dumps(record) + '\n' for record in records), encoding='utf-8')
     return {'id': session_id, 'path': str(session), 'markerId': '00000002'}
 
 
@@ -80,7 +103,7 @@ def fetch_checkout(bundle: Path, revision: str, checkout: Path, env: dict[str, s
     run(['git', '-C', str(checkout), 'fetch', '--quiet', str(bundle), 'refs/heads/snapshot'], env=env)
 
 
-def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> None:
+def create(root: Path, app_source: Path, app_revision: str, bundles: Path, session_size: str) -> None:
     if not root.is_absolute() or root.name != 'profile' or not re.fullmatch(r'run-[a-z0-9][a-z0-9-]{5,31}', root.parent.name):
         raise ValueError('Profile must be an absolute run-<id>/profile path')
     if not re.fullmatch(r'[0-9a-f]{40}', app_revision):
@@ -159,7 +182,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     receipt = {'version': 1, 'installSeconds': time.monotonic() - started, 'piVersion': PI_VERSION, 'pierdrRevision': PIERDR_REVISION,
                'orchestrationRevision': app_revision, 'curated': curated,
                'stereoOverride': {'pierdrRevision': pierdr_stereo_revision, 'effectiveRevision': STEREO_REVISION},
-               'session': make_session(root), 'agentDir': str(root / 'agent'),
+               'session': make_session(root, stereo, runtime, env, session_size), 'agentDir': str(root / 'agent'),
                'piEntrypoint': str(runtime / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')}
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(receipt))
@@ -170,8 +193,9 @@ def main() -> None:
     for arg in ('root', 'app-source', 'bundles'):
         parser.add_argument('--' + arg, type=Path, required=True)
     parser.add_argument('--app-revision', required=True)
+    parser.add_argument('--session-size', choices=('short', 'small', 'large', 'huge'), default='short')
     args = parser.parse_args()
-    create(args.root, args.app_source.resolve(), args.app_revision, args.bundles.resolve())
+    create(args.root, args.app_source.resolve(), args.app_revision, args.bundles.resolve(), args.session_size)
 
 
 if __name__ == '__main__':
