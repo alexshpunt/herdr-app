@@ -3,6 +3,35 @@
 . (Join-Path $PSScriptRoot 'smoke.ps1')
 $script:RunSwitchSmoke = ${function:Invoke-Scenario}
 $script:OriginalAppDo = ${function:Invoke-AppDo}
+$script:OriginalPrepareHome = ${function:Prepare-Home}
+
+# Install the actual pane from the selected Pierdr source snapshot into this disposable home.
+# The stand still supplies its own plugins, layout shell, Stereo mod and synthetic Pi profile.
+function Prepare-Home([string]$phase) {
+    & $script:OriginalPrepareHome $phase
+    $source = Join-Path $root 'snapshots/installer/source/mods/pierdr-pane'
+    if (!(Test-Path -LiteralPath (Join-Path $source 'reload-notice.js') -PathType Leaf)) {
+        throw 'Selected Pierdr snapshot does not contain the candidate reload notice'
+    }
+    $dest = Join-Path $appHome 'mods/pierdr-pane'
+    if (Test-Path -LiteralPath $dest) { throw 'Fixture unexpectedly already contains pierdr-pane' }
+    Copy-Item -LiteralPath $source -Destination $dest -Recurse
+    $layout = Read-Json (Join-Path $appHome 'layouts/personal.json')
+    $workArea = @($layout.children | Where-Object id -ceq 'work-area')
+    $workTop = @($workArea.children | Where-Object id -ceq 'work-top')
+    $work = @($workTop.children | Where-Object id -ceq 'work')
+    $body = @($work.children | Where-Object id -ceq 'work-body')
+    $main = @($body.children | Where-Object id -ceq 'main')
+    if ($workArea.Count -ne 1 -or $workTop.Count -ne 1 -or $work.Count -ne 1 -or $body.Count -ne 1 -or $main.Count -ne 1) {
+        throw 'Personal layout has an unexpected pane structure'
+    }
+    $main[0].content.pane.header.content.mod = 'pierdr-pane'
+    Save-Json "$(Split-Path -Leaf $appHome)/layouts/personal.json" $layout
+    $profile = Read-Json (Join-Path $root 'profile/receipt.json')
+    Save-Json "$phase-pierdr-pane.json" @{revision=$profile.pierdrRevision;
+        mainSha256=(Get-FileHash -LiteralPath (Join-Path $dest 'main.js')).Hash.ToLowerInvariant();
+        noticeSha256=(Get-FileHash -LiteralPath (Join-Path $dest 'reload-notice.js')).Hash.ToLowerInvariant()}
+}
 $script:SwitchAttempt = 0
 
 function Save-SwitchState([string]$name) {
@@ -29,6 +58,71 @@ function Invoke-AppDo([string]$Name, $Value=@{}, [int]$TimeoutMs=25000) {
     }
 }
 
+# `working` below is the shared fixture's deterministic status extension, not a held model turn.
+# Full frames and notice/button bounds let the reviewer crop the real mod without changing its rendering.
+function Capture-NoticeMatrix {
+    $notice = @{id="pierdr-reload-notice-$script:smokePane"}
+    $action = @{id="pierdr-reload-action-$script:smokePane"}
+    $dismiss = @{id="pierdr-reload-dismiss-$script:smokePane"}
+    $mode = @{id="pierdr-gui-v2-$script:smokePane"}
+    # A synthetic unsent draft must survive Focus Pi; the action must not submit or replace it.
+    $null = Invoke-AppDo 'pane.focus' @{pane=$script:smokePane}
+    $null = Invoke-AppDo 'ui.key' @{text='Unsent lantern draft'; settle_ms=250}
+    Wait-SmokeRendered 'notice-draft-before' 'Unsent lantern draft'
+    foreach ($width in @(1860, 980)) {
+        $tag = if ($width -eq 1860) { 'wide' } else { 'narrow' }
+        $null = Invoke-AppDo 'window.resize' @{width=$width; height=1020}
+        $null = Wait-UiElement $notice 'stable' 15000
+        $noticeElement = Get-UiElement $notice
+        $expandedRows = (Smoke-Record).rows
+        $null = Save-StandShot "notice-$tag-idle" @{notice=$noticeElement; rows=$expandedRows}
+
+        $null = Invoke-UiHover $action 250
+        $null = Save-StandShot "notice-$tag-action-hover" @{notice=(Get-UiElement $notice)}
+        $null = Invoke-UiHover $dismiss 250
+        $null = Save-StandShot "notice-$tag-dismiss-hover" @{notice=(Get-UiElement $notice)}
+        $null = Invoke-UiClick $dismiss
+        $null = Wait-UiElement $notice 'absent' 10000
+        $restored = Wait-For 'terminal rows restored after notice dismissal' {
+            $rows = (Smoke-Record).rows
+            if ($rows -gt $expandedRows) { $rows }
+        } 15
+        $null = Save-StandShot "notice-$tag-dismissed" @{mode=(Get-UiElement $mode); rows=$restored}
+        $null = Invoke-UiClick $mode
+        $null = Wait-UiElement $notice 'stable' 10000
+        $null = Wait-For 'terminal rows reduced when notice returns' { (Smoke-Record).rows -eq $expandedRows } 15
+        Smoke-Assert "notice-$tag-terminal-rows-recover" ($restored -gt $expandedRows)
+
+        Set-AgentState 'smoke' 'working'
+        $null = Wait-For 'busy notice rendered' {
+            $element = Get-UiElement $notice
+            if ($element -and $element.label -like '*finishes*') { $element }
+        } 15
+        $null = Save-StandShot "notice-$tag-busy-synthetic-status" @{notice=(Get-UiElement $notice)}
+        Set-AgentState 'smoke' 'idle'
+        $null = Wait-For 'idle notice rendered' {
+            $element = Get-UiElement $notice
+            if ($element -and $element.label -notlike '*finishes*') { $element }
+        } 15
+
+        # GUI v1 is a real view of the same synthetic Pi. The notice action must bring it to TUI.
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui'}
+        $null = Wait-For 'GUI v1 pane' {
+            $world = Invoke-App @('ls') | ConvertFrom-Json
+            $found = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
+                Where-Object { $_.pane -ceq $script:smokePane -and $_.view -ceq 'gui' })
+            $found.Count -eq 1
+        } 20
+        $null = Wait-UiElement $notice 'stable' 15000
+        $null = Save-StandShot "notice-$tag-gui-v1" @{notice=(Get-UiElement $notice)}
+        $null = Invoke-UiClick $action
+        $null = Wait-SmokeView 'tui'
+        Wait-SmokeRendered "notice-$tag-draft-after-focus" 'Unsent lantern draft'
+        Invoke-SmokeVerifier 'no'
+        Smoke-Assert "notice-$tag-focus-opens-tui-without-sending" $true
+    }
+}
+
 function Invoke-Scenario {
     if (!$Id.EndsWith('-old')) {
         & $script:RunSwitchSmoke
@@ -52,7 +146,7 @@ function Invoke-Scenario {
     $created = Core-Rpc 'terminal.run' @{on=$peerName; cwd=$realPi.work; name='smoke'; keep=$true;
         no_parent=$true; no_notify=$true; labels=$labels;
         argv=@($realPi.pi,$realPi.cli,'--offline','--session',$realPi.sessionFile,'--no-builtin-tools','--no-skills','--no-prompt-templates',
-            '--provider','stand','--model',$realPi.model,'--thinking','off')}
+            '--provider','stand','--model',$realPi.model,'--thinking','off','--extension',(New-FixtureStateExtension 'smoke'))}
     $script:targets.smoke = @{address=$created.address; tab='tb-smoke'}
     Save-Json 'targets.json' $script:targets
     $original = Wait-For 'real saved Pi ready' {
@@ -88,4 +182,5 @@ function Invoke-Scenario {
     Wait-SmokeRendered 'switch-old-retained' 'Saved history marker'
     Invoke-SmokeVerifier 'no'
     Smoke-Assert 'old-pi-and-session-retained' $true
+    Capture-NoticeMatrix
 }
