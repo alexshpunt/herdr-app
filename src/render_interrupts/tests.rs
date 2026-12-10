@@ -298,7 +298,16 @@ fn same_home_processes_rotate_complete_json_records_under_the_cap() {
 
 #[gpui::test]
 fn a_single_interrupted_render_retries_without_an_external_event(cx: &mut TestAppContext) {
-    use gpui::IntoElement as _;
+    struct Holder(gpui::Entity<herdr_shell::ShellRoot>);
+    impl gpui::Render for Holder {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.0.clone()
+        }
+    }
 
     let home = TestHome::new();
     fs::write(
@@ -322,18 +331,13 @@ fn a_single_interrupted_render_retries_without_an_external_event(cx: &mut TestAp
     let root = visual
         .update(|window, app| runtime.try_load(&home.0, window, app))
         .unwrap();
-    let draw = |visual: &mut VisualTestContext| {
-        let root = root.clone();
-        visual.draw(
-            gpui::Point::default(),
-            gpui::size(gpui::px(400.), gpui::px(300.)),
-            move |_, _| root.into_any_element(),
-        );
-    };
-    draw(&mut visual);
+    visual.update(|window, app| {
+        window.replace_root(app, |_, _| Holder(root));
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
     assert_eq!(runtime.read_metrics().script_renders(), 1);
     visual.run_until_parked();
-    draw(&mut visual);
+    visual.update(|window, app| window.draw(app).clear(app));
     assert_eq!(
         runtime.read_metrics().script_renders(),
         2,
