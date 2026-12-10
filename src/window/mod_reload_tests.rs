@@ -1,4 +1,5 @@
 #[test]
+#[ignore = "flaky on Windows CI: watcher revision/event race, https://github.com/alexshpunt/herdr-app/actions/runs/48631668488/job/149467293019"]
 fn opening_a_new_mod_does_not_replay_its_pending_creation_events() {
     in_own_process("pending_mod_creation");
 }

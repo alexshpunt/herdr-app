@@ -120,14 +120,19 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     }
     let mut element = element;
     let handle = if let Some(owned) = owned {
-        if let Some(index) = owned.pending.take() {
+        if owned.pending.get().is_some() {
             let requested = owned.handle.clone();
-            // Native scrolling needs the viewport and overflow from a completed layout.
+            let pending = owned.pending.clone();
+            // A virtual list may materialize an item just to measure it, without
+            // prepainting it. Only a prepainted instance may consume the request.
             element = element.on_prepaint(move |_, window, _| {
-                window.on_next_frame(move |window, _| {
-                    requested.scroll_to_item(index);
-                    window.refresh();
-                });
+                if let Some(index) = pending.take() {
+                    // Native scrolling needs the viewport and overflow from a completed layout.
+                    window.on_next_frame(move |window, _| {
+                        requested.scroll_to_item(index);
+                        window.refresh();
+                    });
+                }
             });
         }
         shared_scroll_position(identity, window, cx).update(cx, |shared, _| {
