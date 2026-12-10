@@ -100,24 +100,16 @@ cmd_run() {
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
     [[ -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
-    [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
-    check_installed
-    # Refresh the scripts used by this run, rather than silently retaining an older install.
-    for dest in "$wslhome/scripts" "$win/scripts"; do
-        cp -r -- "$src/profile/." "$dest/profile/"
-        cp -r -- "$src/provider/." "$dest/provider/"
-        cp -- "$src/scenarios/$scenario.provider.json" "$dest/scenarios/$scenario.provider.json"
-    done
+    [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name: $plugins"
     local runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
-    [[ -f $win/plugins/$plugins.tar.gz && -f $win/plugins/$plugins.archive.json ]] || die "no plugins archive $plugins: run stand.sh plugins"
-    printf '%s  %s\n' "$(jq -er '.sha256' "$win/plugins/$plugins.archive.json")" "$win/plugins/$plugins.tar.gz" | sha256sum --status -c - || die 'plugins archive does not match its pin'
-    [[ -f '/mnt/c/Program Files/nodejs/node.exe' ]] || die 'Node.js is missing on Windows'
+    # Never overwrite an earlier run's result, even if a run ID is reused.
     local f
     for f in "$runs/$run.result.json" "$runs/$run.worker.json" "$runs/run-$run" "$root"; do
         [[ ! -e $f ]] || die "already used: $f"
     done
     [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
+    mkdir -p -- "$runs"
     RUN_STARTED=$SECONDS
     RUN_SCENARIO=$scenario
     RUN_PLUGINS=$plugins
@@ -126,6 +118,17 @@ cmd_run() {
     trap 'cleanup "$run"' EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
+    [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
+    check_installed
+    # Refresh the scripts used by this run, rather than silently retaining an older install.
+    for dest in "$wslhome/scripts" "$win/scripts"; do
+        cp -r -- "$src/profile/." "$dest/profile/"
+        cp -r -- "$src/provider/." "$dest/provider/"
+        cp -- "$src/scenarios/$scenario.provider.json" "$dest/scenarios/$scenario.provider.json"
+    done
+    [[ -f $win/plugins/$plugins.tar.gz && -f $win/plugins/$plugins.archive.json ]] || die "no plugins archive $plugins: run stand.sh plugins"
+    printf '%s  %s\n' "$(jq -er '.sha256' "$win/plugins/$plugins.archive.json")" "$win/plugins/$plugins.tar.gz" | sha256sum --status -c - || die 'plugins archive does not match its pin'
+    [[ -f '/mnt/c/Program Files/nodejs/node.exe' ]] || die 'Node.js is missing on Windows'
     printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
     mkdir -p -- "$runs/run-$run" "$root/core"
     local cache_started=$SECONDS app_snapshot core_snapshot app_revision
@@ -192,7 +195,7 @@ cleanup() {
         jq -n --arg id "$run" --arg scenario "$RUN_SCENARIO" --arg plugins "$RUN_PLUGINS" --arg app "$HERDR_STAND_APP_COMMIT" --arg core "$HERDR_STAND_CORE_COMMIT" --argjson cache "$cache" --argjson code "$status" --argjson totalSeconds "$((SECONDS-RUN_STARTED))" \
             '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, app:{commit:$app}, core:{commit:$core}, cache:$cache, totalSeconds:$totalSeconds, stage:"prepare"}' > "$RUN_RESULTS/$run.result.json"
     fi
-    python3 "$wslhome/scripts/profile/result.py" "$RUN_RESULTS/$run.result.json" \
+    python3 "$src/profile/result.py" "$RUN_RESULTS/$run.result.json" \
         "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
     if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
         mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
