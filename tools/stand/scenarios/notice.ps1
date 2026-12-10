@@ -8,6 +8,7 @@ function Get-NoticeSwitchDiagnostic {
     @{state=$record.state; pid=$record.pid; view=$record.labels.'herdr.view';
         rpcPresent=[bool]$record.labels.'herdr.rpc'; transition=[bool]$record.labels.'herdr.rpc.transition';
         rpcError=[bool]$record.labels.'herdr.rpc.error'; piPid=$pi.pid;
+        targetPresent=[bool]$record.labels.'pierdr.target'; bridgePresent=[bool]$record.labels.'herdr.stereo.bridge';
         sessionMatches=($null -ne $pi -and $pi.session -ceq $realPi.session)}
 }
 
@@ -48,6 +49,7 @@ export default function(pi) {
 
     $labels = @{$fixtureTag=$Id; 'fixture.slot'='smoke'; 'herdr.seen'='0';
         'herdr.space'='sp-smoke'; 'herdr.tab'='tb-smoke'}
+    $started = [Diagnostics.Stopwatch]::StartNew()
     $created = Core-Rpc 'terminal.run' @{on=$peerName; cwd=$realPi.work; name='notice'; keep=$true;
         no_parent=$true; no_notify=$true; labels=$labels;
         argv=@($realPi.pi,$realPi.cli,'--offline','--session',$realPi.sessionFile,'--no-builtin-tools',
@@ -63,6 +65,8 @@ export default function(pi) {
         }
     } 60
     $script:smokeOwner = $original.pid
+    $started.Stop()
+    Save-Json 'notice-pi-startup.json' @{seconds=$started.Elapsed.TotalSeconds; terminal=(Get-NoticeSwitchDiagnostic)}
     Select-Fixture
     $placement = Wait-For 'synthetic Pi pane' {
         $world = Invoke-App @('ls') | ConvertFrom-Json
@@ -93,6 +97,7 @@ export default function(pi) {
     } catch {
         $switchError = "$_"
         Save-Json 'notice-switch-error.json' @{error=$switchError; terminal=(Get-NoticeSwitchDiagnostic)}
+        try { Save-Json 'notice-pi-screen.json' (Core-Json @('read',$created.address,'--lines','100')) } catch { }
         try { $null = Save-StandShot 'notice-switch-unknown' } catch { }
         if ($switchError -notmatch '"outcome"\s*:\s*"unknown"') { throw }
     }
