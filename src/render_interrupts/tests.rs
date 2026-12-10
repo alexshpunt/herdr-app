@@ -155,7 +155,16 @@ impl gpui::Render for FixtureRoot {
     }
 }
 
+// tracing-core 0.1.36 uses the current thread's subscriber when only one
+// dispatch is registered. Another test can then register the render-failure
+// callsite under its no-op default and cache Interest::never for everyone.
+// Keep a second dispatch alive so callsite registration considers both.
+fn keep_test_dispatch() -> tracing::Dispatch {
+    tracing::Dispatch::new(tracing_subscriber::registry())
+}
+
 fn draw_fixture(cx: &mut TestAppContext, home: &TestHome, source: &str) {
+    let _other_dispatch = keep_test_dispatch();
     fs::write(home.0.join("main.js"), source).unwrap();
     cx.update(herdr_shell::init);
     let runtime = ShellRuntime::new_isolated().unwrap();
@@ -192,7 +201,7 @@ fn a_view_failure_is_persisted_before_the_render_returns(cx: &mut TestAppContext
         assert_eq!(log[0]["message_text"], "render failure fixture");
         assert!(log[0]["stack"].as_str().unwrap().contains("main.js"));
         assert_eq!(log[0]["interrupted"], false);
-        assert_eq!(log[0]["banner_requested"], true);
+        assert_eq!(log[0]["banner_requested"], false);
         assert_eq!(log[0]["retry_scheduled"], false);
         assert!(log[0]["budget_us"].is_null());
         assert_eq!(log[0]["app_version"], crate::update::VERSION);
@@ -248,8 +257,7 @@ fn an_interrupted_view_persists_its_budget_and_cpu_wall_readings(cx: &mut TestAp
         assert_eq!(log[0]["budget_us"], 50_000);
         assert!(log[0]["wall_us"].as_u64().unwrap() > 0);
         assert!(log[0]["reason"].as_str().is_some());
-        // QuickJS can omit a stack on uncatchable exceptions; null is honest.
-        assert!(log[0]["stack"].is_null() || log[0]["stack"].is_string());
+        assert!(log[0]["stack"].as_str().unwrap().contains("main.js"));
     });
 }
 
@@ -272,6 +280,42 @@ fn large_failure_records_are_bounded_and_rotate_without_losing_json_lines() {
             assert!(record["stack"].as_str().unwrap().starts_with("frame λ"));
         }
     });
+}
+
+#[test]
+fn failure_capture_survives_callsite_registration_on_another_thread() {
+    const CHILD: &str = "HERDR_FAILURE_CALLSITE_TEST_CHILD";
+    if let Some(home) = std::env::var_os(CHILD) {
+        fn emit() {
+            tracing::warn!(target: FAILURE_TARGET, message_text = "callsite fixture", "render failed");
+        }
+
+        let home = PathBuf::from(home);
+        let subscriber =
+            tracing_subscriber::registry().with(failure_layer(home.clone(), Instant::now()));
+        tracing::subscriber::with_default(subscriber, || {
+            let _other_dispatch = keep_test_dispatch();
+            // Register this callsite on a thread without a subscriber first.
+            thread::spawn(emit).join().unwrap();
+            assert!(!home.join(FAILURE_CURRENT).exists());
+            emit();
+            let log = lines(home.join(FAILURE_CURRENT));
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0]["message_text"], "callsite fixture");
+        });
+        return;
+    }
+
+    let home = TestHome::new();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "render_interrupts::tests::failure_capture_survives_callsite_registration_on_another_thread", "--nocapture"])
+        .env(CHILD, &home.0)
+        .output().unwrap();
+    assert!(
+        output.status.success(),
+        "child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

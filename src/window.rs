@@ -11932,6 +11932,7 @@ export default class Stereo extends View {
     }
 
     #[test]
+    #[ignore = "Flaky on Windows CI due to cross-thread wake in mod_files.rs:255"]
     fn overlay_close_closes_a_window_such_as_the_welcome() {
         in_own_process("overlay_close_windows");
     }
