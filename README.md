@@ -171,9 +171,11 @@ Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks g
 
 ### Contributing to the fork
 
+Build public code in CI, not on the native test machine. For Windows App or Core checks, fetch their GitHub Actions branch artifacts on the controller using the remote-machines skill's fetch-build, then pass the verified files to native-check; use the test machine for interactive tests and private work.
+
 Merge work into `develop`, not `master`. The `windows build` workflow produces a `windows-build` artifact for each develop commit. Before a release, run the **ZinPC check**: the pi-agent-skills runner (`native-check` with `fetch-build`) runs the check from `tools/stand` on that exact commit's artifact. After it passes, the project manager, using the `alexshpunt-clanker` GitHub App, promotes that checked SHA by a fast-forward only: `git push origin <checked-develop-sha>:master`. Never squash, rebase or add a merge commit for promotion; nothing else moves `master`. The master push publishes the release offered by App Update. Checking that the SHA is the one tested is procedural: the App's update-rule bypass does not enforce it.
 
-Run Rust checks on the worker and stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
+Stop any local Rust analyzer you started when no longer needed. For a Linux build or test, use the toolchain and CI dependencies above. If another Zig is on PATH, point `ZIG` at Zig 0.16.0. Budget at least 13 GiB of additional build artifacts even in an existing checkout, with at least 10 GiB still free afterward. If space is short, reclaim your own build output or use CI instead.
 
 To verify a change to the Plannotator integration, install its dependencies in each checkout and run its checks:
 
