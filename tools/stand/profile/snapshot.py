@@ -44,7 +44,23 @@ def install(kind: str, version: str, source: Path | None, output: Path) -> None:
         assert source is not None
         shutil.copytree(source, output, dirs_exist_ok=True)
         manifest = json.loads((output / 'package.json').read_text(encoding='utf-8'))
-        if any(manifest.get(key) for key in ('dependencies', 'optionalDependencies')):
+        gui = output / 'gui-dependencies'
+        has_gui = gui.exists()
+        has_runtime = any(manifest.get(key) for key in ('dependencies', 'optionalDependencies'))
+        if has_gui and has_runtime:
+            raise ValueError(f'{manifest["name"]} cannot combine root and GUI dependency graphs')
+        if has_gui:
+            if not gui.is_dir() or not (gui / 'package.json').is_file() or not (gui / 'package-lock.json').is_file():
+                raise ValueError(f'{manifest["name"]} has an incomplete GUI dependency graph')
+            with tempfile.TemporaryDirectory(dir=output.parent, prefix='gui-dependencies-') as directory:
+                workspace = Path(directory)
+                shutil.copy2(gui / 'package.json', workspace / 'package.json')
+                shutil.copy2(gui / 'package-lock.json', workspace / 'package-lock.json')
+                command([npm, 'ci', '--global=false', '--omit=dev', '--omit=peer', '--include=optional',
+                         '--ignore-scripts', '--no-bin-links', '--no-audit', '--no-fund'], cwd=workspace, env=env)
+                if (workspace / 'node_modules').exists():
+                    (workspace / 'node_modules').rename(output / 'node_modules')
+        elif has_runtime:
             command([npm, 'ci', '--global=false', '--omit=dev', '--omit=peer', '--include=optional',
                      '--ignore-scripts', '--no-bin-links', '--no-audit', '--no-fund'], cwd=output, env=env)
 
@@ -102,7 +118,11 @@ def fill(kind: str, name: str, revision: str, bundles: Path) -> None:
 
 
 def cache(cache_tool: Path, kind: str, name: str, revision: str, bundles: Path) -> Path:
+    # The commit identifies both GUI manifest and lockfile. Version the Stereo
+    # fill layout so old entries without its GUI graph cannot be reused.
     key = revision if kind == 'pi' else f'{name}/{revision}'
+    if name == 'pi-stereo-view':
+        key = f'{name}-gui-v2/{revision}'
     result = subprocess.check_output([sys.executable, str(cache_tool), kind, key, '--',
                                       sys.executable, str(HERE), '_fill', kind, name, revision, str(bundles)], text=True)
     return Path(result.strip()).resolve()
@@ -198,6 +218,9 @@ def main() -> None:
     revisions = {**snapshot['extensions'], 'pierdr-target': snapshot['pierdrRevision'], 'herdr-orchestration': args.app_revision}
     extensions = {name: cache(args.cache_tool, 'ext', name, revision, bundles) for name, revision in revisions.items()}
     cache_seconds = time.monotonic() - cache_started
+    command(['node', str(HERE.parent / 'check-stereo-broker.mjs'),
+             str(extensions['pi-stereo-view'] / 'linux'),
+             str(runtime / 'linux/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')])
     args.linux_root = args.linux_root.resolve()
     args.windows_root = args.windows_root.resolve()
     assemble(args.linux_root, 'linux', runtime, extensions, snapshot, args.app_revision, args.session_size)
