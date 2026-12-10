@@ -3,7 +3,7 @@
 # It writes <run>.worker.json (stage, error) next to the run folder and exits 0 only when every check passed.
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9][a-z0-9-]{5,31}$')][string]$Id,
-    [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography','smoke')][string]$Scenario,
+    [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][string]$PdExe,
     [Parameter(Mandatory=$true)][string]$Desktop,
@@ -74,6 +74,10 @@ public static class StandWorkerJob {
 try {
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $log))
     Start-FixtureJob
+    if (!(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.ps1") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.provider.json") -PathType Leaf)) {
+        throw "Scenario or provider missing: $Scenario"
+    }
     . (Join-Path $workspace 'Stand.ps1')
     . (Join-Path $workspace 'Fixture.ps1')
     Initialize-Fixture

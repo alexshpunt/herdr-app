@@ -22,7 +22,7 @@ function Get-SelectedTab { $script:targets.smoke.tab }
 
 function Smoke-Record { Core-Rpc 'terminal.get' @{terminal=$script:targets.smoke.address} }
 
-function Wait-SmokeView([string]$view) {
+function Wait-SmokeView([string]$view, [int]$Seconds=45) {
     Wait-For "real Pi in $view on the saved session" {
         $record = Smoke-Record
         if ($record.state -cne 'live' -or !$record.keep -or $record.pid -ne $script:smokeOwner) {
@@ -42,7 +42,7 @@ function Wait-SmokeView([string]$view) {
             return @{record=$record; writer=$route.pid}
         }
         if ((!$reportedView -or $reportedView -ceq 'tui') -and !$record.labels.'herdr.rpc' -and $pi.pid -eq $script:smokeOwner) { return @{record=$record; writer=$pi.pid} }
-    } 45
+    } $Seconds
 }
 
 # TUI and message text have no stable test-surface nodes. OCR asserts the text is

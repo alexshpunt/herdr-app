@@ -30,4 +30,6 @@ Paths supplied to this command are WSL paths. The optional snapshot overrides th
 
 The native-runner cache leases immutable Pi and extension snapshots for the duration of the job. A cache entry contains separate Windows and Linux installations. The profile settings and extension entrypoints reference those snapshots; mutable home, agent, app data, temporary directory and synthetic session are private to each run. Stereo View's App mod is staged at `<run>/snapshots/app-mods`. `receipt.json` records pins, session, and absolute native `piEntrypoint` and `piBinDir` paths; the caller sets `PI_CODING_AGENT_DIR`, adds `piBinDir` to Core's PATH, and configures the fake provider. The App orchestration source must match the App artifact commit. The stand uses a dummy key for its loopback provider; it does not establish a network boundary.
 
+Set `STAND_STEREO_REVISION` to a full lowercase commit SHA before preparing sources to select a candidate Stereo revision for both profiles. Source preparation records the selected pin in `snapshot.json` and `stereo-revision.txt`. Profile creation checks any run-time override against the prepared and effective snapshot. Each profile receipt includes `stereoOverride` with `pierdrRevision` and `effectiveRevision`.
+
 `create.py` remains the older per-run, per-platform installer and is not the shared-cache path.

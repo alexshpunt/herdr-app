@@ -36,6 +36,7 @@ class ProfileContract(unittest.TestCase):
             run = root / 'run-abcdef'
             run.mkdir()
             (root / 'app-revision.txt').write_text('b' * 40, encoding='ascii')
+            (root / 'stereo-revision.txt').write_text(profile.stereo_revision(), encoding='ascii')
             with self.assertRaisesRegex(ValueError, 'does not match'):
                 profile.create(run / 'profile', root, 'a' * 40, root, 'short')
 

@@ -8,7 +8,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 
 | File | Role |
 |---|---|
-| `stand.sh` | WSL entry: `install`, `release`, `plugins`, `run`, `stop`. Starts the WSL Core, then `private-desktop.sh run` with the worker, and cleans up. |
+| `stand.sh` | WSL entry: `install`, `plugins`, `run`, `stop`. Starts the WSL Core, joins the runner's desktop with the worker, and cleans up. |
 | `worker.ps1` | Runs on the private desktop: loads the library, builds the fixture, runs the scenario, writes `<run>.worker.json`. |
 | `Stand.ps1` | The driver library (below). |
 | `Fixture.ps1` | Starts Windows and WSL Cores, real Pi agents, and an App home from a plugins archive. |
@@ -18,6 +18,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
 | `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |
+| `scenarios/notice.ps1` | Pi notifications in Stereo GUI v2, with peer and notice hover captures and App-remount replay. |
 
 ## Running
 
@@ -54,6 +55,10 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 | `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
+
+To use a different Stereo commit, set `STAND_STEREO_REVISION` before preparing sources as described in [profile/README.md](profile/README.md).
+
+A scenario is a `scenarios/<name>.ps1` file with a matching `scenarios/<name>.provider.json`. Names contain lowercase letters, digits and hyphens, beginning with a letter or digit. The stand discovers and installs these pairs automatically.
 
 ## Comparing two stands
 

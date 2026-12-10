@@ -137,6 +137,8 @@ def assemble(root: Path, platform: str, runtime: Path, extensions: dict[str, Pat
     curated = {name: {'revision': snapshot['extensions'][name], 'version': json.loads((extensions[name] / platform / 'package.json').read_text()).get('version')} for name in PACKAGES}
     receipt = {'version': 1, 'piVersion': snapshot['piVersion'], 'pierdrRevision': snapshot['pierdrRevision'],
                'orchestrationRevision': app_revision, 'curated': curated, 'session': session,
+               'stereoOverride': {'pierdrRevision': snapshot['pierdrStereoRevision'],
+                                  'effectiveRevision': snapshot['extensions']['pi-stereo-view']},
                'agentDir': path(agent), 'piBinDir': path(runtime / platform / 'node_modules/.bin'),
                'piEntrypoint': path(runtime / platform / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')}
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
@@ -170,6 +172,13 @@ def main() -> None:
     bundles = args.bundles.resolve()
     snapshot_path = args.snapshot if args.snapshot else bundles / 'snapshot.json'
     snapshot = json.loads(snapshot_path.read_text(encoding='utf-8'))
+    stereo_revision = os.environ.get('STAND_STEREO_REVISION')
+    if stereo_revision is not None:
+        if not re.fullmatch(r'[0-9a-f]{40}', stereo_revision):
+            raise ValueError('STAND_STEREO_REVISION must be a full lowercase commit ID')
+        prepared = json.loads((bundles / 'snapshot.json').read_text(encoding='utf-8'))
+        if snapshot['extensions']['pi-stereo-view'] != stereo_revision or prepared['extensions']['pi-stereo-view'] != stereo_revision:
+            raise ValueError('STAND_STEREO_REVISION does not match the prepared Stereo bundle')
     if set(snapshot['extensions']) != PACKAGES:
         raise ValueError('Snapshot must list the three curated packages')
     for revision in [args.app_revision, snapshot['pierdrRevision'], *snapshot['extensions'].values()]:
@@ -179,6 +188,11 @@ def main() -> None:
         raise ValueError('Pi version must be an exact version')
     if (bundles / 'app-revision.txt').read_text().strip() != args.app_revision:
         raise ValueError('Orchestration source does not match App commit')
+    with tempfile.TemporaryDirectory() as temp:
+        pin_source = Path(temp)
+        extract_bundle(bundles / 'pierdr.bundle', snapshot['pierdrRevision'], pin_source, 'scripts/curated-packages.json')
+        pins = json.loads((pin_source / 'scripts/curated-packages.json').read_text(encoding='utf-8'))
+        snapshot['pierdrStereoRevision'] = pins['pi-stereo-view']['revision']
     cache_started = time.monotonic()
     runtime = cache(args.cache_tool, 'pi', 'pi', snapshot['piVersion'], bundles)
     revisions = {**snapshot['extensions'], 'pierdr-target': snapshot['pierdrRevision'], 'herdr-orchestration': args.app_revision}
