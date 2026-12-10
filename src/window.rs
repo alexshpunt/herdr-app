@@ -12007,7 +12007,7 @@ export default class Stereo extends View {
 
             // A dialog on top goes first; the window behind it stays until asked again.
             open(this, "welcome", "window", window, cx);
-            open(this, "settings", "dialog", window, cx);
+            open(this, "example-dialog", "dialog", window, cx);
             close(this, json!({}), window, cx);
             assert_eq!(shown(this), ["welcome"]);
             close(this, json!({}), window, cx);
@@ -13508,7 +13508,9 @@ export default class Fixture extends View {
 }
 "#;
         let layout = json!({ "id": "root", "type": "row", "children": [] });
-        let (view, cx) = open_window(cx, "frame-settings", fixture, layout);
+        let (view, cx) = open_window(cx, "unused", "", layout);
+        // Frame mods load from frame/, not mods/; replace the installed frame in this test home.
+        std::fs::write(crate::mods::frame_dir().join("settings/main.js"), fixture).unwrap();
         view.update_in(cx, |this, window, cx| {
             this.open_overlay("settings".into(), json!({"kind":"dialog","mod":"frame-settings"}), window, cx);
             this.open_overlay("other".into(), json!({"kind":"dialog","mod":"frame-settings"}), window, cx);
