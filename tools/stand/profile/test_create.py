@@ -11,7 +11,7 @@ class ProfileContract(unittest.TestCase):
     def test_synthetic_session_is_a_linked_pi_session(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = profile.make_session(root, root, root, {}, 'short')
+            result = profile.make_session(root, root, root, profile.clean_environment(root), 'short')
             entries = [cast(dict[str, object], json.loads(line)) for line in Path(result['path']).read_text().splitlines()]
             self.assertEqual(entries[0]['id'], result['id'])
             self.assertEqual(entries[0]['version'], 3)
