@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, uiText, uiSize, uiPixels } from "herdr";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, typography, uiSize, uiPixels } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -151,6 +151,7 @@ export default class Tabs extends View {
 
   render(cx) {
     const t = theme();
+    const tabType = typography("chrome.tab");
     const space = spaces().find(p => p.active);
     const grouped = Boolean(window()?.editor_groups);
     const shown = grouped ? [] : space?.tabs ?? [];
@@ -209,8 +210,8 @@ export default class Tabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
-      const tab = h_flex().id(`tab-${c.id}`).h(uiSize(TAB_HEIGHT)).px(uiSize(squeeze ? 4 : 13)).gap(uiSize(squeeze ? 4 : 7)).rounded_t(uiSize(9)).items_center().flex_none().text_size(uiText.body)
-        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
+      const tab = h_flex().id(`tab-${c.id}`).h(uiSize(TAB_HEIGHT)).px(uiSize(squeeze ? 4 : 13)).gap(uiSize(squeeze ? 4 : 7)).rounded_t(uiSize(9)).items_center().flex_none().text_size(tabType.sizeDip).line_height(tabType.lineHeight).font_weight(tabType.weight)
+        .when(c.active, el => el.bg(sheetColor ?? t.background)
           .when(Number.isFinite(tabWidth), tab => tab.max_w(uiSize(Math.max(0, tabWidth - (compact ? 0 : 18)))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
@@ -244,7 +245,7 @@ export default class Tabs extends View {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(uiSize(28)).px(uiSize(9)).gap(uiSize(6)).flex_none().items_center().rounded(uiSize(7))
         .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
-        .text_size(uiText.body).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
+        .text_size(tabType.sizeDip).line_height(tabType.lineHeight).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(uiSize(14))).when(panelLabels, el => el.child(label));
     };

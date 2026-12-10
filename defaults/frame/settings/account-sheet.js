@@ -8,7 +8,7 @@
 // `{ behind: false }`. When the sheet closes, hand the keyboard back to its opener with `controls.restore(openerId, cx)`.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { typography, uiText, uiSize } from "herdr";
 import { I, ICON } from "./account-controls.js";
 
 // Sizes, in design pixels (uiSize scales them with the interface font).
@@ -44,7 +44,7 @@ export class AccountSheet {
     const close = this.controls.iconButton(t, `${id}-close`, "x", "Close", (_e, kx) => onClose(kx), { behind: false });
     const header = h_flex().w_full().px(uiSize(PAD)).py(uiSize(10)).gap(uiSize(8)).items_center().border_b(1).border_color(t.border)
       .when(Boolean(icon), el => el.child(svg(I(icon)).size(uiSize(ICON)).flex_none().text_color(t.muted)))
-      .child(div().flex_1().min_w(0).when(!dialog, el => el.truncate()).text_size(uiText.body).font_semibold().text_color(t.foreground).child(title))
+      .child(div().flex_1().min_w(0).when(!dialog, el => el.truncate()).text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(title))
       .child(close);
     const panel = v_flex().id(`${id}-panel`).w_full().max_w(uiSize(width)).mx(uiSize(EDGE))
       .when(dialog, el => el.role("dialog").accessibility_label(title))

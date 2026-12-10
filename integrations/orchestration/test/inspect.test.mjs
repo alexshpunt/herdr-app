@@ -124,6 +124,7 @@ test('live question and error tracking survives the new timeline contract', () =
   inspection.event({ type: 'ui_prompt_start', title: 'fixture choice' });
   for (const value of ['fixture choice', 'fixture option']) assert.ok(inspection.timeline().pendingQuestion.includes(value));
   inspection.event({ type: 'ui_prompt_end' });
+  inspection.event({ type: 'tool_execution_end', toolCallId: 'one' });
   assert.equal(inspection.timeline().pendingQuestion, undefined);
   inspection.event({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'fixture quota' } });
   assert.equal(inspection.timeline().failed, true);
@@ -131,6 +132,26 @@ test('live question and error tracking survives the new timeline contract', () =
   inspection.event({ type: 'before_agent_start' });
   assert.equal(inspection.timeline().failed, false);
   assert.equal(inspection.timeline().lastError, undefined);
+});
+
+test('a background question does not mark the agent as waiting, but an active foreground question does', () => {
+  const pending = { items: [{ kind: 'question', summary: 'background choice', state: 'awaiting answer', wakes: true, startedAt: 1 }], omitted: 0 };
+  const ctx = { isIdle: () => false, sessionManager: { getBranch: () => [] } };
+  const inspection = createInspection(ctx, () => pending);
+  inspection.event({ type: 'tool_execution_start', toolCallId: 'bg', toolName: 'ask_user', args: { background: true, questions: [{ prompt: 'background choice' }] } });
+  inspection.event({ type: 'ui_prompt_start', kind: 'custom' });
+  inspection.event({ type: 'tool_execution_end', toolCallId: 'bg' });
+  assert.equal(inspection.timeline().pendingQuestion, undefined);
+  inspection.event({ type: 'tool_execution_start', toolCallId: 'fg', toolName: 'ask_user', args: { questions: [{ prompt: 'foreground choice' }] } });
+  assert.match(inspection.timeline().pendingQuestion, /foreground choice/);
+  inspection.event({ type: 'tool_execution_end', toolCallId: 'fg' });
+  assert.equal(inspection.timeline().pendingQuestion, undefined);
+});
+
+test('a foreground question remains a wait without a Pi prompt event', () => {
+  const inspection = createInspection({ isIdle: () => false, sessionManager: { getBranch: () => [] } });
+  inspection.event({ type: 'tool_execution_start', toolCallId: 'foreground', toolName: 'ask_user', args: { questions: [{ prompt: 'Pick one', options: [{ label: 'Stable' }] }] } });
+  assert.match(inspection.timeline().pendingQuestion, /Pick one.*Stable/);
 });
 
 test('inspection tracks user aborts across reloads and subsequent runs', () => {

@@ -45,6 +45,44 @@ function Prepare-TypographyHome {
     Save-Json 'app/layouts/font-legacy.json' $layout
 }
 
+function Install-ControlsFixture {
+    # App startup extracts its frame; use its real Settings identity and exports.
+    $frame = Join-Path $appHome 'frame/settings'
+    $main = Join-Path $frame 'main.js'
+    $shipped = Join-Path $workspace 'typography-settings/main.js'
+    # The Windows build checkout may use CRLF while the WSL fixture uses LF.
+    $actual = [IO.File]::ReadAllText($main).Replace("`r`n", "`n")
+    $expected = [IO.File]::ReadAllText($shipped).Replace("`r`n", "`n")
+    Save-Json 'settings-source.json' @{
+        extractedSha256=(Get-FileHash -LiteralPath $main).Hash.ToLowerInvariant()
+        fixtureSha256=(Get-FileHash -LiteralPath $shipped).Hash.ToLowerInvariant()
+        matchesAfterNewlineNormalization=($actual -ceq $expected)
+    }
+    if ($actual -cne $expected) { throw 'Extracted Settings does not match the candidate checkout after newline normalization' }
+    Copy-Item -LiteralPath $main -Destination (Join-Path $frame 'shipped-main.js')
+    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyFrameControls.js') -Destination $main -Force
+}
+
+function Save-ControlsShot([string]$stamp) {
+    $opened = $false
+    try {
+        $null = Invoke-AppDo 'app.settings' @{}
+        $opened = $true
+        $null = Wait-UiElement @{id='typography-controls-specimen'} 'stable' 4000
+        $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
+        $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
+        Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
+        $null = Save-StandShot "$stamp-controls"
+        Check "$stamp-controls-rendered" $true
+    } catch {
+        Check "$stamp-controls-rendered" $false
+        Save-Json "$stamp-controls-error.json" @{error=$_.Exception.Message; status=(Get-AppStatus); window=(Get-StandWindow)}
+    } finally {
+        # The real Settings overlay has a stable ID even if its mod fails to load.
+        if ($opened) { $null = Invoke-AppDo 'overlay.close' @{id='settings'} }
+    }
+}
+
 function Sample-Typography([string]$action, [string]$stamp) {
     $prior = (Read-FixtureShared).'fixture.typography'
     $null = Invoke-UiClick @{id="typography-$action"}
@@ -57,6 +95,16 @@ function Sample-Typography([string]$action, [string]$stamp) {
     $status = Get-AppStatus
     Save-Json "$stamp.probe.json" @{record=$record; status=$status; window=(Get-StandWindow)}
     $record
+}
+
+function Get-GridMetrics {
+    $grid = (Get-AppStatus).terminal_grid
+    if (!$grid -or $grid.cell_height_dip -le 0 -or $grid.cell_width_dip -le 0) { throw 'Terminal metrics were not reported' }
+    $grid
+}
+
+function Same-Grid($before, $after) {
+    ($before | ConvertTo-Json -Compress) -ceq ($after | ConvertTo-Json -Compress)
 }
 
 function Check-Size([string]$stamp, $record, [double]$pt) {
@@ -160,6 +208,7 @@ function Invoke-Scenario {
     $initial = $undo
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
+    Install-ControlsFixture
     $scales = [ordered]@{'100'=1.0; '125'=1.25; '150'=1.5; '175'=1.75}
     foreach ($scale in $scales.Keys) {
         $stamp = "$namedAppearance-$scale"
@@ -169,6 +218,8 @@ function Invoke-Scenario {
         Check "$stamp-scale-no-revision" ($before.applied.revision -eq $initial.applied.revision)
         $initial = $before
         Check-Size "$stamp-before" $before 10
+        $grid = Get-GridMetrics
+        $null = Save-StandShot "$stamp-before"
         $path = Join-Path $appHome 'settings.json'
         $hash = (Get-FileHash -LiteralPath $path).Hash
         $draft = Sample-Typography 'draft' "$stamp-draft"
@@ -181,7 +232,7 @@ function Invoke-Scenario {
         $applied = Sample-Typography 'apply' "$stamp-applied"
         Check "$stamp-applied-revision" ($applied.applied.revision -eq ($before.applied.revision + 1))
         Check "$stamp-applied-draft-parity" (Near $applied.applied.roles.'chrome.tab'.sizeDip $draft.draft.snapshot.roles.'chrome.tab'.sizeDip)
-        Check "$stamp-terminal-unchanged" (Near $applied.applied.roles.'terminal.grid'.sizeDip $before.applied.roles.'terminal.grid'.sizeDip)
+        Check "$stamp-interface-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
         Check-Size "$stamp-applied" $applied 9.5
         $null = Save-StandShot "$stamp-applied"
 
@@ -190,8 +241,37 @@ function Invoke-Scenario {
         Check "$stamp-renderer-retained" ($undo.steps -eq ($before.steps + 3))
         Check-Size "$stamp-undo" $undo 10
         $initial = $undo
+
+        if ($scale -in '100','150') {
+            $grid = Get-GridMetrics
+            Save-ControlsShot "$stamp-before"
+            $null = Sample-Typography 'code' "$stamp-code-draft"
+            $code = Sample-Typography 'apply' "$stamp-code-applied"
+            Check "$stamp-code-grid-unchanged" (Same-Grid $grid (Get-GridMetrics))
+            Check "$stamp-code-role-applied" (
+                $code.applied.roles.'code.block'.family -ceq 'Consolas' -and
+                (Near $code.applied.roles.'code.block'.sizeDip 16) -and
+                (Near $code.applied.roles.'code.block'.lineHeight 1.65) -and
+                (Near $code.applied.roles.'chat.body'.sizeDip $undo.applied.roles.'chat.body'.sizeDip))
+            $null = Save-StandShot "$stamp-code-applied"
+            Save-ControlsShot "$stamp-code-applied"
+            $null = Sample-Typography 'undo' "$stamp-code-undo"
+            $null = Sample-Typography 'terminal' "$stamp-terminal-draft"
+            $terminal = Sample-Typography 'apply' "$stamp-terminal-applied"
+            $bigger = Get-GridMetrics
+            Check "$stamp-terminal-grid-follows" (
+                (Near $bigger.font_dip 16) -and $bigger.cell_height_dip -gt $grid.cell_height_dip -and
+                $bigger.cell_width_dip -gt $grid.cell_width_dip)
+            Check "$stamp-terminal-code-inherits" (Near $terminal.applied.roles.'code.block'.sizeDip 16)
+            $null = Save-StandShot "$stamp-terminal-applied"
+            $initial = Sample-Typography 'undo' "$stamp-terminal-undo"
+            Check "$stamp-terminal-grid-restored" (Same-Grid $grid (Get-GridMetrics))
+            Assert-Identities
+        }
     }
 
+    $frame = Join-Path $appHome 'frame/settings'
+    Copy-Item -LiteralPath (Join-Path $frame 'shipped-main.js') -Destination (Join-Path $frame 'main.js') -Force
     Set-StandScale 1.0
     $null = Invoke-AppDo 'app.zoom_in' @{}
     $zoom = Sample-Typography 'sample' 'zoom'

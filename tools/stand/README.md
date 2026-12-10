@@ -14,7 +14,8 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `Fixture.ps1` | Starts Windows and WSL Cores, real Pi agents, and an App home from a plugins archive. |
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
-| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, Markdown/ANSI alongside a live inert TUI, measured cell-grid invariants, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/typography-recheck.ps1` | LPT-2417: Paper/Ink, 100%/150% Interface, Code and Terminal Apply/Undo, Settings controls and byte-preservation recheck. Evidence is under the run's `typography-evidence` directory. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
 | `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |

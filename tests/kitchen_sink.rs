@@ -24,7 +24,7 @@ use gpui::{
     WindowBounds, WindowOptions, bounds, point, px, size,
 };
 use herdr_shell::{
-    Capabilities, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime,
+    Capabilities, HostError, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime,
     policy::Policy,
 };
 use serde_json::{Value, json};
@@ -127,6 +127,24 @@ fn from_host(value: &HostValue) -> Value {
 struct StubState {
     shared: BTreeMap<String, Value>,
     called: BTreeSet<String>,
+}
+
+fn fixture_typography<'a>(snapshot: &'a Value, name: Option<&str>) -> Result<&'a Value, HostError> {
+    match name {
+        None => Ok(snapshot),
+        Some("weights") => Ok(&snapshot["weights"]),
+        Some(name) => snapshot["roles"].get(name)
+            .ok_or_else(|| HostError::new(format!("Unknown typography role: {name}"))),
+    }
+}
+
+#[test]
+fn typography_fixture_rejects_unknown_roles() {
+    let snapshot = json!({"weights": {"strong": 700}, "roles": {"chat.body": {"sizeDip": 13}}});
+    assert_eq!(fixture_typography(&snapshot, None).unwrap(), &snapshot);
+    assert_eq!(fixture_typography(&snapshot, Some("weights")).unwrap(), &snapshot["weights"]);
+    assert_eq!(fixture_typography(&snapshot, Some("chat.body")).unwrap(), &snapshot["roles"]["chat.body"]);
+    assert!(fixture_typography(&snapshot, Some("not-a-role")).is_err());
 }
 
 /// Deterministic in-memory stub for the `herdr` host module, validated against
@@ -291,7 +309,6 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
-        ("typography", typography.clone()),
         ("modSettings", json!([])),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
@@ -416,6 +433,17 @@ export const uiText = Object.freeze({
             } else {
                 HostValue::Null
             })
+        });
+    }
+
+    {
+        let state = state.clone();
+        let type_scale = typography.clone();
+        module = module.function("typography", move |args| {
+            state.borrow_mut().called.insert("typography".into());
+            let name = if args.get(0).is_some() { Some(args.string(0)?) } else { None };
+            let selected = fixture_typography(&type_scale, name)?;
+            Ok(to_host(selected))
         });
     }
 

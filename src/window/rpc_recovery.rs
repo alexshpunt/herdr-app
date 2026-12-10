@@ -1064,13 +1064,8 @@ impl AppWindow {
                 .border_l_2()
                 .border_color(c("blocked"))
                 .bg(c("blocked").opacity(0.08))
-                .text_size(Text::Secondary.size())
-                .child(
-                    div()
-                        .text_size(Text::Body.size())
-                        .font_weight(Text::Heading.weight())
-                        .child(title),
-                )
+                .type_role("settings.help")
+                .child(div().type_role("chrome.title").child(title))
                 .child(div().text_color(c("muted")).child(detail))
                 .into_any_element(),
         )

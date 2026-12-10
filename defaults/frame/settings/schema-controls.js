@@ -4,7 +4,7 @@
 // Used by the Pi extensions pages (pi-extensions.js) and by the pages mods declare (mod-settings.js).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { typography, uiText, uiSize } from "herdr";
 import { describeValue, fieldText, fitsSegmented, isRadio, neighbour, parseList, sameList, sectionsInScope } from "./schema.js";
 
 const I = name => `frame/settings/${name}.svg`;
@@ -19,7 +19,6 @@ const TEXT_FIELD_WIDTH = 112; // string rows
 const LIST_FIELD_WIDTH = 158; // list rows (the mockup's 158 px textarea); wraps below the text when the row is narrow
 const LIST_MIN_ROWS = 2; // a list field shows two lines when empty or short ...
 const LIST_MAX_ROWS = 6; // ... grows with its content up to six, then scrolls
-const LIST_LINE_HEIGHT = 18;
 const HEADER_GAP = 4; // between the title and its description
 const LABEL_LINE = 23; // a row label's line: set so a radio row spaces its label and description like a plain row (measured on screen: cap top to the next line's cap top)
 const HEADER_ICON = 20; // the extension's icon before the page title
@@ -319,7 +318,7 @@ export class SchemaControls {
         .child(circle)
         .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(COPY_GAP))
           .child(div().text_size(uiText.body).text_color(t.foreground).child(label))
-          .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(note)));
+          .child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(note)));
     }));
   }
 
@@ -442,7 +441,7 @@ export class SchemaControls {
       .border_color(state.error ? t.blocked : entry.focused ? t.accent : t.border)
       .bg(t.raised)
       .text_size(uiText.body)
-      .line_height(uiSize(LIST_LINE_HEIGHT))
+      .line_height(typography("legacy.settingsList").lineHeight)
       .text_color(t.foreground);
   }
 
@@ -522,16 +521,16 @@ export class SchemaControls {
     const id = `schema-${slug(page.key)}-${row.id}`;
     const rejection = this.editors.get(`${page.key}:${row.id}`)?.rejected;
     const lines = [
-      ...(row.description ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(row.description)] : []),
+      ...(row.description ? [div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(row.description)] : []),
       // A radio row's choices already mark the default; in a project it still says what the global value is.
-      ...(!isPiPage(page) && this.showsDefault(page, row) && (!isRadio(row) || page.scope === "project") ? [div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
+      ...(!isPiPage(page) && this.showsDefault(page, row) && (!isRadio(row) || page.scope === "project") ? [div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted)
         .child(`${state.fallback.label}: ${describeValue(row, state.fallback.value)}`)] : []),
       ...this.scopeStatus(t, page, row, state, id),
       // What the adapter says about the row beyond its value, as plain text ("Effective: off. Disabled in Global.").
-      ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(state.note)] : []),
-      ...(state.error ? [div().id(`${id}-error`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(state.error)] : []),
+      ...(state.note ? [div().id(`${id}-note`).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(state.note)] : []),
+      ...(state.error ? [div().id(`${id}-error`).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.blocked).child(state.error)] : []),
       // A number the person typed that is no number, or outside the range: said here, and the field shows what is saved.
-      ...(rejection ? [div().id(`${id}-rejected`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(rejection)] : []),
+      ...(rejection ? [div().id(`${id}-rejected`).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.blocked).child(rejection)] : []),
     ];
     if (isRadio(row)) return this.radioRow(t, page, row, state, cx, section, lines);
     const copy = v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(COPY_GAP))
@@ -610,7 +609,7 @@ export class SchemaControls {
     const rows = shown.map(row => this.row(t, page, row, cx, section));
     const head = section.advanced === true
       ? this.focusable(t, h_flex(), `schema-${slug(page.key)}-${section.id}-fold`, cx, (_e, kx) => { this.collapsed.set(key, !collapsed); kx.notify(); })
-        .items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).cursor_pointer().text_size(uiText.body).font_semibold().text_color(t.accent)
+        .items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).cursor_pointer().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.accent)
         .child(svg(I(collapsed ? "chevron-right" : "chevron-down")).size(uiSize(ICON)).text_color(t.dim))
         .child(section.title)
       : this.sectionHeading(t, section.title);
@@ -622,8 +621,8 @@ export class SchemaControls {
 
   message(t, title, body, actions = []) {
     return v_flex().w_full().gap(uiSize(8)).p(uiSize(16)).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface)
-      .child(div().text_size(uiText.body).font_medium().text_color(t.foreground).child(title))
-      .when(Boolean(body), el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(body)))
+      .child(div().text_size(uiText.body).font_weight(typography("weights").medium).text_color(t.foreground).child(title))
+      .when(Boolean(body), el => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(body)))
       .when(actions.length > 0, el => el.child(h_flex().gap(uiSize(8)).pt(uiSize(4)).children(actions)));
   }
 
@@ -635,14 +634,14 @@ export class SchemaControls {
 
   /** The page title, with the extension's own icon before it when it has one. */
   titleLine(t, text, icon) {
-    const title = div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text);
+    const title = div().text_size(uiText.title).font_weight(typography("weights").label).text_color(t.foreground).child(text);
     return icon
       ? h_flex().items_center().gap(uiSize(HEADER_ICON_GAP)).child(div().flex_none().child(svg(I(icon)).size(uiSize(HEADER_ICON)).text_color(t.accent))).child(title)
       : title;
   }
 
   about(t, text) {
-    return div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(text);
+    return div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(text);
   }
 
   /** The head of an extension page: the title and the page's actions (scope, reset) on one line, the description under
@@ -658,6 +657,6 @@ export class SchemaControls {
 
   /** A section's heading: the accent colour, as in the mockup (other Settings pages keep the plain one). */
   sectionHeading(t, text) {
-    return h_flex().items_center().px(uiSize(2)).pb(uiSize(8)).text_size(uiText.body).font_semibold().text_color(t.accent).child(text);
+    return h_flex().items_center().px(uiSize(2)).pb(uiSize(8)).text_size(uiText.body).font_weight(typography("weights").label).text_color(t.accent).child(text);
   }
 }

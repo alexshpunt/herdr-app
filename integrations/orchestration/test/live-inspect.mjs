@@ -104,12 +104,11 @@ await record('model error is distinct from no response', async () => {
   return { chars, data };
 });
 const question = await create('inspect-question');
-await record('pending question is readable but cannot be answered through send', async () => {
+await record('pending question is readable and accepts a queued message', async () => {
   await waitFor(() => app('agent.inspect', { terminal: question.terminal }).inspection?.pendingQuestion);
   const { data, chars } = await invoke('read', { path: `herdr:${question.terminal}` });
   assert.ok(data.includes('Which release should ship?')); assert.ok(data.includes('Stable')); assert.ok(chars <= 3500);
-  const refused = spawnSync(config.exe, ['do', 'agent.send', JSON.stringify({ ...target(question), message: 'Do not bypass' })], { env, encoding: 'utf8', timeout: 20000 });
-  assert.notEqual(refused.status, 0); assert.ok(JSON.parse(refused.stdout).error);
+  assert.equal(app('agent.send', { ...target(question), message: 'Queued fixture message' }).outcome, 'submitted');
   return { chars, data };
 });
 console.log('Inspection checks passed. Keep the question open for visual verification, then clean up this test instance.');

@@ -490,6 +490,14 @@ export default class KitchenSink extends View {
     void settings();
     const appliedType = typography();
     if (!appliedType.roles["chat.body"] || appliedType.revision == null) throw new Error("Missing applied typography");
+    let unknownRoleRejected = false;
+    try {
+        // @ts-expect-error Exercise the runtime boundary with an invalid role.
+        typography("not-a-role");
+    } catch (error) {
+        unknownRoleRejected = String(error).includes("Unknown typography role: not-a-role");
+    }
+    if (!unknownRoleRejected) throw new Error("Unknown typography role must be rejected");
     void modSettings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
@@ -997,6 +1005,11 @@ export default class KitchenSink extends View {
               .static_code(true, 12)
               .unified_typography(true)
               .inline_code_style("#334155", 0.18, "#eeeeee", 12)
+              .typography({
+                body: typography().roles["chat.body"],
+                inlineCode: typography().roles["code.inline"],
+                strongWeight: typography().weights.strong,
+              })
               .highlight_range(0, 8, "#334155")
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
@@ -1019,10 +1032,9 @@ export default class KitchenSink extends View {
               foreground: "#eeeeee",
               palette: Array(16).fill("#eeeeee"),
               inverseBackground: "#222222",
-              fontFamily: "monospace",
-              fontSize: uiPixels(12),
-              lineHeight: uiPixels(16),
-            }).w(100).h(/** @type {`${number}rem`} */ (uiSize(16))),
+              role: typography("code.block"),
+              boldWeight: typography("weights").label,
+            }).w(uiPixels(100)).h(/** @type {`${number}rem`} */ (uiSize(16))),
           ),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker

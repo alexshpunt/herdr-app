@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, uiText, uiSize, uiPixels } from "herdr";
+import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, typography, uiText, uiSize, uiPixels } from "herdr";
 import * as herdr from "herdr";
 
 import { WorkflowSettings } from "./workflow.js";
@@ -36,10 +36,6 @@ const APPEARANCES = [
 const SETTINGS_WIDTH = 920;
 const COMPACT_BELOW = 700;
 const HORIZONTAL_NAV_BELOW = 590;
-
-// What the app uses when settings.json names no font (settings.rs).
-const DEFAULT_FONT = "JetBrains Mono";
-const DEFAULT_UI_FONT = "Geist";
 
 // Use the displayed units and bounds here, before converting to the file's units.
 const LOOK_NUMBERS = {
@@ -306,13 +302,15 @@ export default class Settings extends View {
   // Pieces ---------------------------------------------------------------
 
   heading(t, text, count) {
-    return h_flex().items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8)).text_size(uiText.body).font_semibold().text_color(t.foreground)
+    const role = typography("settings.heading");
+    return h_flex().items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8))
+      .text_size(role.sizeDip).font_weight(role.weight).line_height(role.lineHeight).text_color(t.foreground)
       .child(text)
-      .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_medium().child(String(count))));
+      .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_weight(typography("weights").medium).child(String(count))));
   }
 
   caption(t, text) {
-    return div().px(uiSize(2)).pt(uiSize(8)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(text);
+    return div().px(uiSize(2)).pt(uiSize(8)).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(text);
   }
 
   rows(t, rows) {
@@ -363,7 +361,8 @@ export default class Settings extends View {
           .gap(uiSize(3))
           .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
           .when(Boolean(detail), (el) => el.child(div()
-            .text_size(uiText.secondary).line_height(uiSize(17)).text_color(rejection ? t.blocked : t.muted).child(detail))),
+            .text_size(typography("settings.help").sizeDip).line_height(typography("settings.help").lineHeight)
+            .text_color(rejection ? t.blocked : t.muted).child(detail))),
       )
       .child(div().flex_none().max_w_full().child(control));
   }
@@ -462,7 +461,7 @@ export default class Settings extends View {
         .id(`${id}-${k}`)
         .w(uiSize(28))
         .min_h(uiSize(28))
-        .line_height(1.1)
+        .line_height(typography("legacy.stepperGlyph").lineHeight)
         .py(uiSize(2))
         .flex()
         .items_center()
@@ -610,8 +609,8 @@ export default class Settings extends View {
       .child(this.layoutTile(t, current, true, title).w(uiSize(162)).max_w_full().child(this.layoutThumbnail(t, current, 86)))
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(uiSize(5))
         .child(h_flex().items_center().flex_wrap().gap(uiSize(8))
-          .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(uiSize(7)).py(uiSize(2)).rounded(uiSize(6)).bg(t.hover).text_size(uiText.secondary).font_medium().text_color(t.accent).child("In use")))
+          .child(div().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child(title))
+          .child(div().px(uiSize(7)).py(uiSize(2)).rounded(uiSize(6)).bg(t.hover).text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.accent).child("In use")))
         .when(!options, (el) => el.child(div().text_size(uiText.secondary).text_color(t.muted).child("This layout has no options."))));
     return v_flex().w_full().gap(uiSize(26))
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
@@ -653,7 +652,7 @@ export default class Settings extends View {
     return v_flex()
       .w_full()
       .child(h_flex().px(uiSize(16)).pt(uiSize(10)).gap(uiSize(8)).flex_wrap().items_center()
-        .child(div().text_size(uiText.secondary).font_medium().text_color(t.muted).child(`${title} options`))
+        .child(div().text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.muted).child(`${title} options`))
         .child(div().text_size(uiText.secondary).text_color(t.muted).child("Only affects this layout.")))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
@@ -902,7 +901,7 @@ export default class Settings extends View {
       );
     };
     const weight = LOOK_NUMBERS.font_weight;
-    const typography = [
+    const fontRows = [
       this.row(
         t,
         "Zoom",
@@ -914,11 +913,11 @@ export default class Settings extends View {
           .child(this.button(t, "st-zoom-reset", "Reset", this.numberButton(numbers.zoom, () => run("app.zoom_reset")))), numbers.zoom),
         numbers.zoom,
       ),
-      fontRow("font", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
+      fontRow("font", "Terminal font", s.font_family, s.font_defaults.terminalFamily, s.font_size),
       this.row(
         t,
         "Terminal font weight",
-        own("font_weight", s.font_weight, 500) ? "This layout sets its own; yours shows in the others." : `Bold text is ${s.font_weight_bold ?? 700} (font_weight_bold in settings.json).`,
+        own("font_weight", s.font_weight, s.font_defaults.terminalWeight) ? "This layout sets its own; yours shows in the others." : `Bold text is ${s.font_weight_bold} (font_weight_bold in settings.json).`,
         this.numberArea(this.stepper(t, "st-font_weight", numbers.font_weight,
           (_e, cx) => step("font_weight", s.font_weight, -100, weight.min, weight.max, cx),
           (_e, cx) => step("font_weight", s.font_weight, 100, weight.min, weight.max, cx)), numbers.font_weight),
@@ -938,7 +937,7 @@ export default class Settings extends View {
           numbers[key],
         );
       }),
-      fontRow("ui_font", "Interface font", s.ui_font_family, DEFAULT_UI_FONT, s.ui_font_size_pt),
+      fontRow("ui_font", "Interface font", s.ui_font_family, s.font_defaults.interfaceFamily, s.ui_font_size_pt),
     ];
     Object.values(numbers).forEach((editor, index) => { editor.scrollIndex = index + 3; });
     return [
@@ -949,7 +948,7 @@ export default class Settings extends View {
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme.").mb(uiSize(26)),
       this.heading(t, "Size and fonts"),
-      ...this.scrollCardRows(t, typography),
+      ...this.scrollCardRows(t, fontRows),
     ];
   }
 
@@ -1132,7 +1131,7 @@ export default class Settings extends View {
         .child(div().w(uiSize(7)).h(uiSize(7)).flex_none().rounded(uiSize(4)).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(3))
           .child(div().text_size(uiText.body).text_color(t.foreground).child(m.name))
-          .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
+          .child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
@@ -1262,7 +1261,7 @@ export default class Settings extends View {
       .bg(t.accent)
       .text_color(t.accent_foreground)
       .text_size(uiText.body)
-      .font_semibold()
+      .font_weight(typography("weights").label)
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
       .child("Restart");
@@ -1347,19 +1346,20 @@ export default class Settings extends View {
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(uiSize(12)).py(uiSize(5)).rounded(uiSize(7)).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(uiText.body).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(uiSize(12)).py(uiSize(5)).rounded(uiSize(7)).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(uiText.body).font_weight(typography("weights").label).hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
         ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
         : [result, check("st-check-app")];
     const c = u.core;
+    const failure = !c.managed && !c.updating && c.error;
     const core = c.managed
       ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
       : c.updating
         ? ["Updating\u2026 your terminals keep running.", null]
-        : c.error
-          ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
+        : failure
+          ? ["The update failed.", primary("st-core-retry", "Try again", () => run("app.update_core"))]
           : c.ready
             ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
             : u.checks
@@ -1373,22 +1373,31 @@ export default class Settings extends View {
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
+        ...(failure ? [this.updateLog(t, c.error)] : []),
       ], "Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
   }
 
+
+  updateLog(t, message) {
+    const code = typography("settings.code");
+    return div().id("st-core-update-log").w_full().min_w(0).px(uiSize(16)).py(uiSize(10))
+      .font_family(code.family).text_size(code.sizeDip).font_weight(code.weight)
+      .line_height(code.lineHeight).text_color(t.muted).child(message);
+  }
 
   // Privacy --------------------------------------------------------------
 
   // A report as it goes out, one line per line of JSON.
   report(t, id, title, about, report) {
     const lines = JSON.stringify(report, null, 2).split("\n");
+    const code = typography("settings.code");
     return v_flex()
       .w_full()
       .px(uiSize(16))
       .py(uiSize(12))
       .gap(uiSize(4))
       .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about)))
+      .when(Boolean(about), (el) => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(about)))
       .child(
         v_flex()
           .id(id)
@@ -1400,7 +1409,8 @@ export default class Settings extends View {
           .border_1()
           .border_color(t.border)
           .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(l || " "))),
+          .children(lines.map((l) => div().font_family(code.family).text_size(code.sizeDip).font_weight(code.weight)
+            .line_height(code.lineHeight).text_color(t.muted).child(l || " "))),
       );
   }
 
@@ -1491,13 +1501,13 @@ export default class Settings extends View {
     const nav = narrow ? h_flex().items_center().p(uiSize(6)).gap(uiSize(2)) : v_flex().min_h_full().p(uiSize(10)).gap(uiSize(2));
     nav.children(entries.map(s => {
       if (s.heading) return div().flex_none().px(uiSize(10)).pt(uiSize(narrow ? 0 : 14)).pb(uiSize(narrow ? 0 : 4))
-        .text_size(uiText.secondary).font_medium().text_color(t.muted).child(s.heading);
+        .text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.muted).child(s.heading);
       if (s.disabled) return h_flex().id(`st-s-${s.id}`).gap(uiSize(10)).px(uiSize(10)).py(uiSize(7)).items_start().rounded(uiSize(7))
         .when(narrow, el => el.flex_none().whitespace_nowrap()).tooltip(s.hint ?? s.title)
         .child(div().mt(uiSize(2)).flex_none().child(svg(I(s.icon)).size(uiSize(15)).text_color(t.dim)))
         .child(v_flex().flex_1().min_w(0).gap(uiSize(2))
           .child(div().text_size(uiText.body).text_color(t.dim).truncate().child(s.title))
-          .when(Boolean(s.hint) && !narrow, el => el.child(div().text_size(uiText.secondary).line_height(uiSize(16)).text_color(t.muted).child(s.hint))));
+          .when(Boolean(s.hint) && !narrow, el => el.child(div().text_size(uiText.secondary).line_height(typography("legacy.settingsNavHint").lineHeight).text_color(t.muted).child(s.hint))));
       const on = s.id === this.section || Boolean(s.status && s.id === PI_SECTION && isPiSection(this.section));
       const label = s.status ? `${s.title}, ${s.status}` : s.title;
       const title = div().min_w(0).text_size(uiText.body).text_color(on ? t.foreground : t.muted).child(s.title);
