@@ -27,7 +27,9 @@ fi
 # A Windows executable saved before switching to WSL is not a guest choice.
 # Version checks still reject it rather than discovering a different core.
 if [ "$mode" != version ]; then
-    case "$1" in *.[eE][xX][eE]) set -- ""; mode=find ;; esac
+    case "$1" in
+        [a-zA-Z]:*.[eE][xX][eE]|\\\\*.[eE][xX][eE]) set -- ""; mode=find ;;
+    esac
 fi
 configured=$1
 case "$1" in [a-zA-Z]:*|\\\\*) set -- "$(wslpath -u "$1" 2>/dev/null)" ;; esac
