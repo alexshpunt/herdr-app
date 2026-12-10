@@ -391,7 +391,7 @@ export class WorkflowSettings {
           .child(div().text_size(uiText.caption).text_color(t.muted).child(`${role.model} · ${thinkingLevels.find(level => level.id === role.thinking)?.name ?? role.thinking}`))
           .when(role.systemPromptMode === "append" || role.systemPromptMode === "replace", el => el.child(
             div().px(uiSize(6)).rounded_full().border_1().border_color(t.border).text_size(uiText.caption)
-              .text_color(role.systemPromptMode === "append" ? t.done : t.working)
+              .text_color(t.foreground)
               .child(role.systemPromptMode === "append" ? "Appends prompt" : "Replaces prompt")))))
       .child(svg(icon("chevron-right")).size(uiSize(14)).text_color(t.muted)));
     return v_flex().w_full().gap(uiSize(10))
@@ -504,7 +504,7 @@ export class WorkflowSettings {
         "Restore the shipped values? This replaces name, models, thinking and the system prompt in the draft.",
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-restore-cancel", "Cancel", (_e, cx) => this.cancelConfirmation(cx)))
-          .child(this.button(t, "wf-restore-confirm", "Restore defaults", (_e, cx) => this.restoreDraft(cx))))))
+          .child(this.button(t, "wf-restore-confirm", "Restore defaults", (_e, cx) => this.restoreDraft(cx)).text_color(t.blocked)))))
       .when(this.confirmation === "remove", el => el.child(this.notice(t, "wf-remove-confirmation",
         `Remove ${this.original.name}? Running sessions keep their model and system prompt.`,
         h_flex().gap(uiSize(8))
@@ -514,7 +514,8 @@ export class WorkflowSettings {
       .when(!this.confirmation, el => el.child(h_flex().gap(uiSize(8)).items_center().flex_wrap()
         .when(Boolean(this.defaults?.profiles.some(role => role.id === this.original.id)), row => row.child(
           this.button(t, "wf-restore", "Restore shipped defaults…", this.busy ? null : (_e, cx) => { this.confirmation = "restore"; cx.notify(); })))
-        .child(this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); })))));
+        .child(this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); })
+          .when(!this.busy, button => button.text_color(t.blocked))))));
     return sections;
   }
 
