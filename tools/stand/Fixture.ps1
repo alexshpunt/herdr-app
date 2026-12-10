@@ -230,6 +230,7 @@ function Seed-Quota([string]$phase) {
     try { $hex = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($agentDir))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     $folder = Join-Path (Join-Path $envMap.TEMP 'herdr-provider-quotas') $hex.Substring(0,16)
+    $script:quotaFolder = $folder
     $null = [IO.Directory]::CreateDirectory($folder)
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $hour = 3600000L
@@ -315,6 +316,9 @@ function Invoke-Fixture {
             if ($script:Stand.Process) { $null = Stop-StandApp }
             Remove-OwnTerminals
             Save-Json '99-terminals-after.json' @{terminals=@(Terminals)}
-        } finally { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
+        } finally {
+            try { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
+            finally { if ($script:quotaFolder) { Remove-Item -LiteralPath $script:quotaFolder -Recurse -Force -ErrorAction SilentlyContinue } }
+        }
     }
 }
