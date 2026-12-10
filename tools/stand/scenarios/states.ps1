@@ -143,8 +143,6 @@ function Invoke-StatesMatrix([string]$stage) {
 
 function Invoke-Scenario {
     $stage = 'candidate'
-    $script:appHome = Join-Path $root "app-$stage"
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home $stage
     $window = Start-FixtureApp $stage
     Select-Fixture

@@ -1,0 +1,43 @@
+# Verifies that every prepared stage uses a private App home and seeds it there.
+param([Parameter(Mandatory=$true)][string]$FixtureScript)
+$ErrorActionPreference = 'Stop'
+. $FixtureScript
+$standHome = Join-Path ([IO.Path]::GetTempPath()) ("stand-home-test-" + [Guid]::NewGuid().ToString('N'))
+$root = Join-Path $standHome 'run'
+$system = Join-Path $env:SystemRoot 'System32'
+$PluginsName = 'fixture'
+$envMap = @{HOME=(Join-Path $root 'profile/home')}
+# The old fixture kept this value unless a scenario explicitly replaced it.
+$appHome = Join-Path $root 'app-smoke'
+$envMap.HERDR_APP_HOME = $appHome
+$appearance = 'dark'
+$core = 'fixture-core'
+$wslRoot = '/fixture'
+$WslDistro = 'Ubuntu'
+function Get-HomeShared { @{fixture='seeded'} }
+try {
+    $source = Join-Path $standHome 'archive-source'
+    foreach ($dir in @('plugins', 'archive-source/mods', 'archive-source/layouts', 'archive-source/themes', 'archive-source/vendor', 'run/snapshots/app-mods/mods/stereo-view')) {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $standHome $dir))
+    }
+    [IO.File]::WriteAllText((Join-Path $source 'settings.json'), '{}')
+    [IO.File]::WriteAllText((Join-Path $source 'keys.json'), '{}')
+    [IO.File]::WriteAllText((Join-Path $source 'layouts/personal.json'), '{"children":[{"id":"work-area","children":[]}]}')
+    $archive = Join-Path $standHome 'plugins/fixture.tar.gz'
+    & "$system\tar.exe" -czf $archive -C $source .
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create fixture archive' }
+    $pin = @{commit=('a' * 40); sha256=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()}
+    [IO.File]::WriteAllText((Join-Path $standHome 'plugins/fixture.archive.json'), ($pin | ConvertTo-Json))
+    foreach ($phase in @('smoke', 'candidate', 'settings', 'workflow', 'typography')) {
+        Prepare-Home $phase
+        $expected = Join-Path $envMap.HOME "app-$phase"
+        if ($appHome -ne $expected -or $envMap.HERDR_APP_HOME -ne $expected) { throw "App home is not private for $phase" }
+        foreach ($file in @('settings.json', 'layouts/personal.json', 'machines.json', 'shared.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $expected $file))) { throw "Missing $file for $phase" }
+        }
+        if ((Read-Json (Join-Path $expected 'shared.json')).fixture -ne 'seeded') { throw "Missing shared seed for $phase" }
+    }
+    Write-Output 'stand app home: PASS'
+} finally {
+    Remove-Item -LiteralPath $standHome -Recurse -Force -ErrorAction SilentlyContinue
+}

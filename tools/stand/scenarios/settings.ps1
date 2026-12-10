@@ -131,8 +131,6 @@ function Invoke-SettingsMatrix([string]$stage) {
 
 function Invoke-Scenario {
     $stage = 'settings'
-    $script:appHome = Join-Path $root "app-$stage"
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home $stage
     $null = Start-FixtureApp $stage
     Select-Fixture
