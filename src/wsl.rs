@@ -1074,9 +1074,11 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&windows, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = probe(windows.to_str().unwrap(), Path::new("/bin/false"));
-        assert!(core_probe_result(&out).is_err());
-        assert!(out.stdout.is_empty());
+        let out = Command::new("/bin/sh")
+            .args(["-c", find_core_script(), "sh", windows.to_str().unwrap(), "configured"])
+            .env("HOME", &home).env("SHELL", "/bin/false").env("PATH", "/nonexistent")
+            .env("CORE_MARKER", &core_marker).output().unwrap();
+        assert_eq!(core_probe_result(&out).unwrap().as_deref(), core.to_str());
         assert!(!marker.exists());
         // An extensionless symlink must not execute PE bytes, in either probe mode.
         std::fs::write(&windows, format!("MZ=1\nprintf ran > '{}'\necho 'hc 0.1.0'\n", marker.display())).unwrap();
