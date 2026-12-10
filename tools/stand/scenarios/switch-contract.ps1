@@ -2,6 +2,32 @@
 # Both cases use the same synthetic Pi fixture and smoke helpers as the shared stand.
 . (Join-Path $PSScriptRoot 'smoke.ps1')
 $script:RunSwitchSmoke = ${function:Invoke-Scenario}
+$script:OriginalAppDo = ${function:Invoke-AppDo}
+$script:SwitchAttempt = 0
+
+function Save-SwitchState([string]$name) {
+    $record = Smoke-Record
+    $pi = $record.labels.'herdr.pi' | ConvertFrom-Json
+    $world = Invoke-App @('ls') | ConvertFrom-Json
+    $panes = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
+        Where-Object { $_.pane -ceq $script:smokePane } | Select-Object pane,terminal,view,view_refusal)
+    Save-Json "$name.json" @{rootPid=$record.pid; piPid=$pi.pid; session=$pi.session;
+        rpcCapable=$pi.rpcCapable; view=$record.labels.'herdr.view';
+        switchLabel=$record.labels.'herdr.stereo.switch'; panes=$panes}
+}
+
+function Invoke-AppDo([string]$Name, $Value=@{}, [int]$TimeoutMs=25000) {
+    $track = $Name -ceq 'pane.view' -and $Value.view -ceq 'gui-v2' -and $script:smokeOwner
+    if ($track) {
+        $script:SwitchAttempt++
+        Save-SwitchState "switch-$($script:SwitchAttempt)-before"
+    }
+    try { & $script:OriginalAppDo $Name $Value $TimeoutMs }
+    catch {
+        if ($track) { Save-SwitchState "switch-$($script:SwitchAttempt)-refused" }
+        throw
+    }
+}
 
 function Invoke-Scenario {
     if (!$Id.EndsWith('-old')) {
