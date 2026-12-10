@@ -798,6 +798,40 @@ test("edits made while a role save is pending remain in the editor", async () =>
   expect(profile.draft).toBeNull();
 });
 
+test("edits made while removing a role remain as a new draft", async () => {
+  const ui = settingsEditor();
+  await ui.drain();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const role = { id: "feature", name: "Features", model: "fixture/test", thinking: "off" };
+  const writes: { action: string; args: object }[] = [];
+  const ProfileEditor = loadWithStubs(workflowSource, "export class", {
+    modelChoices, currentModelLabel,
+    workflow: async (action: string, args: object) => {
+      if (action === "models") return { models: [] };
+      writes.push({ action, args });
+      await pending;
+      return { profiles: action === "remove" ? [] : [{ ...args }] };
+    },
+  });
+  const profile = new ProfileEditor(ui.view);
+  profile.config = { profiles: [role] };
+  profile.edit(role, ui.cx);
+  profile.confirmation = "remove";
+  profile.commit("remove", { profile: role.id }, ui.cx);
+  profile.inputs.description.set_value("Typed during removal");
+  release();
+  await ui.drain();
+  expect(profile.draft).not.toBeNull();
+  expect(profile.original).toBeNull();
+  expect(profile.dirty()).toBe(true);
+  expect(profile.inputs.description.value()).toBe("Typed during removal");
+  profile.save(ui.cx);
+  await ui.drain();
+  expect(writes[1].action).toBe("add");
+  expect(writes[1].args).toMatchObject({ description: "Typed during removal" });
+});
+
 test("focusing each number requests its own direct scroll child", () => {
   const editor = settingsEditor();
   const positions: number[] = [];

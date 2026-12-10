@@ -229,6 +229,7 @@ export class WorkflowSettings {
     if (this.busy) return;
     this.busy = true;
     this.error = null;
+    const removingFields = action === "remove" ? this.fields() : null;
     this.closePicker(cx);
     cx.spawn(async cx => {
       try { this.config = await workflow(action, args, true); }
@@ -240,7 +241,15 @@ export class WorkflowSettings {
           ? { message: `${title}: access to workflow.json was denied.`, detail: detail.slice(denied.length) }
           : { message: `${title}.`, detail };
       } finally { this.busy = false; }
-      if (!this.error && savedFields && this.draft && Object.keys(this.fields()).some(key => this.fields()[key] !== savedFields[key])) {
+      if (!this.error && removingFields && this.draft && Object.keys(removingFields).some(key => this.fields()[key] !== removingFields[key])) {
+        this.original = null;
+        this.initialFields = removingFields;
+        this.confirmation = null;
+        this.restoring = false;
+        this.error = { message: "Role removed. Edits made during removal are kept as a new draft." };
+        this.settings.bodyScroll.scroll_to_item(0);
+        cx.notify();
+      } else if (!this.error && savedFields && this.draft && Object.keys(savedFields).some(key => this.fields()[key] !== savedFields[key])) {
         this.original = this.config.profiles.find(role => role.id === (args.profile ?? args.id));
         this.initialFields = savedFields;
         this.restoring = false;
