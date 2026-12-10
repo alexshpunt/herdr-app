@@ -131,6 +131,12 @@ function Invoke-Scenario {
 
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $back = Wait-SmokeView 'tui'
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $again = Wait-SmokeView 'gui-v2'
+    Smoke-Assert 'immediate-return-to-gui-writer' ($again.writer -ne $script:smokeOwner)
+    Wait-SmokeRendered 'smoke-gui-reswitch' 'reply confirmed'
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+    $back = Wait-SmokeView 'tui'
     Wait-SmokeRendered 'smoke-tui-return' 'reply confirmed'
     Invoke-SmokeVerifier 'yes'
     Smoke-Assert 'returned-to-original-writer' ($back.writer -eq $script:smokeOwner)

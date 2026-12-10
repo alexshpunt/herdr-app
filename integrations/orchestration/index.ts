@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff, waitForPaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
@@ -611,7 +611,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           if (ctx.mode === 'tui' && owner.labels?.['herdr.rpc.error']) {
             await currentClient.labels({ 'herdr.rpc.error': '' }).catch(() => { /* Keep this attempt's own result. */ });
           }
-          check();
+          await waitForPaneHandoff(pi, check);
           fence = paneInputFence(ctx.ui);
           await fence.prepare();
           const { stereo, ...plan } = check();
