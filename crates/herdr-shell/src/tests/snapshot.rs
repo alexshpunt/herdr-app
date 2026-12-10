@@ -736,6 +736,160 @@ fn a_failure_preserves_the_snapshot_until_a_later_success(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn failed_renders_leave_the_window_unchanged_and_recovery_paints(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, ALWAYS_FAILS);
+    install_shell_root(&mut context, &view);
+
+    let failed_first = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_some()));
+
+    replace_script(
+        &mut context,
+        &view,
+        &runtime,
+        "empty",
+        r#"
+import { div, View } from "gpui-kit";
+export default class Empty extends View { render() { return div(); } }
+"#,
+    );
+    let empty = painted_frame(&mut context);
+    assert_eq!(
+        failed_first, empty,
+        "a first failure must paint no error surface"
+    );
+
+    replace_script(&mut context, &view, &runtime, "good", FLAKY);
+    let good = painted_frame(&mut context);
+    assert_ne!(
+        good, empty,
+        "the successful view must paint visible content"
+    );
+
+    set_flag(&mut context, &view, &runtime);
+    view.update(&mut context, |view, cx| view.refresh(cx));
+    let failed = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_some()));
+    assert_eq!(
+        failed, good,
+        "a failure must leave the painted interface unchanged"
+    );
+    assert_eq!(
+        painted_frame(&mut context),
+        good,
+        "later frames must remain unchanged"
+    );
+
+    let recovered = FLAKY.replace("child(\"good\")", "child(\"recovered\")");
+    replace_script(&mut context, &view, &runtime, "recovered", &recovered);
+    let recovered_frame = painted_frame(&mut context);
+    assert_ne!(
+        recovered_frame, good,
+        "a successful rebuild must replace the visible content"
+    );
+    assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+}
+
+#[gpui::test]
+fn consecutive_wall_cap_failures_keep_painting_the_previous_interface(cx: &mut TestAppContext) {
+    let collector = RenderFailureCollector::default();
+    let events = collector.0.clone();
+    tracing::subscriber::with_default(collector, || {
+        let (runtime, mut context, view) = script_view(cx, STARVABLE);
+        install_shell_root(&mut context, &view);
+        let good = painted_frame(&mut context);
+        let attempts = runtime.metrics().read().script_renders();
+
+        view.update(&mut context, |view, cx| view.refresh(cx));
+        crate::engine::quickjs::sandbox::starve_next_render_for_test();
+        let first = context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(runtime.metrics().read().script_renders(), attempts + 1);
+            assert!(
+                view.read(cx).is_dirty(),
+                "the first interruption schedules a retry"
+            );
+            assert!(!view.read(cx).render_failed());
+            painted_scene(window.rendered_scene())
+        });
+        assert_eq!(
+            first, good,
+            "the first interruption must not change the frame"
+        );
+
+        crate::engine::quickjs::sandbox::starve_next_render_for_test();
+        context.run_until_parked();
+        // Observe the actual second failure in the same update as its draw,
+        // before any later scheduled activity could replace the frame.
+        let second = context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(runtime.metrics().read().script_renders(), attempts + 2);
+            assert!(view.read(cx).render_failed());
+            assert!(view.read(cx).build_error().is_some());
+            painted_scene(window.rendered_scene())
+        });
+        assert_eq!(
+            second, good,
+            "the final failure must not paint an error surface"
+        );
+        let events = events.lock().unwrap();
+        let final_event = events.last().expect("the final failure was logged");
+        assert!(final_event["reason"].contains("wall_cap"));
+        assert_eq!(final_event["retry_scheduled"], "false");
+        assert_eq!(final_event["banner_requested"], "false");
+    });
+}
+
+fn install_shell_root(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
+    context.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            crate::root::ShellRoot::new(view.clone().into(), window, cx)
+        });
+    });
+}
+
+fn replace_script(
+    context: &mut VisualTestContext,
+    view: &Entity<ScriptView>,
+    runtime: &std::rc::Rc<ShellRuntime>,
+    name: &str,
+    source: &str,
+) {
+    let view_type = runtime.load_source(name, source).expect("load");
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    view.update(context, |view, cx| {
+        view.replace_object(object);
+        view.refresh(cx);
+    });
+}
+
+// Compare painted glyphs as well as geometry: an error banner can otherwise
+// escape detection when it only adds text to the retained content.
+fn painted_frame(context: &mut VisualTestContext) -> String {
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        painted_scene(window.rendered_scene())
+    })
+}
+
+fn painted_scene(scene: &gpui::Scene) -> String {
+    format!(
+        "quads={:?} mono={:?} subpixel={:?} color={:?} shadows={:?} paths={:?} underlines={:?} surfaces={:?} native={:?}",
+        scene.quads,
+        scene.monochrome_sprites,
+        scene.subpixel_sprites,
+        scene.polychrome_sprites,
+        scene.shadows,
+        scene.paths,
+        scene.underlines,
+        scene.surfaces,
+        scene.native_views,
+    )
+}
+
+#[gpui::test]
 fn a_failed_render_keeps_a_drawable_interface(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, FLAKY);
 
