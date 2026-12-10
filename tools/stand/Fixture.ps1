@@ -28,7 +28,7 @@ function Initialize-Fixture {
     $script:targets = [ordered]@{}
     $script:envMap = @{}
     Get-ChildItem Env: | ForEach-Object { $envMap[$_.Name] = $_.Value }
-    $envMap.HOME = Join-Path $root 'work'
+    if (!$envMap.HOME) { $envMap.HOME = $env:USERPROFILE }
     $envMap.HERDR_APP_ID = $Id
     $envMap.HERDR_APP_HOME = Join-Path $root 'app'
     $envMap.HC_SESSION = $session
@@ -38,7 +38,6 @@ function Initialize-Fixture {
     $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
     $processEnv = @{} + $envMap
-    $processEnv.HOME = $env:USERPROFILE
     $processEnv.Remove('HC_SOCKET')
     Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
 }
@@ -230,7 +229,6 @@ function Seed-Quota([string]$phase) {
     try { $hex = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($agentDir))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     $folder = Join-Path (Join-Path $envMap.TEMP 'herdr-provider-quotas') $hex.Substring(0,16)
-    $script:quotaFolder = $folder
     $null = [IO.Directory]::CreateDirectory($folder)
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $hour = 3600000L
@@ -316,9 +314,6 @@ function Invoke-Fixture {
             if ($script:Stand.Process) { $null = Stop-StandApp }
             Remove-OwnTerminals
             Save-Json '99-terminals-after.json' @{terminals=@(Terminals)}
-        } finally {
-            try { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
-            finally { if ($script:quotaFolder) { Remove-Item -LiteralPath $script:quotaFolder -Recurse -Force -ErrorAction SilentlyContinue } }
-        }
+        } finally { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
     }
 }
