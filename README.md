@@ -171,7 +171,7 @@ Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks g
 
 ### Contributing to the fork
 
-Build public code in CI, not on the native test machine. For Windows App or Core checks, fetch their GitHub Actions branch artifacts on the controller using the remote-machines skill's fetch-build, then pass the verified files to native-check; use the test machine for interactive tests and private work.
+Build and check the App and Core on ZinPC first, in parallel while resources allow. Use GitHub CI when ZinPC is busy, and the laptop only when CI is saturated and RAM is free; do not run stress tests or use real profiles on the laptop. CI remains the final merge gate: push only after failing checks pass on ZinPC. Builds installed for the user and the release check use verified CI `windows-build` and `linux-build` artifacts fetched with `fetch-build`.
 
 Merge work into `develop`, not `master`. The `windows build` workflow produces a `windows-build` artifact for each develop commit. Before a release, run the **ZinPC check**: the pi-agent-skills runner (`native-check` with `fetch-build`) runs the check from `tools/stand` on that exact commit's artifact. After it passes, the project manager, using the `alexshpunt-clanker` GitHub App, promotes that checked SHA by a fast-forward only: `git push origin <checked-develop-sha>:master`. Never squash, rebase or add a merge commit for promotion; nothing else moves `master`. The master push publishes the release offered by App Update. Checking that the SHA is the one tested is procedural: the App's update-rule bypass does not enforce it.
 
