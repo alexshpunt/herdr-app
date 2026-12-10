@@ -98,6 +98,10 @@ function Invoke-Scenario {
     } finally {
         Save-Json 'smoke-pi-record.json' (Smoke-Record)
         try { Save-Json 'smoke-pi-screen.json' (Core-Json @('read',$created.address,'--lines','100')) } catch { Save-Json 'smoke-read-error.json' @{error="$_"} }
+        $pin = (Get-WslReceipt).curated.'pi-stereo-view'.revision
+        $runtime = "$wslRoot/snapshots/ext/pi-stereo-view/$pin/revisions/$pin/src/rpc-pane-runtime.ts"
+        $probe = Invoke-RealPiGuest @('/usr/bin/node',"$WslWorkspace/profile/probe-stereo.mjs",$runtime)
+        Save-Json 'smoke-stereo-probe.json' @{output=$probe}
     }
     $script:smokeOwner = $original.pid
     $started.Stop()

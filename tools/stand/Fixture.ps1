@@ -47,6 +47,7 @@ function Initialize-Fixture {
     $envMap.HC_NO_REGISTRY_ENV = '1'
     $envMap.PI_OFFLINE = '1'
     $envMap.HERDR_CORE_DIRS = Split-Path -Parent $core
+    $envMap.HC_BIN = $core
     $envMap.PI_CODING_AGENT_DIR = Join-Path $root 'profile/agent'
     $envMap.HERDR_USAGE_SOURCE = 'windows'
     $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath

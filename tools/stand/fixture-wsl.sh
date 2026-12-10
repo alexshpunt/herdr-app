@@ -8,7 +8,7 @@ base=${here%/scripts}
 root="$base/runs/run-$id"
 core="$root/core/herdr-core"
 export HC_SESSION="$id" HC_SOCKET="$root/runtime/core.sock"
-export HOME="$root/home" PI_CODING_AGENT_DIR="$root/profile/agent" PI_OFFLINE=1
+export HOME="$root/home" PI_CODING_AGENT_DIR="$root/profile/agent" PI_OFFLINE=1 HC_BIN="$core"
 export PATH="$root/snapshots/pi/1.8.0/node_modules/.bin:$PATH"
 
 case $mode in
@@ -23,7 +23,7 @@ case $mode in
         [[ -f $PI_CODING_AGENT_DIR/models.json ]] || { echo 'WSL provider did not start' >&2; exit 1; }
         cd -- "$root/home"
         env -i HOME="$HOME" PATH="$PATH" HC_SESSION="$HC_SESSION" HC_SOCKET="$HC_SOCKET" \
-            PI_CODING_AGENT_DIR="$PI_CODING_AGENT_DIR" PI_OFFLINE=1 "$core" serve
+            PI_CODING_AGENT_DIR="$PI_CODING_AGENT_DIR" PI_OFFLINE=1 HC_BIN="$core" "$core" serve
         ;;
     identity)
         version=$("$core" --version)
