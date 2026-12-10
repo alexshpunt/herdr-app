@@ -373,7 +373,7 @@ export class WorkflowSettings {
       .child(h_flex().w_full().justify_between().items_center().gap(uiSize(10))
         .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Workflow"))
         .child(this.button(t, "wf-add", "Add role", this.config && !this.loading && !this.busy ? (_e, cx) => this.edit(null, cx) : null)))
-      .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model and thinking level to use for different kinds of work."))
+      .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model, thinking level and system prompt to use for different kinds of work. Roles are shared by all machines."))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
       .when(this.loading && !this.config, el => el.child(this.caption(t, "Loading roles…")))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-load-error", this.error.message ?? this.error,
@@ -391,13 +391,13 @@ export class WorkflowSettings {
   promptEditor(t) {
     const mode = promptModes.find(({ id }) => id === this.draft.systemPromptMode) ?? promptModes[0];
     const inactive = mode.id === "none" && !this.promptFocused;
-    return this.card(t, [
-      v_flex().w_full().gap(uiSize(10)).px(uiSize(16)).pt(uiSize(12))
+    return this.card(t, [v_flex().w_full()
+      .child(v_flex().w_full().gap(uiSize(10)).px(uiSize(16)).pt(uiSize(12))
         .child(div().text_size(uiText.body).text_color(t.foreground).child("System prompt"))
-        .child(h_flex().w_full().gap(uiSize(8)).children(promptModes.map((option, index) => {
+        .child(h_flex().w_full().items_stretch().gap(uiSize(8)).children(promptModes.map((option, index) => {
           const selected = mode.id === option.id;
           return Radio.new(`wf-prompt-mode-${option.id}`).flex().flex_col().flex_1().min_w(0).gap(uiSize(3))
-            .px(uiSize(10)).py(uiSize(9)).rounded(uiSize(8)).border_1()
+            .px(uiSize(10)).py(uiSize(9)).rounded(uiSize(8)).border_2()
             .border_color(selected ? t.accent : t.border).bg(t.raised)
             .checked(selected).set_position(index + 1, promptModes.length)
             .disabled(this.busy || Boolean(this.confirmation)).accessibility_label(`${option.name}: ${option.help}`)
@@ -409,15 +409,15 @@ export class WorkflowSettings {
                 .items_center().justify_center().when(selected, el => el.child(div().size(uiSize(6)).rounded_full().bg(t.accent))))
               .child(div().text_size(uiText.body).text_color(t.foreground).child(option.name)))
             .child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted).child(option.help));
-        }))),
-      v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
+        }))))
+      .child(v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
         .child(Textarea.new(this.prompt).w_full().p(uiSize(10)).rounded(uiSize(7)).border_1()
           .border_color(this.promptError ? t.blocked : this.promptFocused ? t.accent : t.border)
           .bg(inactive ? t.surface : t.raised).text_size(uiText.body).line_height(uiSize(PROMPT_LINE_HEIGHT))
           .text_color(inactive ? t.muted : t.foreground))
         .when(Boolean(this.promptError), el => el.child(div().id("wf-prompt-error").text_size(uiText.secondary)
           .text_color(t.blocked).child(this.promptError)))
-        .child(this.caption(t, "Changes apply to new sessions only.")),
+        .child(this.caption(t, "Changes apply to new sessions only.")))
     ]);
   }
 
