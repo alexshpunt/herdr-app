@@ -62,14 +62,9 @@ function Invoke-SmokeVerifier([string]$expect) {
 }
 
 function Send-SmokePrompt {
-    $field = Wait-For 'GUI v2 composer' {
-        $tree = Invoke-AppDo 'ui.tree' @{}
-        $nodes = @($tree.nodes | Where-Object { $_.label -like 'Message Pi*' -and $_.center })
-        if ($nodes.Count -eq 1) { $nodes[0].center }
-    } 20
-    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=$field.x; y=$field.y; settle_ms=100}
+    # The GUI v2 handoff focuses its composer. A completed saved turn below verifies input landed there.
     $null = Invoke-AppDo 'ui.key' @{text='Send the lantern'; settle_ms=200}
-    $null = Invoke-UiClick @{label='Send'; role='button'}
+    Send-StandKeys 'enter' 200
 }
 
 function Invoke-Scenario {
