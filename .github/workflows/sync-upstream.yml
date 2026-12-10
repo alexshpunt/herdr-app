@@ -103,13 +103,15 @@ jobs:
           ref: develop
           fetch-depth: 0
           persist-credentials: false
-      # A push with FORK_SYNC_TOKEN, unlike one with GITHUB_TOKEN, starts the
-      # develop workflows itself; fork-release only runs on master.
-      - name: Fast-forward develop to the exact verified commit
+      # The token opens and merges a PR; develop has no ruleset bypass.
+      - name: Merge the verified candidate into develop
         env:
           GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN }}
           CANDIDATE_BRANCH: ${{ needs.prepare.outputs.branch }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
-          gh auth setup-git
-          python3 scripts/fork-sync.py land --base develop --branch "$CANDIDATE_BRANCH" --sha "$CANDIDATE_SHA"
+          git fetch origin develop "$CANDIDATE_BRANCH"
+          [ "$(git rev-parse "origin/$CANDIDATE_BRANCH")" = "$CANDIDATE_SHA" ] || { echo '::error::Candidate changed after verification'; exit 1; }
+          git merge-base --is-ancestor origin/develop "$CANDIDATE_SHA" || { echo '::error::Develop changed after preparation'; exit 1; }
+          gh pr create --base develop --head "$CANDIDATE_BRANCH" --title 'Sync upstream into develop' --body "Verified upstream candidate: $CANDIDATE_SHA"
+          gh pr merge "$CANDIDATE_BRANCH" --merge --match-head-commit "$CANDIDATE_SHA" --delete-branch
