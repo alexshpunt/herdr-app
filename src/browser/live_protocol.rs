@@ -35,7 +35,7 @@ pub(super) fn document_url(origin: &str) -> String {
 pub(super) enum Resource {
     Document,
     Script(&'static [u8]),
-    Geist,
+    Font(&'static [u8]),
 }
 
 /// The Wry protocol and the WebView2 request filter use the same allowlist.
@@ -44,7 +44,12 @@ pub(super) enum Resource {
 pub(super) fn resource(uri: &str, origin: &str) -> Option<Resource> {
     match uri.strip_prefix(origin)? {
         DOCUMENT_PATH => Some(Resource::Document),
-        "/assets/geist.ttf" => Some(Resource::Geist),
+        "/assets/geist.ttf" => Some(Resource::Font(include_bytes!(
+            "../../assets/fonts/Geist.ttf"
+        ))),
+        "/assets/jetbrains-mono.ttf" => Some(Resource::Font(include_bytes!(
+            "../../assets/fonts/JetBrainsMono-Variable.ttf"
+        ))),
         "/assets/chart-4.5.1.umd.min.js" => Some(Resource::Script(include_bytes!(
             "../../assets/live-page/chart-4.5.1.umd.min.js"
         ))),
@@ -74,12 +79,10 @@ fn response(request: &Request<Vec<u8>>, origin: &str, html: &[u8]) -> Response<C
             .status(StatusCode::OK)
             .header("Content-Type", "text/javascript; charset=utf-8")
             .body(Cow::Borrowed(js)),
-        Some(Resource::Geist) => response
+        Some(Resource::Font(font)) => response
             .status(StatusCode::OK)
             .header("Content-Type", "font/ttf")
-            .body(Cow::Borrowed(
-                include_bytes!("../../assets/fonts/Geist.ttf").as_slice(),
-            )),
+            .body(Cow::Borrowed(font)),
         None => response
             .status(StatusCode::NOT_FOUND)
             .header("Content-Security-Policy", "default-src 'none'")

@@ -294,7 +294,7 @@ impl AppWindow {
         let x = if at.x + offset + width <= viewport.width { at.x + offset } else { at.x - offset - width };
         let y = if at.y + offset + height <= viewport.height { at.y + offset } else { at.y - offset - height };
         Some(div().absolute().left(x.clamp(px(0.), viewport.width - width)).top(y.clamp(px(0.), viewport.height - height))
-            .w(width).h(height).px(crate::ui_scale::length(8.)).flex().items_center().text_size(crate::ui_scale::Text::Body.size())
+            .w(width).h(height).px(crate::ui_scale::length(8.)).flex().items_center().type_role("pane.title")
             .child(canvas(|_, _, _| {}, |b, _, window, _| {
                 crate::browser::cover_bounds(b, window);
                 #[cfg(windows)]

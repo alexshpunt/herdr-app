@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, Font, FontStyle, FontWeight,
+    AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, Font, FontStyle,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels,
     SharedString, Style as LayoutStyle, Styled, StyledText, TextRun, UnderlineStyle, Window, div,
     font, point, px, rgb, size,
@@ -34,9 +34,10 @@ pub(crate) fn inspect(line: String) -> (SharedString, Option<AnsiColor>) {
 }
 
 pub(super) fn render(spec: Rc<AnsiRowsSpec>, window: &Window) -> Div {
-    let font = font(spec.font_family.clone());
+    let mut font = font(spec.font.family.clone());
+    font.weight = spec.font.weight;
     let line_height = scaled_px(spec.line_height);
-    let font_size = scaled_px(spec.font_size);
+    let font_size = scaled_px(spec.font.size_dip);
     let group = rows_column()
         .flex_none()
         .w_full()
@@ -284,7 +285,7 @@ impl Span {
         }
         let mut font = font.clone();
         if style.bold {
-            font.weight = FontWeight::SEMIBOLD;
+            font.weight = spec.bold_weight;
         }
         if style.italic {
             font.style = FontStyle::Italic;

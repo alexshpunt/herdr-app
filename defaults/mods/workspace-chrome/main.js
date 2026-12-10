@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, uiText, uiSize } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, typography, uiSize } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -31,11 +31,13 @@ function toggleSidePanel() {
 export default class WorkspaceChrome extends View {
   button(id, label, action) {
     const t = theme();
+    const titleType = typography("chrome.title");
     return div().id(id).size(uiSize(26)).flex_none().flex().items_center().justify_center().rounded(uiSize(6)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(label);
   }
   render() {
     const t = theme();
+    const titleType = typography("chrome.title");
     const collapsed = narrow();
     if (props()?.panel === "right") {
       const w = window(), win = w?.platform === "windows";
@@ -55,15 +57,15 @@ export default class WorkspaceChrome extends View {
         .on_click(action).child(svg(`mods/workspace-chrome/${icon}.svg`).size(uiSize(14)))
         .when(!collapsed, el => el.child(label));
       const ready = div().size(uiSize(6)).rounded_full().bg(t.accent);
-      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(uiSize(8)).pt(uiSize(4)).pb(uiSize(8)).text_size(uiText.body)
+      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(uiSize(8)).pt(uiSize(4)).pb(uiSize(8)).text_size(titleType.sizeDip)
         .when(collapsed, el => el.px(0).items_center())
         .child(row("settings", "settings", "Settings", false, () => run("app.settings"))
           .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(uiSize(5)).right(uiSize(6)) : ready)))
         .child(row("machine", "plus", "Add machine", true, () => run("mod.open", { name: "machine-add" })));
     }
-    return h_flex().size_full().bg(t.chrome).pl(uiSize(collapsed ? 6 : 14)).pr(uiSize(10)).gap(uiSize(4)).items_center().text_size(uiText.body)
+    return h_flex().size_full().bg(t.chrome).pl(uiSize(collapsed ? 6 : 14)).pr(uiSize(10)).gap(uiSize(4)).items_center().text_size(titleType.sizeDip)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(uiSize(76)))
-      .when(!collapsed, el => el.child(h_flex().flex_1().gap(uiSize(8)).items_center().child(image("frame/welcome/herdr.png").size(uiSize(20)).rounded(uiSize(5))).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
+      .when(!collapsed, el => el.child(h_flex().flex_1().gap(uiSize(8)).items_center().child(image("frame/welcome/herdr.png").size(uiSize(20)).rounded(uiSize(5))).child(div().font_weight(titleType.weight).line_height(titleType.lineHeight).text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(uiSize(15)), () => run("mod.open", { name: "picker" }))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(uiSize(15)), toggleSidebar)));

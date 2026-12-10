@@ -704,12 +704,15 @@ impl RenderOnce for Calendar {
             for offset in 0..count {
                 let (y, m) = self.state.read(cx).offset_year_month(offset);
                 header = header.child(
-                    div().text_sm().font_medium().child(
-                        v_flex()
-                            .items_center()
-                            .child((self.label)(CalendarItemKind::MonthToggle, m as i32))
-                            .child(y.to_string()),
-                    ),
+                    div()
+                        .text_size(gpui::rems(crate::theme_tokens::CALENDAR_LABEL_REM))
+                        .font_weight(crate::theme_tokens::CALENDAR_LABEL_WEIGHT)
+                        .child(
+                            v_flex()
+                                .items_center()
+                                .child((self.label)(CalendarItemKind::MonthToggle, m as i32))
+                                .child(y.to_string()),
+                        ),
                 );
             }
         }

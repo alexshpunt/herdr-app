@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, uiText, uiSize, uiPixels } from "herdr";
+import { typography, agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, uiText, uiSize, uiPixels } from "herdr";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -170,9 +170,9 @@ export default class Picker extends View {
           .gap(uiSize(8))
           .items_center()
           .text_size(uiText.caption)
-          .font_semibold()
+          .font_weight(typography("weights").label)
           .text_color(t.dim)
-          .child(h_flex().size(uiSize(18)).rounded(uiSize(5)).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(uiText.caption).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
+          .child(h_flex().size(uiSize(18)).rounded(uiSize(5)).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(uiText.caption).font_weight(typography("weights").strong).text_color("#ffffff").child(spaceAvatar(r.w.name)))
           .child(r.w.name);
       }
       if (r.kind === "earlier") {
@@ -226,7 +226,7 @@ export default class Picker extends View {
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_weight(typography("weights").label)).child(r.ctx.name))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(uiText.caption).text_color(t.blocked).child("needs you")))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(uiText.caption).text_color(t.done).child("finished")))
         .child(div().text_size(uiText.caption).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
@@ -255,7 +255,7 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         h_flex().h(uiSize(36)).flex_none().px(uiSize(10)).gap(uiSize(8)).items_center().rounded(uiSize(9)).border_1().border_color(t.accent).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(uiSize(15)).text_color(t.dim))

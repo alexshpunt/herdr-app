@@ -15,6 +15,7 @@ use crate::{
     refresh::display_refresh_rate,
     sampler::{FrameSampler, ResourceSample, minimum_resource_interval},
     style::FpsStyle,
+    typography::{DEFAULT_FONT, FIGURE_SIZE, HEADLINE_LINE, TEXT_SIZE},
 };
 
 /// One frame at 60Hz, the default budget a frame is judged against.
@@ -45,9 +46,6 @@ const AXIS_DECAY: f32 = 0.04;
 const HUD_WIDTH: Pixels = px(172.);
 const COMPACT_FIGURE_WIDTH: Pixels = px(25.);
 
-/// Size of every label and reading. Collapsed, the figure uses it too.
-const TEXT_SIZE: Pixels = px(10.);
-
 /// The trace sits behind the headline, so it is dimmed enough to stay out of
 /// the figure's way while still showing its shape and color.
 const TRACE_OPACITY: f32 = 0.35;
@@ -59,7 +57,6 @@ const HEADLINE_HEIGHT: Pixels = px(35.);
 /// a monospace digit runs about 0.6em, and an uncapped frame rate on a small
 /// window reaches four figures — or the reading is clipped instead of merely
 /// looking cramped.
-const FIGURE_SIZE: Pixels = px(28.);
 const FIGURE_WIDTH: Pixels = px(70.);
 
 /// Width of the `FPS` unit, and of the empty box mirroring it on the other side
@@ -79,29 +76,6 @@ const HIDDEN_TICKS: u32 = 2;
 /// the churn rather than the value. Twice a second is slow enough to read and
 /// fast enough to feel live.
 const READOUT_INTERVAL: Duration = Duration::from_millis(500);
-
-/// A monospace family that ships with the platform, so the value column stays
-/// aligned without the application having to configure a font. The generic
-/// `monospace` alias is not resolvable by every platform's font backend, hence
-/// the concrete names.
-#[cfg(target_os = "macos")]
-const DEFAULT_FONT: &str = "Menlo";
-#[cfg(target_os = "windows")]
-const DEFAULT_FONT: &str = "Consolas";
-// The iOS backend resolves this native family but not the generic monospace alias.
-#[cfg(target_os = "ios")]
-const DEFAULT_FONT: &str = ".SystemUIFont";
-// Android's cosmic-text backend has no `monospace` alias either (GPUI panics when
-// neither it nor its desktop fallbacks resolve); every Android ships this family.
-#[cfg(target_os = "android")]
-const DEFAULT_FONT: &str = "Droid Sans Mono";
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "ios",
-    target_os = "android"
-)))]
-const DEFAULT_FONT: &str = "monospace";
 
 /// A realtime performance HUD: frames per second, a rolling frame time chart,
 /// and this process' GPU, CPU and memory usage.
@@ -641,7 +615,7 @@ impl FpsMonitor {
                             .w(FIGURE_WIDTH)
                             .text_center()
                             .text_size(FIGURE_SIZE)
-                            .line_height(relative(1.))
+                            .line_height(relative(HEADLINE_LINE))
                             .text_color(color)
                             .child(format!("{rate:.0}")),
                     )

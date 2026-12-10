@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { hc, exec, home, readTextFile, theme, props, closeOverlay, uiText, uiSize } from "herdr";
+import { typography, hc, exec, home, readTextFile, theme, props, closeOverlay, uiText, uiSize } from "herdr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
@@ -162,8 +162,8 @@ export default class MachineAdd extends View {
     const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(uiSize(10)).mb(uiSize(8)).p(uiSize(12)).gap(uiSize(8)).rounded(uiSize(10))
       .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
-      .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
-      .child(div().text_size(uiText.body).line_height(uiSize(18)).text_color(t.muted)
+      .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
+      .child(div().text_size(uiText.body).line_height(typography("legacy.machineWarning").lineHeight).text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
       .child(div().text_size(uiText.body).text_color(t.muted).child(`Run this on ${m.name} once:`))
       .child(h_flex().gap(uiSize(8)).items_center()
@@ -185,11 +185,11 @@ export default class MachineAdd extends View {
       .bg(t.blocked + "14")
       .border_1()
       .border_color(t.blocked + "40")
-      .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
+      .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
       .child(
         div()
           .text_size(uiText.body)
-          .line_height(uiSize(18))
+          .line_height(typography("legacy.machineWarning").lineHeight)
           .text_color(t.muted)
           .child("macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:"),
       )
@@ -209,7 +209,7 @@ export default class MachineAdd extends View {
               .bg(t.solid)
               .text_color(t.solid_foreground)
               .text_size(uiText.secondary)
-              .font_medium()
+              .font_weight(typography("weights").medium)
               .cursor_pointer()
               .hover((s) => s.opacity(0.88))
               .on_click((_e, cx) => {
@@ -262,7 +262,7 @@ export default class MachineAdd extends View {
               .border_color(t.input)
               .bg(t.raised)
               .text_size(uiText.secondary)
-              .font_medium()
+              .font_weight(typography("weights").medium)
               .cursor_pointer()
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => this.add(target, cx))
@@ -302,16 +302,16 @@ export default class MachineAdd extends View {
       .p(uiSize(18))
       .bg(t.popover)
       .text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_weight(typography("weights").label).child("Add a machine")).child(div().id("ma-esc").px(uiSize(6)).py(uiSize(2)).rounded(uiSize(5)).text_size(uiText.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         div()
           .pt(uiSize(6))
           .text_size(uiText.body)
-          .line_height(uiSize(19))
+          .line_height(typography("legacy.machineIntro").lineHeight)
           .text_color(t.muted)
           .child("A VPS, a Mac mini, a box at home: Herdr reaches it over ssh, and agents there keep running while your laptop sleeps."),
       )
-      .child(div().pt(uiSize(16)).pb(uiSize(6)).text_size(uiText.secondary).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
+      .child(div().pt(uiSize(16)).pb(uiSize(6)).text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
       .child(
         v_flex()
           .id("ma-hosts")
@@ -327,7 +327,7 @@ export default class MachineAdd extends View {
       )
       .when(this.added.length > 0, el => el.child(v_flex().id("ma-added").max_h(uiSize(280)).min_h(0).overflow_y_scroll()
         .children(this.added.map(m => this.row(t, m.target, m.name, m.target)))))
-      .child(div().pt(uiSize(14)).pb(uiSize(6)).text_size(uiText.secondary).font_medium().text_color(t.dim).child("Or type how ssh reaches it"))
+      .child(div().pt(uiSize(14)).pb(uiSize(6)).text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.dim).child("Or type how ssh reaches it"))
       .child(
         h_flex()
           .gap(uiSize(8))
@@ -356,7 +356,7 @@ export default class MachineAdd extends View {
               .bg(t.solid)
               .text_color(t.solid_foreground)
               .text_size(uiText.body)
-              .font_medium()
+              .font_weight(typography("weights").medium)
               .when(!this.typed.trim(), (el) => el.opacity(0.4))
               .cursor_pointer()
               .on_click((_e, cx) => this.add(this.typed, cx))

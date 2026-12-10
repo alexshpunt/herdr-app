@@ -235,6 +235,15 @@ pub(crate) struct Typography {
     pub terminal_grid: TerminalGrid,
 }
 
+impl Typography {
+    /// Zoomed logical pixels on the grid path. Keep the deployed multiplication
+    /// order so a change of rounding at a device-pixel boundary cannot resize the PTY.
+    pub(crate) fn terminal_grid_font_size(&self) -> gpui::Pixels {
+        let terminal = &self.categories.terminal;
+        gpui::px(terminal.size_unit.dip(terminal.size * self.zoom))
+    }
+}
+
 /// The same roles for a validated draft and the live Settings snapshot. Display scale does
 /// not participate: it is applied to logical pixels after layout and App zoom.
 pub(crate) fn resolve(s: &settings::Settings) -> Typography {
@@ -340,6 +349,8 @@ fn resolve_with(
         },
     );
     roles.extend(legacy_roles(s, windows, macos));
+    roles.extend(win98_roles());
+    roles.extend(legacy_app_roles(&categories.interface));
     Typography {
         revision: None,
         zoom: s.zoom,
@@ -577,6 +588,93 @@ fn legacy_roles(s: &settings::Settings, windows: bool, macos: bool) -> [(&'stati
             ),
         ),
     ]
+}
+
+// Preserve the line boxes of auxiliary frames and controls which have not
+// adopted the prose scale. Ratios are measured against the Interface base.
+fn legacy_app_roles(
+    interface: &CategoryTypography,
+) -> impl Iterator<Item = (&'static str, Role)> + '_ {
+    use Text::{Body, Caption, Heading, Secondary};
+    [
+        ("legacy.feedbackJson", Caption, 15.0 / super::REFERENCE),
+        ("legacy.releaseNotes", Body, 20.0 / super::REFERENCE),
+        ("legacy.machineWarning", Body, 18.0 / super::REFERENCE),
+        ("legacy.machineIntro", Body, 19.0 / super::REFERENCE),
+        ("legacy.stepperGlyph", Heading, Heading.rem() * 1.1),
+        ("legacy.settingsList", Body, 18.0 / super::REFERENCE),
+        ("legacy.workflowPrompt", Body, 20.0 / super::REFERENCE),
+        ("legacy.settingsNavHint", Secondary, 16.0 / super::REFERENCE),
+        ("legacy.sidebarEmpty", Secondary, 18.0 / super::REFERENCE),
+    ]
+    .into_iter()
+    .map(|(key, step, leading): (&'static str, Text, f32)| {
+        (
+            key,
+            Role {
+                category: Category::Interface,
+                family: interface.family.clone(),
+                size_dip: interface.size_dip * step.rem(),
+                weight: WEIGHTS.body,
+                line_height: Some(leading / step.rem()),
+                line_height_dip: Some(interface.size_dip * leading),
+            },
+        )
+    })
+}
+
+// Design pixels at the Win98 reference size. The mod also scales them with the
+// surrounding pixel art and its independent Small/Large Fonts switch.
+fn win98_roles() -> impl Iterator<Item = (&'static str, Role)> {
+    const PIXEL: &str = "Pixelated MS Sans Serif";
+    [
+        ("legacy.win98Body", PIXEL, 11.0, Some(13.0), WEIGHTS.body),
+        (
+            "legacy.win98Dos",
+            "PxPlus IBM VGA 8x16",
+            32.0,
+            Some(40.0),
+            WEIGHTS.body,
+        ),
+        ("legacy.win98Splash", PIXEL, 14.0, None, WEIGHTS.strong),
+        ("legacy.win98Welcome", PIXEL, 22.0, Some(26.0), WEIGHTS.body),
+        (
+            "legacy.win98WelcomeTitle",
+            PIXEL,
+            22.0,
+            Some(26.0),
+            WEIGHTS.strong,
+        ),
+        (
+            "legacy.win98HelpTitle",
+            PIXEL,
+            16.0,
+            Some(20.0),
+            WEIGHTS.strong,
+        ),
+        (
+            "legacy.win98MineNumber",
+            "Arial",
+            14.0,
+            Some(14.0),
+            WEIGHTS.strong,
+        ),
+        ("legacy.win98Stock", PIXEL, 32.0, None, WEIGHTS.body),
+    ]
+    .into_iter()
+    .map(|(key, family, size_dip, line_height_dip, weight)| {
+        (
+            key,
+            Role {
+                category: Category::Interface,
+                family: family.into(),
+                size_dip,
+                weight,
+                line_height: None,
+                line_height_dip,
+            },
+        )
+    })
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 // one request and is cleared from its field at once (see account-provider-model.js).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, uiText, uiSize } from "herdr";
+import { typography, run, uiText, uiSize } from "herdr";
 import { AccountSheet } from "./account-sheet.js";
 import { I, ICON } from "./account-controls.js";
 import { logoFor } from "./account-logos.js";
@@ -175,7 +175,7 @@ export class ModelProvidersPage {
       .border_1().border_color(t.border).bg(t.raised).text_color(t.muted)
       .child(logo
         ? svg(I(logo)).size(uiSize(MARK_ICON)).text_color(t.muted)
-        : div().text_size(uiText.secondary).font_semibold().child(monogram(provider)));
+        : div().text_size(uiText.secondary).font_weight(typography("weights").label).child(monogram(provider)));
   }
 
   statusCell(t, provider) {
@@ -197,7 +197,7 @@ export class ModelProvidersPage {
       .child(h_flex().flex_grow(1).flex_basis(190).min_w(0).gap(uiSize(12)).items_center()
         .child(this.marker(t, provider))
         .child(v_flex().min_w(0).gap(uiSize(COPY_GAP))
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).truncate().child(provider.name))
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).truncate().child(provider.name))
           .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().child(methodSummary(provider)))))
       .child(div().flex_none().max_w_full().child(this.statusCell(t, provider)))
       .child(this.controls.button(t, id, configured ? "Manage" : "Connect", act, { wide: true }));
@@ -231,7 +231,7 @@ export class ModelProvidersPage {
 
   warningLine(t) {
     if (!this.model.warnings.includes("EXTENSIONS_FAILED_TO_LOAD")) return null;
-    return div().w_full().px(uiSize(12)).py(uiSize(8)).mb(uiSize(TOOLS_BELOW)).rounded(uiSize(8)).bg(t.surface).border_1().border_color(t.border).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
+    return div().w_full().px(uiSize(12)).py(uiSize(8)).mb(uiSize(TOOLS_BELOW)).rounded(uiSize(8)).bg(t.surface).border_1().border_color(t.border).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted)
       .child("An extension failed to load, so the providers it adds are missing. Pi's own providers are listed.");
   }
 
@@ -274,11 +274,11 @@ export class ModelProvidersPage {
   }
 
   text(t, content, { muted = true } = {}) {
-    return div().text_size(uiText.body).line_height(uiSize(20)).text_color(muted ? t.muted : t.foreground).child(content);
+    return div().text_size(uiText.body).line_height(typography("settings.label").lineHeight).text_color(muted ? t.muted : t.foreground).child(content);
   }
 
   errorText(t, text) {
-    return div().id("acct-sheet-error").text_size(uiText.body).line_height(uiSize(20)).text_color(t.blocked).child(text);
+    return div().id("acct-sheet-error").text_size(uiText.body).line_height(typography("settings.label").lineHeight).text_color(t.blocked).child(text);
   }
 
   cancel(t, close, label = "Cancel") {
@@ -416,7 +416,7 @@ export class ModelProvidersPage {
     const left = device.expiresAt ? Date.parse(device.expiresAt) - this.model.now() : null;
     const copied = this.copied && this.model.now() - this.copied < 1500;
     const code = h_flex().w_full().gap(uiSize(8)).items_center().justify_between()
-      .child(div().id("acct-device-code").text_size(uiText.heading).font_semibold().text_color(t.foreground).child(device.userCode.split("").join(" ")))
+      .child(div().id("acct-device-code").text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child(device.userCode.split("").join(" ")))
       .child(this.controls.iconButton(t, "acct-copy-code", copied ? "check" : "copy", copied ? "Copied" : "Copy the code",
         (_e, kx) => { kx.write_to_clipboard(device.userCode); this.copied = this.model.now(); kx.notify(); }, { behind: false }));
     const open = this.controls.button(t, "acct-open-site", "Open the sign-in page", () => run("link.open", { target: device.verificationUri, system: true }), { behind: false, icon: "external-link" });
@@ -452,10 +452,10 @@ export class ModelProvidersPage {
         (_e, kx) => { this.revealed = !this.revealed; this.secret.set_masked(!this.revealed); kx.notify(); }, { behind: false })));
     return [
       v_flex().w_full().gap(uiSize(4))
-        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(label))
-        .when(Boolean(help), el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(help)))
+        .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(label))
+        .when(Boolean(help), el => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(help)))
         .child(box)
-        .when(secret && flow.method?.type === "api_key", el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted)
+        .when(secret && flow.method?.type === "api_key", el => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted)
           .child("Pi stores it on this machine and does not check it with the provider.")))];
   }
 }

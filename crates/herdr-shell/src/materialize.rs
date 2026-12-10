@@ -337,6 +337,7 @@ struct Behavior {
     static_code: Option<StaticCode>,
     static_code_font_size: Option<Pixels>,
     inline_code_style: Option<StyleRefinement>,
+    text_typography: Option<Rc<crate::spec::TextViewTypography>>,
     unified_typography: bool,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
@@ -1261,6 +1262,15 @@ fn materialize_module_component(
     )
 }
 
+fn apply_font_role(style: &mut StyleRefinement, role: &crate::spec::FontRole, leading: bool) {
+    style.text.font_family = Some(role.family.clone());
+    style.text.font_size = Some(scaled_px(role.size_dip).into());
+    style.text.font_weight = Some(role.weight);
+    if leading && let Some(height) = role.line_height_dip {
+        style.text.line_height = Some(scaled_px(height).into());
+    }
+}
+
 #[inline(never)]
 fn materialize_text_view(
     runtime: &Rc<ShellRuntime>,
@@ -1269,21 +1279,39 @@ fn materialize_text_view(
     cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
-        refinement,
+        mut refinement,
         behavior,
         ..
     } = *parts;
+    let typography = behavior.text_typography.as_deref();
+    if let Some(roles) = typography {
+        apply_font_role(&mut refinement, &roles.body, true);
+    }
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
     let theme = Theme::global(cx);
-    let mut text_view_style =
-        TextViewStyle::from_theme(&theme).with_unified_typography(behavior.unified_typography);
+    let mut text_view_style = TextViewStyle::from_theme(&theme)
+        .with_unified_typography(behavior.unified_typography || typography.is_some());
+    if let Some(roles) = typography {
+        let headings = roles.headings.each_ref().map(|role| {
+            let mut refinement = StyleRefinement::default();
+            if let Some(role) = role {
+                apply_font_role(&mut refinement, role, true);
+            }
+            refinement
+        });
+        text_view_style = text_view_style
+            .with_heading(move |level| headings[usize::from(level.clamp(1, 3) - 1)].clone())
+            .with_emphasis_weights(roles.strong_weight, roles.code_emphasis_weight);
+    }
     let mut view = match spec.format {
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
     };
+    let block_code = typography.and_then(|roles| roles.block_code.as_ref());
+    let mut code_style = StyleRefinement::default();
     if let Some(mode) = behavior.static_code {
-        let mut code_style = match mode {
+        code_style = match mode {
             StaticCode::Bare => StyleRefinement::default()
                 .px(gpui::px(0.0))
                 .pb(gpui::px(0.0))
@@ -1302,7 +1330,6 @@ fn materialize_text_view(
             .map(Into::into)
             .or(refinement.text.font_size);
         code_style.corner_radii.refine(&refinement.corner_radii);
-        text_view_style = text_view_style.with_code_block(code_style);
         view = view
             .shared_code_block_highlighter(crate::syntax::code_highlighter(
                 theme.appearance == gpui_base::ThemeAppearance::Dark,
@@ -1312,14 +1339,22 @@ fn materialize_text_view(
             .background_code_block_highlighting(
                 matches!(mode, StaticCode::Bare)
                     && spec.format == crate::spec::TextViewFormat::Markdown
-                    && behavior.static_code_font_size.is_some()
+                    && (behavior.static_code_font_size.is_some() || block_code.is_some())
                     && behavior.text_scrollable == Some(false),
             )
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
     }
-    view = view.style(text_view_style);
-    if let Some(style) = behavior.inline_code_style {
+    if let Some(role) = block_code {
+        apply_font_role(&mut code_style, role, true);
+    }
+    view = view.style(text_view_style.with_code_block(code_style));
+    let inline_code = typography.and_then(|roles| roles.inline_code.as_ref());
+    if behavior.inline_code_style.is_some() || inline_code.is_some() {
+        let mut style = behavior.inline_code_style.unwrap_or_default();
+        if let Some(role) = inline_code {
+            apply_font_role(&mut style, role, false);
+        }
         view = view.inline_code_style(style);
     }
     if let Some(selectable) = behavior.selectable {
@@ -3357,6 +3392,7 @@ pub(in crate::materialize) fn resolve_ops(
                 behavior.on_action.push((id.clone(), *callback))
             }
             SpecOp::RegisteredMethod(_) => {}
+            SpecOp::TextTypography(roles) => behavior.text_typography = Some(roles.clone()),
             // Filling the same slot twice replaces it, the way a second
             // `open(...)` replaces the first: the last call in the chain is
             // what the script meant.
