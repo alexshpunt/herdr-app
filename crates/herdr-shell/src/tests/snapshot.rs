@@ -677,6 +677,9 @@ fn failed_renders_are_logged_once_per_attempt_with_the_error_and_view(cx: &mut T
     let collector = RenderFailureCollector::default();
     let events = collector.0.clone();
     tracing::subscriber::with_default(collector, || {
+        // Keep more than one dispatch alive so callsite registration on a
+        // parallel test thread cannot cache its no-op subscriber's interest.
+        let _other_dispatch = tracing::Dispatch::new(RenderFailureCollector::default());
         let (runtime, mut context, view) = script_view(cx, ALWAYS_FAILS);
         render_once(&mut context, &view);
         for _ in 0..4 {
@@ -759,8 +762,15 @@ export default class Empty extends View { render() { return div(); } }
         "a first failure must paint no error surface"
     );
 
-    replace_script(&mut context, &view, &runtime, "good", FLAKY);
+    // The test platform uses NoopTextSystem, which emits no glyphs. Give the
+    // view a visible quad so the scene proves content is actually painted.
+    let painted_flaky = FLAKY.replace(
+        "v_flex().child(\"good\")",
+        "v_flex().w(80).h(40).bg(\"#123456\").child(\"good\")",
+    );
+    replace_script(&mut context, &view, &runtime, "good", &painted_flaky);
     let good = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
     assert_ne!(
         good, empty,
         "the successful view must paint visible content"
@@ -780,7 +790,9 @@ export default class Empty extends View { render() { return div(); } }
         "later frames must remain unchanged"
     );
 
-    let recovered = FLAKY.replace("child(\"good\")", "child(\"recovered\")");
+    let recovered = painted_flaky
+        .replace("#123456", "#abcdef")
+        .replace("child(\"good\")", "child(\"recovered\")");
     replace_script(&mut context, &view, &runtime, "recovered", &recovered);
     let recovered_frame = painted_frame(&mut context);
     assert_ne!(
@@ -790,17 +802,36 @@ export default class Empty extends View { render() { return div(); } }
     assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
 }
 
+const PAINTED_WALL_CAP: &str = r##"
+import { div, View } from "gpui-kit";
+export default class PaintedWallCap extends View {
+  init() { this.stuck = false; }
+  render() {
+    if (this.stuck) { while (true) {} }
+    return div().w(80).h(40).bg("#123456");
+  }
+}
+"##;
+
 #[gpui::test]
 fn consecutive_wall_cap_failures_keep_painting_the_previous_interface(cx: &mut TestAppContext) {
     let collector = RenderFailureCollector::default();
     let events = collector.0.clone();
     tracing::subscriber::with_default(collector, || {
-        let (runtime, mut context, view) = script_view(cx, STARVABLE);
+        let _other_dispatch = tracing::Dispatch::new(RenderFailureCollector::default());
+        let (runtime, mut context, view) = script_view(cx, PAINTED_WALL_CAP);
         install_shell_root(&mut context, &view);
         let good = painted_frame(&mut context);
+        assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+        context.update(|window, _| assert!(!window.rendered_scene().quads.is_empty()));
         let attempts = runtime.metrics().read().script_renders();
+        assert_eq!(attempts, 1, "the initial frame must build successfully");
 
-        view.update(&mut context, |view, cx| view.refresh(cx));
+        // The successful render does no busy work. The failing incarnation
+        // loops until the injected wall-cap reading interrupts it, avoiding a
+        // timeout during setup on a loaded CI runner.
+        let stuck = PAINTED_WALL_CAP.replace("this.stuck = false", "this.stuck = true");
+        replace_script(&mut context, &view, &runtime, "wall-cap", &stuck);
         crate::engine::quickjs::sandbox::starve_next_render_for_test();
         let first = context.update(|window, cx| {
             window.draw(cx).clear(cx);
