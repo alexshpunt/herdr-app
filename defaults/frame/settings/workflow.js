@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Radio, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import { workflow, machines, spaces, uiText, uiSize, uiPixels } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
@@ -25,7 +25,8 @@ export class WorkflowSettings {
     this.settings = settings;
     this.caption = settings.caption.bind(settings);
     this.card = settings.card.bind(settings);
-    this.button = settings.button.bind(settings);
+    this.button = (t, id, label, onClick) => settings.button(t, id, label, onClick)
+      .role("button").accessibility_label(label);
     this.config = null;
     this.draft = null;
     this.original = null;
@@ -46,7 +47,7 @@ export class WorkflowSettings {
       name: InputState.new({ placeholder: "Role name" }),
       description: InputState.new({ placeholder: "When to use this role" }),
     };
-    this.inputs.name.on("change", (_e, cx) => cx.notify());
+    for (const input of Object.values(this.inputs)) input.on("change", (_e, cx) => cx.notify());
     this.prompt = TextareaState.new({ placeholder: "Write instructions for this role…", rows: PROMPT_MIN_ROWS });
     this.promptRows = PROMPT_MIN_ROWS;
     this.promptFocused = false;
@@ -63,7 +64,11 @@ export class WorkflowSettings {
     this.loading = true;
     this.error = null;
     cx.spawn(async cx => {
-      try { this.config = await workflow("get", null, true); }
+      try {
+        const [config, defaults] = await Promise.all([workflow("get", null, true), workflow("defaults", null, true)]);
+        this.config = config;
+        this.defaults = defaults;
+      }
       catch (error) { this.error = errorText(error); }
       finally { this.loading = false; cx.notify(); }
     });
@@ -118,6 +123,32 @@ export class WorkflowSettings {
 
   changes(fields) {
     return Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== this.initialFields[field]));
+  }
+
+  dirty() { return Boolean(this.draft && Object.keys(this.changes(this.fields())).length); }
+
+  revert(cx) {
+    if (this.busy || this.confirmation || !this.draft) return;
+    const fields = this.initialFields;
+    this.draft = { ...this.draft, ...fields };
+    for (const [field, input] of Object.entries(this.inputs)) input.set_value(fields[field] ?? "");
+    this.prompt.set_value(fields.systemPrompt ?? "");
+    this.promptError = null;
+    this.error = null;
+    this.closePicker(cx);
+  }
+
+  restoreDraft(cx) {
+    const shipped = this.defaults?.profiles.find(role => role.id === this.original?.id);
+    if (!shipped || this.busy) return;
+    this.draft = { systemPromptMode: "none", ...shipped };
+    for (const [field, input] of Object.entries(this.inputs)) input.set_value(this.draft[field] ?? "");
+    this.prompt.set_value(this.draft.systemPrompt ?? "");
+    this.promptError = null;
+    this.error = null;
+    this.confirmation = null;
+    this.settings.handle.focus();
+    cx.notify();
   }
 
   back(cx) {
@@ -316,10 +347,20 @@ export class WorkflowSettings {
 
   list(t, enabled) {
     const profiles = this.config?.profiles ?? [];
-    const roles = profiles.map(role => this.settings.row(t, role.name, role.description,
-      svg(icon("chevron-right")).size(uiSize(14)).text_color(t.muted))
-      .id(`wf-role-${role.id}`).rounded(uiSize(10)).cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => { if (!this.loading) this.edit(role, cx); }));
+    const roles = profiles.map(role => h_flex().id(`wf-role-${role.id}`).w_full().px(uiSize(16)).py(uiSize(12))
+      .gap(uiSize(12)).items_center().rounded(uiSize(10)).cursor_pointer().hover(s => s.bg(t.hover))
+      .role("button").accessibility_label(`Edit ${role.name}`)
+      .on_click((_e, cx) => { if (!this.loading && !this.busy) this.edit(role, cx); })
+      .child(v_flex().flex_1().min_w(0).gap(uiSize(3))
+        .child(div().text_size(uiText.body).text_color(t.foreground).child(role.name))
+        .when(Boolean(role.description), el => el.child(div().text_size(uiText.secondary).text_color(t.muted).child(role.description)))
+        .child(h_flex().items_center().gap(uiSize(6)).flex_wrap()
+          .child(div().text_size(uiText.caption).text_color(t.muted).child(`${role.model} · ${thinkingLevels.find(level => level.id === role.thinking)?.name ?? role.thinking}`))
+          .when(role.systemPromptMode === "append" || role.systemPromptMode === "replace", el => el.child(
+            div().px(uiSize(6)).rounded_full().border_1().border_color(t.border).text_size(uiText.caption)
+              .text_color(role.systemPromptMode === "append" ? t.done : t.working)
+              .child(role.systemPromptMode === "append" ? "Appends prompt" : "Replaces prompt")))))
+      .child(svg(icon("chevron-right")).size(uiSize(14)).text_color(t.muted)));
     return v_flex().w_full().gap(uiSize(10))
       .child(h_flex().w_full().justify_between().items_center().gap(uiSize(10))
         .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Workflow"))
@@ -327,10 +368,15 @@ export class WorkflowSettings {
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model and thinking level to use for different kinds of work."))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
       .when(this.loading && !this.config, el => el.child(this.caption(t, "Loading roles…")))
-      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-load-error", this.error,
-        this.button(t, "wf-retry", "Retry", (_e, cx) => this.refresh(cx)), "")))
+      .when(Boolean(this.error), el => el.child(this.notice(t, "wf-load-error", this.error.message ?? this.error,
+        this.button(t, "wf-retry", "Retry", (_e, cx) => this.refresh(cx)), this.error.detail ?? "")))
       .when(Boolean(this.config), el => el.child(this.card(t, roles.length ? roles : [
-        div().px(uiSize(16)).py(uiSize(14)).text_size(uiText.body).text_color(t.muted).child("No roles yet. Add one to let agents start other agents."),
+        v_flex().px(uiSize(16)).py(uiSize(14)).gap(uiSize(8))
+          .child(div().text_size(uiText.body).text_color(t.foreground).child("No roles yet."))
+          .child(this.caption(t, "Add one to let agents start other agents with a chosen model, thinking level and system prompt."))
+          .child(h_flex().gap(uiSize(8))
+            .child(this.button(t, "wf-empty-add", "Add role", this.busy ? null : (_e, cx) => this.edit(null, cx)))
+            .child(this.button(t, "wf-restore-all", "Restore shipped roles", this.busy ? null : (_e, cx) => this.commit("restore_defaults", null, cx)))),
       ])));
   }
 
@@ -338,8 +384,23 @@ export class WorkflowSettings {
     const mode = promptModes.find(({ id }) => id === this.draft.systemPromptMode) ?? promptModes[0];
     const inactive = mode.id === "none" && !this.promptFocused;
     return this.card(t, [
-      this.settings.row(t, "System prompt", mode.help,
-        this.picker(t, "systemPromptMode", mode.id, mode.name)),
+      v_flex().w_full().gap(uiSize(10)).px(uiSize(16)).pt(uiSize(12))
+        .child(div().text_size(uiText.body).text_color(t.foreground).child("System prompt"))
+        .child(h_flex().w_full().gap(uiSize(8)).children(promptModes.map((option, index) => {
+          const selected = mode.id === option.id;
+          return Radio.new(`wf-prompt-mode-${option.id}`).flex().flex_col().flex_1().min_w(0).gap(uiSize(3))
+            .px(uiSize(10)).py(uiSize(9)).rounded(uiSize(8)).border_1()
+            .border_color(selected ? t.accent : t.border).bg(t.raised)
+            .checked(selected).set_position(index + 1, promptModes.length)
+            .disabled(this.busy || Boolean(this.confirmation)).accessibility_label(`${option.name}: ${option.help}`)
+            .on_change((_checked, cx) => { this.draft.systemPromptMode = option.id; this.promptError = null; cx.notify(); })
+            .when(!this.busy && !this.confirmation, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+            .child(h_flex().items_center().gap(uiSize(6))
+              .child(h_flex().size(uiSize(12)).rounded_full().border_1().border_color(selected ? t.accent : t.muted)
+                .items_center().justify_center().when(selected, el => el.child(div().size(uiSize(6)).rounded_full().bg(t.accent))))
+              .child(div().text_size(uiText.body).text_color(t.foreground).child(option.name)))
+            .child(div().text_size(uiText.caption).line_height(uiSize(15)).text_color(t.muted).child(option.help));
+        }))),
       v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
         .child(Textarea.new(this.prompt).w_full().p(uiSize(10)).rounded(uiSize(7)).border_1()
           .border_color(this.promptError ? t.blocked : this.promptFocused ? t.accent : t.border)
@@ -369,14 +430,19 @@ export class WorkflowSettings {
       ...(this.catalog?.diagnostics ?? []).map(item => item.message),
       this.catalog?.installation?.error ? `Extension installation failed: ${this.catalog.installation.error}` : null,
     ].filter(Boolean);
-    const canSave = !this.busy && !this.confirmation;
-    const save = this.button(t, "wf-save", this.busy && !this.confirmation ? "Saving…" : "Save role",
+    const dirty = this.dirty();
+    const canSave = !this.busy && !this.confirmation && (dirty || !this.original);
+    const save = this.button(t, "wf-save", this.busy && !this.confirmation ? "Saving…" : this.original ? "Save role" : "Add role",
       canSave ? (_e, cx) => this.save(cx) : null)
       .when(canSave, el => el.bg(t.accent).text_color(t.accent_foreground).hover(s => s.border_color(t.foreground)));
     const header = v_flex().id("wf-editor").w_full().gap(uiSize(EDITOR_GAP))
       .child(h_flex().items_center().gap(uiSize(10))
         .child(this.button(t, "wf-back", "← Back", !this.busy && this.confirmation !== "discard" ? (_e, cx) => this.back(cx) : null))
         .child(div().id("wf-editor-title").flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
+        .when(dirty, el => el.child(h_flex().id("wf-unsaved").items_center().gap(uiSize(6))
+          .child(div().size(uiSize(7)).rounded_full().bg(t.working))
+          .child(div().text_size(uiText.secondary).text_color(t.muted).child("Unsaved")))
+          .child(this.button(t, "wf-revert", "Revert", !this.busy && !this.confirmation ? (_e, cx) => this.revert(cx) : null)))
         .child(save.flex_none()))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error.message, null, this.error.detail ?? "")))
       .when(this.confirmation === "discard", el => el.child(this.notice(t, "wf-discard-confirmation", "Discard changes?",
@@ -399,7 +465,14 @@ export class WorkflowSettings {
       .when(catalogNotes.length > 0, el => el.child(this.caption(t, catalogNotes.join("\n"))));
     // The Settings scroll handle can only reveal direct children.
     const sections = [header, div().pt(uiSize(EDITOR_GAP)).child(this.promptEditor(t))];
-    if (this.original) sections.push(v_flex().pt(uiSize(EDITOR_GAP))
+    if (this.original) sections.push(v_flex().pt(uiSize(EDITOR_GAP)).gap(uiSize(8))
+      .when(this.confirmation === "restore", el => el.child(this.notice(t, "wf-restore-confirmation",
+        "Restore the shipped values? This replaces name, models, thinking and the system prompt in the draft.",
+        h_flex().gap(uiSize(8))
+          .child(this.button(t, "wf-restore-cancel", "Cancel", (_e, cx) => this.cancelConfirmation(cx)))
+          .child(this.button(t, "wf-restore-confirm", "Restore defaults", (_e, cx) => this.restoreDraft(cx))))))
+      .when(Boolean(this.defaults?.profiles.some(role => role.id === this.original.id) && !this.confirmation), el => el.child(
+        this.button(t, "wf-restore", "Restore shipped defaults…", this.busy ? null : (_e, cx) => { this.confirmation = "restore"; cx.notify(); }).self_start()))
       .when(this.confirmation === "remove", el => el.child(this.notice(t, "wf-remove-confirmation",
         `Remove ${this.original.name}? Running sessions keep their model and system prompt.`,
         h_flex().gap(uiSize(8))

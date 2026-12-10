@@ -1868,7 +1868,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .async_function("workflow", move |a| {
             let action = a.string(0)?;
-            if !matches!(action, "get" | "set" | "add" | "remove" | "models") { return Err(HostError::new("workflow action is get, set, add, remove, or models")); }
+            if !matches!(action, "get" | "set" | "add" | "remove" | "models" | "defaults" | "restore_defaults") { return Err(HostError::new("Unknown workflow action")); }
+            if matches!(action, "defaults" | "restore_defaults") && (!settings_frame || !matches!(a.get(2), Some(HostValue::Bool(true)))) {
+                return Err(HostError::new("Workflow defaults are only available in Workflow settings"));
+            }
             let allow_catalog_error = action == "models";
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             let (tx, rx) = std::sync::mpsc::channel();
