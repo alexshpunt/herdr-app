@@ -585,8 +585,9 @@ function settingsEditor() {
   };
   const drain = async () => { while (pending.length) await pending.shift(); };
   const view = new Settings();
+  view.listenToHost = () => {}; // Tests deliver host commands directly, without a permanent queue reader.
   view.init({}, cx);
-  view.pi.chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
+  view.pi.chrome = { title: makeElement, overlay: () => null, keyDown: () => false, pageChanged() {} };
   view.layoutPicker = makeElement;
   view.themePicker = makeElement;
   view.close = () => { closed++; };
@@ -625,12 +626,12 @@ test("the role editor saves exact prompt text, rejects blank active text, and ke
   const field = [...renderedItems(control(render(), "wf-system-prompt")!)].find(item => typeof item !== "string" && item.input);
   const input = (field as Rendered).input as TestTextarea;
   await ui.drain();
-  expect(input.rows?.[0]).toBe(16);
-  expect(input.rows?.[1]).toBeGreaterThan(16);
-  render(340);
+  expect(input.rows?.[0]).toBe(8);
+  expect(input.rows?.[1]).toBeGreaterThan(8);
+  render(200);
   await ui.drain();
   expect(input.rows?.[0]).toBe(input.rows?.[1]);
-  expect(input.rows?.[1]).toBeLessThan(16);
+  expect(input.rows?.[1]).toBeLessThan(8);
   const choose = (id: string) => {
     profile.picking = "systemPromptMode";
     profile.choose(profile.choices().find((item: { id: string }) => item.id === id), ui.cx);
@@ -696,6 +697,105 @@ test("restoring shipped defaults saves the whole draft even when another caller 
   profile.save(ui.cx);
   await ui.drain();
   expect(writes).toHaveLength(1);
+});
+
+test("leaving a changed role asks before navigating and honors the chosen destination", async () => {
+  const ui = settingsEditor();
+  await ui.drain();
+  const profile = ui.view.workflow;
+  ui.view.section = "workflow";
+  profile.edit({ id: "feature", name: "Features", model: "fixture/test", thinking: "off" }, ui.cx);
+  profile.inputs.name.set_value("Changed");
+  ui.view.showSection("privacy", ui.cx);
+  expect(ui.view.section).toBe("workflow");
+  expect(profile.confirmation).toBe("discard");
+  profile.cancelConfirmation(ui.cx);
+  expect(profile.inputs.name.value()).toBe("Changed");
+  ui.view.showSection("privacy", ui.cx);
+  const tree = ui.render(() => makeElement().children(profile.editor({}, true)));
+  control(tree, "wf-discard")!.click!(null, ui.cx);
+  expect(ui.view.section).toBe("privacy");
+  expect(profile.draft).toBeNull();
+  await ui.drain();
+});
+
+test("host dismissal and section links preserve an unsaved role until discard", async () => {
+  const ui = settingsEditor();
+  await ui.drain();
+  let closed = 0;
+  ui.view.providers = [{ close() { closed++; }, owns() { return false; } }];
+  delete ui.view.close;
+  ui.view.section = "workflow";
+  const profile = ui.view.workflow;
+  profile.edit({ id: "feature", name: "Features", model: "fixture/test", thinking: "off" }, ui.cx);
+  profile.prompt.set_value("Unsaved prompt");
+
+  ui.view.hostCommand("settings.close", ui.cx);
+  expect(closed).toBe(0);
+  expect(profile.confirmation).toBe("discard");
+  profile.cancelConfirmation(ui.cx);
+  ui.view.hostCommand(`settings.section:${JSON.stringify("privacy")}`, ui.cx);
+  expect(ui.view.section).toBe("workflow");
+  expect(profile.prompt.value()).toBe("Unsaved prompt");
+  expect(profile.confirmation).toBe("discard");
+  profile.discard(ui.cx);
+  expect(ui.view.section).toBe("privacy");
+  expect(closed).toBe(0);
+  await ui.drain();
+});
+
+test("closing Settings protects an unsaved role and closes only after discard", async () => {
+  const ui = settingsEditor();
+  await ui.drain();
+  let closed = 0;
+  ui.view.providers = [{ close() { closed++; } }];
+  delete ui.view.close;
+  ui.view.section = "workflow";
+  ui.view.workflow.edit({ id: "feature", name: "Features", model: "fixture/test", thinking: "off" }, ui.cx);
+  ui.view.workflow.prompt.set_value("Unsaved prompt");
+  ui.view.close(ui.cx);
+  expect(closed).toBe(0);
+  expect(ui.view.workflow.confirmation).toBe("discard");
+  ui.view.workflow.cancelConfirmation(ui.cx);
+  expect(ui.view.workflow.prompt.value()).toBe("Unsaved prompt");
+  ui.view.close(ui.cx);
+  ui.view.workflow.discard(ui.cx);
+  expect(closed).toBe(1);
+  await ui.drain();
+});
+
+test("edits made while a role save is pending remain in the editor", async () => {
+  const ui = settingsEditor();
+  await ui.drain();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const role = { id: "feature", name: "Features", model: "fixture/test", thinking: "off" };
+  const writes: object[] = [];
+  const ProfileEditor = loadWithStubs(workflowSource, "export class", {
+    modelChoices, currentModelLabel,
+    workflow: async (action: string, args: object) => {
+      if (action === "models") return { models: [] };
+      writes.push(args);
+      await pending;
+      return { profiles: [{ ...role, ...args }] };
+    },
+  });
+  const profile = new ProfileEditor(ui.view);
+  profile.edit(role, ui.cx);
+  profile.inputs.name.set_value("Saved name");
+  profile.save(ui.cx);
+  profile.inputs.description.set_value("Typed during save");
+  profile.prompt.set_value("New prompt");
+  release();
+  await ui.drain();
+  expect(profile.draft).not.toBeNull();
+  expect(profile.dirty()).toBe(true);
+  expect(profile.inputs.description.value()).toBe("Typed during save");
+  expect(profile.prompt.value()).toBe("New prompt");
+  profile.save(ui.cx);
+  await ui.drain();
+  expect(writes[1]).toEqual({ profile: "feature", description: "Typed during save", systemPrompt: "New prompt" });
+  expect(profile.draft).toBeNull();
 });
 
 test("focusing each number requests its own direct scroll child", () => {

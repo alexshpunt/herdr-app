@@ -7,7 +7,7 @@ const icon = name => `frame/settings/${name}.svg`;
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
   .map(id => ({ id, name: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1) }));
 // Prompt line height and room for the mode row, caption, and field padding.
-const PROMPT_MIN_ROWS = 16;
+const PROMPT_MIN_ROWS = 8;
 const PROMPT_LINE_HEIGHT = 20;
 const PROMPT_CHROME_HEIGHT = 108;
 const EDITOR_GAP = 10;
@@ -158,22 +158,34 @@ export class WorkflowSettings {
     cx.notify();
   }
 
-  back(cx) {
+  requestLeave(next, cx) {
     if (this.busy) return;
-    if (!this.dirty()) return this.leaveEditor(cx);
+    if (!this.draft) return next(cx);
+    if (!this.dirty()) { this.leaveEditor(cx); return next(cx); }
+    this.pendingLeave = next;
     this.confirmation = "discard";
     this.settings.bodyScroll.scroll_to_item(0);
     this.closePicker(cx);
   }
 
+  back(cx) { this.requestLeave(() => {}, cx); }
+
+  discard(cx) {
+    const next = this.pendingLeave;
+    this.leaveEditor(cx);
+    next?.(cx);
+  }
+
   cancelConfirmation(cx) {
     this.confirmation = null;
+    this.pendingLeave = null;
     this.settings.handle.focus();
     cx.notify();
   }
 
   leaveEditor(cx) {
     this.draft = this.original = this.initialFields = null;
+    this.pendingLeave = null;
     this.restoring = false;
     this.confirmation = null;
     this.error = null;
@@ -203,17 +215,17 @@ export class WorkflowSettings {
     if (this.original) {
       const changes = this.restoring ? fields : this.changes(fields);
       if (!Object.keys(changes).length) return this.leaveEditor(cx);
-      this.commit("set", { profile: this.original.id, ...changes }, cx);
+      this.commit("set", { profile: this.original.id, ...changes }, cx, fields);
     } else {
       const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "role";
       const taken = new Set(this.config.profiles.map(role => role.id));
       let id = base;
       for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
-      this.commit("add", { id, ...fields }, cx);
+      this.commit("add", { id, ...fields }, cx, fields);
     }
   }
 
-  commit(action, args, cx) {
+  commit(action, args, cx, savedFields = null) {
     if (this.busy) return;
     this.busy = true;
     this.error = null;
@@ -228,7 +240,12 @@ export class WorkflowSettings {
           ? { message: `${title}: access to workflow.json was denied.`, detail: detail.slice(denied.length) }
           : { message: `${title}.`, detail };
       } finally { this.busy = false; }
-      if (!this.error) this.leaveEditor(cx);
+      if (!this.error && savedFields && this.draft && Object.keys(this.fields()).some(key => this.fields()[key] !== savedFields[key])) {
+        this.original = this.config.profiles.find(role => role.id === (args.profile ?? args.id));
+        this.initialFields = savedFields;
+        this.restoring = false;
+        cx.notify();
+      } else if (!this.error) this.leaveEditor(cx);
       else {
         this.settings.bodyScroll.scroll_to_item(0);
         cx.notify();
@@ -457,7 +474,7 @@ export class WorkflowSettings {
       .when(this.confirmation === "discard", el => el.child(this.notice(t, "wf-discard-confirmation", "Discard changes?",
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-keep-editing", "Keep editing", (_e, cx) => this.cancelConfirmation(cx)))
-          .child(this.button(t, "wf-discard", "Discard changes", (_e, cx) => this.leaveEditor(cx)).text_color(t.blocked)))))
+          .child(this.button(t, "wf-discard", "Discard changes", (_e, cx) => this.discard(cx)).text_color(t.blocked)))))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
       .child(this.card(t, [
         inputRow("name", "Name"),
@@ -480,16 +497,16 @@ export class WorkflowSettings {
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-restore-cancel", "Cancel", (_e, cx) => this.cancelConfirmation(cx)))
           .child(this.button(t, "wf-restore-confirm", "Restore defaults", (_e, cx) => this.restoreDraft(cx))))))
-      .when(Boolean(this.defaults?.profiles.some(role => role.id === this.original.id) && !this.confirmation), el => el.child(
-        this.button(t, "wf-restore", "Restore shipped defaults…", this.busy ? null : (_e, cx) => { this.confirmation = "restore"; cx.notify(); }).self_start()))
       .when(this.confirmation === "remove", el => el.child(this.notice(t, "wf-remove-confirmation",
         `Remove ${this.original.name}? Running sessions keep their model and system prompt.`,
         h_flex().gap(uiSize(8))
           .child(this.button(t, "wf-remove-cancel", "Cancel", this.busy ? null : (_e, cx) => this.cancelConfirmation(cx)))
           .child(this.button(t, "wf-remove-confirm", "Remove role", this.busy ? null : (_e, cx) => this.commit("remove", { profile: this.original.id }, cx))
             .text_color(t.blocked)))))
-      .when(Boolean(this.original && !this.confirmation), el => el.child(
-        this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); }).self_start())));
+      .when(!this.confirmation, el => el.child(h_flex().gap(uiSize(8)).items_center().flex_wrap()
+        .when(Boolean(this.defaults?.profiles.some(role => role.id === this.original.id)), row => row.child(
+          this.button(t, "wf-restore", "Restore shipped defaults…", this.busy ? null : (_e, cx) => { this.confirmation = "restore"; cx.notify(); })))
+        .child(this.button(t, "wf-remove", "Remove role…", this.busy ? null : (_e, cx) => { this.confirmation = "remove"; cx.notify(); })))));
     return sections;
   }
 

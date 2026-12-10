@@ -16,6 +16,7 @@ function Workflow-Selector([string]$id) {
         'wf-back' { @{contains='Back'; role='button'} }
         'wf-revert' { @{label='Revert'} }
         'wf-save' { @{label='Save role'} }
+        'wf-keep-editing' { @{label='Keep editing'} }
         'wf-restore' { @{contains='Restore shipped defaults'; role='button'} }
         'wf-restore-confirm' { @{label='Restore defaults'} }
         'wf-restore-all' { @{label='Restore shipped roles'} }
@@ -29,13 +30,17 @@ function Workflow-Click([string]$id) { $null = Invoke-UiClick (Workflow-Selector
 function Wait-Workflow([string]$id) { $null = Wait-UiElement (Workflow-Selector $id) 'stable' 3000 }
 function Workflow-Scroll([int]$lines) {
     $state = Invoke-AppDo 'window.state' @{}
-    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=($state.client.width * 0.58); y=($state.client.height * 0.58); dy=$lines; unit='lines'; settle_ms=500}
+    $x = $state.client.width * 0.645
+    $y = $state.client.height * 0.58
+    # Let the previous hover end before scrolling, as a physical pointer would.
+    $null = Invoke-AppDo 'ui.pointer' @{action='move'; x=$x; y=$y; settle_ms=100}
+    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$x; y=$y; dy=$lines; unit='lines'; settle_ms=500}
 }
-function Open-Workflow {
+function Open-Workflow([string]$capture = 'workflow-open') {
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
-    Save-Json 'workflow-ui-tree.json' (Invoke-AppDo 'ui.tree' @{})
-    $null = Save-StandShot 'workflow-open'
     Wait-Workflow 'wf-role-feature'
+    Save-Json 'workflow-ui-tree.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot $capture
     Workflow-Click 'wf-role-feature'
     Wait-Workflow 'wf-back'
 }
@@ -57,7 +62,7 @@ function Invoke-Scenario {
 
     foreach ($scale in $script:Scales.Keys) {
         Set-StandScale $script:Scales[$scale]
-        Open-Workflow
+        Open-Workflow "workflow-$scale-list"
         $null = Save-StandShot "workflow-$scale-editor"
         Workflow-Scroll -8
         Wait-Workflow 'wf-prompt-mode-append'
@@ -66,8 +71,22 @@ function Invoke-Scenario {
         Workflow-Click 'wf-prompt-mode-replace'
         Assert-Mode "$scale-replace" 'replace'
         $null = Save-StandShot "workflow-$scale-replace"
+        if ($scale -eq '100') {
+            # Host requests must reach the live editor and respect its unsaved draft.
+            $null = Invoke-AppDo 'app.settings' @{section='privacy'}
+            Wait-Workflow 'wf-keep-editing'
+            $null = Save-StandShot 'workflow-discard-section'
+            Workflow-Click 'wf-keep-editing'
+            $null = Invoke-AppDo 'overlay.close' @{}
+            Wait-Workflow 'wf-keep-editing'
+            $null = Save-StandShot 'workflow-discard-close'
+            Workflow-Click 'wf-keep-editing'
+            Workflow-Scroll -8
+            Assert-Mode 'host-dismiss-kept-draft' 'replace'
+        }
         Workflow-Scroll 12
         Wait-Workflow 'wf-revert'
+        $null = Save-StandShot "workflow-$scale-unsaved"
         Workflow-Click 'wf-revert'
         Workflow-Scroll -8
         Assert-Mode "$scale-reverted-append" 'append'
@@ -80,6 +99,9 @@ function Invoke-Scenario {
 
     Set-StandScale 1.0
     Open-Workflow
+    # The textarea has its own scroll area; wheel over the body gutter until
+    # the restore controls are in the Settings viewport, not merely in its tree.
+    Workflow-Scroll -20
     Workflow-Scroll -20
     Wait-Workflow 'wf-restore'
     Save-Json 'workflow-before-restore-tree.json' (Invoke-AppDo 'ui.tree' @{})

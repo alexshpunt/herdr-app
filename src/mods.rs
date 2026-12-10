@@ -682,7 +682,7 @@ pub enum Request {
     /// A mod's `run()` identifies the copy and the generation that called it.
     RunFromCopy { copy: u64, generation: Option<u64>, name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
-    CloseOverlay { id: String },
+    CloseOverlay { id: String, copy: u64, generation: Option<u64> },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -2234,8 +2234,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::OpenOverlay { id: id.clone(), spec });
             Ok(id.into())
         })
-        .function("closeOverlay", |a| {
-            request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
+        .function("closeOverlay", move |a| {
+            let generation = herdr_shell::current_application_generation_id();
+            request(Request::CloseOverlay { id: a.string(0)?.to_owned(), copy, generation });
             Ok(HostValue::Null)
         })
         .function("notify", |a| {
