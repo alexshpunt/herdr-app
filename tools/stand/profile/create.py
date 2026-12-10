@@ -17,9 +17,13 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+try:
+    from .revisions import stereo_revision
+except ImportError:
+    from revisions import stereo_revision
+
 PI_VERSION = '1.8.0'
 PIERDR_REVISION = '4a246dc69fe9f513b5040c19a276a61d23d7c4ed'
-STEREO_REVISION = '6a64c37cbb2b25b273d6e7f6f35c708a838c4f02'
 PACKAGES = ('pi-stereo-view', 'pi-agent-paste', 'pi-agent-ask')
 
 
@@ -103,16 +107,22 @@ def fetch_checkout(bundle: Path, revision: str, checkout: Path, env: dict[str, s
     run(['git', '-C', str(checkout), 'fetch', '--quiet', str(bundle), 'refs/heads/snapshot'], env=env)
 
 
-def create(root: Path, app_source: Path, app_revision: str, bundles: Path, session_size: str) -> None:
+def create(root: Path, app_source: Path, app_revision: str, bundles: Path, session_size: str, revision: str | None = None) -> None:
+    revision = stereo_revision(revision)
     if not root.is_absolute() or root.name != 'profile' or not re.fullmatch(r'run-[a-z0-9][a-z0-9-]{5,31}', root.parent.name):
         raise ValueError('Profile must be an absolute run-<id>/profile path')
     if not re.fullmatch(r'[0-9a-f]{40}', app_revision):
         raise ValueError('App revision must be a full lowercase Git SHA')
+    if root.exists():
+        raise FileExistsError(root)
     started = time.monotonic()
-    root.mkdir(mode=0o700)  # Existing or partially created profiles are never reused.
+    bundled_stereo = (bundles / 'stereo-revision.txt').read_text(encoding='ascii').strip()
+    if bundled_stereo != revision:
+        raise ValueError('Stereo source bundle does not match the selected revision')
     source_revision = (app_source / 'app-revision.txt').read_text(encoding='ascii').strip()
     if source_revision != app_revision:
         raise ValueError('App source commit does not match the App artifact')
+    root.mkdir(mode=0o700)  # Existing or partially created profiles are never reused.
     for name in ('home', 'agent', 'appdata', 'localappdata', 'tmp'):
         (root / name).mkdir(mode=0o700)
     (root / 'user.npmrc').write_text('', encoding='utf-8')
@@ -136,7 +146,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path, sessi
     pin_file = work / 'source/scripts/curated-packages.json'
     pins = json.loads(pin_file.read_text(encoding='utf-8'))
     pierdr_stereo_revision = pins['pi-stereo-view']['revision']
-    pins['pi-stereo-view']['revision'] = STEREO_REVISION
+    pins['pi-stereo-view']['revision'] = revision
     pin_file.write_text(json.dumps(pins, indent=2) + '\n', encoding='utf-8')
     sources = work / 'checkouts/packages'
     for name in PACKAGES:
@@ -155,7 +165,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path, sessi
         registrations.append(str(destination))
         manifest = json.loads((destination / 'package.json').read_text(encoding='utf-8'))
         curated[name] = {'revision': pins[name]['revision'], 'version': manifest.get('version')}
-    stereo = snapshots / 'ext' / 'pi-stereo-view' / STEREO_REVISION / 'revisions' / STEREO_REVISION
+    stereo = snapshots / 'ext' / 'pi-stereo-view' / revision / 'revisions' / revision
     paste_revision = pins['pi-agent-paste']['revision']
     paste = snapshots / 'ext' / 'pi-agent-paste' / paste_revision / 'revisions' / paste_revision
     app_mods = snapshots / 'app-mods'
@@ -181,7 +191,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path, sessi
     (entry / '.herdr-managed.json').write_text(json.dumps({'owner': 'herdr-app', 'files': ['index.ts']}), encoding='utf-8')
     receipt = {'version': 1, 'installSeconds': time.monotonic() - started, 'piVersion': PI_VERSION, 'pierdrRevision': PIERDR_REVISION,
                'orchestrationRevision': app_revision, 'curated': curated,
-               'stereoOverride': {'pierdrRevision': pierdr_stereo_revision, 'effectiveRevision': STEREO_REVISION},
+               'stereoOverride': {'pierdrRevision': pierdr_stereo_revision, 'effectiveRevision': revision},
                'session': make_session(root, stereo, runtime, env, session_size), 'agentDir': str(root / 'agent'),
                'piEntrypoint': str(runtime / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')}
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
@@ -194,8 +204,9 @@ def main() -> None:
         parser.add_argument('--' + arg, type=Path, required=True)
     parser.add_argument('--app-revision', required=True)
     parser.add_argument('--session-size', choices=('short', 'small', 'large', 'huge'), default='short')
+    parser.add_argument('--stereo-revision', help='Full SHA; defaults to STAND_STEREO_REVISION or the built-in pin')
     args = parser.parse_args()
-    create(args.root, args.app_source.resolve(), args.app_revision, args.bundles.resolve(), args.session_size)
+    create(args.root, args.app_source.resolve(), args.app_revision, args.bundles.resolve(), args.session_size, args.stereo_revision)
 
 
 if __name__ == '__main__':
