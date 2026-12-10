@@ -36,9 +36,17 @@ fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
 files=(Stand.ps1 Fixture.ps1 worker.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
-scenarios=(states settings typography smoke)
-
 die() { echo "stand: $*" >&2; exit 64; }
+
+scenarios=()
+for scenario_file in "$src"/scenarios/*.ps1; do
+    [[ -f $scenario_file ]] || continue
+    scenario=${scenario_file##*/}
+    scenario=${scenario%.ps1}
+    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name: $scenario"
+    [[ -f $src/scenarios/$scenario.provider.json ]] || die "missing provider for scenario: $scenario"
+    scenarios+=("$scenario")
+done
 
 check_run_id() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{5,31}$ ]] || die "invalid run ID: $1"; }
 
@@ -50,6 +58,7 @@ check_installed() {
     done
     for f in "${scenarios[@]}"; do
         cmp -s -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1" || die "installed scenario $f differs: run 'stand.sh install'"
+        cmp -s -- "$src/scenarios/$f.provider.json" "$win/scripts/scenarios/$f.provider.json" && cmp -s -- "$src/scenarios/$f.provider.json" "$wslhome/scripts/scenarios/$f.provider.json" || die "installed provider $f differs: run 'stand.sh install'"
     done
 }
 
@@ -69,7 +78,7 @@ cmd_install() {
     for dest in "$wslhome/scripts" "$win/scripts"; do
         cp -r -- "$src/profile" "$src/provider" "$dest/"
         mkdir -p "$dest/bundles"
-        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$dest/bundles/"
+        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$HERDR_STAND_BUNDLES_DIR"/stereo-revision.txt "$dest/bundles/"
     done
     echo "installed ${#files[@]} scripts and ${#scenarios[@]} scenarios into $wslhome/scripts and $win/scripts"
 }
@@ -107,9 +116,15 @@ cmd_run() {
     run=${1:?run ID required}   # global: the EXIT trap reads it
     local scenario=${2:?scenario required} plugins=${3:?plugins name required}
     check_run_id "$run"
+    [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name: $scenario"
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
     [[ -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} && -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]] || die 'Windows and Linux Core artifact directories are required'
+    [[ -f ${HERDR_STAND_BUNDLES_DIR:-}/stereo-revision.txt ]] || die 'prepared Stereo revision is missing'
+    local stereo_revision
+    stereo_revision=$(<"$HERDR_STAND_BUNDLES_DIR/stereo-revision.txt")
+    [[ $stereo_revision =~ ^[a-f0-9]{40}$ ]] || die 'prepared Stereo revision must be a full lowercase Git SHA'
+    [[ ! ${STAND_STEREO_REVISION+x} || $STAND_STEREO_REVISION == "$stereo_revision" ]] || die 'STAND_STEREO_REVISION does not match prepared Stereo bundle'
     [[ -x $pd ]] || die "no private-desktop.sh at $pd (set PRIVATE_DESKTOP_SH)"
     check_installed
     # Refresh the scripts used by this run, rather than silently retaining an older install.
@@ -117,7 +132,7 @@ cmd_run() {
         cp -r -- "$src/profile/." "$dest/profile/"
         cp -r -- "$src/provider/." "$dest/provider/"
         cp -- "$src/scenarios/$scenario.provider.json" "$dest/scenarios/$scenario.provider.json"
-        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$dest/bundles/"
+        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$HERDR_STAND_BUNDLES_DIR"/app-orchestration.tar "$HERDR_STAND_BUNDLES_DIR"/app-revision.txt "$HERDR_STAND_BUNDLES_DIR"/stereo-revision.txt "$dest/bundles/"
     done
     local exe="$win/release/herdr-app.exe" runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
@@ -148,13 +163,13 @@ cmd_run() {
     app_revision=$(jq -er '.commit' "$win/release/manifest.json")
     python3 "$wslhome/scripts/profile/create.py" --root "$root/profile" \
         --app-source "$wslhome/scripts/bundles" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles" \
-        --session-size "${HERDR_STAND_SESSION_SIZE:-short}"
+        --session-size "${HERDR_STAND_SESSION_SIZE:-short}" --stereo-revision "$stereo_revision"
     local win_profile win_create win_source win_bundles
     win_profile=$(wslpath -w "$runs/run-$run/profile")
     win_create=$(wslpath -w "$win/scripts/profile/create.py")
     win_source=$(wslpath -w "$win/scripts/bundles")
     win_bundles=$(wslpath -w "$win/scripts/bundles")
-    "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision' --bundles '$win_bundles'; exit \$LASTEXITCODE" </dev/null
+    "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision' --bundles '$win_bundles' --stereo-revision '$stereo_revision'; exit \$LASTEXITCODE" </dev/null
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \

@@ -7,8 +7,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+try:
+    from .revisions import stereo_revision
+except ImportError:
+    from revisions import stereo_revision
+
 PIERDR_REVISION = '4a246dc69fe9f513b5040c19a276a61d23d7c4ed'
-STEREO_REVISION = '6a64c37cbb2b25b273d6e7f6f35c708a838c4f02'
 
 
 def git(*args: str) -> str:
@@ -31,13 +35,15 @@ def main() -> None:
     parser.add_argument('--app-checkout', type=Path, required=True)
     parser.add_argument('--app-revision', required=True)
     args = parser.parse_args()
+    revision = stereo_revision()
     args.output.mkdir(parents=True, exist_ok=False)
     app_revision = git('-C', str(args.app_checkout), 'rev-parse', '--verify', f'{args.app_revision}^{{commit}}')
     with (args.output / 'app-orchestration.tar').open('wb') as archive:
         subprocess.run(['git', '-C', str(args.app_checkout), 'archive', '--format=tar', app_revision, 'integrations/orchestration'], stdout=archive, check=True)
     (args.output / 'app-revision.txt').write_text(app_revision + '\n', encoding='ascii')
     pins = json.loads(git('-C', str(args.pierdr), 'show', f'{PIERDR_REVISION}:scripts/curated-packages.json'))
-    pins['pi-stereo-view']['revision'] = STEREO_REVISION
+    pins['pi-stereo-view']['revision'] = revision
+    (args.output / 'stereo-revision.txt').write_text(revision + '\n', encoding='ascii')
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         bundle(args.pierdr, PIERDR_REVISION, args.output / 'pierdr.bundle', work)
