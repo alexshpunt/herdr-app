@@ -28,7 +28,7 @@ function Prepare-Home([string]$phase) {
         throw 'Personal layout has an unexpected pane structure'
     }
     $main[0].content.pane.header.content.mod = 'pierdr-pane'
-    Save-Json "$(Split-Path -Leaf $appHome)/layouts/personal.json" $layout
+    Save-Json "profile/home/app-$phase/layouts/personal.json" $layout
     $profile = Read-Json (Join-Path $root 'profile/receipt.json')
     Save-Json "$phase-pierdr-pane.json" @{revision=$profile.pierdrRevision;
         mainSha256=(Get-FileHash -LiteralPath (Join-Path $dest 'main.js')).Hash.ToLowerInvariant();
@@ -140,11 +140,6 @@ function Invoke-Scenario {
         return
     }
 
-    $script:appHome = Join-Path $root 'app-smoke'
-    # Match the real install: the App home is inside the App process's private user home.
-    $script:Stand.Env.HOME = $root
-    $script:Stand.Env.USERPROFILE = $root
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'smoke'
     $null = Wait-For 'App-managed Pi integration' {
