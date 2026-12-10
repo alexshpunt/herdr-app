@@ -82,22 +82,22 @@ function Wait-StandFor([string]$Description, [scriptblock]$Check, [int]$Seconds=
 
 # ---- the App process -------------------------------------------------------------------------------------------
 
-function Invoke-App([string[]]$Arguments) {
+function Invoke-App([string[]]$Arguments, [int]$TimeoutMs=25000) {
     $p = $script:Stand.Process
     if (!$p -or $p.HasExited) { throw 'No owned stand App' }
     $proc = Start-StandProcess $script:Stand.Exe $Arguments -Capture -InputPipe
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
     $proc.StandardInput.Close()
-    if (!$proc.WaitForExit(25000)) { $proc.Kill(); throw "Timeout: herdr-app $($Arguments[0])" }
+    if (!$proc.WaitForExit($TimeoutMs)) { $proc.Kill(); throw "Timeout: herdr-app $($Arguments[0])" }
     if ($proc.ExitCode -ne 0) { throw "herdr-app $($Arguments -join ' ') failed: $($stderr.Result) $($stdout.Result)" }
     $stdout.Result
 }
 
 # `herdr-app do NAME JSON`; the answer is parsed.
-function Invoke-AppDo([string]$Name, $Value=@{}) {
+function Invoke-AppDo([string]$Name, $Value=@{}, [int]$TimeoutMs=25000) {
     $json = $Value | ConvertTo-Json -Depth 50 -Compress
-    $text = Invoke-App @('do', $Name, $json)
+    $text = Invoke-App -Arguments @('do', $Name, $json) -TimeoutMs $TimeoutMs
     if ($text) { $text | ConvertFrom-Json } else { $null }
 }
 
