@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { paneHandoffComponentRefusal, preparePaneHandoff } from '../pane-handoff.mjs';
+import { paneHandoffComponentRefusal, preparePaneHandoff, waitForPaneHandoff } from '../pane-handoff.mjs';
 
 const following = { kind: 'subagent', paneHandoff: 'restore-from-session' };
 const launch = { entry: '/pi/cli.js', options: [] };
@@ -24,9 +24,15 @@ function fixture(t, { pending = [], idle = true, queued = false, draft = '', ref
       getLeafEntry: () => leaf, getEntries: () => [leaf],
     },
   };
+  const listeners = new Set();
   const pi = {
     getThinkingLevel: () => 'off',
-    events: { emit(name, request) {
+    events: { on(name, listener) {
+      assert.equal(name, 'herdr:rpc-pane-support-changed');
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }, emit(name, request) {
+      if (name === 'herdr:rpc-pane-support-changed') for (const listener of listeners) listener(request);
       if (name === 'agent:pending-work') for (const item of pending) request.add(item);
       if (name === 'herdr:prepare-rpc-pane') {
         if (stereo === 'current') request.setStereo(staged, 1);
@@ -36,7 +42,7 @@ function fixture(t, { pending = [], idle = true, queued = false, draft = '', ref
       }
     } },
   };
-  return { pi, ctx, file, staged };
+  return { pi, ctx, file, staged, listeners, setStereo: value => { stereo = value; } };
 }
 
 test('an idle TUI prepares the same saved session while following a live helper', t => {
@@ -54,8 +60,7 @@ test('the compatibility probe does not stage a handoff', t => {
 });
 
 for (const [name, options, reason] of [
-  ['with no Stereo listener', { stereo: 'missing' }, /compatible Stereo View/],
-  ['with an older Stereo producer that may return a login prefix', { stereo: 'old' }, /compatible Stereo View/],
+  ['with an older Stereo producer that may return a login prefix', { stereo: 'old' }, /Stereo View/],
   ['with no Paste Composer listener', { paste: false }, /compatible Paste Composer/],
 ]) {
   test(`the eligibility probe and command refuse for the same reason ${name}`, t => {
@@ -65,6 +70,36 @@ for (const [name, options, reason] of [
     assert.throws(() => preparePaneHandoff(pi, ctx, launch), { code: 'unavailable', message: refusal });
   });
 }
+
+test('a fast switch waits for Stereo and repeats the handoff checks', async t => {
+  const { pi, ctx, staged, setStereo, listeners } = fixture(t, { stereo: 'missing' });
+  assert.equal(paneHandoffComponentRefusal(pi), undefined);
+  let checks = 0;
+  const waiting = waitForPaneHandoff(pi, () => { checks++; return preparePaneHandoff(pi, ctx, launch); }, 1000);
+  assert.equal(checks, 1);
+  setStereo('current');
+  pi.events.emit('herdr:rpc-pane-support-changed', {});
+  assert.equal((await waiting).stereo, staged);
+  assert.equal(checks, 2);
+  assert.equal(listeners.size, 0);
+});
+
+test('a silent Stereo times out without suggesting an update', async t => {
+  const { pi, ctx, listeners } = fixture(t, { stereo: 'missing' });
+  await assert.rejects(waitForPaneHandoff(pi, () => preparePaneHandoff(pi, ctx, launch), 5), error =>
+    error.code === 'unavailable' && !/update/i.test(error.message));
+  assert.equal(listeners.size, 0);
+});
+
+test('a new draft stops a waiting switch instead of fencing input', async t => {
+  const { pi, ctx, setStereo, listeners } = fixture(t, { stereo: 'missing' });
+  const waiting = waitForPaneHandoff(pi, () => preparePaneHandoff(pi, ctx, launch), 1000);
+  ctx.ui.getEditorText = () => 'new draft';
+  setStereo('current');
+  pi.events.emit('herdr:rpc-pane-support-changed', {});
+  await assert.rejects(waiting, { code: 'draft' });
+  assert.equal(listeners.size, 0);
+});
 
 test('a current Paste Composer draft is not mistaken for a missing companion', t => {
   const { pi, ctx } = fixture(t, { paste: false, refuse: 'fixture-refusal' });
