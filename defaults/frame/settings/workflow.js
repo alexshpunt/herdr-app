@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Radio, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Button, Radio, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import { workflow, machines, spaces, uiText, uiSize, uiPixels } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
@@ -25,8 +25,12 @@ export class WorkflowSettings {
     this.settings = settings;
     this.caption = settings.caption.bind(settings);
     this.card = settings.card.bind(settings);
-    this.button = (t, id, label, onClick) => settings.button(t, id, label, onClick)
-      .role("button").accessibility_label(label);
+    this.button = (t, id, label, onClick) => Button.new(id)
+      .px(uiSize(12)).py(uiSize(5)).rounded(uiSize(7)).border_1().border_color(t.border)
+      .bg(t.raised).text_size(uiText.body).text_color(onClick ? t.foreground : t.dim)
+      .disabled(!onClick).accessibility_label(label).focus_visible(s => s.border_color(t.accent))
+      .when(Boolean(onClick), el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click(onClick))
+      .child(label);
     this.config = null;
     this.draft = null;
     this.original = null;
@@ -347,9 +351,9 @@ export class WorkflowSettings {
 
   list(t, enabled) {
     const profiles = this.config?.profiles ?? [];
-    const roles = profiles.map(role => h_flex().id(`wf-role-${role.id}`).w_full().px(uiSize(16)).py(uiSize(12))
+    const roles = profiles.map(role => Button.new(`wf-role-${role.id}`).flex().flex_row().w_full().px(uiSize(16)).py(uiSize(12))
       .gap(uiSize(12)).items_center().rounded(uiSize(10)).cursor_pointer().hover(s => s.bg(t.hover))
-      .role("button").accessibility_label(`Edit ${role.name}`)
+      .disabled(this.loading || this.busy).focus_visible(s => s.bg(t.hover)).accessibility_label(`Edit ${role.name}`)
       .on_click((_e, cx) => { if (!this.loading && !this.busy) this.edit(role, cx); })
       .child(v_flex().flex_1().min_w(0).gap(uiSize(3))
         .child(div().text_size(uiText.body).text_color(t.foreground).child(role.name))
@@ -364,7 +368,7 @@ export class WorkflowSettings {
     return v_flex().w_full().gap(uiSize(10))
       .child(h_flex().w_full().justify_between().items_center().gap(uiSize(10))
         .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Workflow"))
-        .child(this.button(t, "wf-add", "Add role", this.config && !this.loading ? (_e, cx) => this.edit(null, cx) : null)))
+        .child(this.button(t, "wf-add", "Add role", this.config && !this.loading && !this.busy ? (_e, cx) => this.edit(null, cx) : null)))
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model and thinking level to use for different kinds of work."))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
       .when(this.loading && !this.config, el => el.child(this.caption(t, "Loading roles…")))
@@ -393,6 +397,7 @@ export class WorkflowSettings {
             .border_color(selected ? t.accent : t.border).bg(t.raised)
             .checked(selected).set_position(index + 1, promptModes.length)
             .disabled(this.busy || Boolean(this.confirmation)).accessibility_label(`${option.name}: ${option.help}`)
+            .focus_visible(s => s.border_color(t.foreground))
             .on_change((_checked, cx) => { this.draft.systemPromptMode = option.id; this.promptError = null; cx.notify(); })
             .when(!this.busy && !this.confirmation, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
             .child(h_flex().items_center().gap(uiSize(6))
