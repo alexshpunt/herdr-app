@@ -35,8 +35,8 @@ if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
 fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}
-files=(Stand.ps1 Fixture.ps1 worker.ps1 inert-pi.cjs inert-windows.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
-scenarios=(states settings typography)
+files=(Stand.ps1 Fixture.ps1 worker.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+scenarios=(states settings typography smoke)
 
 die() { echo "stand: $*" >&2; exit 64; }
 
@@ -61,6 +61,11 @@ cmd_install() {
         install -m 644 -- "$src/$f" "$win/scripts/$f"
     done
     for f in "${scenarios[@]}"; do install -m 644 -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1"; done
+    for dest in "$wslhome/scripts" "$win/scripts"; do
+        cp -r -- "$src/profile" "$src/provider" "$dest/"
+        mkdir -p "$dest/orchestration"
+        cp -r -- "$src/../../integrations/orchestration/." "$dest/orchestration/"
+    done
     echo "installed ${#files[@]} scripts and ${#scenarios[@]} scenarios into $wslhome/scripts and $win/scripts"
 }
 
@@ -113,16 +118,29 @@ cmd_run() {
         [[ ! -e $f ]] || die "already used: $f"
     done
     [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "unit $unit exists"
+    RUN_STARTED=$SECONDS
+    RUN_SCENARIO=$scenario
+    RUN_PLUGINS=$plugins
+    RUN_RESULTS=$runs
+    started_core=0
+    trap 'cleanup "$run"' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
     printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
     mkdir -p -- "$runs/run-$run/core" "$runs/run-$run/app-build" "$root/core"
     cp -rL -- "$HERDR_STAND_CORE_WINDOWS_DIR/." "$runs/run-$run/core/"
     cp -rL -- "$HERDR_STAND_CORE_LINUX_DIR/." "$root/core/"
     chmod u+x "$root/core/herdr-core"
     cp -rL -- "$win/release/." "$runs/run-$run/app-build/"
-    started_core=0
-    trap 'cleanup "$run"' EXIT
-    trap 'exit 143' TERM
-    trap 'exit 130' INT
+    local app_revision
+    app_revision=$(jq -er '.commit' "$win/release/manifest.json")
+    python3 "$wslhome/scripts/profile/create.py" --root "$root/profile" \
+        --app-source "$wslhome/scripts/orchestration" --app-revision "$app_revision"
+    local win_profile win_create win_source
+    win_profile=$(wslpath -w "$runs/run-$run/profile")
+    win_create=$(wslpath -w "$win/scripts/profile/create.py")
+    win_source=$(wslpath -w "$win/scripts/orchestration")
+    "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision'; exit \$LASTEXITCODE" </dev/null
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \
@@ -142,10 +160,12 @@ cmd_run() {
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then
-        identity=$(jq '{core, app} | with_entries(select(.value != null))' "$runs/$run.worker.json")
+        identity=$(jq '{core, app, pi, scenarioSeconds, agentStartups} | with_entries(select(.value != null))' "$runs/$run.worker.json")
     fi
-    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --argjson identity "$identity" \
-        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins} + $identity' > "$runs/$run.result.json"
+    local screenshots
+    screenshots=$(find "$runs/run-$run" -maxdepth 1 -name '*.png' -printf '%f\n' | sort | jq -Rsc 'split("\n") | map(select(length > 0))')
+    jq -n --arg id "$run" --argjson code "$status" --arg scenario "$scenario" --arg plugins "$plugins" --argjson identity "$identity" --argjson screenshots "$screenshots" --argjson totalSeconds "$((SECONDS-RUN_STARTED))" \
+        '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, totalSeconds:$totalSeconds, screenshots:$screenshots} + $identity' > "$runs/$run.result.json"
     return "$status"
 }
 
@@ -158,6 +178,10 @@ cleanup() {
     if [[ ${started_core:-0} == 1 ]]; then
         until ! systemctl --user is-active --quiet "$unit" || systemctl --user stop "$unit"; do status=98; sleep 2; done
         while systemctl --user is-active --quiet "$unit"; do sleep 1; done
+    fi
+    if [[ ! -f $RUN_RESULTS/$run.result.json ]]; then
+        jq -n --arg id "$run" --arg scenario "$RUN_SCENARIO" --arg plugins "$RUN_PLUGINS" --argjson code "$status" --argjson totalSeconds "$((SECONDS-RUN_STARTED))" \
+            '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, totalSeconds:$totalSeconds, stage:"prepare"}' > "$RUN_RESULTS/$run.result.json"
     fi
     printf 'stand run %s cleared (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"
     exit "$status"
