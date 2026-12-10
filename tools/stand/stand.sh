@@ -165,13 +165,15 @@ cmd_run() {
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
     local desktop=$PI_NATIVE_DESKTOP
     local pdexe worker status=0 out
+    local worker_log_args=()
+    if [[ -n ${HERDR_APP_LOG:-} ]]; then worker_log_args=(-AppLog "$HERDR_APP_LOG"); fi
     pdexe=$("$pd" exe)
     worker=$(wslpath -w "$win/scripts/worker.ps1")
     out=$("$pd" run --desktop "$desktop" --join --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
-        -AppBuild "$(wslpath -w "$app_snapshot/windows-build")" -CoreBuild "$(wslpath -w "$core_snapshot/windows-build")" -PdHome "${PRIVATE_DESKTOP_HOME:-}") || status=$?
+        -AppBuild "$(wslpath -w "$app_snapshot/windows-build")" -CoreBuild "$(wslpath -w "$core_snapshot/windows-build")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then
@@ -205,13 +207,27 @@ cleanup() {
     python3 "$src/profile/result.py" "$RUN_RESULTS/$run.result.json" \
         "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
     if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
-        mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
-        cp -- "$RUN_RESULTS/$run.result.json" "$PI_NATIVE_RESULT_DIR/stand/result.json"
-        for f in "$RUN_RESULTS/$run.worker.json" "$RUN_RESULTS/$run.stdout.txt" "$RUN_RESULTS/$run.stderr.txt"; do
-            [[ ! -f $f ]] || cp -- "$f" "$PI_NATIVE_RESULT_DIR/stand/"
+        local stage="$wslhome/runs/run-$run/text-evidence" output="$PI_NATIVE_RESULT_DIR/stand" f
+        local state_wsl="$wslhome/runs/run-$run/home/.local/state/herdr-core/$run"
+        local state_win="$RUN_RESULTS/run-$run/profile/localappdata/herdr-core/$run"
+        mkdir -p -- "$stage"
+        journalctl --user --no-pager -u "$unit" -o short-iso > "$stage/core-wsl.log" 2>&1 || true
+        for f in core.log holder.log; do
+            [[ ! -f $state_wsl/$f ]] || cp -- "$state_wsl/$f" "$stage/wsl-$f"
+            [[ ! -f $state_win/$f ]] || cp -- "$state_win/$f" "$stage/windows-$f"
         done
-        if [[ -d $RUN_RESULTS/run-$run ]]; then
-            find "$RUN_RESULTS/run-$run" -maxdepth 1 -type f \( -name '*.png' -o -name 'checks.json' \) -exec cp -- '{}' "$PI_NATIVE_RESULT_DIR/stand/" \;
+        for f in "$RUN_RESULTS/run-$run"/*.stdout.log "$RUN_RESULTS/run-$run"/*.stderr.log "$RUN_RESULTS/run-$run"/*.json \
+            "$RUN_RESULTS/$run.stdout.txt" "$RUN_RESULTS/$run.stderr.txt" "$RUN_RESULTS/$run.worker.json" \
+            "$wslhome/runs/run-$run/provider.log"; do
+            [[ ! -f $f ]] || cp -- "$f" "$stage/"
+        done
+        cp -- "$RUN_RESULTS/$run.result.json" "$stage/result.json"
+        # Never put raw text in the result archive, including when redaction fails.
+        if python3 "$src/profile/redact.py" "$stage" "$output" --secrets "$RUN_RESULTS/run-$run/.stand-routing-secrets"; then
+            for f in "$RUN_RESULTS/run-$run"/*.png; do [[ ! -f $f ]] || cp -- "$f" "$output/"; done
+        else
+            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
+            status=98
         fi
     fi
     printf 'stand run %s cleared (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"

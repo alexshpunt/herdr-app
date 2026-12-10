@@ -93,10 +93,12 @@ export default function(pi) {
     Select-Fixture
     # The App can report an unknown outcome while a long-history switch is still in flight.
     # Inspect the original terminal before continuing; never issue the switch again blindly.
+    Save-SmokeSwitchSnapshot 'notice-before-gui'
     try {
         $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'} 120000
     } catch {
         $switchError = "$_"
+        Save-SmokeSwitchSnapshot 'notice-gui-failed'
         Save-Json 'notice-switch-error.json' @{error=$switchError; terminal=(Get-NoticeSwitchDiagnostic)}
         try { Save-Json 'notice-pi-screen.json' (Core-Json @('read',$created.address,'--lines','100')) } catch { }
         try { $null = Save-StandShot 'notice-switch-unknown' } catch { }
@@ -105,6 +107,7 @@ export default function(pi) {
     try {
         $null = Wait-SmokeView 'gui-v2' 120
     } catch {
+        Save-SmokeSwitchSnapshot 'notice-gui-final'
         Save-Json 'notice-switch-final.json' @{error="$_"; terminal=(Get-NoticeSwitchDiagnostic)}
         try { $null = Save-StandShot 'notice-switch-final-frame' } catch { }
         throw

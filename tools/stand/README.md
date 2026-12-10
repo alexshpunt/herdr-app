@@ -39,6 +39,8 @@ The job requests the App and Core CI artifacts from the runner's cache. Pi and e
 
 A run ID is 6–32 lowercase letters, digits and dashes. `-light` selects the light theme. The result is `stand/result.json` under `PI_NATIVE_RESULT_DIR`, alongside screenshots and worker logs; the native runner can return these with `--results`. Check its `code`, not only the launch receipt. The result includes cache hit/miss and CI run records, snapshot identities, timings and screenshots. `requestedSnapshot` records the selected Pi and extension pins even if preparation fails; it is null if the snapshot file could not be read. App and Core commit fields also record the requested commits when a worker fails before reporting its artifact identities. Scenarios run on separate desktops.
 
+For App diagnostics, set `HERDR_APP_LOG=debug` in the environment of `stand.sh run` (or use a tracing filter such as `warn,herdr_app=debug`). It is passed into the fixture's isolated process environment; without it the App uses its normal default filter. The App's per-start `app-NNN.stdout.log` and `app-NNN.stderr.log`, Windows Core streams, WSL Core journal and available holder logs are collected under `stand/` in `PI_NATIVE_RESULT_DIR`, alongside the worker's stdout and stderr. Core has no equivalent log-level switch; the stand saves its existing diagnostic output. Routing credentials seen in Core replies are removed from saved JSON and exported text; redaction does not inspect image pixels or arbitrary session content. Use synthetic sessions, inspect screenshots before sharing, and handle results as private data.
+
 ## The driver library (`Stand.ps1`)
 
 Dot-source it in the worker (`Initialize-Stand`), then:
