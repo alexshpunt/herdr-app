@@ -86,7 +86,13 @@ export default function(pi) {
         try { $null = Save-StandShot 'notice-switch-unknown' } catch { }
         if ($switchError -notmatch '"outcome"\s*:\s*"unknown"') { throw }
     }
-    $null = Wait-SmokeView 'gui-v2'
+    try {
+        $null = Wait-SmokeView 'gui-v2' 120
+    } catch {
+        Save-Json 'notice-switch-final.json' @{error="$_"; terminal=(Smoke-Record)}
+        try { $null = Save-StandShot 'notice-switch-final' } catch { }
+        throw
+    }
     $activity = Wait-For 'Activity viewport' {
         $matches = @((Invoke-AppDo 'ui.find' @{role='list'; label='Activity history'}).matches)
         if ($matches.Count -eq 1) { $matches[0] }
