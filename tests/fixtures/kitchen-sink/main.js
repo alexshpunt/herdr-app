@@ -491,7 +491,12 @@ export default class KitchenSink extends View {
     const appliedType = typography();
     if (!appliedType.roles["chat.body"] || appliedType.revision == null) throw new Error("Missing applied typography");
     let unknownRoleRejected = false;
-    try { typography("not-a-role"); } catch (error) { unknownRoleRejected = String(error).includes("Unknown typography role: not-a-role"); }
+    try {
+        // @ts-expect-error Exercise the runtime boundary with an invalid role.
+        typography("not-a-role");
+    } catch (error) {
+        unknownRoleRejected = String(error).includes("Unknown typography role: not-a-role");
+    }
     if (!unknownRoleRejected) throw new Error("Unknown typography role must be rejected");
     void modSettings();
     void keys();
