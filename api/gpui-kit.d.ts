@@ -20823,7 +20823,7 @@ declare module "gpui-base" {
     scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
     release(): boolean;
   }
-  export const TextViewScrollHandle: { new(): TextViewScrollHandle };
+  export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
