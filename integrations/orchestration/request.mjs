@@ -109,7 +109,9 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
     : reading ? { ...envelope, ...identity }
     : { ...identity, ...(followUp ? { action: 'rpc-send' } : {}), id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
   let result;
-  try { result = await requestAgentMessage(route, request); }
+  try { result = await requestAgentMessage(route, request, {
+    handoffLiveness: handingOff && envelope.handoffLiveness === 1 && route.handoffLiveness === 1,
+  }); }
   catch { throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending'); }
   const outcome = handingOff ? 'switching' : renaming ? 'renamed' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
   // Only a reply from Pi can be a refusal; route or transport failures still exit nonzero.

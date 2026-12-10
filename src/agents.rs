@@ -467,7 +467,10 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
         _ => Err("screen must be a boolean".into()),
     }
 }
-pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: Value) -> Result<Value, String> {
+pub(crate) fn supports_handoff_liveness(record: &Value) -> bool {
+    current_pi(record) && pi_label(record).is_some_and(|label| label["handoffLiveness"] == 1)
+}
+pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
     let ownership_event = envelope["action"] == "ownership-event";
     let rpc_send = envelope["action"] == "rpc-send";
@@ -479,6 +482,14 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: V
         return Err(reason.into());
     }
     let handing_off = envelope["action"] == "pane-rpc";
+    let handoff_liveness = handing_off && supports_handoff_liveness(record);
+    if handing_off {
+        if handoff_liveness {
+            envelope["handoffLiveness"] = json!(1);
+        } else if let Some(fields) = envelope.as_object_mut() {
+            fields.remove("handoffLiveness");
+        }
+    }
     let current_helper = if handing_off {
         let machine = address.split_once('/').map(|(machine, _)| machine);
         // Keep the live Pi's identity and hc route, but use the App's current
@@ -491,7 +502,8 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, envelope: V
     } else {
         None
     };
-    let seconds = if ownership_event { 12 } else if renaming || rpc_send || handing_off || envelope["action"] == "rpc-stop" { 15 } else { 5 };
+    // Route lookup can take five seconds before the 90-second IPC watchdog starts.
+    let seconds = if handoff_liveness { 100 } else if ownership_event { 12 } else if renaming || rpc_send || handing_off || envelope["action"] == "rpc-stop" { 15 } else { 5 };
     let mut params = exec_params(address, record, envelope, current_helper.as_deref())?;
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
@@ -905,6 +917,18 @@ mod tests {
         json!({"address":"remote/t1","state":"live","pid":1,"foreground":{"pid":7,"argv":["pi"]},"status":{"state":"working","app":"pi","msg":"Task"},"labels":{"herdr.pi":json!({"version":1,"pid":7,"session":"s1","startup":"started"}).to_string(),"private":"secret"}})
     }
     const MANAGED_RECOVERY_NODE: &str = "/fixture/managed/bin/node";
+    #[test]
+    fn handoff_liveness_requires_a_live_matching_pi_with_the_capability() {
+        let mut pi = record();
+        assert!(!supports_handoff_liveness(&pi));
+        pi["labels"]["herdr.pi"] = json!({"version":1,"pid":7,"session":"s1","handoffLiveness":1}).to_string().into();
+        assert!(supports_handoff_liveness(&pi));
+        pi["foreground"]["pid"] = json!(8);
+        assert!(!supports_handoff_liveness(&pi));
+        pi["foreground"]["pid"] = json!(7);
+        pi["state"] = json!("exited");
+        assert!(!supports_handoff_liveness(&pi));
+    }
     fn rpc_recovery_record(machine: &str) -> Value {
         let mut pi = record();
         pi["address"] = json!(format!("{machine}/t1"));
@@ -963,7 +987,20 @@ mod tests {
         assert_eq!(sent["argv"], json!(["/fixture/pi/bin/node",current,"t1","7","s1","/fixture/pi/bin/hc"]));
         let input = base64::engine::general_purpose::STANDARD.decode(sent["input"].as_str().unwrap()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), envelope);
+        assert_eq!(sent["timeout"], 15, "legacy Pi keeps the old deadline");
         assert!(received.try_recv().is_err(), "submit once");
+
+        let mut label = pi_label(&pi).unwrap();
+        label["handoffLiveness"] = json!(1);
+        pi["labels"]["herdr.pi"] = label.to_string().into();
+        assert_eq!(pi_request(&core, &address, &pi, envelope.clone()).unwrap(), reply);
+        let sent = received.try_recv().unwrap();
+        assert_eq!(sent["timeout"], 100);
+        let input = base64::engine::general_purpose::STANDARD.decode(sent["input"].as_str().unwrap()).unwrap();
+        let mut expected = envelope;
+        expected["handoffLiveness"] = json!(1);
+        assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), expected);
+        assert!(received.try_recv().is_err(), "submit once for the capable Pi too");
     }
 
     #[test]

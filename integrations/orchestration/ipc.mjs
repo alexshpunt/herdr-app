@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { sampleLinuxProcess, supervisePiHandoff } from './pi-watchdog.mjs';
 
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
@@ -96,6 +97,13 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
       }
       if (request.op !== undefined) { send({ error: 'Unsupported Pi request operation' }); return; }
       if (request.action === 'pane-rpc') {
+        if (request.handoffLiveness === 1) {
+          // This is a hard limit, not a socket-idle timer: client traffic must
+          // not keep an abandoned handoff alive indefinitely.
+          client.setTimeout(0);
+          const cap = setTimeout(() => client.destroy(), 90_000);
+          client.once('close', () => clearTimeout(cap));
+        }
         // Keep reading EOF even while the message handler is running. Additional
         // bytes are ignored by the processing guard above.
         client.resume();
@@ -193,13 +201,27 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
   };
 }
 
-export function requestAgentMessage({ socket, token }, request) {
+export async function requestAgentMessage({ socket, token }, request, { handoffLiveness = false } = {}) {
+  // The target PID must be observable before enabling the extended budget.
+  // Windows and inaccessible procfs keep the existing fixed idle timeout.
+  const baseline = handoffLiveness && request.action === 'pane-rpc' && process.platform === 'linux'
+    ? await sampleLinuxProcess(request.pid) : undefined;
+  if (baseline?.state === 'exited') throw new Error('The Pi exited before the handoff; inspect the pane');
+  const monitored = baseline?.state === 'live';
+  const { handoffLiveness: _ignored, ...withoutLiveness } = request;
+  const packet = monitored ? { ...withoutLiveness, handoffLiveness: 1 } : withoutLiveness;
   return new Promise((resolve, reject) => {
     const client = net.createConnection(socket);
-    let input = '';
-    client.setEncoding('utf8'); client.setTimeout(timeout, () => client.destroy(new Error('The Pi did not confirm the message; do not resend it automatically')));
+    let input = '', watchdog;
+    const unconfirmed = () => new Error('The Pi did not confirm the message; do not resend it automatically');
+    client.setEncoding('utf8');
+    if (monitored) {
+      watchdog = supervisePiHandoff({ baseline, now: () => performance.now(),
+        sample: () => sampleLinuxProcess(request.pid), onTimeout: () => client.destroy(unconfirmed()) });
+    } else client.setTimeout(timeout, () => client.destroy(unconfirmed()));
+    client.once('close', () => { watchdog?.stop(); reject(unconfirmed()); });
     client.on('error', reject);
-    client.on('connect', () => client.write(`${JSON.stringify({ ...request, token })}\n`));
+    client.on('connect', () => client.write(`${JSON.stringify({ ...packet, token })}\n`));
     client.on('data', chunk => { input += chunk; if (Buffer.byteLength(input) > MESSAGE_LIMIT) client.destroy(new Error('The Pi message confirmation is too large')); });
     client.on('end', () => {
       try { resolve(JSON.parse(input)); }

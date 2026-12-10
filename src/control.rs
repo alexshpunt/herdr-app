@@ -57,7 +57,7 @@ mod request_timeout_tests {
         assert_eq!(request_timeout(&json!({"do":"agent.restore"})), Duration::from_secs(90));
         assert_eq!(request_timeout(&json!({"do":"agent.parked"})), Duration::from_secs(30));
         for command in ["pane.view", "pane.view:toggle"] {
-            assert_eq!(request_timeout(&json!({"do":command})), Duration::from_secs(94));
+            assert_eq!(request_timeout(&json!({"do":command})), Duration::from_secs(426));
         }
         assert_eq!(
             request_timeout(&json!({"do":"workflow.get"})),

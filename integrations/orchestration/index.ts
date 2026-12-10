@@ -404,7 +404,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const available = ctx.scopedModels.length ? ctx.scopedModels.map(item => item.model) : ctx.modelRegistry.getAvailable();
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
-      const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
+      const route = ipc ? { inspect: 1, deadline: 1, handoffLiveness: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
       const receiver = ipc && ownershipReceiver();
       const ownership = receiver ? { ownershipEvents: 1, ...(receiver.root === 1 ? { ownershipRoot: 1 } : {}) } : {};
       const naming = ipc && typeof pi.setSessionName === 'function'

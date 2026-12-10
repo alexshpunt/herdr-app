@@ -2293,10 +2293,15 @@ impl AppWindow {
     }
 
     /// The reason to tell the person when a chosen GUI shows the terminal for now.
-    fn pane_view_notice(&self, pane: &str) -> Option<String> {
+    fn pane_view_notice(&self, pane: &str, cx: &App) -> Option<String> {
         let record = self.pane_view_address(pane).and_then(|address| self.live.get(&address));
-        record.and_then(|r| ["herdr.rpc.transition", "herdr.rpc.error"].into_iter()
-            .find_map(|key| r["labels"][key].as_str().filter(|s| !s.is_empty()).map(str::to_owned)))
+        let label = |key| record.and_then(|r| r["labels"][key].as_str().filter(|s| !s.is_empty()));
+        let opening = self.opening_gui_notice(pane, cx);
+        label("herdr.rpc.error")
+            .or_else(|| opening.filter(|_| self.pending_pane_view(pane) == Some("tui")))
+            .or_else(|| label("herdr.rpc.transition"))
+            .or(opening)
+            .map(str::to_owned)
             .or_else(|| self.pane_view_hold(pane).filter(|_| self.pane_view_choice(pane) == "gui"))
     }
 
@@ -7132,7 +7137,7 @@ impl AppWindow {
                                 cx.notify();
                             }
                         }))
-                        .map(|body| match self.pane_view_notice(&n.id) {
+                        .map(|body| match self.pane_view_notice(&n.id, cx) {
                             // A row of its own above the terminal: the terminal gives up those rows,
                             // so the banner never hides its text, and takes them back when it goes.
                             Some(reason) => body.flex().flex_col()

@@ -24,6 +24,8 @@ On older Linux Cores and on SSH peers, fresh and reopened chats still use the sh
 
 In a supported pane, use **GUI v2** in the pane header to switch the saved chat, and **TUI** to return to the same session and pane. A disabled control explains what is missing or what must finish first. Save a new chat by sending a message before switching. Finish the current turn, answer any open dialog and send or clear a draft before changing views.
 
+While the switch is pending, the pane shows **Opening GUI v2…**. Choosing **TUI** queues a return after the current switch succeeds; it does not cancel the switch. If the switch cannot be confirmed, check the pane before taking another action.
+
 Running shell-hosted chats are not converted by an App restart or `/reload`. After updating the local Core, save the chat, quit Pi and reopen it from **Previous sessions**. SSH chats still use the shell-hosted launcher and can continue in TUI.
 
 ## Resume after a lost terminal

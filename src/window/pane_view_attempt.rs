@@ -392,6 +392,15 @@ impl AppWindow {
                     if person && let Some(result) = completed {
                         this.show_command_failure("pane.view", &result, window, cx);
                     }
+                } else {
+                    // A transport failure can happen after the Pi committed the handoff.
+                    // Finish promptly, but never report a refusal or retry automatically.
+                    this.observe_view_attempts(window, cx);
+                    let completed =
+                        this.finish_view_attempt(&pane, &id, "unknown", None, window, cx);
+                    if person && let Some(result) = completed {
+                        this.show_command_failure("pane.view", &result, window, cx);
+                    }
                 }
             });
         })
@@ -485,6 +494,22 @@ impl AppWindow {
         self.pane_view_attempts
             .get(pane)
             .is_some_and(|attempt| self.intent_writer(pane, attempt, cx).is_some())
+    }
+
+    pub(super) fn opening_gui_notice(&self, pane: &str, cx: &App) -> Option<&'static str> {
+        let attempt = self.pane_view_attempts.get(pane)?;
+        if attempt.view != "gui-v2" || self.intent_writer(pane, attempt, cx).is_none() {
+            return None;
+        }
+        let returning = self
+            .pane_view_intents
+            .get(pane)
+            .is_some_and(|queued| queued.parent == attempt.id && queued.view == "tui");
+        Some(if returning {
+            "Opening GUI v2… TUI requested after the switch."
+        } else {
+            "Opening GUI v2…"
+        })
     }
 
     pub(super) fn pending_pane_view(&self, pane: &str) -> Option<&'static str> {
@@ -762,13 +787,23 @@ impl AppWindow {
             self.fail("The pane does not have a saved Pi session.");
             return None;
         };
+        let timeout = if view == "gui-v2"
+            && self
+                .live
+                .get(address)
+                .is_some_and(crate::agents::supports_handoff_liveness)
+        {
+            TIMEOUT
+        } else {
+            crate::commands::LEGACY_PANE_VIEW_TIMEOUT
+        };
         self.pane_view_refusals.remove(pane);
         self.pane_view_attempts.insert(pane.to_owned(), attempt);
         self.reply = Some(json!({"outcome":"switching", "attemptId":id}));
         let pane = pane.to_owned();
         let watched = id.clone();
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(TIMEOUT).await;
+            cx.background_executor().timer(timeout).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.observe_view_attempts(window, cx);
                 this.finish_view_attempt(&pane, &watched, "unknown", None, window, cx);

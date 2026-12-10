@@ -586,6 +586,17 @@ export default class Stereo extends View {
         this.live.insert("t1".into(), tui.clone());
         let entry = start(this, window, cx);
         let result = this.reply.take().unwrap();
+        assert!(this.pane_view_notice("pane", cx).is_some(), "the terminal shows the in-flight GUI switch before Core publishes a transition");
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("broker transition");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker transition"));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.error"] = json!("broker error");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker error"));
+        this.live.insert("t1".into(), tui.clone());
+        let mut other_session = tui.clone();
+        other_session["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":17,"session":"other"}).to_string());
+        this.live.insert("t1".into(), other_session);
+        assert!(this.pane_view_notice("pane", cx).is_none(), "a different Pi session cannot inherit the notice");
+        this.live.insert("t1".into(), tui.clone());
         this.reply_to_pane_view(result, entry_reply);
         let mut gui = tui.clone();
         gui["labels"] = json!({
@@ -680,8 +691,18 @@ export default class Stereo extends View {
         this.live.insert("t1".into(), tui.clone());
         start(this, window, cx)
     });
+    let opening = view.update(cx, |this, cx| this.pane_view_notice("pane", cx).unwrap());
     let back = request(cx, "tui");
     assert_eq!(back.try_recv(), Err(TryRecvError::Empty));
+    view.update_in(cx, |this, _, cx| {
+        let notice = this.pane_view_notice("pane", cx).expect("queued TUI is visible");
+        assert_ne!(notice, opening, "the queued return changes the notice");
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("broker transition");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some(notice.as_str()));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.error"] = json!("broker error");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker error"));
+        this.live.insert("t1".into(), tui.clone());
+    });
     view.update_in(cx, |this, window, cx| {
         this.finish_view_attempt("pane", &entry, "refused", Some("busy"), window, cx);
     });
