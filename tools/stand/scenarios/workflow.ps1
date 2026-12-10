@@ -83,6 +83,9 @@ function Invoke-Scenario {
     Workflow-Scroll -20
     Wait-Workflow 'wf-restore'
     Workflow-Click 'wf-restore'
+    Workflow-Scroll -10
+    Save-Json 'workflow-restore-tree.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot 'workflow-restore-open'
     Wait-Workflow 'wf-restore-confirm'
     $null = Save-StandShot 'workflow-restore-confirm'
     Workflow-Click 'wf-restore-confirm'
