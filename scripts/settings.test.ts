@@ -584,6 +584,7 @@ function settingsEditor() {
   const drain = async () => { while (pending.length) await pending.shift(); };
   const view = new Settings();
   view.init({}, cx);
+  view.pi.chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
   view.layoutPicker = makeElement;
   view.themePicker = makeElement;
   view.close = () => { closed++; };

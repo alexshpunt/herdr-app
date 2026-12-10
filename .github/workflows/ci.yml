@@ -67,11 +67,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Match release's glibc floor and native platform runners. FORK: windows_only keeps the last.
+        # FORK LPT-2342: user decision 2026-12-10: no macOS CI. To restore it,
+        # add {"platform":"macos-aarch64","runner":"macos-15"} to the normal list.
+        # windows_only remains the upstream-sync gate.
         include: >-
           ${{ fromJSON(inputs.windows_only
             && '[{"platform":"windows-x86_64","runner":"windows-2022"}]'
-            || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"macos-aarch64","runner":"macos-15"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
+            || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
