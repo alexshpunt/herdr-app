@@ -123,6 +123,20 @@ function Invoke-Scenario {
     $gui = Wait-SmokeView 'gui-v2'
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
     Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+    $null = Stop-StandApp
+    $null = Start-FixtureApp 'smoke-restart'
+    Select-Fixture
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-restart' 'Saved history marker'
+    Smoke-Assert 'gui-history-after-app-restart' $true
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+    $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-reswitch' 'Saved history marker'
+    Start-Sleep -Seconds 3
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
+    Smoke-Assert 'gui-history-after-reswitch' $true
     Send-SmokePrompt
     Wait-SmokeRendered 'smoke-gui-reply' 'reply confirmed'
     $null = Wait-For 'Pi idle after the turn' { (Smoke-Record).status.state -in @('idle','done') } 20
