@@ -127,7 +127,7 @@ def assemble(root: Path, platform: str, runtime: Path, extensions: dict[str, Pat
     orchestration = agent / 'extensions' / 'herdr-orchestration'
     (orchestration / '.herdr-managed.json').write_text(json.dumps({'owner': 'herdr-app', 'files': ['index.ts']}), encoding='utf-8')
     session = make_session(root, extensions['pi-stereo-view'] / 'linux', runtime / 'linux',
-                           clean_environment(root), session_size if platform == 'linux' else 'short')
+                           clean_environment(root), session_size)
     session_file = root / 'synthetic-session.jsonl'
     if platform == 'windows':
         records = [json.loads(line) for line in session_file.read_text(encoding='utf-8').splitlines()]
@@ -201,7 +201,7 @@ def main() -> None:
     args.linux_root = args.linux_root.resolve()
     args.windows_root = args.windows_root.resolve()
     assemble(args.linux_root, 'linux', runtime, extensions, snapshot, args.app_revision, args.session_size)
-    assemble(args.windows_root, 'windows', runtime, extensions, snapshot, args.app_revision)
+    assemble(args.windows_root, 'windows', runtime, extensions, snapshot, args.app_revision, args.session_size)
     mods = args.windows_root.parent / 'snapshots/app-mods'
     mods.mkdir(parents=True)
     command(['node', str(extensions['pi-stereo-view'] / 'linux/scripts/install-herdr-mod.mjs'), str(mods),
