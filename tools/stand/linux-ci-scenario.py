@@ -96,6 +96,9 @@ def run() -> None:
             state["stage"] = "settings"
             do("app.settings", {"section": "look"})
             do("ui.wait", {**SELECTOR, "until": "stable", "timeout_ms": 30000})
+            # The theme picker is below the fold on the default CI window.
+            do("ui.pointer", {"action": "wheel", "x": 800, "y": 500, "dy": -350, "unit": "pixels", "settle_ms": 500})
+            do("ui.wait", {**SELECTOR, "until": "stable", "timeout_ms": 30000})
             before = find_control()
             state["before"] = before
             save_json("ui-state.json", state)
