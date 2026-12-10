@@ -9,7 +9,7 @@ $script:OriginalPrepareHome = ${function:Prepare-Home}
 # The stand still supplies its own plugins, layout shell, Stereo mod and synthetic Pi profile.
 function Prepare-Home([string]$phase) {
     & $script:OriginalPrepareHome $phase
-    $source = Join-Path $root 'snapshots/installer/source/mods/pierdr-pane'
+    $source = Join-Path $standHome 'pierdr-source/mods/pierdr-pane'
     if (!(Test-Path -LiteralPath (Join-Path $source 'reload-notice.js') -PathType Leaf)) {
         throw 'Selected Pierdr snapshot does not contain the candidate reload notice'
     }
