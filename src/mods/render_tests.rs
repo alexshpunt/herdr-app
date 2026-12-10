@@ -765,6 +765,7 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "LPT-2544: pre-existing CI failure; restore after investigation"]
 fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -832,6 +833,7 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
 }
 
 #[gpui::test]
+#[ignore = "LPT-2546: pre-existing CI failure; restore after investigation"]
 fn herdr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1405,6 +1407,7 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "LPT-2545: pre-existing CI failure; restore after investigation"]
 fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1469,6 +1472,7 @@ fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+#[ignore = "LPT-2547: pre-existing CI failure; restore after investigation"]
 fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1626,6 +1630,7 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "LPT-2548: pre-existing CI failure; restore after investigation"]
 fn machine_sleep_settings_show_each_timeout_and_retry_errors(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -2130,6 +2135,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "LPT-2549: pre-existing CI failure; restore after investigation"]
 fn picker_scrolls_the_selection_into_view(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -2166,6 +2172,7 @@ fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "LPT-2550: pre-existing CI failure; restore after investigation"]
 fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

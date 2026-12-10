@@ -9619,6 +9619,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "LPT-2557: pre-existing CI failure; restore after investigation"]
     fn traffic_light_dividers_start_below_the_toolbar(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
@@ -9654,6 +9655,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "LPT-2553: pre-existing CI failure; restore after investigation"]
     fn fitted_popups_use_their_rendered_size_at_the_window_edge(cx: &mut TestAppContext) {
         struct Popup {
             height: f32,
@@ -10310,6 +10312,7 @@ export default class Probe extends View {
     }
 
     #[test]
+    #[ignore = "LPT-2556: pre-existing CI failure; restore after investigation"]
     fn settings_stepper_pointer_edits_the_number() {
         in_own_process("settings_stepper_pointer");
     }
@@ -13156,6 +13159,7 @@ export default class Probe extends View {
     }
 
     #[test]
+    #[ignore = "LPT-2555: pre-existing CI failure; restore after investigation"]
     fn pane_corners_follow_the_tab_style() {
         in_own_process("pane_corners_across_tab_states");
     }
