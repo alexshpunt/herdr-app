@@ -138,6 +138,8 @@ const values: Record<string, any> = {
   v_flex: makeElement,
   svg: makeElement,
   Popup: { new: makeElement },
+  Button: { new: (id: string) => record ? recordElement().id(id) : element },
+  Radio: { new: (id: string) => record ? recordElement().id(id) : element },
   InputState: { new: () => new TestInput() },
   Input: { new: (state: TestInput) => record ? recordElement(state) : element },
   TextareaState: { new: () => new TestTextarea() },
@@ -656,6 +658,44 @@ test("the role editor saves exact prompt text, rejects blank active text, and ke
   save();
   await ui.drain();
   expect(writes[1]).toEqual({ profile: role.id, systemPromptMode: "none" });
+});
+
+test("restoring shipped defaults saves the whole draft even when another caller changed an unchanged field", async () => {
+  const ui = settingsEditor();
+  const shipped = { id: "feature", name: "Features", description: "Shipped", model: "fixture/test", fallbackModel: null, thinking: "high", systemPromptMode: "none", systemPrompt: null };
+  let stored = { ...shipped };
+  const writes: object[] = [];
+  const ProfileEditor = loadWithStubs(workflowSource, "export class", {
+    modelChoices, currentModelLabel,
+    workflow: async (action: string, args: any) => {
+      if (action === "models") return { models: [] };
+      if (action === "set") { writes.push(args); stored = { ...stored, ...args }; }
+      return { profiles: [stored] };
+    },
+  });
+  const profile = new ProfileEditor(ui.view);
+  profile.defaults = { profiles: [shipped] };
+  profile.edit({ ...shipped }, ui.cx);
+  await ui.drain();
+  stored = { ...stored, description: "Changed elsewhere" };
+  profile.restoreDraft(ui.cx);
+  expect(profile.dirty()).toBe(true);
+  profile.back(ui.cx);
+  expect(profile.confirmation).toBe("discard");
+  profile.cancelConfirmation(ui.cx);
+  profile.save(ui.cx);
+  await ui.drain();
+  expect(stored.description).toBe("Shipped");
+  expect(writes).toEqual([{ profile: shipped.id, name: shipped.name, description: shipped.description, model: shipped.model, fallbackModel: null, thinking: shipped.thinking, systemPromptMode: "none", systemPrompt: null }]);
+
+  profile.edit({ ...shipped }, ui.cx);
+  await ui.drain();
+  profile.restoreDraft(ui.cx);
+  profile.revert(ui.cx);
+  expect(profile.dirty()).toBe(false);
+  profile.save(ui.cx);
+  await ui.drain();
+  expect(writes).toHaveLength(1);
 });
 
 test("focusing each number requests its own direct scroll child", () => {

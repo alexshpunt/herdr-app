@@ -97,6 +97,7 @@ export class WorkflowSettings {
 
   edit(profile, cx) {
     this.original = profile;
+    this.restoring = false;
     this.draft = { systemPromptMode: "none", ...(profile ?? { name: "", description: "", model: "", fallbackModel: null, thinking: "high" }) };
     this.promptError = null;
     this.prompt.set_value(this.draft.systemPrompt ?? "");
@@ -129,11 +130,12 @@ export class WorkflowSettings {
     return Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== this.initialFields[field]));
   }
 
-  dirty() { return Boolean(this.draft && Object.keys(this.changes(this.fields())).length); }
+  dirty() { return Boolean(this.draft && (this.restoring || Object.keys(this.changes(this.fields())).length)); }
 
   revert(cx) {
     if (this.busy || this.confirmation || !this.draft) return;
     const fields = this.initialFields;
+    this.restoring = false;
     this.draft = { ...this.draft, ...fields };
     for (const [field, input] of Object.entries(this.inputs)) input.set_value(fields[field] ?? "");
     this.prompt.set_value(fields.systemPrompt ?? "");
@@ -145,6 +147,7 @@ export class WorkflowSettings {
   restoreDraft(cx) {
     const shipped = this.defaults?.profiles.find(role => role.id === this.original?.id);
     if (!shipped || this.busy) return;
+    this.restoring = true;
     this.draft = { systemPromptMode: "none", ...shipped };
     for (const [field, input] of Object.entries(this.inputs)) input.set_value(this.draft[field] ?? "");
     this.prompt.set_value(this.draft.systemPrompt ?? "");
@@ -157,7 +160,7 @@ export class WorkflowSettings {
 
   back(cx) {
     if (this.busy) return;
-    if (!Object.keys(this.changes(this.fields())).length) return this.leaveEditor(cx);
+    if (!this.dirty()) return this.leaveEditor(cx);
     this.confirmation = "discard";
     this.settings.bodyScroll.scroll_to_item(0);
     this.closePicker(cx);
@@ -171,14 +174,15 @@ export class WorkflowSettings {
 
   leaveEditor(cx) {
     this.draft = this.original = this.initialFields = null;
+    this.restoring = false;
     this.confirmation = null;
     this.error = null;
     this.closePicker(cx);
     this.catalogGeneration++;
   }
 
-  // Keep the draft and controls intact on failure. Only update fields the
-  // person changed, so other callers' unrelated edits aren't overwritten.
+  // Keep the draft on failure. Normal edits update only changed fields;
+  // restoring defaults explicitly replaces the whole role.
   save(cx) {
     if (this.busy || this.confirmation || !this.draft) return;
     const fields = this.fields();
@@ -197,7 +201,7 @@ export class WorkflowSettings {
       return;
     }
     if (this.original) {
-      const changes = this.changes(fields);
+      const changes = this.restoring ? fields : this.changes(fields);
       if (!Object.keys(changes).length) return this.leaveEditor(cx);
       this.commit("set", { profile: this.original.id, ...changes }, cx);
     } else {
