@@ -537,25 +537,36 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
   }
 });
 
-test("Settings saves the chosen distro at once and keeps what else settings.json holds", async () => {
-  resetDisk('{"font":"Geist","core":"/home/Name With Space/hc"}');
-  const view = new Settings();
-  view.handle = { focus() {} };
-  await view.load();
-  await settled((cx) => view.selectWsl("Ubuntu", cx));
-  const expected = { font: "Geist", core: "/home/Name With Space/hc", wsl: "Ubuntu" };
-  expect(view.person).toEqual(expected);
-  expect(JSON.parse(disk.raw!)).toEqual(expected);
+test("Settings clears the core when switching between Windows and WSL", async () => {
+  for (const [raw, selected, expected] of [
+    ['{"font":"Geist","core":"C:\\\\Herdr\\\\hc.exe"}', "Ubuntu", { font: "Geist", wsl: "Ubuntu" }],
+    ['{"font":"Geist","core":"/home/user/hc","wsl":"Ubuntu"}', null, { font: "Geist" }],
+  ] as const) {
+    resetDisk(raw);
+    const view = new Settings();
+    view.handle = { focus() {} };
+    await view.load();
+    await settled((cx) => view.selectWsl(selected, cx));
+    expect(view.person).toEqual(expected);
+    expect(JSON.parse(disk.raw!)).toEqual(expected);
+  }
 });
 
-test("Settings saves Windows as no distro", async () => {
-  resetDisk('{"font":"Geist","wsl":"Ubuntu"}');
-  const view = new Settings();
-  view.handle = { focus() {} };
-  await view.load();
-  await settled((cx) => view.selectWsl(null, cx));
-  expect(view.person).toEqual({ font: "Geist" });
-  expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+test("Settings preserves the core while staying on the same connection platform", async () => {
+  for (const [raw, selected] of [
+    ['{"core":"C:\\\\Herdr\\\\hc.exe"}', null],
+    ['{"core":"/home/user/hc","wsl":"Ubuntu"}', "Ubuntu"],
+    ['{"core":"/home/user/hc","wsl":"Ubuntu"}', "Debian"],
+  ] as const) {
+    resetDisk(raw);
+    const view = new Settings();
+    view.handle = { focus() {} };
+    await view.load();
+    if ((view.person.wsl ?? null) === selected) view.selectWsl(selected, { notify() {} });
+    else await settled((cx) => view.selectWsl(selected, cx));
+    expect(JSON.parse(disk.raw!).core).toBe(JSON.parse(raw).core);
+    expect(view.person.core).toBe(JSON.parse(raw).core);
+  }
 });
 
 function settingsEditor() {
@@ -573,6 +584,7 @@ function settingsEditor() {
   const drain = async () => { while (pending.length) await pending.shift(); };
   const view = new Settings();
   view.init({}, cx);
+  view.pi.chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
   view.layoutPicker = makeElement;
   view.themePicker = makeElement;
   view.close = () => { closed++; };

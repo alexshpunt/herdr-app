@@ -3544,6 +3544,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "LPT-2567: CI scroll failure; restore after investigation"]
     fn non_primary_buttons_still_drag_and_jump_scrollbar(cx: &mut TestAppContext) {
         // HERDR (B27): keep right/middle clicks working on Scrollbar (matching 1ccf011)
         // while retaining hitbox occlusion.

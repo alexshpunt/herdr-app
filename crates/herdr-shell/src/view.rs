@@ -68,6 +68,8 @@ pub struct ScriptView {
     /// every frame: a broken render is exactly as frame-coupled as a working one
     /// if the failure re-triggers the build.
     error: Option<String>,
+    /// A single interruption retry is in flight; a second failure stays visible.
+    retrying_interruption: bool,
     /// Whose authority this view's script runs under.
     ///
     /// Captured when the view is constructed rather than read when it is used:
@@ -131,6 +133,7 @@ impl ScriptView {
             policy,
             theme: None,
             error: None,
+            retrying_interruption: false,
             ownership,
             runtime,
         }
@@ -176,6 +179,7 @@ impl ScriptView {
         self.object = object;
         self.dirty = true;
         self.error = None;
+        self.retrying_interruption = false;
     }
 
     /// The loaded application incarnation. Unlike the entity, this changes
@@ -257,7 +261,7 @@ impl ScriptView {
         let entity = cx.entity();
 
         let failed = self.render_failed();
-        match runtime.build_snapshot(&object, Some(entity), policy, window, cx) {
+        match runtime.build_snapshot(&object, Some(entity), policy.clone(), window, cx) {
             Ok(snapshot) => {
                 // Measured here rather than anywhere else because this is the
                 // only place two consecutive descriptions of one view exist at
@@ -276,8 +280,26 @@ impl ScriptView {
                 // before last: dropping it releases its callbacks.
                 self.previous = self.current.replace(snapshot);
                 self.error = None;
+                self.retrying_interruption = false;
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                let (interrupted, starved) = crate::engine::quickjs::render_interruption(&error);
+                let retry = interrupted && !self.retrying_interruption;
+                // A wall-only overrun with CPU still below budget can be a
+                // descheduled thread, not a broken script. Keep the last good
+                // frame for one retry; a second failure is always visible.
+                if !(retry && starved && self.error.is_none()) {
+                    self.error = Some(error.to_string());
+                }
+                self.retrying_interruption = retry;
+                crate::engine::quickjs::report_render_failure(
+                    &error, &policy, cx.entity_id().as_u64(), self.error.is_some(), retry,
+                );
+                if retry {
+                    self.dirty = true;
+                    crate::materialize::wake_view_now(window, cx);
+                }
+            }
         }
         if failed != self.render_failed() {
             cx.emit(RenderHealthChanged);

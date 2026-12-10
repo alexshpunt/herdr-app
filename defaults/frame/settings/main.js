@@ -1152,6 +1152,7 @@ export default class Settings extends View {
     }
     // Saved at once: the next start applies it, and Setup installs hc or offers a retry there.
     this.change((p) => {
+      if (Boolean(p.wsl) !== Boolean(value)) delete p.core;
       if (value === null) delete p.wsl;
       else p.wsl = value;
     }, cx);

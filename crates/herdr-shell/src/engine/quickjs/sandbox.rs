@@ -460,10 +460,41 @@ pub fn interrupt_handler() -> impl FnMut() -> bool + 'static {
     deadline(Budgets::default())
 }
 
+/// Deadline measurements captured inside the interrupt callback and carried
+/// out with the resulting exception. No I/O is done while QuickJS is active.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DeadlineInfo {
+    pub reason: &'static str,
+    pub budget_us: u64,
+    pub cpu_us: Option<u64>,
+    pub wall_us: u64,
+}
+
+pub(super) fn take_deadline() -> Option<DeadlineInfo> {
+    let generation = scope::current_generation()?;
+    LAST_DEADLINE.with(|last| {
+        let saved = last.take();
+        saved.and_then(|(id, info)| (id == generation).then_some(info))
+    })
+}
+
 thread_local! {
+    static LAST_DEADLINE: Cell<Option<(u64, DeadlineInfo)>> = const { Cell::new(None) };
     /// Monotonic identity for host-initiated evaluations that have no GPUI call
     /// scope. Scoped calls already carry their own generation in `scope`.
     static DETACHED_EXECUTION: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    // `Some(0)` arms the next render scope; a generation pins the fake reading
+    // to that scope so its automatic retry uses the real clocks.
+    static TEST_STARVED_RENDER: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn starve_next_render_for_test() {
+    TEST_STARVED_RENDER.with(|clock| clock.set(Some(0)));
 }
 
 /// Starts one host-initiated entry into the JavaScript context.
@@ -608,16 +639,47 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
             None => budgets.detached,
         };
 
-        let wall = (clocks.wall)().saturating_sub(started_wall);
+        #[cfg(test)]
+        let fake_starved = TEST_STARVED_RENDER.with(|clock| {
+            let Some(generation) = scope::current_generation() else {
+                return false;
+            };
+            if phase != Some(ScopePhase::Render) {
+                return false;
+            }
+            match clock.get() {
+                Some(0) => {
+                    clock.set(Some(generation));
+                    true
+                }
+                Some(id) if id == generation => true,
+                Some(_) => {
+                    clock.set(None);
+                    false
+                }
+                None => false,
+            }
+        });
+        #[cfg(not(test))]
+        let fake_starved = false;
+        let wall = if fake_starved {
+            budget.saturating_mul(WALL_CAP_FACTOR) + Duration::from_millis(1)
+        } else {
+            (clocks.wall)().saturating_sub(started_wall)
+        };
         // Inside the budget on the wall clock means inside it on the CPU clock
         // too: skip the second reading, which is a system call.
         if wall <= budget {
             return false;
         }
         let read_cpu = || {
-            started_cpu
-                .zip((clocks.cpu)())
-                .map(|(started, now)| now.saturating_sub(started))
+            if fake_starved {
+                Some(Duration::ZERO)
+            } else {
+                started_cpu
+                    .zip((clocks.cpu)())
+                    .map(|(started, now)| now.saturating_sub(started))
+            }
         };
         let wall_cap_hit = wall > budget.saturating_mul(WALL_CAP_FACTOR);
         let (reason, cpu) = if wall_cap_hit {
@@ -634,6 +696,17 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
                 phase
         {
             reported = true;
+            let cpu_us =
+                (if wall_cap_hit { read_cpu() } else { cpu }).map(|time| time.as_micros() as u64);
+            if let Some(generation) = scope::current_generation() {
+                let info = DeadlineInfo {
+                    reason,
+                    budget_us: budget.as_micros() as u64,
+                    cpu_us,
+                    wall_us: wall.as_micros() as u64,
+                };
+                LAST_DEADLINE.with(|last| last.set(Some((generation, info))));
+            }
             let policy = scope::current_policy();
             tracing::warn!(
                 target: crate::metrics::RENDER_INTERRUPT_TARGET,
@@ -642,7 +715,7 @@ fn deadline_with(budgets: Budgets, clocks: Clocks) -> impl FnMut() -> bool + 'st
                 view_id = scope::current_view().map(|view| view.entity_id().as_u64()),
                 budget_kind = if phase == ScopePhase::Event { "event" } else { "render" },
                 budget_us = budget.as_micros() as u64,
-                cpu_us = (if wall_cap_hit { read_cpu() } else { cpu }).map(|time| time.as_micros() as u64),
+                cpu_us = cpu_us,
                 wall_us = wall.as_micros() as u64,
                 reason,
                 "Script deadline interrupted"
