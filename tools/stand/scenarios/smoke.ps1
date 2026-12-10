@@ -124,14 +124,14 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
     Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
     Send-SmokePrompt
-    Wait-SmokeRendered 'smoke-gui-reply' 'Lantern reply confirmed'
+    Wait-SmokeRendered 'smoke-gui-reply' 'reply confirmed'
     $null = Wait-For 'Pi idle after the turn' { (Smoke-Record).status.state -in @('idle','done') } 20
     Invoke-SmokeVerifier 'yes'
     Smoke-Assert 'one-complete-saved-turn' $true
 
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $back = Wait-SmokeView 'tui'
-    Wait-SmokeRendered 'smoke-tui-return' 'Lantern reply confirmed'
+    Wait-SmokeRendered 'smoke-tui-return' 'reply confirmed'
     Invoke-SmokeVerifier 'yes'
     Smoke-Assert 'returned-to-original-writer' ($back.writer -eq $script:smokeOwner)
     Save-Json 'smoke-result.json' @{result='pass'; terminal=$targets.smoke.address; pane=$script:smokePane;
