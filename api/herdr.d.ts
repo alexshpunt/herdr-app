@@ -507,6 +507,8 @@ export interface PaneInfo {
   /** Registered pane views and whether each is available for this terminal. */
   views: PaneView[];
   view_refusal?: PaneViewRefusal | null;
+  /** Most recently requested mode while a switch is in progress. This is not the visible mode. */
+  pending_view?: "gui" | "tui" | "gui-v2" | null;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
@@ -583,7 +585,7 @@ export interface TerminalSelectionState {
  *  terminal commands (including a shown replacement or peek). `view` is the shown
  *  mode; `views` lists registered pane views and their availability. For a focused
  *  terminal block outside a pane, `view` is "tui" and `views` is empty. Live. */
-export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null; view: "gui" | "tui" | "gui-v2"; views: PaneView[]; view_refusal?: PaneViewRefusal | null } & TerminalSelectionState) | null;
+export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null; view: "gui" | "tui" | "gui-v2"; views: PaneView[]; view_refusal?: PaneViewRefusal | null; pending_view?: PaneInfo["pending_view"] } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
  *  Its name is shared("layout").

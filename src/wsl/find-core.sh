@@ -24,9 +24,14 @@ if [ "$mode" = installed ]; then
     check "${HC_INSTALL_DIR:-$HOME/.local/bin}/herdr-core"
     exit 3
 fi
+configured=$1
 case "$1" in [a-zA-Z]:*|\\\\*) set -- "$(wslpath -u "$1" 2>/dev/null)" ;; esac
 case "$1" in \~/*) check "$HOME/${1#\~/}" ;; ?*) check "$1" ;; esac
 [ "$mode" = version ] && exit 3
+if [ -n "$configured" ] || [ "$mode" = configured ]; then
+    printf 'Configured WSL core %s failed: not an executable guest core or --version did not return hc …\n' "$configured" >&2
+    exit 4
+fi
 s=${SHELL:-/bin/sh}
 # Split command-v output on newlines only, without expanding glob characters.
 set -f

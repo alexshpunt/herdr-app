@@ -4336,6 +4336,7 @@ mod tests {
         "hover",
         "active",
         "focus",
+        "focus_visible",
     ];
 
     /// Every method name declared in the `Element` interface, in order.

@@ -26,11 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           persist-credentials: false
       # Only for conflicts: a model resolves them (scripts/fork-resolve-conflicts); verify still
-      # has to pass before master moves. Needs the OPENCODE_API_KEY repository secret.
+      # has to pass before develop moves. Needs the OPENCODE_API_KEY repository secret.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.2'
@@ -51,7 +51,7 @@ jobs:
         if: steps.candidate.outputs.changed == 'true'
         env:
           BRANCH: ${{ steps.candidate.outputs.branch }}
-        run: git bundle create "$RUNNER_TEMP/candidate.bundle" "refs/heads/$BRANCH" ^refs/remotes/origin/master
+        run: git bundle create "$RUNNER_TEMP/candidate.bundle" "refs/heads/$BRANCH" ^refs/remotes/origin/develop
       - if: steps.candidate.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -100,16 +100,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           persist-credentials: false
-      # A push with FORK_SYNC_TOKEN, unlike one with GITHUB_TOKEN, starts the
-      # master workflows itself, fork-release among them.
-      - name: Fast-forward master to the exact verified commit
+      # The token opens and merges a PR; develop has no ruleset bypass.
+      - name: Merge the verified candidate into develop
         env:
           GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN }}
           CANDIDATE_BRANCH: ${{ needs.prepare.outputs.branch }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
-          gh auth setup-git
-          python3 scripts/fork-sync.py land --branch "$CANDIDATE_BRANCH" --sha "$CANDIDATE_SHA"
+          git fetch origin develop "$CANDIDATE_BRANCH"
+          [ "$(git rev-parse "origin/$CANDIDATE_BRANCH")" = "$CANDIDATE_SHA" ] || { echo '::error::Candidate changed after verification'; exit 1; }
+          git merge-base --is-ancestor origin/develop "$CANDIDATE_SHA" || { echo '::error::Develop changed after preparation'; exit 1; }
+          gh pr create --base develop --head "$CANDIDATE_BRANCH" --title 'Sync upstream into develop' --body "Verified upstream candidate: $CANDIDATE_SHA"
+          gh pr merge "$CANDIDATE_BRANCH" --merge --match-head-commit "$CANDIDATE_SHA" --delete-branch

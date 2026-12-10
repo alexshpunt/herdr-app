@@ -856,10 +856,17 @@ fn write_person_file(path: &Path, change: impl Fn(&mut Person)) -> std::io::Resu
 }
 
 pub fn clear_wsl() -> std::io::Result<()> {
-    edit_person_file(&path(), |previous| {
+    clear_wsl_file(&path())
+}
+
+fn clear_wsl_file(path: &Path) -> std::io::Result<()> {
+    edit_person_file(path, |previous| {
         let Some(previous) = previous else { return Ok(None) };
         let mut raw: RawFields = serde_json::from_str(previous)?;
-        if raw.remove("wsl").is_none() { return Ok(None); }
+        let Some(wsl) = raw.remove("wsl") else { return Ok(None) };
+        if serde_json::from_str::<String>(wsl.get()).is_ok_and(|value| !value.trim().is_empty()) {
+            raw.remove("core");
+        }
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
 }
@@ -1542,6 +1549,25 @@ mod tests {
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn setup_switch_to_windows_clears_the_wsl_core_only_when_switching() {
+        let root = crate::test_tmp().join(format!("herdr-settings-wsl-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        for (input, expected) in [
+            (r#"{"wsl":"Ubuntu","core":"/home/user/hc","zoom":4}"#, r#"{"zoom":4}"#),
+            (r#"{"wsl":"","core":"C:\\Herdr\\hc.exe"}"#, r#"{"core":"C:\\Herdr\\hc.exe"}"#),
+            (r#"{"core":"C:\\Herdr\\hc.exe"}"#, r#"{"core":"C:\\Herdr\\hc.exe"}"#),
+        ] {
+            std::fs::write(&path, input).unwrap();
+            clear_wsl_file(&path).unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
+            assert_eq!(saved, expected);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

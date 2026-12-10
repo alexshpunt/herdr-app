@@ -7,6 +7,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { paneInputFence } from '../pane-input-fence.mjs';
+// LPT-2569: Windows needs named-pipe fixtures; keep Unix socket coverage enabled.
+const socketTest = (name, fn) => test(name, { skip: process.platform === 'win32' && 'LPT-2569: Windows named-pipe fixture needed', timeout: 60_000 }, fn);
 
 const plain = ['/usr/bin/node', '/pi/broker.mjs', '--resume'];
 const login = ['/bin/sh', '/installed/login-exec.sh', '/bin/bash'];
@@ -79,7 +81,7 @@ function newFence(t, ui) {
   return fence;
 }
 
-test('the first handoff checks Core and the kept Pi on the same connection as its fence commit', async t => {
+socketTest('the first handoff checks Core and the kept Pi on the same connection as its fence commit', async t => {
   const f = await fixture(t);
   const calls = await f.listen(f.sock);
   const fence = newFence(t, f.ui);
@@ -91,7 +93,7 @@ test('the first handoff checks Core and the kept Pi on the same connection as it
   assert.deepEqual(calls.at(-1).params.recover, [...login, ...plain]);
 });
 
-test('a replaced Core never receives a commit authorized by the old connection', async t => {
+socketTest('a replaced Core never receives a commit authorized by the old connection', async t => {
   const f = await fixture(t);
   const replacement = [];
   await f.listen(f.sock, { onPrepare: async (socket, id) => {
@@ -110,7 +112,7 @@ test('a replaced Core never receives a commit authorized by the old connection',
 });
 
 for (const missing of allFeatures.slice(1)) {
-  test(`an ordered-input Core lacking ${missing} gets only plain recovery argv`, async t => {
+  socketTest(`an ordered-input Core lacking ${missing} gets only plain recovery argv`, async t => {
     const f = await fixture(t);
     const calls = await f.listen(f.sock, { features: allFeatures.filter(feature => feature !== missing) });
     const fence = newFence(t, f.ui);
@@ -125,7 +127,7 @@ for (const [label, argv] of [
   ['different shell', ['/bin/sh', login[1], '/bin/zsh', ...plain]],
   ['unreported launch argv', null],
 ]) {
-  test(`the first handoff uses only plain recovery argv for a ${label}`, async t => {
+  socketTest(`the first handoff uses only plain recovery argv for a ${label}`, async t => {
     const f = await fixture(t);
     const calls = await f.listen(f.sock, { argv });
     const fence = newFence(t, f.ui);
@@ -135,7 +137,7 @@ for (const [label, argv] of [
   });
 }
 
-test('the first handoff does not prepare input for a different root Pi', async t => {
+socketTest('the first handoff does not prepare input for a different root Pi', async t => {
   const f = await fixture(t);
   const calls = await f.listen(f.sock, { root: process.pid + 1 });
   const fence = newFence(t, f.ui);
