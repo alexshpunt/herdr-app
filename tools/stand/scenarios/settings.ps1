@@ -59,8 +59,13 @@ function Choose([string]$stem, [string]$highlight) {
     Check "$stem-find-$highlight" ($null -ne $before)
     $null = Invoke-UiClick $script:Choice[$highlight]
     $null = Wait-For "highlight $highlight reached shared.json" { (Settings-Value).highlight -ceq $highlight } 6
-    $after = Get-UiElement $script:Choice[$highlight]
-    Check "$stem-selected-$highlight" ($null -ne $after -and $after.selected -eq $true)
+    try {
+        $null = Wait-For "the $highlight choice is selected" {
+            $after = Get-UiElement $script:Choice[$highlight]
+            $null -ne $after -and $after.selected -eq $true
+        } 6
+        Check "$stem-selected-$highlight" $true
+    } catch { Check "$stem-selected-$highlight" $false }
     $null = Save-StandShot "$stem-$highlight"
 }
 

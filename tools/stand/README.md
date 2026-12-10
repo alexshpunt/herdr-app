@@ -11,21 +11,22 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `stand.sh` | WSL entry: `install`, `release`, `plugins`, `run`, `stop`. Starts the WSL Core, then `private-desktop.sh run` with the worker, and cleans up. |
 | `worker.ps1` | Runs on the private desktop: loads the library, builds the fixture, runs the scenario, writes `<run>.worker.json`. |
 | `Stand.ps1` | The driver library (below). |
-| `Fixture.ps1` | One isolated world per run: private Windows Core, private WSL Core `fixture-wsl`, inert Pi agents, an App home from a pinned plugins archive, preflight proofs of isolation. |
+| `Fixture.ps1` | Starts Windows and WSL Cores, real Pi agents, and an App home from a plugins archive. |
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
 | `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
-| `fixture-wsl.sh`, `probe-*.ps1`, `probe-wsl.py`, `pi-stub.*`, `inert-*` | The WSL Core and the inert Pi agents, and the checks that they are isolated and credential-free. |
+| `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
+| `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |
 
 ## Running
 
 On ZinPC, in WSL, from a checkout of this folder:
 
 ```bash
-bash tools/stand/stand.sh install                      # copies the scripts to the stand home (both sides)
+export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
+bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
 bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
-# Alternatively: bash tools/stand/stand.sh release /path/herdr-app.exe
 export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
 export HERDR_STAND_CORE_LINUX_DIR=/path/build/core-linux
 bash tools/stand/stand.sh plugins main COMMIT          # a herdr-app-plugins commit as plugins/main.tar.gz + pin
@@ -35,13 +36,13 @@ bash tools/stand/stand.sh run stand-dark-set-1 settings main
 
 `run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
 
-The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. Fetch the App `windows-build` and Core `windows-build` and `linux-build` artifacts with the remote-machines `fetch-build.mjs` script; the native-check runner can deliver them under `build/app`, `build/core-windows` and `build/core-linux`. Each directory must retain its CI `manifest.json`. Every listed file is checked before either Core starts and copied into the run's private folder. Use a Core build with `HC_NO_REGISTRY_ENV` support: the stand sets it to prevent the Windows registry from replacing private environment paths.
+The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. Fetch the App `windows-build` and Core `windows-build` and `linux-build` artifacts with `fetch-build.mjs`; native-check can deliver them under `build/app`, `build/core-windows` and `build/core-linux`. Each directory needs its CI `manifest.json`: the result records the commit and run ID for each artifact and the Windows and Linux Core versions. The stand copies the artifacts without validating their manifests or hashes. Both Core directories are required.
 
-`HERDR_STAND_CORE_WINDOWS_DIR` is required; the old Windows fixture no longer exists. If `HERDR_STAND_CORE_LINUX_DIR` is unset, the stand retains the pinned `/home/user/herdr-fixture-core/herdr-core` fallback. The result records each Core's commit, run ID, binary SHA-256 and version; it records the same App identity when the release came from a manifest. A bare executable remains supported without App CI identity.
+A run installs Pi and the pinned Pierdr extensions separately on Windows and WSL, with a small private profile and synthetic sessions. A local scripted provider supplies the smoke reply with a dummy key. No real Pi credentials or sessions are needed; this is not a network-isolation boundary. `result.json` records the Pi and extension versions, installation and scenario times, per-agent startup times and screenshots. See [profile/README.md](profile/README.md).
 
 Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances. Inside native-check, the stand uses the job's `PI_NATIVE_WINDOWS_TMP` and `PI_NATIVE_WSL_TMP` scratch roots instead; the runner removes them after the job.
 
-A run takes about three minutes. Two scenarios (or four) run at once on separate desktops.
+Installing the snapshots is part of every run; they are not yet a shared cache. Scenarios run on separate desktops.
 
 ## The driver library (`Stand.ps1`)
 
@@ -49,14 +50,14 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 
 | Function | What it does |
 |---|---|
-| `Start-StandApp [-Gate] [-Scale] [-ExtraEnv] [-Ready]` / `Stop-StandApp` | Starts the App on this run's desktop with the run's environment map only (and `HERDR_TEST_INPUT=1` with `-Gate`); `Stop-StandApp` quits it through `app.quit`. |
+| `Start-StandApp [-Gate] [-Scale] [-ExtraEnv] [-Ready]` / `Stop-StandApp` | Starts the App on this run's desktop with the run environment and settings (and `HERDR_TEST_INPUT=1` with `-Gate`); `Stop-StandApp` quits it through `app.quit`. |
 | `Invoke-App`, `Invoke-AppDo name json`, `Get-AppStatus` | `herdr-app` commands, parsed. |
 | `Get-StandWindow`, `Assert-StandWindow` | The App's window as the machine runner sees it (`windows`), with the App's own client size and scale from `window.state`. |
 | `Find-UiElements`, `Get-UiElement` | `ui.find` by `id`, `label`, `contains`, `role`, `nth`. |
 | `Invoke-UiClick`, `Invoke-UiHover`, `Wait-UiElement` | `ui.click`, `ui.hover`, `ui.wait` on the element found. |
 | `Move-StandPointer`, `Send-StandKeys`, `Set-StandScale` | `ui.pointer` move, `ui.key`, `app.test_scale`. |
 | `Save-StandShot name` | The App's own `shot` plus a sidecar `<name>.json` (status, size, SHA-256). |
-| `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with exactly the run's environment; a polling wait. |
+| `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
 
