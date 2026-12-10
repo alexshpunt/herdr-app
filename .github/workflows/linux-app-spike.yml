@@ -1,0 +1,73 @@
+# Experimental and non-required: a real App on a software-rendered Linux desktop.
+name: Linux App spike
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUST_TOOLCHAIN: 1.95.0
+      ZIG_VERSION: 0.16.0
+      CARGO_INCREMENTAL: "0"
+      EVIDENCE: ${{ github.workspace }}/spike-evidence
+      CORE_DIR: ${{ runner.temp }}/spike-core
+      APP_BIN: ${{ github.workspace }}/target/release/herdr-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Record App identity
+        run: |
+          mkdir -p "$EVIDENCE"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg commit "$(git rev-parse HEAD)" --arg run "$GITHUB_RUN_ID" '{repository:$repo,commit:$commit,run_id:$run}' > "$EVIDENCE/app-identity.json"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Install Linux build and desktop dependencies
+        timeout-minutes: 10
+        run: |
+          scripts/ci-apt pkg-config clang libclang-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev libwebkit2gtk-4.1-dev \
+            xvfb xauth vulkan-tools python3-pil
+      - name: Build App
+        run: |
+          set -o pipefail
+          cargo build --release --locked -p herdr-app 2>&1 | tee "$EVIDENCE/build.log"
+      - name: Fetch and verify Core artifact
+        run: python3 tools/stand/linux-ci-core.py
+      - name: Run App scenario under Xvfb and lavapipe
+        run: |
+          set -euo pipefail
+          export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export HOME="$RUNNER_TEMP/spike-home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state" XDG_RUNTIME_DIR="$HOME/runtime"
+          export HERDR_APP_HOME="$HOME/app" PI_CODING_AGENT_DIR="$HOME/pi" HC_SESSION=linux-ci-spike
+          export DO_NOT_TRACK=1 DISABLE_AUTOUPDATER=1
+          mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail -c '
+            vulkaninfo --summary > "$EVIDENCE/vulkan.txt" 2>&1
+            grep -i llvmpipe "$EVIDENCE/vulkan.txt"
+            python3 tools/stand/linux-ci-scenario.py
+          '
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-app-spike-${{ github.run_id }}-${{ github.run_attempt }}
+          path: spike-evidence/
+          if-no-files-found: warn
+          retention-days: 14
