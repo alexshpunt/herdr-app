@@ -24,13 +24,12 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, EntityId, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AnyElement, Context, EntityId, EventEmitter, IntoElement, Render, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
     materialize::materialize,
     policy::Policy,
-    runtime::{error_banner, error_overlay},
     snapshot::RenderSnapshot,
 };
 
@@ -68,7 +67,7 @@ pub struct ScriptView {
     /// every frame: a broken render is exactly as frame-coupled as a working one
     /// if the failure re-triggers the build.
     error: Option<String>,
-    /// A single interruption retry is in flight; a second failure stays visible.
+    /// A single interruption retry is in flight; a second failure is recorded.
     retrying_interruption: bool,
     /// Whose authority this view's script runs under.
     ///
@@ -287,13 +286,13 @@ impl ScriptView {
                 let retry = interrupted && !self.retrying_interruption;
                 // A wall-only overrun with CPU still below budget can be a
                 // descheduled thread, not a broken script. Keep the last good
-                // frame for one retry; a second failure is always visible.
+                // frame for one retry; a second failure remains recorded.
                 if !(retry && starved && self.error.is_none()) {
                     self.error = Some(error.to_string());
                 }
                 self.retrying_interruption = retry;
                 crate::engine::quickjs::report_render_failure(
-                    &error, &policy, cx.entity_id().as_u64(), self.error.is_some(), retry,
+                    &error, &policy, cx.entity_id().as_u64(), retry,
                 );
                 if retry {
                     self.dirty = true;
@@ -339,9 +338,8 @@ impl Render for ScriptView {
         if self.is_dirty() {
             self.rebuild(window, cx);
         }
-        // HERDR: the view a ShellRoot shows leaves its spinners to it; not over an
-        // error banner, which must cover them.
-        let may_host = matches!(self.ownership, ViewOwnership::Root) && self.error.is_none();
+        // The root delegates its spinners to ShellRoot, including after a failure.
+        let may_host = matches!(self.ownership, ViewOwnership::Root);
         let (built, again) = crate::materialize::build_view(cx.entity_id(), may_host, || self.draw(window, cx));
         if again {
             crate::materialize::wake_view_now(window, cx);
@@ -352,24 +350,10 @@ impl Render for ScriptView {
 
 impl ScriptView {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match (self.error.as_deref(), self.current.as_ref()) {
-            (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
-            // A build that failed left the last good snapshot in place, so the
-            // interface is still there to show. Reporting over it beats
-            // replacing it: the reader keeps their scroll, their focus and
-            // whatever they were reading, and still learns what broke.
-            (Some(message), Some(snapshot)) => div()
-                .relative()
-                .size_full()
-                .child(materialize(&self.runtime, snapshot, window, cx))
-                .child(error_banner(message, window, cx))
-                .into_any_element(),
-            // Nothing to keep: this view has never rendered successfully.
-            (Some(message), None) => error_overlay(message, window, cx),
-            // Unreachable in practice: a build either publishes a snapshot or
-            // records an error. An empty element is the honest answer if it ever
-            // is reached, rather than a panic in a render.
-            (None, None) => div().into_any_element(),
+        match self.current.as_ref() {
+            Some(snapshot) => materialize(&self.runtime, snapshot, window, cx),
+            // A first render failure has no last good description to replay.
+            None => div().into_any_element(),
         }
     }
 }

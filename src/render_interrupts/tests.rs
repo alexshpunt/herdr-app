@@ -192,7 +192,7 @@ fn a_view_failure_is_persisted_before_the_render_returns(cx: &mut TestAppContext
         assert_eq!(log[0]["message_text"], "render failure fixture");
         assert!(log[0]["stack"].as_str().unwrap().contains("main.js"));
         assert_eq!(log[0]["interrupted"], false);
-        assert_eq!(log[0]["banner_requested"], true);
+        assert_eq!(log[0]["banner_requested"], false);
         assert_eq!(log[0]["retry_scheduled"], false);
         assert!(log[0]["budget_us"].is_null());
         assert_eq!(log[0]["app_version"], crate::update::VERSION);
