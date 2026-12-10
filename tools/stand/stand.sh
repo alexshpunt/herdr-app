@@ -192,6 +192,8 @@ cleanup() {
         jq -n --arg id "$run" --arg scenario "$RUN_SCENARIO" --arg plugins "$RUN_PLUGINS" --arg app "$HERDR_STAND_APP_COMMIT" --arg core "$HERDR_STAND_CORE_COMMIT" --argjson cache "$cache" --argjson code "$status" --argjson totalSeconds "$((SECONDS-RUN_STARTED))" \
             '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, app:{commit:$app}, core:{commit:$core}, cache:$cache, totalSeconds:$totalSeconds, stage:"prepare"}' > "$RUN_RESULTS/$run.result.json"
     fi
+    python3 "$wslhome/scripts/profile/result.py" "$RUN_RESULTS/$run.result.json" \
+        "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
     if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
         mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
         cp -- "$RUN_RESULTS/$run.result.json" "$PI_NATIVE_RESULT_DIR/stand/result.json"
