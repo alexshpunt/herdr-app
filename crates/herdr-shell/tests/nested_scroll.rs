@@ -11,15 +11,25 @@ impl Render for Mounted {
 
 #[gpui::test]
 fn a_keyboard_selected_tab_in_a_measured_virtual_row_is_revealed(cx: &mut TestAppContext) {
-    reveal_tab(cx, 0);
+    reveal_tab(cx, 0, false);
 }
 
 #[gpui::test]
 fn a_keyboard_selected_tab_in_an_unmeasured_virtual_row_is_revealed(cx: &mut TestAppContext) {
-    reveal_tab(cx, 1);
+    reveal_tab(cx, 1, false);
 }
 
-fn reveal_tab(cx: &mut TestAppContext, measured_index: usize) {
+#[gpui::test]
+fn a_keyboard_selected_tab_in_a_measured_scrollbar_row_is_revealed(cx: &mut TestAppContext) {
+    reveal_tab(cx, 0, true);
+}
+
+#[gpui::test]
+fn a_keyboard_selected_tab_in_an_unmeasured_scrollbar_row_is_revealed(cx: &mut TestAppContext) {
+    reveal_tab(cx, 1, true);
+}
+
+fn reveal_tab(cx: &mut TestAppContext, measured_index: usize, scrollbar: bool) {
     cx.update(herdr_shell::init);
     let source = r#"
 import { View, div } from "gpui-kit";
@@ -35,7 +45,7 @@ export default class extends View {
   }
   render() {
     return div().w(120).h(100).child(v_virtual_list("list", 2, [80, 20], i => String(i),
-      range => Array.from({length: range.end - range.start}, (_, n) => range.start + n).map(i => i === 1 ? div().w(120).h(20) : h_flex().id("tabs").w(120).h(40).overflow_x_scroll().track_scroll(this.scroll)
+      range => Array.from({length: range.end - range.start}, (_, n) => range.start + n).map(i => i === 1 ? div().w(120).h(20) : h_flex().id("tabs").w(120).h(40).SCROLL_METHOD().track_scroll(this.scroll)
         .on_size_change(() => {})
         .children(this.focus.map((focus, index) => Button.new("tab-" + index).w(40).h(40).flex_none()
           .track_focus(focus).tab_stop(true).child(String(index))
@@ -57,7 +67,8 @@ export default class extends View {
       { item_cache: range => Array.from({ length: range.end - range.start }, () => String(this.revision)) })
       .with_item_to_measure_index(MEASURE_INDEX).w(120).h(100));
   }
-}"#.replace("MEASURE_INDEX", &measured_index.to_string());
+}"#.replace("MEASURE_INDEX", &measured_index.to_string())
+    .replace("SCROLL_METHOD", if scrollbar { "overflow_x_scrollbar" } else { "overflow_x_scroll" });
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("main.js"), source).unwrap();
     let notes = Rc::new(RefCell::new(Vec::new()));
