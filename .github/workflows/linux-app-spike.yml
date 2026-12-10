@@ -17,7 +17,7 @@ jobs:
       ZIG_VERSION: 0.16.0
       CARGO_INCREMENTAL: "0"
       EVIDENCE: ${{ github.workspace }}/spike-evidence
-      CORE_DIR: ${{ runner.temp }}/spike-core
+      CORE_DIR: ${{ github.workspace }}/spike-core
       APP_BIN: ${{ github.workspace }}/target/release/herdr-app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +58,8 @@ jobs:
           export DO_NOT_TRACK=1 DISABLE_AUTOUPDATER=1
           mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
+          # Expanded by the child shell, after Xvfb supplies DISPLAY.
+          # shellcheck disable=SC2016
           xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail -c '
             vulkaninfo --summary > "$EVIDENCE/vulkan.txt" 2>&1
             grep -i llvmpipe "$EVIDENCE/vulkan.txt"
