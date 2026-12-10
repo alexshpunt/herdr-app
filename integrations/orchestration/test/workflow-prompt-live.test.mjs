@@ -151,7 +151,10 @@ test('real Pi sends None, Append and Replace on the first provider request', { t
   ['none', 'append', 'replace'].forEach((mode, index) => assertRequest(requests[index], mode, `First request: ${mode}`));
 });
 
-test('the same snapshot is sent after TUI /reload and reopening the session in RPC', { timeout: testTimeout }, async t => {
+test('the same snapshot is sent after TUI /reload and reopening the session in RPC', {
+  timeout: testTimeout,
+  skip: process.platform === 'win32' && 'LPT-2570: Windows ConPTY teardown can hang',
+}, async t => {
   const run = await fixture(t);
   const { id, file } = run.snapshot();
   // Reuse the native PTY dependency already used by the real Pi test harness.
@@ -196,7 +199,10 @@ test('the same snapshot is sent after TUI /reload and reopening the session in R
     assert.equal((await run.requests()).length, 4);
   } finally {
     if (!exit) terminal.kill('SIGKILL');
-    await ended;
+    await Promise.race([
+      ended,
+      delay(testTimeout, undefined, { ref: false }).then(() => { throw new Error('Pi PTY did not exit after termination'); }),
+    ]);
   }
 });
 

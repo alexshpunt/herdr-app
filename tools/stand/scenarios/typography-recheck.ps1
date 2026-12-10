@@ -140,7 +140,7 @@ function Test-OriginalSettingsValues([string]$text) {
 }
 
 function Invoke-Scenario {
-    $script:EvidenceRoot = Join-Path (Join-Path $env:USERPROFILE '.tmp/lpt2417-evidence') $Id
+    $script:EvidenceRoot = Join-Path $root 'typography-evidence'
     if (Test-Path -LiteralPath $script:EvidenceRoot) { throw 'Evidence directory already exists' }
     $null = [IO.Directory]::CreateDirectory($script:EvidenceRoot)
     Prepare-TypographyHome

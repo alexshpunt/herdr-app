@@ -6033,6 +6033,8 @@ fn read_module_source(path: &Path) -> Result<String> {
     read().map_err(|error| CodeError {
         cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io),
         message: format!("{error:#}"),
+        interrupted: false,
+        deadline: None,
     }.into())
 }
 
@@ -11258,6 +11260,8 @@ fn upgrade(runtime: &Weak<ShellRuntime>, ctx: &Ctx<'_>) -> JsResult<Rc<ShellRunt
 struct CodeError {
     message: String,
     cacheable: bool,
+    interrupted: bool,
+    deadline: Option<sandbox::DeadlineInfo>,
 }
 
 impl std::fmt::Display for CodeError {
@@ -11274,6 +11278,8 @@ impl CodeError {
             return Self {
                 cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
                 message: error.to_string(),
+                interrupted: false,
+                deadline: None,
             };
         }
         let value = ctx.catch();
@@ -11285,8 +11291,56 @@ impl CodeError {
                 && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
         });
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
-        Self { message: describe_exception(&value), cacheable }
+        Self {
+            message: describe_exception(&value),
+            cacheable,
+            interrupted,
+            deadline: if interrupted { sandbox::take_deadline() } else { None },
+        }
     }
+}
+
+/// Classifies an uncatchable engine error without guessing from its text.
+pub(crate) fn render_interruption(error: &anyhow::Error) -> (bool, bool) {
+    let code = error.downcast_ref::<CodeError>();
+    let interrupted = code.is_some_and(|code| code.interrupted);
+    let starved = code.and_then(|code| code.deadline).is_some_and(|info| {
+        info.reason == "wall_cap" && info.cpu_us.is_some_and(|cpu| cpu < info.budget_us)
+    });
+    (interrupted, starved)
+}
+
+/// Records a failure only after the script call has unwound.
+pub(crate) fn report_render_failure(
+    error: &anyhow::Error,
+    policy: &crate::policy::Policy,
+    view_id: u64,
+    banner_requested: bool,
+    retry_scheduled: bool,
+) {
+    let code = error.downcast_ref::<CodeError>();
+    let interrupted = code.is_some_and(|code| code.interrupted);
+    let deadline = code.and_then(|code| code.deadline);
+    let text = format!("{error:#}");
+    let (message, stack) = text.split_once('\n').map_or((text.as_str(), None), |(message, stack)| {
+        (message, Some(stack))
+    });
+    tracing::warn!(
+        target: crate::metrics::RENDER_FAILURE_TARGET,
+        mod_id = policy.diagnostic_name(),
+        view_id,
+        message_text = message,
+        stack,
+        interrupted,
+        banner_requested,
+        retry_scheduled,
+        budget_kind = deadline.map(|_| "render"),
+        reason = deadline.map(|info| info.reason),
+        budget_us = deadline.map(|info| info.budget_us),
+        cpu_us = deadline.and_then(|info| info.cpu_us),
+        wall_us = deadline.map(|info| info.wall_us),
+        "Script view render failed"
+    );
 }
 
 fn describe(ctx: &Ctx<'_>, error: JsError) -> String {
