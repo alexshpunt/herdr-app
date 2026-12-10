@@ -1008,7 +1008,7 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           .child(Button.new("ks-md-scroll").on_click(() => this.textViewHandle.scroll("end")).child("End"))
-          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
+          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false).max_lines(2))
           .child(
             h_flex().gap(4).children([
               ["Caption", uiText.caption],

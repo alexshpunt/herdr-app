@@ -7800,6 +7800,7 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "max_lines",
                 "focus_ring_color",
                 "scrollable",
                 "raw_html",
@@ -8841,6 +8842,7 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "max_lines"
             | "focus_ring_color"
             | "scrollable"
             | "raw_html"
@@ -8907,6 +8909,7 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "max_lines" => "max_lines",
                     "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
@@ -9020,6 +9023,15 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         "value(percent) expects a number between 0 and 100",
+                    ));
+                }
+                if name == "max_lines"
+                    && !matches!(bridged.as_slice(), [Bridged::Number(count)]
+                        if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < usize::MAX as f64)
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "max_lines(count) expects a finite nonnegative whole number",
                     ));
                 }
                 if name == "set_position" {

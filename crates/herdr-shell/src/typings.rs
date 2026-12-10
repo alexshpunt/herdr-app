@@ -2550,6 +2550,11 @@ const BASE: &str = r#"  /** A row. */
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /**
+     * Cap a non-scrollable view to `count` body-line heights (a nonnegative integer),
+     * snapping the text clip to whole lines when possible. Ignored when scrollable.
+     */
+    max_lines(count: number): this;
     /** Override the keyboard focus outline color; defaults to the kit theme ring. */
     focus_ring_color(color: Color): this;
     /** Attach a retained handle for programmatic scrolling. */

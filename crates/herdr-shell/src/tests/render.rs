@@ -593,6 +593,58 @@ export default class ExactCode extends View {
 }
 
 #[gpui::test]
+fn text_view_max_lines_checks_script_arguments(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class ClampArguments extends View {
+  init() {
+    for (const invalid of [-1, 1.5, 1.00000001, Infinity, NaN, "3", null]) {
+      let rejected = false;
+      try { TextView.markdown("invalid", "text").max_lines(invalid); } catch { rejected = true; }
+      if (!rejected) throw new Error(`max_lines accepted ${invalid}`);
+    }
+  }
+  render() { return TextView.markdown("document", "text").max_lines(0); }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn text_view_max_lines_limits_scripted_markdown_height(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Clamp extends View {
+  render() {
+    const markdown = "# Heading\n\n" + "Long paragraph with enough words to wrap naturally. ".repeat(12);
+    const block = (id, color, limit) => {
+      let text = TextView.markdown(id, markdown).text_size(16);
+      if (limit) text = text.max_lines(limit);
+      return v_flex().w(180).bg(color).child(text);
+    };
+    return h_flex().items_start()
+      .child(block("full", "#123456", 0))
+      .child(block("three-lines", "#234567", 3))
+      .child(block("one-line", "#345678", 1));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let height = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            quads.iter().find(|quad| quad.background == bg).expect("container").bounds.size.height
+        };
+        assert!(height(0x234567) < height(0x123456), "three-line clamp did not reduce height");
+        assert!(height(0x345678) < height(0x234567), "one-line clamp did not reduce height further");
+    });
+}
+
+#[gpui::test]
 fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";

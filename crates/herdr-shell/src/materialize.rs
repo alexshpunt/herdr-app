@@ -331,6 +331,7 @@ struct Behavior {
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
+    text_max_lines: Option<usize>,
     text_focus_ring_color: Option<gpui::Hsla>,
     text_view_scroll_handle: Option<crate::entities::EntityHandle>,
     /// HERDR: `raw_html(false)` keeps a TextView's Markdown HTML as text.
@@ -1326,6 +1327,9 @@ fn materialize_text_view(
     }
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
+    }
+    if let Some(max_lines) = behavior.text_max_lines {
+        view = view.max_lines(max_lines);
     }
     if let Some(color) = behavior.text_focus_ring_color {
         view = view.focus_ring_color(color);
@@ -4096,6 +4100,12 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
             _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
+        "max_lines" => {
+            behavior.text_max_lines = match args.first() {
+                Some(Bridged::Number(count)) => Some(*count as usize),
+                _ => None,
+            };
+        }
         "focus_ring_color" => {
             behavior.text_focus_ring_color = args.first().and_then(|value| value.as_color().ok());
         }
