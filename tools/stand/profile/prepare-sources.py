@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 PIERDR_REVISION = '4a246dc69fe9f513b5040c19a276a61d23d7c4ed'
+STEREO_REVISION = '6a64c37cbb2b25b273d6e7f6f35c708a838c4f02'
 
 
 def git(*args: str) -> str:
@@ -19,7 +20,7 @@ def bundle(source: Path, revision: str, destination: Path, work: Path) -> None:
     git('init', '--quiet', str(checkout))
     git('-C', str(checkout), 'fetch', '--quiet', '--depth=1', str(source.resolve()), revision)
     git('-C', str(checkout), 'update-ref', 'refs/heads/snapshot', 'FETCH_HEAD')
-    git('-C', str(checkout), 'bundle', 'create', str(destination.resolve()), 'refs/heads/snapshot')
+    git('-C', str(checkout), 'bundle', 'create', '--quiet', str(destination.resolve()), 'refs/heads/snapshot')
 
 
 def main() -> None:
@@ -30,6 +31,7 @@ def main() -> None:
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     pins = json.loads(git('-C', str(args.pierdr), 'show', f'{PIERDR_REVISION}:scripts/curated-packages.json'))
+    pins['pi-stereo-view']['revision'] = STEREO_REVISION
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         bundle(args.pierdr, PIERDR_REVISION, args.output / 'pierdr.bundle', work)

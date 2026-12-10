@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 PI_VERSION = '1.8.0'
 PIERDR_REVISION = '4a246dc69fe9f513b5040c19a276a61d23d7c4ed'
+STEREO_REVISION = '6a64c37cbb2b25b273d6e7f6f35c708a838c4f02'
 PACKAGES = ('pi-stereo-view', 'pi-agent-paste', 'pi-agent-ask')
 
 
@@ -106,7 +107,10 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     pierdr = work / 'checkouts/pierdr'
     fetch_checkout(bundles / 'pierdr.bundle', PIERDR_REVISION, pierdr, env)
     archive(pierdr, PIERDR_REVISION, work / 'source', env)
-    pins = json.loads((work / 'source/scripts/curated-packages.json').read_text(encoding='utf-8'))
+    pin_file = work / 'source/scripts/curated-packages.json'
+    pins = json.loads(pin_file.read_text(encoding='utf-8'))
+    pins['pi-stereo-view']['revision'] = STEREO_REVISION
+    pin_file.write_text(json.dumps(pins, indent=2) + '\n', encoding='utf-8')
     sources = work / 'checkouts/packages'
     for name in PACKAGES:
         fetch_checkout(bundles / f'{name}.bundle', pins[name]['revision'], sources / name, env)

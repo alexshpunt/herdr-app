@@ -1,6 +1,6 @@
 # Stand Pi snapshot and profile
 
-`create.py` installs Pi 1.8.0 and the curated packages from the pinned Pierdr commit for one run. It reads the exact Git commits from local bundles and installs locked runtime dependencies. It runs once on Windows and once in WSL. Node, npm, Git and Python 3.12 or later must be available on each side.
+`create.py` installs Pi 1.8.0 and the curated packages from the pinned Pierdr commit for one run. It reads the exact Git commits from local bundles and installs locked runtime dependencies. Stereo View is pinned separately at 6a64c37cbb2b25b273d6e7f6f35c708a838c4f02 because the older Pierdr pin does not support the App's GUI v2 handoff contract. It runs once on Windows and once in WSL. Node, npm, Git and Python 3.12 or later must be available on each side.
 
 ```text
 python create.py --root <run>/profile --app-source <orchestration-source> --app-revision <app-commit> --bundles <bundle-directory>
