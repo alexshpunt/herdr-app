@@ -136,6 +136,7 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
     entry = root / 'agent/extensions/herdr-orchestration'
     entry.mkdir(parents=True)
     (entry / 'index.ts').write_text(f'export {{ default }} from {json.dumps((revision_dir / "index.ts").as_uri())};\n', encoding='utf-8')
+    (entry / '.herdr-managed.json').write_text(json.dumps({'owner': 'herdr-app', 'files': ['index.ts']}), encoding='utf-8')
     receipt = {'version': 1, 'installSeconds': time.monotonic() - started, 'piVersion': PI_VERSION, 'pierdrRevision': PIERDR_REVISION,
                'orchestrationRevision': app_revision, 'curated': install_receipt['packages'],
                'session': make_session(root), 'agentDir': str(root / 'agent'),

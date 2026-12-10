@@ -9,6 +9,7 @@ root="$base/runs/run-$id"
 core="$root/core/herdr-core"
 export HC_SESSION="$id" HC_SOCKET="$root/runtime/core.sock"
 export HOME="$root/home" PI_CODING_AGENT_DIR="$root/profile/agent" PI_OFFLINE=1
+export PATH="$root/snapshots/pi/1.8.0/node_modules/.bin:$PATH"
 
 case $mode in
     init)

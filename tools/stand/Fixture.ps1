@@ -34,6 +34,7 @@ function Initialize-Fixture {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $envMap[$name] = $value }
     }
+    $envMap.PATH = (Join-Path $root 'snapshots/pi/1.8.0/node_modules/.bin') + ';' + $envMap.PATH
     $envMap.HOME = Join-Path $root 'profile/home'
     $envMap.USERPROFILE = $envMap.HOME
     $envMap.APPDATA = Join-Path $root 'profile/appdata'
