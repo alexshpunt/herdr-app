@@ -99,7 +99,7 @@ cmd_run() {
     check_run_id "$run"
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario $scenario (${scenarios[*]})"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
-    [[ -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
+    [[ -n ${PI_NATIVE_DESKTOP:-} && -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
     [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name: $plugins"
     local runs="$win/runs" root="$wslhome/runs/run-$run" unit
     unit=$(core_unit "$run")
@@ -153,13 +153,11 @@ cmd_run() {
         /bin/bash "$wslhome/scripts/fixture-wsl.sh" "$run" serve "$scenario"
     for _ in {1..40}; do [[ -S "$root/runtime/core.sock" ]] && break; sleep .25; done
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
-    local desktop=${PI_NATIVE_DESKTOP:-$run} owner=${STAND_OWNER:-${HERDR_TERMINAL:-stand-$run}}
+    local desktop=$PI_NATIVE_DESKTOP
     local pdexe worker status=0 out
-    local desktop_args=(--owner "$owner" --ttl 30m)
-    if [[ -n ${PI_NATIVE_DESKTOP:-} ]]; then desktop_args=(--join); fi
     pdexe=$("$pd" exe)
     worker=$(wslpath -w "$win/scripts/worker.ps1")
-    out=$("$pd" run --desktop "$desktop" "${desktop_args[@]}" --timeout 22m --propagate-exit \
+    out=$("$pd" run --desktop "$desktop" --join --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
@@ -184,7 +182,6 @@ cleanup() {
     trap - EXIT
     trap '' TERM INT
     unit=$(core_unit "$run")
-    if [[ -z ${PI_NATIVE_DESKTOP:-} ]]; then "$pd" stop --desktop "$run" >/dev/null 2>&1 || true; fi
     if [[ ${started_core:-0} == 1 ]]; then
         until ! systemctl --user is-active --quiet "$unit" || systemctl --user stop "$unit"; do status=98; sleep 2; done
         while systemctl --user is-active --quiet "$unit"; do sleep 1; done
