@@ -82,22 +82,22 @@ function Wait-StandFor([string]$Description, [scriptblock]$Check, [int]$Seconds=
 
 # ---- the App process -------------------------------------------------------------------------------------------
 
-function Invoke-App([string[]]$Arguments) {
+function Invoke-App([string[]]$Arguments, [int]$TimeoutMs=25000) {
     $p = $script:Stand.Process
     if (!$p -or $p.HasExited) { throw 'No owned stand App' }
     $proc = Start-StandProcess $script:Stand.Exe $Arguments -Capture -InputPipe
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
     $proc.StandardInput.Close()
-    if (!$proc.WaitForExit(25000)) { $proc.Kill(); throw "Timeout: herdr-app $($Arguments[0])" }
+    if (!$proc.WaitForExit($TimeoutMs)) { $proc.Kill(); throw "Timeout: herdr-app $($Arguments[0])" }
     if ($proc.ExitCode -ne 0) { throw "herdr-app $($Arguments -join ' ') failed: $($stderr.Result) $($stdout.Result)" }
     $stdout.Result
 }
 
 # `herdr-app do NAME JSON`; the answer is parsed.
-function Invoke-AppDo([string]$Name, $Value=@{}) {
+function Invoke-AppDo([string]$Name, $Value=@{}, [int]$TimeoutMs=25000) {
     $json = $Value | ConvertTo-Json -Depth 50 -Compress
-    $text = Invoke-App @('do', $Name, $json)
+    $text = Invoke-App -Arguments @('do', $Name, $json) -TimeoutMs $TimeoutMs
     if ($text) { $text | ConvertFrom-Json } else { $null }
 }
 
@@ -112,19 +112,34 @@ function Start-StandApp {
     $appEnv = @{ HERDR_TEST_SCALE_FACTOR=$Scale }
     if ($Gate) { $appEnv.HERDR_TEST_INPUT = '1' }
     foreach ($key in $ExtraEnv.Keys) { $appEnv[$key] = $ExtraEnv[$key] }
-    $p = Start-StandProcess $s.Exe @() -ExtraEnv $appEnv
+    $p = Start-StandProcess $s.Exe @() -ExtraEnv $appEnv -Capture
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
     $s.Process = $p
     $s.Gate = $Gate.IsPresent
-    $null = Wait-StandFor 'a ready App with a window on the private desktop' {
-        if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
-        if (!(Get-StandWindowRecord)) { return }
-        try {
-            $status = Get-AppStatus
-            if (@($status.errors).Count -ne 0) { return }
-            if ($Ready) { if (& $Ready $status) { return $true } else { return } }
-            return $true
-        } catch { }
-    } $ReadySeconds
+    $last = [ordered]@{ window=$false; status=$null; statusError=$null }
+    try {
+        $null = Wait-StandFor 'a ready App with a window on the private desktop' {
+            if ($p.HasExited) { throw "App exited before it was ready: $($p.ExitCode)" }
+            $last.window = [bool](Get-StandWindowRecord)
+            if (!$last.window) { return }
+            try {
+                $status = Get-AppStatus
+                $last.status = $status
+                $last.statusError = $null
+                if (@($status.errors).Count -ne 0) { return }
+                if ($Ready) { if (& $Ready $status) { return $true } else { return } }
+                return $true
+            } catch { $last.statusError = $_.Exception.Message }
+        } $ReadySeconds
+    } catch {
+        $failure = $_
+        if (!$p.HasExited) { Stop-StandApp | Out-Null }
+        $last.stdout = $stdout.Result
+        $last.stderr = $stderr.Result
+        [IO.File]::WriteAllText((Join-Path $s.Root 'app-startup-error.json'), ($last | ConvertTo-Json -Depth 20))
+        throw $failure
+    }
     $p
 }
 

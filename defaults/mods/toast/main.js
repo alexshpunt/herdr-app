@@ -4,7 +4,7 @@
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, uiText, uiSize } from "herdr";
+import { typography, props, closeOverlay, run, theme, uiText, uiSize } from "herdr";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -36,7 +36,7 @@ export default class Toast extends View {
         v_flex()
           .flex_1()
           .overflow_hidden()
-          .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_semibold().text_size(uiText.body).text_color(t.foreground))
+          .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_weight(typography("weights").label).text_size(uiText.body).text_color(t.foreground))
           .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(uiText.secondary).text_color(t.muted)))
           .when(Boolean(login), (el) => el.child(h_flex().gap(uiSize(8)).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(uiText.secondary).text_color(t.muted).child(command))

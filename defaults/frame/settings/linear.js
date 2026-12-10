@@ -7,7 +7,7 @@
 // connection is added. It is never kept in the model, written to a log or put in a tooltip.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { typography, uiText, uiSize } from "herdr";
 import { I } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
 import { LinearModel, LINEAR_OPERATIONS, summaryLine } from "./linear-model.js";
@@ -17,7 +17,6 @@ const MARK = 28; // the provider mark in a row
 const ROW_GAP = 12;
 const COPY_GAP = 2;
 const CHIP_RADIUS = 5;
-const HINT_LINE = 17;
 const SPIN_SIZE = 13;
 const SPIN_MS = 900;
 
@@ -221,7 +220,7 @@ export class LinearConnections {
 
   mark(t, size = MARK) {
     return div().flex_none().w(uiSize(size)).h(uiSize(size)).rounded(uiSize(7)).bg(t.raised).border_1().border_color(t.border)
-      .flex().items_center().justify_center().text_size(uiText.body).font_semibold().text_color(t.foreground).child("L");
+      .flex().items_center().justify_center().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("L");
   }
 
   toneColor(t, tone) {
@@ -249,7 +248,7 @@ export class LinearConnections {
 
   hint(t, text, tone = "dim") {
     const color = tone === "error" ? t.blocked : tone === "ok" ? t.done : tone === "warn" ? t.working : t.muted;
-    return div().text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(color).child(text);
+    return div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(color).child(text);
   }
 
   // The list ---------------------------------------------------------------------
@@ -263,10 +262,10 @@ export class LinearConnections {
         .child(this.mark(t))
         .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(COPY_GAP))
           .child(h_flex().gap(uiSize(8)).items_center().min_w(0)
-            .child(div().id(`linear-name-${connection.id}`).min_w(0).text_size(uiText.body).font_medium().text_color(t.foreground).truncate().tooltip(connection.name).child(connection.name))
+            .child(div().id(`linear-name-${connection.id}`).min_w(0).text_size(uiText.body).font_weight(typography("weights").medium).text_color(t.foreground).truncate().tooltip(connection.name).child(connection.name))
             .child(state)
             .when(connection.isDefault, el => el.child(this.chip(t, "Default", "dim"))))
-          .child(div().id(`linear-sum-${connection.id}`).text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.muted).child(summary || connection.method))))
+          .child(div().id(`linear-sum-${connection.id}`).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(summary || connection.method))))
       .child(h_flex().flex_none().gap(uiSize(ROW_GAP)).items_center()
         .child(controls.button(t, `linear-manage-${connection.id}`, "Manage", (_e, kx) => { this.opener = `linear-manage-${connection.id}`; this.model.openManage(connection.id); kx.notify(); }, { wide: true })));
   }
@@ -276,7 +275,7 @@ export class LinearConnections {
     if (!notice) return null;
     const color = notice.tone === "ok" ? t.done : notice.tone === "warn" ? t.working : t.blocked;
     return h_flex().w_full().gap(uiSize(ROW_GAP)).items_start().px(uiSize(16)).py(uiSize(10)).rounded(uiSize(11)).border_1().border_color(color).bg(t.surface)
-      .child(div().flex_grow(1).flex_basis(160).min_w(0).text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.foreground).child(notice.text))
+      .child(div().flex_grow(1).flex_basis(160).min_w(0).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.foreground).child(notice.text))
       .child(this.account.controls.iconButton(t, "linear-notice-close", "x", "Dismiss", (_e, kx) => { this.model.dismissNotice(); kx.notify(); }));
   }
 
@@ -287,7 +286,7 @@ export class LinearConnections {
     const close = this.button(t, "linear-list-done", "Close", (_e, kx) => this.closeSheet(kx));
     const retry = this.button(t, "linear-retry", "Try again", (_e, kx) => { model.load(); kx.notify(); }, { primary: true });
     const problem = (title, text) => this.frame(t, "Linear connections", [
-      div().text_size(uiText.body).font_medium().text_color(t.foreground).child(title), this.hint(t, text),
+      div().text_size(uiText.body).font_weight(typography("weights").medium).text_color(t.foreground).child(title), this.hint(t, text),
     ], [close, retry], "linear-list");
     if (model.phase === "idle" || model.phase === "loading") {
       return this.frame(t, "Linear connections", [this.pending(t, "Reading Linear connections…")], [close], "linear-list");
@@ -365,7 +364,7 @@ export class LinearConnections {
       .hover(s => s.bg(t.hover))
       .child(v_flex().flex_grow(1).min_w(0).gap(uiSize(COPY_GAP))
         .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
-        .child(div().text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.muted).child(about)))
+        .child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(about)))
       .child(svg(I("chevron-right")).size(uiSize(14)).flex_none().text_color(t.muted)), id, act, { behind: false })
       .border_color(t.border);
   }
@@ -421,7 +420,7 @@ export class LinearConnections {
   line(t, label, value) {
     return h_flex().w_full().gap(uiSize(ROW_GAP)).items_start()
       .child(div().flex_none().w(uiSize(96)).text_size(uiText.secondary).text_color(t.muted).child(label))
-      .child(div().flex_grow(1).min_w(0).text_size(uiText.secondary).line_height(uiSize(HINT_LINE)).text_color(t.foreground).child(value));
+      .child(div().flex_grow(1).min_w(0).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.foreground).child(value));
   }
 
   manageSheet(t, flow) {
@@ -439,7 +438,7 @@ export class LinearConnections {
         .child(this.line(t, "Status", connection.stateLabel))
         .when(connection.isDefault, el => el.child(this.line(t, "Default", "Used by new sessions that do not choose a connection"))),
       v_flex().w_full().gap(uiSize(4)).p(uiSize(12)).rounded(uiSize(7)).border_1().border_color(t.border).bg(t.surface)
-        .child(div().text_size(uiText.secondary).font_medium().text_color(t.muted).pb(uiSize(2)).child("What it can do"))
+        .child(div().text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(t.muted).pb(uiSize(2)).child("What it can do"))
         .children(capabilities),
     ], [this.button(t, "linear-remove", "Remove…", (_e, kx) => { this.model.askRemove(connection.id); kx.notify(); }, { danger: true }), close]);
   }

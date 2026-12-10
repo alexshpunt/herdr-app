@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
+    AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle,
     GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, ObjectFit, Overflow,
     ParentElement, Pixels, Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
@@ -2777,22 +2777,25 @@ impl CodeBlock {
             .lang()
             .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
             .map(|lang| {
-                let (family, size, line_height, top_padding) = if style.unified_typography() {
-                    let body = window.text_style();
-                    let line_height = body.line_height_in_pixels(window.rem_size());
-                    (
-                        body.font_family,
-                        body_font_size(node_cx, window),
-                        line_height,
-                        line_height + px(12.),
-                    )
+                let family = if style.unified_typography() {
+                    window.text_style().font_family
                 } else {
-                    (
-                        cx.theme().tokens.typography.sans,
-                        cx.theme().tokens.typography.xs.size,
-                        px(16.),
-                        px(28.),
-                    )
+                    cx.theme().tokens.typography.sans
+                };
+                let size = if style.unified_typography() {
+                    body_font_size(node_cx, window)
+                } else {
+                    cx.theme().tokens.typography.xs.size
+                };
+                let line_height = if style.unified_typography() {
+                    window.text_style().line_height_in_pixels(window.rem_size())
+                } else {
+                    px(crate::theme_tokens::LEGACY_CODE_LABEL_LINE_DIP)
+                };
+                let top_padding = if style.unified_typography() {
+                    line_height + px(12.)
+                } else {
+                    px(28.)
                 };
                 let label = div()
                     .absolute()
@@ -2833,7 +2836,7 @@ impl CodeBlock {
             .border_color(style.border())
             .font_family(cx.theme().tokens.typography.mono)
             .text_size(cx.theme().tokens.typography.mono_md.size)
-            .line_height(relative(1.6))
+            .line_height(relative(crate::theme_tokens::LEGACY_FENCE_LINE))
             .relative()
             .refine_style(&style.code_block())
             .child(
@@ -2843,7 +2846,14 @@ impl CodeBlock {
                     fade_highlights(
                         highlights
                             .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
+                            .map(|(range, mut highlight)| {
+                                if highlight.font_weight.is_some()
+                                    && let Some(weight) = style.code_emphasis_weight()
+                                {
+                                    highlight.font_weight = Some(weight);
+                                }
+                                (range, InlineHighlight::from(highlight))
+                            })
                             .collect(),
                         node_cx.stream_fades(leaf_key),
                     ),
@@ -3048,7 +3058,12 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
-        highlight.font_weight = Some(FontWeight::BOLD);
+        highlight.font_weight = Some(
+            node_cx
+                .style
+                .strong_weight()
+                .unwrap_or(crate::theme_tokens::LEGACY_STRONG_WEIGHT),
+        );
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3071,7 +3086,14 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         let style = node_cx.style.inline_code_style();
         highlight = highlight.highlight(HighlightStyle {
             color: style.text.color,
-            font_weight: style.text.font_weight,
+            font_weight: if mark.bold && node_cx.style.strong_weight().is_some() {
+                node_cx
+                    .style
+                    .code_emphasis_weight()
+                    .or(highlight.font_weight)
+            } else {
+                style.text.font_weight
+            },
             font_style: style.text.font_style,
             underline: style.text.underline,
             strikethrough: style.text.strikethrough,
@@ -3099,7 +3121,9 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     InlineHighlight {
         style: highlight,
         font_family,
-        font_size_scale: mark.code.then_some(0.875),
+        font_size_scale: mark
+            .code
+            .then_some(crate::theme_tokens::LEGACY_INLINE_CODE_SCALE),
         code_style: mark.code.then(|| node_cx.style.inline_code_style().clone()),
     }
 }
@@ -3600,14 +3624,11 @@ fn body_font_size(node_cx: &NodeContext, window: &Window) -> Pixels {
 /// Hierarchy comes from weight rather than size: every level is semibold and
 /// the sizes step down gently from the body.
 fn heading_metrics(level: u8) -> (f32, f32, f32) {
-    match level {
-        1 => (1.8, 1.25, 1.1),
-        2 => (4. / 3., 1.35, 1.6),
-        3 => (17. / 15., 1.35, 1.4),
-        4 => (1., 1.35, 1.4),
-        5 => (14. / 15., 1.35, 1.4),
-        _ => (13. / 15., 1.35, 1.4),
-    }
+    let index = match level {
+        1..=5 => usize::from(level - 1),
+        _ => 5,
+    };
+    crate::theme_tokens::LEGACY_HEADING_METRICS[index]
 }
 
 /// The gap below a heading, relative to the heading's size.
@@ -3619,12 +3640,11 @@ fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
     node_cx.style.heading(level).text.font_size.map_or_else(
         || {
             let ratio = if node_cx.style.unified_typography() {
-                match level {
-                    1 => 1.20,
-                    2 => 1.125,
-                    3 => 1.0625,
-                    _ => 1.,
-                }
+                let index = match level {
+                    1..=3 => usize::from(level - 1),
+                    _ => 3,
+                };
+                crate::theme_tokens::UNIFIED_HEADING_SCALES[index]
             } else {
                 heading_metrics(level).0
             };
@@ -4731,7 +4751,7 @@ impl BlockNode {
                     .whitespace_normal()
                     .text_size(text_size)
                     .line_height(relative(line_height))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(crate::theme_tokens::LEGACY_HEADING_WEIGHT)
                     .when(*level >= 6, |this| {
                         this.text_color(node_cx.style.muted_foreground())
                     })
@@ -4884,7 +4904,7 @@ impl BlockNode {
                 let text_size = if node_cx.style.unified_typography() {
                     body_size
                 } else {
-                    body_size * (14. / 15.)
+                    body_size * crate::theme_tokens::LEGACY_TABLE_TEXT_SCALE
                 };
                 window.with_text_style(
                     Some(TextStyleRefinement {
@@ -4938,6 +4958,7 @@ impl BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::FontWeight;
 
     #[test]
     fn paragraph_highlights_preserve_overlaps_and_utf8_boundaries() {

@@ -228,6 +228,25 @@ impl PartialEq for TextViewSpec {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FontRole {
+    pub(crate) family: SharedString,
+    pub(crate) size_dip: f32,
+    pub(crate) weight: gpui::FontWeight,
+    pub(crate) line_height_dip: Option<f32>,
+}
+
+/// Optional role overrides recorded by `TextViewElement.typography`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextViewTypography {
+    pub(crate) body: FontRole,
+    pub(crate) headings: [Option<FontRole>; 3],
+    pub(crate) inline_code: Option<FontRole>,
+    pub(crate) block_code: Option<FontRole>,
+    pub(crate) strong_weight: Option<gpui::FontWeight>,
+    pub(crate) code_emphasis_weight: Option<gpui::FontWeight>,
+}
+
 /// Bounded terminal output. Styling is resolved outside QuickJS.
 pub(crate) struct AnsiRowsSpec {
     pub(crate) lines: Vec<String>,
@@ -235,9 +254,9 @@ pub(crate) struct AnsiRowsSpec {
     pub(crate) foreground: gpui::Hsla,
     pub(crate) palette: Vec<gpui::Hsla>,
     pub(crate) inverse_background: gpui::Hsla,
-    pub(crate) font_family: String,
-    pub(crate) font_size: f32,
+    pub(crate) font: FontRole,
     pub(crate) line_height: f32,
+    pub(crate) bold_weight: gpui::FontWeight,
     pub(crate) clip_rows: bool,
     // Font size after layout zoom; width before device-pixel snapping.
     pub(crate) intrinsic_width: Cell<Option<(gpui::Pixels, gpui::Pixels)>>,
@@ -250,8 +269,8 @@ impl PartialEq for AnsiRowsSpec {
             && self.foreground == other.foreground
             && self.palette == other.palette
             && self.inverse_background == other.inverse_background
-            && self.font_family == other.font_family
-            && self.font_size == other.font_size
+            && self.font == other.font
+            && self.bold_weight == other.bold_weight
             && self.line_height == other.line_height
             && self.clip_rows == other.clip_rows
     }
@@ -815,6 +834,8 @@ pub enum SpecOp {
     ParamStyle(&'static str, SmallVec<[Bridged; 2]>),
     /// A component behavior method.
     Method(&'static str, SmallVec<[Bridged; 2]>),
+    /// Per-document font roles, applied when this text view is materialized.
+    TextTypography(Rc<TextViewTypography>),
     /// A method recorded by a registered descriptor. Its erased payload is
     /// interpreted only by the adapter that registered the component.
     RegisteredMethod(crate::RecordedComponentMethod),
@@ -875,6 +896,7 @@ impl SpecOp {
             // style and the declarations inside it are one structure.
             SpecOp::StateStyle(name, id) => mix(mix(6, static_name(name)), u64::from(*id)),
             SpecOp::Slot(name, id) => mix(mix(7, static_name(name)), u64::from(*id)),
+            SpecOp::TextTypography(_) => mix(8, 0),
         }
     }
 }
@@ -1271,6 +1293,7 @@ impl SpecArena {
                     SpecOp::NullaryStyle(_)
                     | SpecOp::ParamStyle(..)
                     | SpecOp::Method(..)
+                    | SpecOp::TextTypography(_)
                     | SpecOp::RegisteredMethod(..)
                     | SpecOp::Callback(..)
                     | SpecOp::ActionCallback(..) => {}
@@ -1499,6 +1522,7 @@ impl SpecArena {
                     }
                 }
                 SpecOp::Method(name, args) => out.push_str(&format!(" :{name}{args:?}")),
+                SpecOp::TextTypography(_) => out.push_str(" :typography(roles)"),
                 SpecOp::RegisteredMethod(method) => {
                     out.push_str(&format!(" :{}(registered)", method.name()))
                 }

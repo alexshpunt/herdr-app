@@ -125,7 +125,7 @@ impl AppWindow {
                             .pr(crate::ui_scale::length(10.0))
                             .flex()
                             .items_center()
-                            .text_size(crate::ui_scale::Text::Secondary.size())
+                            .type_role("sidebar.detail")
                             .text_color(c("dim"))
                             .child(if folded { "▸" } else { "▾" })
                             .child(title),

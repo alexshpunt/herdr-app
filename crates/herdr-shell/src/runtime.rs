@@ -18,13 +18,17 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, Corners, Edges, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, PaintQuad, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, WeakEntity, Window, div, px, relative, rems, transparent_black,
+    Styled, StyledText, WeakEntity, Window, div, px, rems, transparent_black,
 };
 use gpui_base::{
     Button, ColorTokens, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
 
 use crate::{spec::CallbackId, view::ScriptView};
+
+#[path = "runtime/diagnostic_type.rs"]
+mod diagnostic_type;
+use diagnostic_type::{COPY_LABEL, DETAIL, DiagnosticTypography, HEADING, system_monospace_font};
 
 /// Where an application's data lives, given who it is.
 pub(crate) fn app_data_dir(id: &str) -> Result<PathBuf> {
@@ -510,16 +514,6 @@ fn relative_error_paths(message: &str) -> String {
     message.replace(&format!("{root}/"), "")
 }
 
-fn system_monospace_font() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(target_os = "windows") {
-        "Consolas"
-    } else {
-        "DejaVu Sans Mono"
-    }
-}
-
 /// A visible, non-fatal failure surface.
 ///
 /// Used when there is nothing to keep — a view whose very first render failed
@@ -602,8 +596,7 @@ pub fn failure_surface(
                         .p(rems(1.25))
                         .child(
                             div()
-                                .text_size(rems(0.875))
-                                .line_height(relative(1.4))
+                                .pipe_diag(HEADING)
                                 .text_color(foreground)
                                 .child(SharedString::from(heading.to_owned())),
                         )
@@ -613,8 +606,7 @@ pub fn failure_surface(
                                 .max_h(rems(18.))
                                 .overflow_y_scroll()
                                 .font_family(system_monospace_font())
-                                .text_size(rems(0.75))
-                                .line_height(relative(1.5))
+                                .pipe_diag(DETAIL)
                                 .text_color(muted)
                                 .child(FailureDetailText::new(selection, displayed_message)),
                         )
@@ -629,8 +621,7 @@ pub fn failure_surface(
                                 .border_color(border)
                                 .child(
                                     div()
-                                        .text_size(rems(0.75))
-                                        .line_height(relative(1.5))
+                                        .pipe_diag(DETAIL)
                                         .text_color(muted)
                                         .child(SharedString::from(recovery.to_owned())),
                                 )
@@ -792,8 +783,7 @@ fn copy_button(
         .px(rems(0.75))
         .border_1()
         .border_color(border)
-        .text_size(rems(0.75))
-        .line_height(relative(1.))
+        .pipe_diag(COPY_LABEL)
         .text_color(if copied { muted } else { foreground })
         .hover(|style| style.opacity(0.8))
         .on_click(move |_, _, cx| {

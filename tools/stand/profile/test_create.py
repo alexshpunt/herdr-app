@@ -11,7 +11,7 @@ class ProfileContract(unittest.TestCase):
     def test_synthetic_session_is_a_linked_pi_session(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = profile.make_session(root)
+            result = profile.make_session(root, root, root, profile.clean_environment(root), 'short')
             entries = [cast(dict[str, object], json.loads(line)) for line in Path(result['path']).read_text().splitlines()]
             self.assertEqual(entries[0]['id'], result['id'])
             self.assertEqual(entries[0]['version'], 3)
@@ -23,12 +23,12 @@ class ProfileContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self.assertRaises(ValueError):
-                profile.create(root / 'agent', root, 'a' * 40, root)
+                profile.create(root / 'agent', root, 'a' * 40, root, 'short')
             run = root / 'run-abcdef'
             run.mkdir()
             (run / 'profile').mkdir()
             with self.assertRaises(FileExistsError):
-                profile.create(run / 'profile', root, 'a' * 40, root)
+                profile.create(run / 'profile', root, 'a' * 40, root, 'short')
 
     def test_source_must_match_the_app_artifact(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -36,8 +36,9 @@ class ProfileContract(unittest.TestCase):
             run = root / 'run-abcdef'
             run.mkdir()
             (root / 'app-revision.txt').write_text('b' * 40, encoding='ascii')
+            (root / 'stereo-revision.txt').write_text(profile.stereo_revision(), encoding='ascii')
             with self.assertRaisesRegex(ValueError, 'does not match'):
-                profile.create(run / 'profile', root, 'a' * 40, root)
+                profile.create(run / 'profile', root, 'a' * 40, root, 'short')
 
     def test_sensitive_environment_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as directory:

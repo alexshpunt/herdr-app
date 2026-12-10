@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, uiText, uiSize } from "herdr";
+import { typography, run, props, closeOverlay, theme, uiText, uiSize } from "herdr";
 
 export default class Confirm extends View {
   init(_props, cx) {
@@ -39,7 +39,7 @@ export default class Confirm extends View {
       .rounded(uiSize(8))
       .bg(t.popover)
       .text_size(uiText.body)
-      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(p.title ?? "Are you sure?")).child(div().text_size(uiText.caption).text_color(t.dim).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child(p.title ?? "Are you sure?")).child(div().text_size(uiText.caption).text_color(t.dim).child("Esc")))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().text_color(t.muted).child(p.detail ?? ""))
       .child(
         h_flex()

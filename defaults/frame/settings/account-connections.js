@@ -15,7 +15,7 @@
 // An extension with no entry gets `ConnectionsList`: the connections it has, read-only.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { typography, uiText, uiSize } from "herdr";
 import { AccountSheet } from "./account-sheet.js";
 import { LinearConnections } from "./linear.js";
 
@@ -69,7 +69,7 @@ export class ConnectionsList {
     const list = row.credential.connections ?? [];
     const lines = list.map(connection => v_flex().w_full().gap(uiSize(2))
       .child(h_flex().w_full().gap(uiSize(8)).justify_between().text_size(uiText.body)
-        .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(connection.name))
+        .child(div().min_w(0).truncate().font_weight(typography("weights").label).text_color(t.foreground).child(connection.name))
         .child(div().flex_none().whitespace_nowrap().text_size(uiText.secondary).text_color(connection.state === "connected" ? t.ansi2 : t.blocked).child(STATES[connection.state] ?? connection.state)))
       .when(Boolean(identityText(connection)), el => el.child(div().text_size(uiText.secondary).text_color(t.muted).truncate().child(identityText(connection)))));
     const body = list.length ? lines : [div().text_size(uiText.body).text_color(t.muted).child(`${row.credential.label} has no connection yet.`)];
