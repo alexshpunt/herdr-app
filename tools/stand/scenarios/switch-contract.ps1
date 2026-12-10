@@ -108,18 +108,24 @@ function Capture-NoticeMatrix {
         } 15
 
         # GUI v1 is a real view of the same synthetic Pi. The notice action must bring it to TUI.
-        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui'}
+        $response = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui'}
+        Save-Json "notice-$tag-gui-v1-request.json" $response
         $null = Wait-For 'GUI v1 pane' {
-            $world = Invoke-App @('ls') | ConvertFrom-Json
-            $found = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
-                Where-Object { $_.pane -ceq $script:smokePane -and $_.view -ceq 'gui' })
-            $found.Count -eq 1
+            $element = Get-UiElement @{id="pierdr-gui-$script:smokePane"}
+            if ($element -and $element.label -like '*current mode*') { $element }
         } 20
         $null = Wait-UiElement $notice 'stable' 15000
         $null = Save-StandShot "notice-$tag-gui-v1" @{notice=(Get-UiElement $notice)}
         $null = Invoke-UiClick $action
         $null = Wait-SmokeView 'tui'
+        $null = Wait-For 'TUI selected by notice' {
+            $element = Get-UiElement @{id="pierdr-tui-$script:smokePane"}
+            if ($element -and $element.label -like '*current mode*') { $element }
+        } 20
         Wait-SmokeRendered "notice-$tag-draft-after-focus" 'Unsent lantern draft'
+        $null = Invoke-AppDo 'ui.key' @{text=' focusprobe'; settle_ms=250}
+        Wait-SmokeRendered "notice-$tag-focus-input" 'Unsent lantern draft focusprobe'
+        foreach ($i in 1..11) { Send-StandKeys 'backspace' 50 }
         Invoke-SmokeVerifier 'no'
         Smoke-Assert "notice-$tag-focus-opens-tui-without-sending" $true
     }
@@ -135,6 +141,9 @@ function Invoke-Scenario {
     }
 
     $script:appHome = Join-Path $root 'app-smoke'
+    # Match the real install: the App home is inside the App process's private user home.
+    $script:Stand.Env.HOME = $root
+    $script:Stand.Env.USERPROFILE = $root
     $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'smoke'
