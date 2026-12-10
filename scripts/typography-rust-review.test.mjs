@@ -97,6 +97,23 @@ test('forwarding exemption rejects a changed runtime origin', () => {
   expect(findings.some(f => f.site === 'line_height(line_height)')).toBe(true);
 });
 
+test('inline mark family forwarding is allowed only with its original provenance and no intervening mutation', () => {
+  const file = 'vendor/gpui-kit/crates/base/src/text/node.rs';
+  const source = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const familySink = findings => findings.filter(f => f.site === 'InlineHighlight { font_family }');
+  expect(familySink(scanRust(file, source))).toEqual([]);
+  const sink = '    InlineHighlight {\n        style: highlight,\n        font_family,';
+  expect(source).toContain(sink);
+  const changed = source.replace(sink, '    font_family = Some("Arial".into());\n' + sink);
+  expect(familySink(scanRust(file, changed)).length).toBe(1);
+  const role = '.unwrap_or_else(|| cx.theme().tokens.typography.mono),';
+  expect(source).toContain(role);
+  const wrongRole = source.replace(role, '.unwrap_or_else(|| "Arial".into()),');
+  expect(familySink(scanRust(file, wrongRole)).length).toBe(1);
+  const shadowed = source.replace('    let mut font_family = None;', '    let node_cx = suspicious();\n    let mut font_family = None;');
+  expect(familySink(scanRust(file, shadowed)).length).toBe(1);
+});
+
 test('field declarations and function parameters are not styling decisions', () => {
   const findings = scan([
     'struct Style { font_size: Option<f32> }',

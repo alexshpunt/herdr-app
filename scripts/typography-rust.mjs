@@ -375,6 +375,58 @@ function runtimeAdapter(file, site, evidence, source) {
   return declaration !== undefined && normalized.includes(declaration);
 }
 
+// This renderer forwards either the inline-code role's configured family or
+// its central mono fallback. Its conditional assignment is not straight-line
+// aliasing: recognize the complete token sequence through the sink, so an
+// added assignment or a changed source fails closed rather than trusting mut.
+function isMarkFamilyForwarding(file, tokens, index) {
+  if (file !== 'vendor/gpui-kit/crates/base/src/text/node.rs'
+      || tokens[index].value !== 'font_family'
+      || tokens[index - 1]?.value !== ',' || tokens[index + 1]?.value !== ',') return false;
+  const expected = `fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
+    let mut highlight = HighlightStyle::default();
+    if mark.bold {
+      highlight.font_weight = Some(node_cx.style.strong_weight().unwrap_or(crate::theme_tokens::LEGACY_STRONG_WEIGHT),);
+    }
+    if mark.italic { highlight.font_style = Some(FontStyle::Italic); }
+    if mark.strikethrough {
+      highlight.strikethrough = Some(gpui::StrikethroughStyle { thickness: gpui::px(1.), ..Default::default() });
+    }
+    if mark.underline {
+      highlight.underline = Some(gpui::UnderlineStyle { thickness: gpui::px(1.), ..Default::default() });
+    }
+    let mut font_family = None;
+    if mark.code {
+      highlight = highlight.highlight(node_cx.style.inline_code_highlight());
+      let style = node_cx.style.inline_code_style();
+      highlight = highlight.highlight(HighlightStyle {
+        color: style.text.color,
+        font_weight: if mark.bold && node_cx.style.strong_weight().is_some() {
+          node_cx.style.code_emphasis_weight().or(highlight.font_weight)
+        } else { style.text.font_weight },
+        font_style: style.text.font_style,
+        underline: style.text.underline,
+        strikethrough: style.text.strikethrough,
+        ..Default::default()
+      });
+      font_family = Some(style.text.font_family.clone().unwrap_or_else(|| cx.theme().tokens.typography.mono),);
+    }
+    if let Some(color) = mark.highlight {
+      highlight.background_color = Some(color);
+      if color.a > 0.0 {
+        highlight.color = Some(mark_text_color(color, cx.theme().tokens.colors.background));
+      }
+    }
+    InlineHighlight { style: highlight, font_family`;
+  const pattern = lex(expected).map(token => token.value);
+  const start = index + 1 - pattern.length;
+  if (start < 0 || !pattern.every((value, offset) => tokens[start + offset].value === value)) return false;
+  // The initializer and sink must belong to the same function scope.
+  const bodyAt = boundary(tokens, tokens[start + 2].close + 1, new Set(['{', ';']));
+  const scope = tokens[bodyAt];
+  return scope?.value === '{' && tokens[index].scope?.scope === scope;
+}
+
 export function scanRust(file, source) {
   const tokens = lex(source);
   const names = aliases(tokens);
@@ -472,7 +524,8 @@ export function scanRust(file, source) {
       const evidence = literal(tokens, i, i + 1, names, rule, 0, true, central);
       const scopeOpen = tokens.indexOf(token.scope);
       const site = `${tokens[scopeOpen - 1]?.value} { ${token.value} }`;
-      if (evidence && !runtimeAdapter(file, site, evidence.value, source)) report(rule, token.at, site, evidence.value);
+      if (evidence && !isMarkFamilyForwarding(file, tokens, i)
+          && !runtimeAdapter(file, site, evidence.value, source)) report(rule, token.at, site, evidence.value);
     }
     if (rule && (next?.value === ':' || (next?.value === '=' && tokens[i + 2]?.value !== '='))) {
       const start = i + 2;
