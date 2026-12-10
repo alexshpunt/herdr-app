@@ -315,11 +315,20 @@ pub enum TextViewScrollCommand {
     End,
 }
 
+type ScrollTarget = std::cell::RefCell<Option<(gpui::WeakEntity<TextViewState>, std::rc::Weak<()>, Pixels)>>;
+
 /// Controls the last scrollable text view attached with [`TextView::scroll_handle`].
 /// The handle does not keep the document alive.
 #[derive(Clone, Default)]
 pub struct TextViewScrollHandle {
-    target: Rc<std::cell::RefCell<Option<(gpui::WeakEntity<TextViewState>, gpui::WeakEntity<()>, Pixels)>>>,
+    target: Rc<ScrollTarget>,
+}
+
+// The keyed entity owns the token only while the view is mounted. A new
+// attachment replaces it, so a previously attached handle cannot control it.
+struct ScrollLease {
+    owner: std::rc::Weak<ScrollTarget>,
+    token: Rc<()>,
 }
 
 impl TextViewScrollHandle {
@@ -1145,15 +1154,23 @@ impl Element for TextView {
         let line_height = text_style.line_height_in_pixels(window.rem_size());
         let max_lines_cap = max_lines.map(|max_lines| line_height * max_lines as f32);
         if let Some(handle) = &self.scroll_handle {
-            // A keyed lease dies when this element leaves the rendered tree, even
-            // when the document state is separately retained by its owner.
+            // The keyed lease dies when the view leaves the tree even if its
+            // document state is retained; changing handles revokes the old one.
+            let owner = Rc::downgrade(&handle.target);
             let lease = window.use_keyed_state(
                 scroll_lease_id(state.entity_id()),
                 cx,
-                |_, _| (),
+                |_, _| ScrollLease { owner: owner.clone(), token: Rc::new(()) },
             );
+            let token = lease.update(cx, |lease, _| {
+                if !lease.owner.ptr_eq(&owner) {
+                    lease.owner = owner;
+                    lease.token = Rc::new(());
+                }
+                Rc::downgrade(&lease.token)
+            });
             *handle.target.borrow_mut() = self.scrollable.then(|| {
-                (state.downgrade(), lease.downgrade(), line_height)
+                (state.downgrade(), token, line_height)
             });
         }
 
@@ -2542,6 +2559,39 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!handle.scroll(super::TextViewScrollCommand::End, cx)));
+    }
+
+    #[gpui::test]
+    fn replacing_scroll_handle_detaches_previous_handle(cx: &mut TestAppContext) {
+        struct Root {
+            text: Entity<TextViewState>,
+            handle: super::TextViewScrollHandle,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).child(
+                    TextView::new(&self.text).scrollable(true).scroll_handle(&self.handle),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let first = super::TextViewScrollHandle::new();
+        let second = super::TextViewScrollHandle::new();
+        let document = document_of(100, 1);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&document, cx)),
+            handle: first.clone(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|_, cx| assert!(first.scroll(super::TextViewScrollCommand::End, cx)));
+        root.update(cx, |root, cx| { root.handle = second.clone(); cx.notify(); });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|_, cx| {
+            assert!(!first.scroll(super::TextViewScrollCommand::Home, cx), "replaced handle must detach");
+            assert!(second.scroll(super::TextViewScrollCommand::Home, cx), "replacement handle must work");
+        });
     }
 
     /// Replacing a document with one that happens to have the *same* block

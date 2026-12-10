@@ -6657,6 +6657,63 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[gpui::test]
+fn hot_reload_retires_old_text_scroll_handle_and_uses_replacement(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-scroll-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("application directory");
+    let source = |replacement: bool| format!(r##"
+import {{ View, div }} from "gpui-kit";
+import {{ TextView, TextViewScrollHandle, v_flex }} from "gpui-base";
+export default class ScrollDocument extends View {{
+  init() {{
+    this.handle = TextViewScrollHandle.new();
+    this.result = "initial";
+    if (!{replacement}) globalThis.oldScroll = this.handle;
+  }}
+  render() {{
+    return v_flex().child(div().id("probe").w(100).h(24).on_click((_, cx) => {{
+      let old = "missing";
+      if (globalThis.oldScroll) {{
+        old = "accepted";
+        try {{ globalThis.oldScroll.scroll("end"); }} catch (_) {{ old = "retired"; }}
+      }}
+      this.result = `${{old}}:${{this.handle.scroll("end")}}`;
+      cx.notify();
+    }}).child(this.result)).child(div().w(400).h(150).child(
+      TextView.markdown("document", "paragraph\n\n".repeat(100)).scrollable(true).scroll_handle(this.handle)));
+  }}
+}}
+"##);
+    std::fs::write(directory.join("main.js"), source(false)).expect("initial source");
+    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window.root(&mut context).expect("root").read_with(&context, |root, _| root.0.clone());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let before = context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+    assert!(before.contains("accepted:true"), "{before}");
+    std::fs::write(directory.join("main.js"), source(true)).expect("replacement source");
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect("reload");
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+    assert!(tree.contains("retired:true"), "{tree}");
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// Replacement init runs before the root swaps its object, so nested creation
 /// must take provenance from the replacement object rather than the old root.
 /// Committing the reload retires the old child's snapshots and token alias.
