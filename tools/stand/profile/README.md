@@ -1,11 +1,11 @@
 # Stand Pi snapshot and profile
 
-`create.py` installs Pi 1.8.0 and the curated packages from the pinned Pierdr commit for one run. It fetches the exact Git commits from their public repositories and installs locked runtime dependencies. It runs once on Windows and once in WSL. Node, npm, Git and Python 3.12 or later must be available on each side.
+`create.py` installs Pi 1.8.0 and the curated packages from the pinned Pierdr commit for one run. It reads the exact Git commits from local bundles and installs locked runtime dependencies. It runs once on Windows and once in WSL. Node, npm, Git and Python 3.12 or later must be available on each side.
 
 ```text
-python create.py --root <run>/profile --app-source <orchestration-source> --app-revision <app-commit>
+python create.py --root <run>/profile --app-source <orchestration-source> --app-revision <app-commit> --bundles <bundle-directory>
 ```
 
-The caller provides the orchestration source corresponding to the App artifact. The script creates `snapshots/pi/<version>` and `snapshots/ext/<name>/<commit>` next to the profile, then writes package paths and a synthetic session to the profile. It does not read a real Pi profile or session. `receipt.json` records the Pi version, extension commits, install time and session and entry-point paths. The caller supplies `PI_CODING_AGENT_DIR` to the Core and configures the fake provider before launching Pi. `stand.sh run` performs these steps.
+Prepare the bundles on the controller with `python prepare-sources.py --pierdr <checkout> --packages <checkout-parent> --output <new-directory>` and transfer them to the stand; no GitHub credentials travel with them. The caller provides the orchestration source corresponding to the App artifact. The script creates `snapshots/pi/<version>` and `snapshots/ext/<name>/<commit>` next to the profile, then writes package paths and a synthetic session to the profile. It does not read a real Pi profile or session. `receipt.json` records the Pi version, extension commits, install time and session and entry-point paths. The caller supplies `PI_CODING_AGENT_DIR` to the Core and configures the fake provider before launching Pi. `stand.sh run` performs these steps.
 
 These snapshots belong to one run. They are not yet a shared cache. The stand uses a dummy key for its loopback provider; it does not establish a network boundary.

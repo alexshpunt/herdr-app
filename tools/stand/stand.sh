@@ -61,8 +61,11 @@ cmd_install() {
         install -m 644 -- "$src/$f" "$win/scripts/$f"
     done
     for f in "${scenarios[@]}"; do install -m 644 -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1"; done
+    [[ -d ${HERDR_STAND_BUNDLES_DIR:-} ]] || die 'set HERDR_STAND_BUNDLES_DIR to the prepared Pi source bundles'
     for dest in "$wslhome/scripts" "$win/scripts"; do
         cp -r -- "$src/profile" "$src/provider" "$dest/"
+        mkdir -p "$dest/bundles"
+        cp -- "$HERDR_STAND_BUNDLES_DIR"/*.bundle "$dest/bundles/"
         mkdir -p "$dest/orchestration"
         cp -r -- "$src/../../integrations/orchestration/." "$dest/orchestration/"
     done
@@ -135,12 +138,13 @@ cmd_run() {
     local app_revision
     app_revision=$(jq -er '.commit' "$win/release/manifest.json")
     python3 "$wslhome/scripts/profile/create.py" --root "$root/profile" \
-        --app-source "$wslhome/scripts/orchestration" --app-revision "$app_revision"
-    local win_profile win_create win_source
+        --app-source "$wslhome/scripts/orchestration" --app-revision "$app_revision" --bundles "$wslhome/scripts/bundles"
+    local win_profile win_create win_source win_bundles
     win_profile=$(wslpath -w "$runs/run-$run/profile")
     win_create=$(wslpath -w "$win/scripts/profile/create.py")
     win_source=$(wslpath -w "$win/scripts/orchestration")
-    "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision'; exit \$LASTEXITCODE" </dev/null
+    win_bundles=$(wslpath -w "$win/scripts/bundles")
+    "$ps" -NoProfile -NonInteractive -Command "& py -3 '$win_create' --root '$win_profile' --app-source '$win_source' --app-revision '$app_revision' --bundles '$win_bundles'; exit \$LASTEXITCODE" </dev/null
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
     started_core=1
     systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \

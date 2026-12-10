@@ -24,7 +24,8 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 On ZinPC, in WSL, from a checkout of this folder:
 
 ```bash
-bash tools/stand/stand.sh install                      # copies the scripts to the stand home (both sides)
+export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
+bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
 bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
 export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
 export HERDR_STAND_CORE_LINUX_DIR=/path/build/core-linux

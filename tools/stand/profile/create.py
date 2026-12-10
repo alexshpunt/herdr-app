@@ -70,13 +70,13 @@ def make_session(root: Path) -> dict[str, str]:
     return {'id': session_id, 'path': str(session), 'markerId': '00000002'}
 
 
-def fetch_checkout(url: str, revision: str, checkout: Path, env: dict[str, str]) -> None:
+def fetch_checkout(bundle: Path, checkout: Path, env: dict[str, str]) -> None:
     checkout.mkdir(parents=True)
     run(['git', 'init', '--quiet', str(checkout)], env=env)
-    run(['git', '-C', str(checkout), 'fetch', '--quiet', '--depth=1', url, revision], env=env)
+    run(['git', '-C', str(checkout), 'fetch', '--quiet', str(bundle), 'refs/heads/snapshot'], env=env)
 
 
-def create(root: Path, app_source: Path, app_revision: str) -> None:
+def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> None:
     if not root.is_absolute() or root.name != 'profile' or not re.fullmatch(r'run-[a-z0-9][a-z0-9-]{5,31}', root.parent.name):
         raise ValueError('Profile must be an absolute run-<id>/profile path')
     if not re.fullmatch(r'[0-9a-f]{40}', app_revision):
@@ -101,12 +101,12 @@ def create(root: Path, app_source: Path, app_revision: str) -> None:
     if json.loads(pi_package.read_text(encoding='utf-8'))['version'] != PI_VERSION:
         raise ValueError('Installed Pi version differs from the pin')
     pierdr = work / 'checkouts/pierdr'
-    fetch_checkout('https://github.com/alexshpunt/pierdr.git', PIERDR_REVISION, pierdr, env)
+    fetch_checkout(bundles / 'pierdr.bundle', pierdr, env)
     archive(pierdr, PIERDR_REVISION, work / 'source', env)
     pins = json.loads((work / 'source/scripts/curated-packages.json').read_text(encoding='utf-8'))
     sources = work / 'checkouts/packages'
     for name in PACKAGES:
-        fetch_checkout(f'https://github.com/alexshpunt/{name}.git', pins[name]['revision'], sources / name, env)
+        fetch_checkout(bundles / f'{name}.bundle', sources / name, env)
     installer = work / 'source/scripts/install.py'
     run([sys.executable, str(installer), '--pi-only', '--root', str(work / 'pierdr'), '--sources', str(sources)], env=env, cwd=root)
     install_receipt = json.loads((work / 'pierdr/install-receipt.json').read_text(encoding='utf-8'))
@@ -143,11 +143,11 @@ def create(root: Path, app_source: Path, app_revision: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ('root', 'app-source'):
+    for arg in ('root', 'app-source', 'bundles'):
         parser.add_argument('--' + arg, type=Path, required=True)
     parser.add_argument('--app-revision', required=True)
     args = parser.parse_args()
-    create(args.root, args.app_source.resolve(), args.app_revision)
+    create(args.root, args.app_source.resolve(), args.app_revision, args.bundles.resolve())
 
 
 if __name__ == '__main__':

@@ -23,12 +23,12 @@ class ProfileContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self.assertRaises(ValueError):
-                profile.create(root / 'agent', root, 'a' * 40)
+                profile.create(root / 'agent', root, 'a' * 40, root)
             run = root / 'run-abcdef'
             run.mkdir()
             (run / 'profile').mkdir()
             with self.assertRaises(FileExistsError):
-                profile.create(run / 'profile', root, 'a' * 40)
+                profile.create(run / 'profile', root, 'a' * 40, root)
 
     def test_sensitive_environment_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as directory:
