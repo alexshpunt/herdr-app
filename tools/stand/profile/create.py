@@ -44,7 +44,7 @@ def clean_environment(root: Path) -> dict[str, str]:
                APPDATA=str(root / 'appdata'), LOCALAPPDATA=str(root / 'localappdata'),
                TMPDIR=str(root / 'tmp'), TEMP=str(root / 'tmp'), TMP=str(root / 'tmp'),
                PI_CODING_AGENT_DIR=str(root / 'agent'), PI_OFFLINE='1',
-               npm_config_userconfig=str(root / 'empty.npmrc'), npm_config_globalconfig=str(root / 'empty.npmrc'),
+               npm_config_userconfig=str(root / 'user.npmrc'), npm_config_globalconfig=str(root / 'global.npmrc'),
                npm_config_cache=str(root / 'npm-cache'), npm_config_audit='false', npm_config_fund='false')
     return env
 
@@ -85,7 +85,8 @@ def create(root: Path, app_source: Path, app_revision: str) -> None:
     root.mkdir(mode=0o700)  # Existing or partially created profiles are never reused.
     for name in ('home', 'agent', 'appdata', 'localappdata', 'tmp'):
         (root / name).mkdir(mode=0o700)
-    (root / 'empty.npmrc').write_text('', encoding='utf-8')
+    (root / 'user.npmrc').write_text('', encoding='utf-8')
+    (root / 'global.npmrc').write_text('', encoding='utf-8')
     env = clean_environment(root)
     snapshots = root.parent / 'snapshots'
     work = snapshots / 'installer'

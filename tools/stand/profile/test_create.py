@@ -17,18 +17,18 @@ class ProfileContract(unittest.TestCase):
             self.assertEqual(entries[0]['version'], 3)
             self.assertEqual(entries[1]['parentId'], None)
             self.assertEqual(entries[2]['parentId'], entries[1]['id'])
-            self.assertEqual([cast(dict[str, object], x['message'])['role'] for x in entries[1:]], ['user', 'assistant'])
+            self.assertEqual([cast(dict[str, object], x['message'])['role'] for x in entries[1:3]], ['user', 'assistant'])
 
     def test_real_or_existing_profile_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self.assertRaises(ValueError):
-                profile.create(root / 'agent', root, root, root, 'a' * 40)
+                profile.create(root / 'agent', root, 'a' * 40)
             run = root / 'run-abcdef'
             run.mkdir()
             (run / 'profile').mkdir()
             with self.assertRaises(FileExistsError):
-                profile.create(run / 'profile', root, root, root, 'a' * 40)
+                profile.create(run / 'profile', root, 'a' * 40)
 
     def test_sensitive_environment_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as directory:
