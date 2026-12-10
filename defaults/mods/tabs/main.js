@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, uiText, uiSize } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, typography, uiText, uiSize } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -89,6 +89,7 @@ export default class Tabs extends View {
 
   render() {
     const t = theme();
+    const tabType = typography("chrome.tab");
     const space = spaces().find(p => p.active);
     const grouped = Boolean(window()?.editor_groups);
     const shown = grouped ? [] : space?.tabs ?? [];
@@ -106,7 +107,7 @@ export default class Tabs extends View {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
       const program = lead?.program;
       const name = label(c, lead);
-      return h_flex().id(`tab-${c.id}`).h(uiSize(29)).px(uiSize(10)).gap(uiSize(7)).rounded(uiSize(7)).items_center().flex_none().text_size(uiText.body)
+      return h_flex().id(`tab-${c.id}`).h(uiSize(29)).px(uiSize(10)).gap(uiSize(7)).rounded(uiSize(7)).items_center().flex_none().text_size(tabType.sizeDip).line_height(tabType.lineHeight).font_weight(tabType.weight)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)

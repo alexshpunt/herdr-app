@@ -18,7 +18,7 @@
 //   close()            Settings closes (optional)
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { terminals, spaces, machines, uiText, uiSize } from "herdr";
+import { typography, terminals, spaces, machines, uiText, uiSize } from "herdr";
 import { candidates } from "./pi-target.js";
 import { AccountControls } from "./account-controls.js";
 import { ModelProvidersPage } from "./account-providers.js";
@@ -181,14 +181,14 @@ export class AccountSettings {
 
   title(t, text, about) {
     return v_flex().gap(uiSize(HEADER_GAP))
-      .child(div().text_size(uiText.title).font_semibold().text_color(t.foreground).child(text))
-      .when(Boolean(about), el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(about)));
+      .child(div().text_size(uiText.title).font_weight(typography("weights").label).text_color(t.foreground).child(text))
+      .when(Boolean(about), el => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(about)));
   }
 
   message(t, title, body, actions = []) {
     return v_flex().w_full().gap(uiSize(8)).p(uiSize(16)).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface)
-      .child(div().text_size(uiText.body).font_medium().text_color(t.foreground).child(title))
-      .when(Boolean(body), el => el.child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(body)))
+      .child(div().text_size(uiText.body).font_weight(typography("weights").medium).text_color(t.foreground).child(title))
+      .when(Boolean(body), el => el.child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(body)))
       .when(actions.length > 0, el => el.child(h_flex().gap(uiSize(8)).pt(uiSize(4)).children(actions)));
   }
 
@@ -200,7 +200,7 @@ export class AccountSettings {
     const detail = [model.resolved?.agentDir, choice.title].filter(Boolean).join(" · ");
     return h_flex().w_full().gap(uiSize(12)).items_center().flex_wrap().px(uiSize(16)).py(uiSize(10)).rounded(uiSize(11)).border_1().border_color(t.border).bg(t.surface)
       .child(v_flex().flex_grow(1).flex_basis(160).min_w(0).gap(uiSize(COPY_GAP))
-        .child(div().text_size(uiText.body).font_medium().text_color(t.foreground).truncate().child(`Credentials are saved on ${place}`))
+        .child(div().text_size(uiText.body).font_weight(typography("weights").medium).text_color(t.foreground).truncate().child(`Credentials are saved on ${place}`))
         .child(div().id("account-target-detail").text_size(uiText.secondary).text_color(t.muted).truncate().tooltip(detail).child(detail)))
       .child(this.controls.button(t, "account-change", "Change…", (_e, kx) => { this.cx = kx; this.choosing = !this.choosing; kx.notify(); }, { behind: true }));
   }

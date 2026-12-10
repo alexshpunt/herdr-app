@@ -1,7 +1,7 @@
 //! One UI type scale for native chrome, Base components and JavaScript mods.
 
 use crate::settings;
-use gpui::{FontWeight, Pixels, px};
+use gpui::{FontWeight, Pixels, Styled, px};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -48,6 +48,25 @@ pub(crate) fn publish_typography(settings: &settings::Settings) -> bool {
     })
 }
 
+/// Bind native chrome to the same roles that scripts use. The role's lengths
+/// start at zoom 1; GPUI applies display scaling separately.
+pub(crate) trait TypographyStyle: Styled + Sized {
+    fn type_role(self, name: &str) -> Self {
+        let type_scale = typography();
+        let role = &type_scale.roles[name];
+        let mut element = self
+            .font_family(role.family.clone())
+            .text_size(px(role.size_dip * type_scale.zoom))
+            .font_weight(FontWeight(f32::from(role.weight)));
+        if let Some(height) = role.line_height_dip {
+            element = element.line_height(px(height * type_scale.zoom));
+        }
+        element
+    }
+}
+
+impl<T: Styled> TypographyStyle for T {}
+
 /// Chrome dimensions expressed in design pixels keep their size at this setting.
 const REFERENCE: f32 = 14.0;
 
@@ -71,15 +90,9 @@ impl Text {
         }
     }
 
-    pub(crate) fn weight(self) -> FontWeight {
-        match self {
-            Self::Heading | Self::Title => FontWeight::SEMIBOLD,
-            Self::Body | Self::Secondary | Self::Caption => FontWeight::NORMAL,
-        }
-    }
-
     pub(crate) fn size(self) -> Pixels {
-        px(self.rem() * settings::ui_font_size())
+        let type_scale = typography();
+        px(self.rem() * (type_scale.categories.interface.size_dip * type_scale.zoom))
     }
 }
 
@@ -111,7 +124,8 @@ pub(crate) fn script() -> String {
 pub(crate) fn apply_tokens(tokens: &mut gpui_base::SemanticThemeTokens) {
     use Text::*;
     let typography = &mut tokens.typography;
-    typography.sans = settings::get().ui_font_family.clone().into();
+    let type_scale = self::typography();
+    typography.sans = type_scale.categories.interface.family.clone().into();
     for (token, role) in [
         (&mut typography.xs, Caption),
         (&mut typography.sm, Secondary),

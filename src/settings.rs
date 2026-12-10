@@ -1067,12 +1067,14 @@ impl Settings {
         let mut value = serde_json::to_value(self)?;
         value["ui_font_size"] = self.ui_font_pixels().into();
         value["ui_font_size_pt"] = self.ui_font_size.into();
+        value["font_defaults"] = serde_json::json!({
+            "terminalFamily": DEFAULT_FONT,
+            "interfaceFamily": INTERFACE_FAMILY,
+            "terminalWeight": TERMINAL_WEIGHT,
+            "win98GridSize": fonts::WIN98_GRID_SIZE,
+        });
         Ok(value)
     }
-}
-
-pub fn ui_font_size() -> f32 {
-    get().ui_font_pixels() * zoom()
 }
 
 /// Font families on this machine (the bundled ones and the home's included).
@@ -1118,13 +1120,6 @@ static FONTS_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// fall back to other glyphs.
 pub fn fonts_added() -> u64 {
     FONTS_ADDED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The terminal font, or the bundled default when this machine lacks it:
-/// the platform's own fallback is proportional and breaks the grid.
-pub fn terminal_font() -> String {
-    let family = get().font_family.clone();
-    if with_family_support(|exists| exists(&family)) { family } else { DEFAULT_FONT.into() }
 }
 
 /// Resolve all roles against one catalogue, so a parent and its followers see the same fonts.

@@ -3,7 +3,7 @@
 // provider; pages decide what the controls mean.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Popup } from "gpui-base";
-import { uiText, uiSize } from "herdr";
+import { typography, uiText, uiSize } from "herdr";
 
 export const I = name => `frame/settings/${name}.svg`;
 
@@ -170,7 +170,7 @@ export class AccountControls {
           .px(uiSize(2))
           .cursor_pointer()
           .child(div().pt(uiSize(5)).pb(uiSize(6)).text_size(uiText.body)
-            .when(on, el => el.font_semibold().text_color(t.foreground))
+            .when(on, el => el.font_weight(typography("weights").label).text_color(t.foreground))
             .when(!on, el => el.text_color(t.muted).hover(s => s.text_color(t.foreground)))
             .child(page.title))
           .child(div().h(uiSize(TAB_RULE)).w_full().bg(on ? t.accent : NO_BORDER));

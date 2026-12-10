@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions, uiText, uiSize } from "herdr";
+import { typography, agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions, uiText, uiSize } from "herdr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -59,7 +59,7 @@ function appIcon(program, size, t) {
 
 function mark(t, status, compact = false) {
   if (status === "blocked") return h_flex().h(uiSize(18)).px(uiSize(compact ? 4 : 6)).flex_none().items_center().justify_center().rounded(uiSize(5))
-    .bg(t.blocked + "26").text_color(t.blocked).text_size(uiText.caption).font_semibold().child(compact ? "!" : "Needs you");
+    .bg(t.blocked + "26").text_color(t.blocked).text_size(uiText.caption).font_weight(typography("weights").label).child(compact ? "!" : "Needs you");
   const slot = h_flex().w(uiSize(14)).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).text_color(t.working).spin(900));
   const dot = div().size(uiSize(7)).rounded_full();
@@ -310,7 +310,7 @@ export class AgentList {
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
       const header = h_flex().id(`agent-section-${id}`).mt(uiSize(4)).h(uiSize(26)).px(uiSize(8)).gap(uiSize(7)).flex_none().items_center().text_size(uiText.secondary)
-        .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
+        .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_weight(typography("weights").medium).truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
         .rounded(uiSize(7)).hover(s => s.bg(t.hover)).cursor_pointer()
         .on_click((_e, cx) => {

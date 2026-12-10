@@ -13,7 +13,7 @@ use super::origin_point;
 /// A default, not a rule: a styled layer passes its own size through
 /// `font_size`, and reserves axis space with [`axis_gutter`](super::axis_gutter)
 /// for that size.
-pub const TEXT_SIZE: f32 = 10.;
+pub const TEXT_SIZE: f32 = crate::theme_tokens::PLOT_LABEL_DIP;
 /// The default gap, in pixels, between a label and what it labels.
 pub const TEXT_GAP: f32 = 2.;
 /// The default height, in pixels, a label line takes: [`TEXT_SIZE`] plus
@@ -139,7 +139,7 @@ impl Text {
             origin,
             color,
             font_size: TEXT_SIZE.into(),
-            font_weight: FontWeight::NORMAL,
+            font_weight: crate::theme_tokens::AXIS_WEIGHT,
             align: TextAlign::Left,
         }
     }

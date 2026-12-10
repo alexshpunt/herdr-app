@@ -4,7 +4,7 @@
 // service in one request and is never kept: the field is masked and emptied as soon as the key is sent.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { uiText, uiSize, uiPixels, settings } from "herdr";
+import { typography, uiText, uiSize, uiPixels, settings } from "herdr";
 import { I, ICON, CONTROL_HEIGHT } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
 import { CONNECTION_SHEETS, ConnectionsList } from "./account-connections.js";
@@ -22,7 +22,6 @@ const FULL_WIDTH = 470; // the list is at least this wide: a row shows the statu
 const TEXT_WIDTH = 390; // …at least this wide: the words only; narrower: the mark only (a row never wraps)
 const STATE_PAD_X = 6; // the status chip's padding (the mockup's 6)
 const SECTION_GAP = 22; // between the list and the lists below it
-const MONO = "JetBrains Mono"; // the masked tail of a key, as the mockup's monospace
 
 /** `#rrggbb` with an alpha channel, for the tint behind a good status. */
 const tint = (color, alpha) => (/^#[0-9a-f]{6}$/iu.test(color) ? `${color}${alpha}` : color);
@@ -218,28 +217,31 @@ export class ExtensionKeysPage {
     // An attention status (a connection to sign in again or to fix) is a tinted amber or red pill without the green check.
     const alert = attention ? (status.tone === "error" ? t.blocked : t.working) : null;
     const full = [status.label, status.mask].filter(Boolean).join(" ");
+    const code = status.mask && fit === "full" ? typography("settings.code") : null;
     if (fit === "icon") {
       const tile = div().w(uiSize(ICON + 6)).h(uiSize(ICON + 6)).flex().items_center().justify_center();
       const mark = good
         ? tile.rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2).child(svg(I("check")).size(uiSize(ICON - 3)))
         : attention
-          ? tile.rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert).text_size(uiText.secondary).font_semibold().child("!")
+          ? tile.rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert).text_size(uiText.secondary).font_weight(typography("weights").label).child("!")
           : tile.child(div().w(uiSize(8)).h(uiSize(8)).rounded(uiSize(4)).border_1().border_color(bad ? t.blocked : t.muted));
       return mark.id(`keys-status-${status.kind}`).flex_none().tooltip(full);
     }
-    return h_flex().gap(uiSize(6)).items_center().justify_end().flex_none()
-      .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().text_size(uiText.secondary)
+    return h_flex().gap(uiSize(6)).items_center().justify_end().min_w(0).flex_shrink(1)
+      .child(h_flex().gap(uiSize(4)).items_center().whitespace_nowrap().flex_none().text_size(uiText.secondary)
         .when(good, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(t.ansi2, "26")).text_color(t.ansi2)
           .child(svg(I("check")).size(uiSize(ICON - 3)).flex_none()))
         .when(attention, el => el.px(uiSize(STATE_PAD_X)).py(uiSize(2)).rounded(uiSize(5)).bg(tint(alert, "26")).text_color(alert))
         .when(!good && !attention, el => el.text_color(bad ? t.blocked : t.muted))
         .child(status.label))
-      .when(Boolean(status.mask) && fit === "full", el => el.child(div().whitespace_nowrap().font_family(MONO).text_size(uiText.secondary).text_color(t.muted).child(status.mask)));
+      .when(Boolean(code), el => el.child(div().min_w(0).truncate().tooltip(full)
+        .font_family(code.family).text_size(code.sizeDip).font_weight(code.weight)
+        .text_color(t.muted).child(status.mask)));
   }
 
   marker(t, label) {
     return div().w(uiSize(MARKER)).h(uiSize(MARKER)).flex_none().flex().items_center().justify_center().rounded(uiSize(7))
-      .border_1().border_color(t.border).bg(t.raised).text_size(uiText.secondary).font_semibold().text_color(t.muted).child(monogram(label));
+      .border_1().border_color(t.border).bg(t.raised).text_size(uiText.secondary).font_weight(typography("weights").label).text_color(t.muted).child(monogram(label));
   }
 
   listRow(t, row) {
@@ -250,7 +252,7 @@ export class ExtensionKeysPage {
       .child(h_flex().flex_1().min_w(0).gap(uiSize(12)).items_center()
         .child(this.marker(t, row.credential.label))
         .child(v_flex().min_w(0).gap(uiSize(COPY_GAP))
-          .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).truncate().child(row.credential.label))
+          .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).truncate().child(row.credential.label))
           .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().child(row.note))))
       .child(this.statusChip(t, row.status, this.fit()))
       .child(this.controls.button(t, id, name, (_e, kx) => this.open(row, kx, id), { wide: true }));
@@ -274,7 +276,7 @@ export class ExtensionKeysPage {
     return h_flex().w_full().gap(uiSize(8)).items_center().px(uiSize(12)).py(uiSize(8)).mb(uiSize(TOOLS_BOTTOM)).rounded(uiSize(7))
       .bg(tint(t.done, "1f")).text_color(t.done).text_size(uiText.secondary)
       .child(svg(I("check")).size(uiSize(ICON)).flex_none())
-      .child(div().flex_1().min_w(0).line_height(uiSize(17)).child(notice.text))
+      .child(div().flex_1().min_w(0).line_height(typography("settings.help").lineHeight).child(notice.text))
       .child(this.controls.iconButton(t, "keys-notice-dismiss", "x", "Dismiss", (_e, kx) => { this.model.notice = null; kx.notify(); }));
   }
 
@@ -325,7 +327,7 @@ export class ExtensionKeysPage {
     if (!row) return null;
     const id = "keys-sheet";
     const close = kx => this.closeSheet(kx);
-    const error = flow.error ? div().id(`${id}-error`).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.blocked).child(flow.error) : null;
+    const error = flow.error ? div().id(`${id}-error`).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.blocked).child(flow.error) : null;
     const button = (name, label, act, options) => this.controls.button(t, `${id}-${name}`, label, act, { behind: false, ...options });
     switch (flow.step) {
       case "manage": return this.sheet.render(t, { id, title: row.credential.label, icon: "key", onClose: close, body: this.manageBody(t, row, error), actions: this.manageActions(row, button, close) });
@@ -344,7 +346,7 @@ export class ExtensionKeysPage {
   }
 
   paragraph(t, text) {
-    return div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child(text);
+    return div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(text);
   }
 
   manageBody(t, row, error) {
@@ -391,7 +393,7 @@ export class ExtensionKeysPage {
       const invalid = Boolean(error) && field.index === 0;
       const input = this.controls.field(t, field.state, { error: invalid, focused: field.focused || field.index === 0 });
       body.push(v_flex().w_full().gap(uiSize(6))
-        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child(field.label))
+        .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child(field.label))
         .child(h_flex().w_full().gap(uiSize(4)).items_center()
           .child(div().flex_1().min_w(0).child(input))
           .when(field.secret, el => el.child(this.controls.iconButton(t, `keys-reveal-${field.id}`, field.masked ? "eye" : "eye-off",

@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, uiText, uiSize } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, typography, uiText, uiSize } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -270,20 +270,21 @@ export default class Files extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
-    const font = this.code ? settings() : null;
+    const font = this.code ? typography("code.block") : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(uiText.body)
       .when(!bare, el => el.rounded(uiSize(10)).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(uiSize(bare ? 32 : 42)).flex_none().px(uiSize(14)).gap(uiSize(8)).items_center()
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(uiSize(20)).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
-        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
+        .child((bare ? div().font_weight(typography("weights").medium) : div().font_weight(typography("weights").label)).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(uiText.secondary).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? "")))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(uiSize(6)).children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(uiSize(8)).text_size(uiText.secondary).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(uiSize(8)).text_size(uiText.caption).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(uiText.body).flex_1().min_h(0)
+        ? Editor.new(this.code).font_family(font.family).text_size(font.sizeDip)
+          .font_weight(font.weight).line_height(font.lineHeight).flex_1().min_h(0)
         : div().p(uiSize(12)).text_color(t.dim).child(this.fileError || "Loading file…")));
   }
 }

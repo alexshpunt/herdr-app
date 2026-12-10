@@ -3,7 +3,7 @@
 // reads with `shared(storage)`, so a change reaches the running mod at once and persists like every shared value.
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { modSettings, shared, setShared, uiText, uiSize } from "herdr";
+import { typography, modSettings, shared, setShared, uiText, uiSize } from "herdr";
 import { ModSettingsModel, modPageKey, modIcon } from "./mod-model.js";
 
 export const isModSection = section => String(section).startsWith("mod:");
@@ -72,7 +72,7 @@ export class ModSettings {
     return [
       controls.pageHeader(t, { text: title, about: description, icon: modIcon(page.schema.extension.icon), actions }),
       ...this.controls.groups(t, page, cx),
-      div().px(uiSize(2)).text_size(uiText.secondary).line_height(uiSize(17)).text_color(t.muted).child("Changes apply as you edit."),
+      div().px(uiSize(2)).text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child("Changes apply as you edit."),
     ];
   }
 }

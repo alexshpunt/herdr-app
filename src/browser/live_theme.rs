@@ -1,6 +1,7 @@
 //! Defaults for an isolated live document, not the shared WebView2 profile.
 use super::suspend::Suspension;
-use crate::settings::{self, Settings, Theme};
+use crate::settings::{self, Theme};
+use crate::ui_scale::{self, Typography};
 use gpui::{AsyncWindowContext, ForegroundExecutor};
 use std::{
     cell::{Cell, RefCell},
@@ -16,22 +17,24 @@ use windows::core::{HSTRING, Interface};
 use wry::WebViewExtWindows;
 
 pub(super) struct Snapshot {
-    settings: Rc<Settings>,
+    dark: bool,
+    typography: Rc<Typography>,
     colors: Rc<Theme>,
 }
 
 impl Snapshot {
     pub(super) fn current() -> Self {
         Self {
-            settings: settings::get(),
+            dark: settings::get().dark,
+            typography: ui_scale::typography(),
             colors: settings::theme(),
         }
     }
 
     fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.colors, &other.colors)
-            && self.settings.dark == other.settings.dark
-            && self.settings.ui_font_family == other.settings.ui_font_family
+            && self.dark == other.dark
+            && Rc::ptr_eq(&self.typography, &other.typography)
     }
 
     pub(super) fn background(&self) -> wry::RGBA {
@@ -43,9 +46,22 @@ impl Snapshot {
     }
 
     pub(super) fn script(&self) -> String {
+        let roles = &self.typography.roles;
         let options = serde_json::json!({
-            "dark": self.settings.dark,
-            "font": self.settings.ui_font_family,
+            "dark": self.dark,
+            "zoom": self.typography.zoom,
+            "body": roles["chat.body"],
+            "h1": roles["chat.h1"],
+            "h2": roles["chat.h2"],
+            "h3": roles["chat.h3"],
+            "inlineCode": roles["code.inline"],
+            "blockCode": roles["code.block"],
+            "strongWeight": self.typography.weights.strong,
+            "faceWeightRange": format!("{} {}", settings::fonts::WEIGHT_RANGE.start(), settings::fonts::WEIGHT_RANGE.end()),
+            "bundledFaces": {
+                (settings::fonts::INTERFACE_FAMILY): "geist",
+                (settings::DEFAULT_FONT): "jetbrains-mono",
+            },
             "background": self.colors["background"],
             "foreground": self.colors["foreground"],
             "accent": self.colors["accent"],

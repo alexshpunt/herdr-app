@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
-import { workflow, machines, spaces, uiText, uiSize, uiPixels } from "herdr";
+import { typography, workflow, machines, spaces, uiText, uiSize, uiPixels } from "herdr";
 import { modelChoices, currentModelLabel } from "./models.js";
 
 const icon = name => `frame/settings/${name}.svg`;
@@ -8,7 +8,6 @@ const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
   .map(id => ({ id, name: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1) }));
 // Prompt line height and room for the mode row, caption, and field padding.
 const PROMPT_MIN_ROWS = 16;
-const PROMPT_LINE_HEIGHT = 20;
 const PROMPT_CHROME_HEIGHT = 108;
 const EDITOR_GAP = 10;
 const PROMPT_SCROLL_ITEM = 1;
@@ -304,7 +303,7 @@ export class WorkflowSettings {
     return h_flex().id(id).w_full().gap(uiSize(12)).items_center().px(uiSize(14)).py(uiSize(10))
       .rounded(uiSize(8)).border_1().border_color(t.border).bg(t.surface)
       .child(v_flex().flex_1().min_w(0).gap(uiSize(3))
-        .child(div().text_size(uiText.secondary).line_height(uiSize(17)).text_color(errorDetail === undefined ? t.foreground : t.blocked).child(message))
+        .child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(errorDetail === undefined ? t.foreground : t.blocked).child(message))
         .when(Boolean(errorDetail), el => el.child(this.caption(t, errorDetail))))
       .when(Boolean(action), el => el.child(action.flex_none()));
   }
@@ -322,7 +321,7 @@ export class WorkflowSettings {
       .on_click((_e, cx) => { if (!this.loading) this.edit(role, cx); }));
     return v_flex().w_full().gap(uiSize(10))
       .child(h_flex().w_full().justify_between().items_center().gap(uiSize(10))
-        .child(div().text_size(uiText.heading).font_semibold().text_color(t.foreground).child("Workflow"))
+        .child(div().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child("Workflow"))
         .child(this.button(t, "wf-add", "Add role", this.config && !this.loading ? (_e, cx) => this.edit(null, cx) : null)))
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model and thinking level to use for different kinds of work."))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
@@ -343,7 +342,7 @@ export class WorkflowSettings {
       v_flex().id("wf-system-prompt").w_full().gap(uiSize(6)).px(uiSize(16)).py(uiSize(10))
         .child(Textarea.new(this.prompt).w_full().p(uiSize(10)).rounded(uiSize(7)).border_1()
           .border_color(this.promptError ? t.blocked : this.promptFocused ? t.accent : t.border)
-          .bg(inactive ? t.surface : t.raised).text_size(uiText.body).line_height(uiSize(PROMPT_LINE_HEIGHT))
+          .bg(inactive ? t.surface : t.raised).text_size(uiText.body).line_height(typography("legacy.workflowPrompt").lineHeight)
           .text_color(inactive ? t.muted : t.foreground))
         .when(Boolean(this.promptError), el => el.child(div().id("wf-prompt-error").text_size(uiText.secondary)
           .text_color(t.blocked).child(this.promptError)))
@@ -376,7 +375,7 @@ export class WorkflowSettings {
     const header = v_flex().id("wf-editor").w_full().gap(uiSize(EDITOR_GAP))
       .child(h_flex().items_center().gap(uiSize(10))
         .child(this.button(t, "wf-back", "← Back", !this.busy && this.confirmation !== "discard" ? (_e, cx) => this.back(cx) : null))
-        .child(div().id("wf-editor-title").flex_1().min_w(0).truncate().text_size(uiText.heading).font_semibold().text_color(t.foreground).child(title))
+        .child(div().id("wf-editor-title").flex_1().min_w(0).truncate().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child(title))
         .child(save.flex_none()))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-save-error", this.error.message, null, this.error.detail ?? "")))
       .when(this.confirmation === "discard", el => el.child(this.notice(t, "wf-discard-confirmation", "Discard changes?",
@@ -413,7 +412,7 @@ export class WorkflowSettings {
 
   render(t, enabled, height, cx) {
     if (!this.draft) return [this.list(t, enabled)];
-    const rows = Math.max(1, Math.floor((height - uiPixels(PROMPT_CHROME_HEIGHT)) / uiPixels(PROMPT_LINE_HEIGHT)));
+    const rows = Math.max(1, Math.floor((height - uiPixels(PROMPT_CHROME_HEIGHT)) / typography("legacy.workflowPrompt").lineHeightDip));
     if (this.promptRows !== rows) {
       this.promptRows = rows;
       // Apply the native editor size after render. The display map counts soft-wrapped rows.
