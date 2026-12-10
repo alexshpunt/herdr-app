@@ -76,8 +76,16 @@ export default function(pi) {
     $null = Invoke-AppDo 'app.test_scale' @{factor=1.5}
     $null = Invoke-AppDo 'window.resize' @{width=$clientWidth; height=1100}
     Select-Fixture
-    # Loading a large synthetic history can take longer than an ordinary App command.
-    $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'} 120000
+    # The App can report an unknown outcome while a long-history switch is still in flight.
+    # Inspect the original terminal before continuing; never issue the switch again blindly.
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$smokePane; view='gui-v2'} 120000
+    } catch {
+        $switchError = "$_"
+        Save-Json 'notice-switch-error.json' @{error=$switchError; terminal=(Smoke-Record)}
+        try { $null = Save-StandShot 'notice-switch-unknown' } catch { }
+        if ($switchError -notmatch '"outcome"\s*:\s*"unknown"') { throw }
+    }
     $null = Wait-SmokeView 'gui-v2'
     $activity = Wait-For 'Activity viewport' {
         $matches = @((Invoke-AppDo 'ui.find' @{role='list'; label='Activity history'}).matches)
