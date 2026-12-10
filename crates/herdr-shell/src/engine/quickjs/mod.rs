@@ -1316,6 +1316,7 @@ pub(crate) mod exports {
         "h_virtual_list",
         "VirtualListScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -7588,6 +7589,7 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group
