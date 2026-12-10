@@ -2196,8 +2196,16 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&crate::settings::get().mod_settings().unwrap_or(Value::Null))))
-        .function("typography", |_| {
-            let value = serde_json::to_value(&*crate::ui_scale::typography()).map_err(|error| HostError::new(error.to_string()))?;
+        .function("typography", |args| {
+            let type_scale = crate::ui_scale::typography();
+            let value = match args.get(0) {
+                None => serde_json::to_value(&*type_scale),
+                Some(_) => match args.string(0)? {
+                    "weights" => serde_json::to_value(type_scale.weights),
+                    name => serde_json::to_value(type_scale.roles.get(name)
+                        .ok_or_else(|| HostError::new(format!("Unknown typography role: {name}")))?),
+                },
+            }.map_err(|error| HostError::new(error.to_string()))?;
             Ok(to_host(&value))
         })
         .async_record_function("fontSettings", move |a| {

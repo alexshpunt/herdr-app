@@ -6,7 +6,7 @@
 #
 #   stand.sh install                              copy these scripts into the stand home (WSL and Windows side)
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
-#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography); RUN_ID is lowercase letters,
+#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography | typography-recheck | smoke); RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
 #   stand.sh stop RUN_ID                          stop the run's desktop and fixture Core (for a run that was cut off)
 #
@@ -31,7 +31,7 @@ if [[ -n ${PI_NATIVE_WINDOWS_TMP:-} || -n ${PI_NATIVE_WSL_TMP:-} ]]; then
 fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 pd=${PI_NATIVE_DESKTOP_TOOL:-${PRIVATE_DESKTOP_SH:-/home/user/.pi/dev/pi/native-runner/scripts/private-desktop.sh}}
-files=(Stand.ps1 Fixture.ps1 worker.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js)
+files=(Stand.ps1 Fixture.ps1 worker.ps1 fixture-wsl.sh TypographyProbe.js TypographyObserver.js TypographyFrameControls.js)
 die() { echo "stand: $*" >&2; exit 64; }
 
 scenarios=()
@@ -56,6 +56,8 @@ check_installed() {
         cmp -s -- "$src/scenarios/$f.ps1" "$win/scripts/scenarios/$f.ps1" || die "installed scenario $f differs: run 'stand.sh install'"
         cmp -s -- "$src/scenarios/$f.provider.json" "$win/scripts/scenarios/$f.provider.json" && cmp -s -- "$src/scenarios/$f.provider.json" "$wslhome/scripts/scenarios/$f.provider.json" || die "installed provider $f differs: run 'stand.sh install'"
     done
+    diff -qr -- "$src/../../defaults/frame/settings" "$win/scripts/typography-settings" >/dev/null ||
+        die "the installed typography Settings specimen differs: run 'stand.sh install'"
 }
 
 cmd_install() {
@@ -70,6 +72,10 @@ cmd_install() {
         install -m 644 -- "$src/scenarios/$f.provider.json" "$win/scripts/scenarios/$f.provider.json"
         install -m 644 -- "$src/scenarios/$f.provider.json" "$wslhome/scripts/scenarios/$f.provider.json"
     done
+    local fixture_settings="$win/scripts/typography-settings"
+    # Owned stand path, replaced in full so removed modules cannot remain installed.
+    rm -rf -- "$fixture_settings"
+    cp -R -- "$src/../../defaults/frame/settings" "$fixture_settings"
     [[ -d ${HERDR_STAND_BUNDLES_DIR:-} ]] || die 'set HERDR_STAND_BUNDLES_DIR to the prepared Pi source bundles'
     for dest in "$wslhome/scripts" "$win/scripts"; do
         cp -r -- "$src/profile" "$src/provider" "$dest/"

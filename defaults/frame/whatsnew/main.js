@@ -2,7 +2,7 @@
 // release range; only entries shown in full here count as presented.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { theme, props, closeOverlay, presentUpdateNotes, updates, uiText, uiSize } from "herdr";
+import { typography, theme, props, closeOverlay, presentUpdateNotes, updates, uiText, uiSize } from "herdr";
 import { versionHeader, releaseItems } from "./release-notes.js";
 
 export default class WhatsNew extends View {
@@ -44,7 +44,7 @@ export default class WhatsNew extends View {
       })
       .child(h_flex().flex_none().h(uiSize(52)).cursor_grab().pl(uiSize(20)).pr(uiSize(12)).gap(uiSize(10)).items_center().border_b(1).border_color(t.border)
         .child(image("frame/welcome/herdr.png").w(uiSize(24)).h(uiSize(24)).rounded(uiSize(6)).flex_none())
-        .child(div().text_size(uiText.body).font_semibold().text_color(t.foreground).child("What's new in Herdr"))
+        .child(div().text_size(uiText.body).font_weight(typography("weights").label).text_color(t.foreground).child("What's new in Herdr"))
         .child(div().flex_1())
         .child(div().id("wn-close").size(uiSize(26)).rounded(uiSize(7)).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -59,7 +59,7 @@ export default class WhatsNew extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(div().pl(uiSize(6)).flex_1().text_size(uiText.secondary).text_color(t.dim).child("Something off or missing? Settings › Send feedback."))
         .child(h_flex().id("wn-done").h(uiSize(30)).px(uiSize(12)).items_center().rounded(uiSize(8)).cursor_pointer()
-          .text_size(uiText.body).font_medium().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
+          .text_size(uiText.body).font_weight(typography("weights").medium).bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
           .on_click(() => this.done()).child("Got it")));
   }
 }

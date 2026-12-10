@@ -1,6 +1,6 @@
 use gpui::{
-    App, Background, Bounds, FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign,
-    Window, point, px,
+    App, Background, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, Window,
+    point, px,
 };
 
 use super::{
@@ -247,7 +247,7 @@ impl PlotAxis {
 fn axis_text(label: &AxisText, origin: Point<Pixels>) -> Text {
     Text::new(label.text.clone(), origin, label.color)
         .font_size(label.font_size)
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(crate::theme_tokens::AXIS_WEIGHT)
         .align(label.align)
 }
 

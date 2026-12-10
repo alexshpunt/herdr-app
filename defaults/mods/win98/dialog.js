@@ -18,7 +18,7 @@ import {
   props, closeOverlay, run, shared, setShared, terminals, spaces, agents, updates, hc, layout, openOverlay, home, settings,
 } from "herdr";
 import {
-  C, ASSETS, FONT, DOS, unit, root, win, bevel, button, field, well, label, plain, icon, programIcon, sfx, perform, etch,
+  C, ASSETS, unit, root, retroText, retroBold, win, bevel, button, field, well, label, plain, icon, programIcon, sfx, perform, etch,
   scale, gradient, openDialog, dosPath, setApp,
 } from "./kit.js";
 import { userName } from "./taskbar.js";
@@ -119,11 +119,7 @@ export default class Dialog {
         .items_center()
         .justify_center()
         .child(
-          v_flex()
-            .items_center()
-            .font_family(DOS)
-            .text_size(u(32))
-            .line_height(`${u(40)}px`)
+          retroText(v_flex(), u, "legacy.win98Dos").items_center()
             .text_color("#ff9c00")
             .child("It's now safe to turn off")
             .child("your computer."),
@@ -135,15 +131,13 @@ export default class Dialog {
       .bg("#000000")
       .child(image(`${ASSETS}/img/splash.png`).absolute().top(0).left(0).size_full())
       .child(
-        div()
+        retroText(div(), u, "legacy.win98Splash")
           .absolute()
           .bottom(u(40))
           .left(0)
           .w_full()
           .flex()
           .justify_center()
-          .text_size(u(14))
-          .font_weight(700)
           .text_color(C.white)
           .child(msg),
       );
@@ -804,9 +798,9 @@ export default class Dialog {
               .items_end()
               .gap(u(6))
               .child(icon(u, "start", 32))
-              .child(div().text_size(u(22)).line_height(`${u(26)}px`).text_color(C.navy).child("Welcome to"))
-              .child(div().text_size(u(22)).line_height(`${u(26)}px`).font_weight(700).text_color(C.text).child("Herdr"))
-              .child(div().text_size(u(22)).line_height(`${u(26)}px`).text_color("#d07000").child("98")),
+              .child(retroText(div(), u, "legacy.win98Welcome").text_color(C.navy).child("Welcome to"))
+              .child(retroText(div(), u, "legacy.win98WelcomeTitle").text_color(C.text).child("Herdr"))
+              .child(retroText(div(), u, "legacy.win98Welcome").text_color("#d07000").child("98")),
           ),
       )
       .child(
@@ -819,7 +813,7 @@ export default class Dialog {
               .p(u(8))
               .gap(u(2))
               .bg("#000080")
-              .child(div().pb(u(4)).text_color("#ffff80").font_weight(700).child("CONTENTS"))
+              .child(retroBold(div()).pb(u(4)).text_color("#ffff80").child("CONTENTS"))
               .children(
                 items.map((x, i) =>
                   h_flex()
@@ -848,7 +842,7 @@ export default class Dialog {
               .p(u(14))
               .gap(u(10))
               .bg(C.white)
-              .child(div().text_size(u(16)).line_height(`${u(20)}px`).font_weight(700).text_color(C.navy).child(it.title))
+              .child(retroText(div(), u, "legacy.win98HelpTitle").text_color(C.navy).child(it.title))
               .child(v_flex().children(lines(it.text)))
               .child(div().flex_1())
               .child(h_flex().justify_end().child(this.btn(u, "go", it.go, () => {

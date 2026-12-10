@@ -100,6 +100,11 @@ mod tests {
             &format!("{origin}/assets/geist.ttf"),
             origin
         ));
+        assert!(allowed_request(
+            "GET",
+            &format!("{origin}/assets/jetbrains-mono.ttf"),
+            origin
+        ));
         assert!(allowed_request("GET", "data:image/png;base64,AA==", origin));
         assert!(allowed_request(
             "GET",

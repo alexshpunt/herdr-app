@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { shared, setShared } from "herdr";
-import { unit, root, C, bevel, button, win, icon, label, own, apps, setApp, openMenu, openDialog, sfx, ASSETS } from "./kit.js";
+import { unit, root, retroText, retroBold, C, bevel, button, win, icon, label, own, apps, setApp, openMenu, openDialog, sfx, ASSETS } from "./kit.js";
 
 const LEVELS = { beginner: [9, 9, 10], intermediate: [16, 16, 40], expert: [30, 16, 99] };
 const COLORS = [C.face, "#0000ff", "#008000", "#ff0000", "#000080", "#800000", "#008080", "#000000", "#808080"];
@@ -153,8 +153,8 @@ export default class Mines {
     if (lost && c.mark === 1 && !c.mine) content = art(u, "wrong");
     else if (c.mark === 1) content = art(u, "flag");
     else if (exposed && c.mine) content = art(u, "mine");
-    else if (!exposed && c.mark === 2) content = div().font_weight(700).child("?");
-    else if (c.open && c.n) content = div().font_family("Arial").font_weight(700).text_size(u(14)).line_height(`${u(14)}px`).text_color(this.options.color ? COLORS[c.n] : C.text).child(String(c.n));
+    else if (!exposed && c.mark === 2) content = retroBold(div()).child("?");
+    else if (c.open && c.n) content = retroText(div(), u, "legacy.win98MineNumber").text_color(this.options.color ? COLORS[c.n] : C.text).child(String(c.n));
     const down = this.held === i && c.mark !== 1 && !exposed;
     let cell = div().flex_none().w(u(16)).h(u(16)).flex().items_center().justify_center().bg(i === this.boom ? "#ff0000" : C.face);
     cell = cell.border_t(u(exposed || down ? 1 : 2)).border_l(u(exposed || down ? 1 : 2)).border_color(exposed || down ? C.shadow : C.hi)

@@ -150,7 +150,7 @@ impl AppWindow {
                 let (tab_id, close_id, menu_id, space_id) = (tab.id.clone(), tab.id.clone(), tab.id.clone(), space.id.clone());
                 div().id(SharedString::from(format!("editor-tab-{tab_id}")))
                     .relative().flex_none().flex().items_center().gap(crate::ui_scale::length(6.)).px(crate::ui_scale::length(8.)).h(crate::ui_scale::length(27.))
-                    .rounded(crate::ui_scale::length(5.)).text_size(crate::ui_scale::Text::Body.size())
+                    .rounded(crate::ui_scale::length(5.)).type_role("chrome.tab")
                     .text_color(if selected { c("foreground") } else { c("muted") })
                     .when(selected, |d| d.bg(c("raised")))
                     .hover(|d| d.bg(c("hover")))

@@ -405,12 +405,6 @@ fn validate_pi_label(label: &Value, args: &Value) -> Result<(), String> {
 }
 
 fn send_message<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> {
-    let state = record["status"]
-        .as_str()
-        .or_else(|| report(record)["state"].as_str());
-    if state == Some("blocked") {
-        return Err("The agent is waiting for the user. Do not bypass its question.".into());
-    }
     if pi_label(record).is_some_and(|label| label["startup"] == "interrupted") {
         return Err("The agent was interrupted during startup. Inspect its recovered session before resuming or closing it.".into());
     }
@@ -1496,7 +1490,7 @@ mod tests {
             assert!(!params.to_string().contains("private-token"));
         }
         r["status"]["state"] = "blocked".into();
-        assert!(send_params("remote/t1", &r, &args, None).is_err());
+        assert!(send_params("remote/t1", &r, &args, None).is_ok());
         r["status"]["state"] = "done".into();
         r["labels"]["herdr.pi"] = json!({"version":1,"pid":7,"session":"s1","startup":"started"})
             .to_string()

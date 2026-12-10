@@ -99,8 +99,24 @@ function boundTimeline(value) {
 
 /** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number}} collectPending */
 export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
-  let lastError, pendingQuestion, failed = false, aborted = false, startingTurn = false;
+  let lastError, prompt, failed = false, aborted = false, startingTurn = false;
   const tools = new Map();
+  const foregroundQuestions = () => [...tools.values()].flatMap(tool =>
+    tool.args?.background !== true && Array.isArray(tool.args?.questions) ? tool.args.questions : []);
+  const questionWait = () => [...tools.values()].some(tool => tool.name === 'wait_for_answers');
+  // A persistent ask is a custom UI with an outstanding question but no tool
+  // waiting on it. Other native dialogs remain modal even if a question is queued.
+  const backgroundQuestion = pending => (!prompt || prompt.kind === 'custom')
+    && pending.some(item => item.kind === 'question' && item.endedAt == null)
+    && !foregroundQuestions().length && !questionWait();
+  const currentQuestion = pending => {
+    const questions = foregroundQuestions();
+    if (!prompt && !questionWait() && !questions.length) return undefined;
+    if (backgroundQuestion(pending)) return undefined;
+    const title = clean(prompt?.title);
+    const heading = questions.some(question => clean(question.prompt) === title) ? undefined : title;
+    return clean([heading, ...questions.map(question => [question.prompt, ...(question.options ?? []).map(option => option.label)].filter(Boolean).join(' | '))].filter(Boolean).join(' | ')) || 'Answer the open Pi dialog.';
+  };
   const message = value => {
     if (value.role === 'assistant') {
       failed = value.stopReason === 'error';
@@ -120,14 +136,8 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
           tools.delete(event.toolCallId);
           if (event.isError) lastError = clean(textOf(event.result)) || 'Tool execution failed';
           break;
-        case 'ui_prompt_start': {
-          const questions = [...tools.values()].flatMap(tool => Array.isArray(tool.args?.questions) ? tool.args.questions : []);
-          const title = clean(event.title);
-          const heading = questions.some(question => clean(question.prompt) === title) ? undefined : title;
-          pendingQuestion = clean([heading, ...questions.map(question => [question.prompt, ...(question.options ?? []).map(option => option.label)].filter(Boolean).join(' | '))].filter(Boolean).join(' | ')) || 'Answer the open Pi dialog.';
-          break;
-        }
-        case 'ui_prompt_end': pendingQuestion = undefined; break;
+        case 'ui_prompt_start': prompt = event; break;
+        case 'ui_prompt_end': prompt = undefined; break;
         case 'agent_settled': tools.clear(); startingTurn = false; break;
       }
     },
@@ -158,6 +168,7 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         }
       }
       const { items: pending, omitted: pendingOmitted } = collectPending();
+      const pendingQuestion = currentQuestion(pending);
       const assignment = includeAssignment ? initialAssignment(branch) : undefined;
       const abortSource = startingTurn ? undefined : abortSourceOf(branch);
       return boundTimeline({ busy: !ctx.isIdle(), failed, aborted: aborted || !!abortSource, ...(abortSource && { abortSource }), pending, pendingOmitted, ...(assignment ? { assignment } : {}), ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });
