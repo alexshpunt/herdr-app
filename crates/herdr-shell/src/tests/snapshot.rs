@@ -528,6 +528,60 @@ fn a_cloned_snapshot_retires_its_callback_generation_only_after_the_last_clone(
     assert!(!runtime.live_callback_ids().contains(&callback));
 }
 
+const INTERRUPTED_ONCE: &str = r#"
+import { div, View } from "gpui-kit";
+export default class InterruptedOnce extends View {
+  init() { this.first = true; }
+  render() {
+    if (this.first) {
+      this.first = false;
+      while (true) {}
+    }
+    return div().child("recovered");
+  }
+}
+"#;
+
+const ALWAYS_INTERRUPTED: &str = r#"
+import { View } from "gpui-kit";
+export default class AlwaysInterrupted extends View {
+  render() { while (true) {} }
+}
+"#;
+
+#[gpui::test]
+fn an_interrupted_render_retries_once_and_recovers_without_external_activity(
+    cx: &mut TestAppContext,
+) {
+    let (runtime, mut context, view) = script_view(cx, INTERRUPTED_ONCE);
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    assert!(
+        view.read_with(&context, |view, _| view.is_dirty()),
+        "one retry must be scheduled"
+    );
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert!(snapshot_text(&mut context, &view).contains("recovered"));
+    assert_eq!(runtime.metrics().read().script_renders(), 2);
+}
+
+#[gpui::test]
+fn a_persistently_interrupted_render_stays_visible_without_a_retry_loop(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, ALWAYS_INTERRUPTED);
+    render_once(&mut context, &view);
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    let attempts = runtime.metrics().read().script_renders();
+    assert_eq!(attempts, 2);
+    for _ in 0..8 {
+        render_once(&mut context, &view);
+    }
+    assert_eq!(runtime.metrics().read().script_renders(), attempts);
+}
+
 #[gpui::test]
 fn a_failed_render_still_draws_the_interface_under_it(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, FLAKY);
