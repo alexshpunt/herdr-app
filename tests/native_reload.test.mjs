@@ -27,7 +27,8 @@ const modules = {
     export const setShared = (_key, value) => { host.lease = value; };
     export const theme = () => ({}), focused = () => null,
       nextCommand = () => {}, readTextFile = () => {}, writeTextFile = () => {},
-      listFolder = () => {}, appHome = () => '', exec = () => {};`,
+      listFolder = () => {}, appHome = () => '', exec = () => {},
+      uiText = {}, uiSize = value => value;`,
 };
 const hooks = registerHooks({
   resolve(specifier, context, next) {

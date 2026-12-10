@@ -6925,7 +6925,7 @@ export default class Panel extends View {
     let before = crate::engine::quickjs::task_count();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context.update(|window, cx| {
+    let view = context.update(|window, cx| {
         let policy = Rc::new(Policy::default());
         let (_scope, _) = crate::scope::enter_with_runtime(
             &runtime,
@@ -6946,6 +6946,7 @@ export default class Panel extends View {
         before + 1,
         "work started from init must reach the scheduler"
     );
+    drop(view);
 
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -12100,14 +12101,16 @@ export default class Sizes extends View {{
 
 #[gpui::test]
 fn item_sizes_accept_a_typed_array_far_past_the_general_bridge_limit(cx: &mut TestAppContext) {
-    // 200,000 rows of changing height: twenty times the general bridge limit,
-    // read from the buffer rather than element by element.
+    // 200,000 rows with varying heights: twenty times the general bridge limit,
+    // read from the buffer rather than element by element. Native fills avoid
+    // spending the render deadline on a JavaScript loop instead of the bridge.
     let tree = render_virtual_list_source(
         cx,
         "typed-sizes.js",
         r#"
     const sizes = new Float64Array(200000);
-    for (let index = 0; index < sizes.length; index++) sizes[index] = 20 + (index % 7);
+    sizes.fill(20);
+    sizes.fill(26, 100000);
     return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
 "#,
     )
