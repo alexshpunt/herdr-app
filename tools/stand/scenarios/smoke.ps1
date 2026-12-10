@@ -87,13 +87,18 @@ function Invoke-Scenario {
             '--provider','stand','--model',$realPi.model,'--thinking','off')}
     $script:targets.smoke = @{address=$created.address; tab="$peerName/tb-smoke"}
     Save-Json 'targets.json' $script:targets
-    $original = Wait-For 'real saved Pi ready' {
-        $record = Smoke-Record
-        if ($record.state -ceq 'live' -and $record.keep -and $record.labels.'herdr.pi') {
-            $pi = $record.labels.'herdr.pi' | ConvertFrom-Json
-            if ($pi.rpcCapable -eq 1 -and $pi.inspect -eq 1 -and $pi.session -ceq $realPi.session -and $pi.pid -eq $record.pid) { $record }
-        }
-    } 45
+    try {
+        $original = Wait-For 'real saved Pi ready' {
+            $record = Smoke-Record
+            if ($record.state -ceq 'live' -and $record.keep -and $record.labels.'herdr.pi') {
+                $pi = $record.labels.'herdr.pi' | ConvertFrom-Json
+                if ($pi.rpcCapable -eq 1 -and $pi.inspect -eq 1 -and $pi.session -ceq $realPi.session -and $pi.pid -eq $record.pid) { $record }
+            }
+        } 45
+    } finally {
+        Save-Json 'smoke-pi-record.json' (Smoke-Record)
+        try { Save-Json 'smoke-pi-screen.json' (Core-Json @('read',$created.address,'--lines','100')) } catch { Save-Json 'smoke-read-error.json' @{error="$_"} }
+    }
     $script:smokeOwner = $original.pid
     $started.Stop()
     $script:agentStartups = @(@{slot='smoke'; side='wsl'; seconds=$started.Elapsed.TotalSeconds})
