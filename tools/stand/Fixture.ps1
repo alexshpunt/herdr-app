@@ -295,6 +295,7 @@ function Prepare-Home([string]$phase) {
     foreach ($name in 'mods','layouts','themes','vendor','keys.json') {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $appHome -Recurse
     }
+    Copy-Item -LiteralPath (Join-Path $root 'snapshots/app-mods/mods/stereo-view') -Destination (Join-Path $appHome 'mods') -Recurse
     $settings = Read-Json (Join-Path $source 'settings.json')
     $appCore = if ($phase -eq 'smoke') { "$wslRoot/core/app-core" } else { $core }
     $appWsl = if ($phase -eq 'smoke') { $WslDistro } else { '' }

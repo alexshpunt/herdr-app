@@ -129,6 +129,12 @@ def create(root: Path, app_source: Path, app_revision: str, bundles: Path) -> No
         registrations.append(str(destination))
         manifest = json.loads((destination / 'package.json').read_text(encoding='utf-8'))
         curated[name] = {'revision': pins[name]['revision'], 'version': manifest.get('version')}
+    stereo = snapshots / 'ext' / 'pi-stereo-view' / STEREO_REVISION / 'revisions' / STEREO_REVISION
+    paste_revision = pins['pi-agent-paste']['revision']
+    paste = snapshots / 'ext' / 'pi-agent-paste' / paste_revision / 'revisions' / paste_revision
+    app_mods = snapshots / 'app-mods'
+    app_mods.mkdir()
+    run(['node', str(stereo / 'scripts/install-herdr-mod.mjs'), str(app_mods), '--paste', str(paste)], env=env, cwd=root)
     settings = {'packages': registrations, 'defaultProvider': 'stand', 'defaultModel': 'stand-model', 'defaultThinkingLevel': 'off'}
     (root / 'agent/settings.json').write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
     target_revisions = root / 'agent/pierdr-target-revisions'
