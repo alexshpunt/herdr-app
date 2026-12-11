@@ -2,7 +2,8 @@
 use super::rpc_recovery::{RendererGeneration, Target};
 use super::*;
 
-pub(super) use crate::commands::PANE_VIEW_TIMEOUT as TIMEOUT;
+#[cfg(test)]
+pub(super) use crate::commands::LEGACY_PANE_VIEW_TIMEOUT as TIMEOUT;
 pub(super) const SWITCHING_REASON: &str = "Wait for the current pane switch to finish.";
 
 type ViewReply = std::sync::mpsc::Sender<Value>;
@@ -29,6 +30,7 @@ pub(super) struct QueuedView {
 pub(super) struct Correlation {
     pub exact: bool,
     pub followup_id: Option<String>,
+    pub person: bool,
 }
 
 pub(super) struct Attempt {
@@ -40,6 +42,9 @@ pub(super) struct Attempt {
     exact: bool,
     gui_proof: bool,
     source_rpc: Option<(Target, Option<RendererGeneration>)>,
+    source_root: Option<u64>,
+    entry_acknowledged: bool,
+    pub(super) person: bool,
     writer: Option<Writer>,
     pub reply: Option<ViewReply>,
 }
@@ -94,6 +99,62 @@ fn reason(code: &str) -> (&str, &'static str) {
     (code, message)
 }
 
+/// Decode only known, non-secret handoff diagnostics from the helper.
+fn handoff_diagnostic(value: &Value) -> Option<String> {
+    if value["stage"] == "handoff" && value["reasonCode"] == "internal" {
+        return Some("Pi handoff: internal error. The switch may have completed; inspect the pane before retrying.".to_owned());
+    }
+    if value["stage"] != "startup" {
+        return None;
+    }
+    let detail = match value["reasonCode"].as_str()? {
+        "stalled" if value["seconds"] == 10 => "no Pi activity for 10 s",
+        "identity-lost" => "Pi process identity changed",
+        "exited" => "Pi process exited",
+        "unavailable" => "Pi process activity is unavailable",
+        "transport" => "connection to Pi was lost",
+        _ => return None,
+    };
+    Some(format!(
+        "Pi handoff startup: {detail}. The switch may have completed; inspect the pane before retrying."
+    ))
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::handoff_diagnostic;
+    use serde_json::json;
+
+    #[test]
+    fn startup_diagnostics_accept_only_known_codes_without_echoing_untrusted_fields() {
+        for code in [
+            "stalled",
+            "identity-lost",
+            "exited",
+            "unavailable",
+            "transport",
+        ] {
+            let response = json!({"outcome":"unknown", "stage":"startup", "reasonCode":code,
+                                  "seconds":10, "untrusted":"secret-fixture"});
+            let reason = handoff_diagnostic(&response).expect("known code");
+            assert!(!reason.contains("secret-fixture"));
+            assert!(reason.contains("inspect the pane"));
+        }
+        assert!(
+            handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"stalled", "seconds":9}))
+                .is_none()
+        );
+        assert!(
+            handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"secret-fixture"}))
+                .is_none()
+        );
+        assert!(
+            handoff_diagnostic(&json!({"stage":"secret-fixture", "reasonCode":"exited"})).is_none()
+        );
+        assert!(handoff_diagnostic(&json!({"stage":"handoff", "reasonCode":"internal"})).is_some());
+    }
+}
+
 fn attempt_id() -> String {
     format!(
         "{}-{}-{}",
@@ -134,12 +195,7 @@ impl QueuedView {
         if let Some(reply) = self.reply {
             let _ = reply.send(result);
         } else if self.person {
-            app.command_error(
-                "pane.view",
-                result["reason"].as_str().expect("fixed result reason"),
-                window,
-                cx,
-            );
+            app.show_command_failure("pane.view", &result, window, cx);
         }
     }
 }
@@ -251,6 +307,7 @@ impl AppWindow {
                             Correlation {
                                 exact: false,
                                 followup_id,
+                                person,
                             },
                             window,
                             cx,
@@ -268,7 +325,7 @@ impl AppWindow {
             if mode == "tui" && !self.pane_in_shown_tab(&pane) {
                 return self.refuse_view_attempt(&pane, &address, mode, "hidden-pane", cx);
             }
-            return self.request_rpc_return(pane, mode, recover, followup_id, window, cx);
+            return self.request_rpc_return(pane, mode, recover, followup_id, person, window, cx);
         }
         if recover {
             return self.fail("No current GUI v2 Pi in this pane.");
@@ -317,6 +374,7 @@ impl AppWindow {
                     Correlation {
                         exact: false,
                         followup_id: Some(id),
+                        person,
                     },
                     window,
                     cx,
@@ -346,7 +404,11 @@ impl AppWindow {
             &pane,
             &address,
             "gui-v2",
-            Correlation { exact, followup_id },
+            Correlation {
+                exact,
+                followup_id,
+                person,
+            },
             window,
             cx,
         ) else {
@@ -364,7 +426,7 @@ impl AppWindow {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Ok(value) = result {
-                    let completed = match value["outcome"].as_str() {
+                    match value["outcome"].as_str() {
                         Some("legacy-refused") => this.finish_legacy_view_refusal(
                             &pane,
                             &id,
@@ -383,24 +445,30 @@ impl AppWindow {
                         Some("failed") => {
                             this.finish_view_attempt(&pane, &id, "failed", None, window, cx)
                         }
+                        Some("unknown") => {
+                            this.observe_view_attempts(window, cx);
+                            let message = handoff_diagnostic(&value).unwrap_or_else(||
+                                "Pi handoff startup: unconfirmed transport. The switch may have completed; inspect the pane before retrying.".to_owned());
+                            tracing::warn!(reason = %message, "Pi view handoff unconfirmed");
+                            this.complete_view_attempt(&pane, &id, ("unknown", None), Some(&message), window, cx)
+                        }
+                        Some("switching") => {
+                            this.acknowledge_gui_entry(&pane, &id, window, cx);
+                            None
+                        }
                         // A source reservation or lost reply does not prove whether the destination attached.
                         _ => {
                             this.observe_view_attempts(window, cx);
                             None
                         }
                     };
-                    if person && let Some(result) = completed {
-                        this.show_command_failure("pane.view", &result, window, cx);
-                    }
                 } else {
                     // A transport failure can happen after the Pi committed the handoff.
                     // Finish promptly, but never report a refusal or retry automatically.
                     this.observe_view_attempts(window, cx);
-                    let completed =
-                        this.finish_view_attempt(&pane, &id, "unknown", None, window, cx);
-                    if person && let Some(result) = completed {
-                        this.show_command_failure("pane.view", &result, window, cx);
-                    }
+                    let message = "Pi handoff transport: connection or helper failed. The switch may have completed; inspect the pane before retrying.";
+                    tracing::warn!(stage = "transport", reason = message, "Pi view handoff unconfirmed");
+                    this.complete_view_attempt(&pane, &id, ("unknown", None), Some(message), window, cx);
                 }
             });
         })
@@ -676,16 +744,7 @@ impl AppWindow {
         if let Some(reply) = intent.reply {
             self.reply_to_pane_view(result, reply);
         } else if intent.person {
-            if result["outcome"] == "unknown" {
-                self.command_error(
-                    "pane.view",
-                    result["reason"].as_str().expect("unknown result reason"),
-                    window,
-                    cx,
-                );
-            } else {
-                self.show_command_failure("pane.view", &result, window, cx);
-            }
+            self.show_command_failure("pane.view", &result, window, cx);
         }
     }
     pub(super) fn refuse_view_attempt(
@@ -760,6 +819,12 @@ impl AppWindow {
             exact,
             gui_proof,
             source_rpc,
+            source_root: self
+                .live
+                .get(address)
+                .and_then(|record| record["pid"].as_u64()),
+            entry_acknowledged: false,
+            person: false,
             writer: self.view_writer(pane, address, &session, cx),
             reply: None,
         })
@@ -781,37 +846,57 @@ impl AppWindow {
             return None;
         }
         let id = correlation.followup_id.unwrap_or_else(attempt_id);
-        let Some(attempt) =
+        let supervised = correlation.exact
+            && (view != "gui-v2"
+                || self
+                    .live
+                    .get(address)
+                    .is_some_and(crate::agents::supports_handoff_liveness));
+        let Some(mut attempt) =
             self.view_attempt(id.clone(), pane, address, view, correlation.exact, cx)
         else {
             self.fail("The pane does not have a saved Pi session.");
             return None;
         };
-        let timeout = if view == "gui-v2"
-            && self
-                .live
-                .get(address)
-                .is_some_and(crate::agents::supports_handoff_liveness)
-        {
-            TIMEOUT
-        } else {
-            crate::commands::LEGACY_PANE_VIEW_TIMEOUT
-        };
+        attempt.person = correlation.person;
         self.pane_view_refusals.remove(pane);
         self.pane_view_attempts.insert(pane.to_owned(), attempt);
         self.reply = Some(json!({"outcome":"switching", "attemptId":id}));
-        let pane = pane.to_owned();
-        let watched = id.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(timeout).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.observe_view_attempts(window, cx);
-                this.finish_view_attempt(&pane, &watched, "unknown", None, window, cx);
-            });
-        })
-        .detach();
+        if !supervised {
+            // Old peers have no phase-specific liveness signal.
+            let pane = pane.to_owned();
+            let watched = id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::commands::LEGACY_PANE_VIEW_TIMEOUT)
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.observe_view_attempts(window, cx);
+                    this.finish_view_attempt(&pane, &watched, "unknown", None, window, cx);
+                });
+            })
+            .detach();
+        }
         self.publish_model(cx);
         Some(id)
+    }
+
+    pub(super) fn acknowledge_gui_entry(
+        &mut self,
+        pane: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(attempt) = self
+            .pane_view_attempts
+            .get_mut(pane)
+            .filter(|attempt| attempt.id == id)
+        {
+            attempt.entry_acknowledged = true;
+        }
+        // The snapshot may already show the destination or a lost source.
+        self.observe_view_attempts(window, cx);
     }
 
     pub(super) fn retire_view_attempt(
@@ -901,6 +986,12 @@ impl AppWindow {
             .remove(pane)
             .expect("matching attempt");
         let reply = attempt.reply.take();
+        // A synchronous completion is reported by the command caller (or replay).
+        let synchronous = self
+            .reply
+            .as_ref()
+            .is_some_and(|value| value["attemptId"] == id);
+        let notify_person = attempt.person && reply.is_none() && !synchronous;
         self.settle_queued_view(pane, &attempt, outcome, window, cx);
         let mut result = json!({"outcome":outcome, "attemptId":id, "view":attempt.view});
         if outcome == "refused" {
@@ -916,17 +1007,32 @@ impl AppWindow {
                 },
             );
         } else if outcome == "failed" {
-            result["reason"] = json!("Pi could not switch views. Check the pane before retrying.");
+            result["reason"] = json!(
+                "Pi handoff reported an error without further detail. Check the pane before retrying."
+            );
         } else if outcome == "unknown" {
             let message = if code == Some("legacy-renderer") {
                 "This Stereo View cannot confirm that GUI v2 mounted. Check the pane before retrying."
+            } else if code == Some("renderer-return-timeout") {
+                "Renderer did not confirm the return from GUI v2 within 30 s. The return may have completed; inspect the pane before retrying."
+            } else if code == Some("renderer-return-timeout-legacy") {
+                "Renderer did not confirm the return from GUI v2 within 8 s. The return may have completed; inspect the pane before retrying."
             } else {
                 "The switch was not confirmed. Inspect the pane before retrying."
             };
-            result["reason"] = json!(message);
+            result["reason"] = json!(legacy_reason.unwrap_or(message));
         }
+        // The requester may have disconnected while the handoff continued.
+        tracing::info!(
+            outcome,
+            view = result["view"].as_str().unwrap_or("unknown"),
+            "Pi view handoff finished"
+        );
         if let Some(reply) = reply {
             let _ = reply.send(result.clone());
+        }
+        if notify_person {
+            self.show_command_failure("pane.view", &result, window, cx);
         }
         // A preflight failure can finish synchronously before control takes the reply.
         if self
@@ -996,7 +1102,14 @@ impl AppWindow {
         if !self.view_identity(pane, attempt) {
             return Some(("unknown", None));
         }
-        let record = self.live.get(&attempt.address)?;
+        let Some(record) = self.live.get(&attempt.address) else {
+            // Live is a Core projection; a vanished acknowledged source cannot
+            // provide proof of the handoff's outcome.
+            return attempt.entry_acknowledged.then_some(("unknown", None));
+        };
+        if attempt.entry_acknowledged && entry_source_lost(record, attempt.source_root) {
+            return Some(("unknown", None));
+        }
         let target = self.rpc_recovery_target(pane);
         if let (Some(target), Some((source, renderer))) = (&target, &attempt.source_rpc) {
             // A real TUI destination may temporarily have no renderer while detaching.
@@ -1026,6 +1139,16 @@ impl AppWindow {
             },
         )
     }
+}
+
+// The source execs the supervisor in place. A missing Pi label is normal while
+// the destination loads history, but a lost/replaced root cannot publish its result.
+fn entry_source_lost(record: &Value, source_root: Option<u64>) -> bool {
+    record["state"] != "live"
+        || source_root.is_some_and(|pid| {
+            record["pid"].as_u64().is_some_and(|current| current != pid)
+                || record["exit_fallback_started"]["previous_pid"].as_u64() == Some(pid)
+        })
 }
 
 pub(super) fn exact_view_failed(record: &Value, id: &str) -> bool {
@@ -1106,6 +1229,9 @@ mod tests {
             exact: true,
             gui_proof: true,
             source_rpc: None,
+            source_root: Some(1),
+            entry_acknowledged: false,
+            person: false,
             writer: None,
             reply: None,
         }

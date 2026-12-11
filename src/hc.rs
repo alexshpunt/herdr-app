@@ -924,6 +924,9 @@ impl Core {
         let (tx, rx) = async_channel::unbounded();
         let stdin = StdinCredit::new(STDIN_WINDOW);
         let mut r = self.routes.lock().unwrap();
+        if r.closed {
+            bail!("machine.exec_stream: lost the core");
+        }
         for item in r.early.remove(&channel).unwrap_or_default() {
             let _ = tx.try_send(item);
         }
@@ -936,6 +939,11 @@ impl Core {
         if !bytes.is_empty() {
             self.send(channel, DATA, bytes);
         }
+    }
+
+    /// Close an exec stream's stdin after its input has been sent.
+    pub fn close_input(&self, channel: u32) {
+        self.send(channel, DATA, &[]);
     }
 
     /// Terminal-engine replies are not typing. Older paths require legacy DATA.
@@ -1046,6 +1054,47 @@ pub fn test_rpc_with_hello(hello: Value, mut handle: impl FnMut(&Value) -> Resul
         }
     });
     Arc::new(Core { hello, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(child), lost })
+}
+
+/// A framed exec-stream peer for tests of stdin, stdout and close ordering.
+#[cfg(test)]
+pub fn test_exec_stream(output: Vec<u8>) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (input_tx, input_rx) = mpsc::channel();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let routes = Arc::new(Mutex::new(Routes::default()));
+    let peer = routes.clone();
+    std::thread::spawn(move || {
+        let _lost = lost_tx;
+        let mut input = Vec::new();
+        while let Ok(frame) = frames.recv() {
+            let (channel, kind, payload) = read_frame(&mut frame.as_slice()).unwrap();
+            if channel == 0 {
+                let request: Value = serde_json::from_slice(&payload).unwrap();
+                assert_eq!(request["method"], "machine.exec_stream");
+                if let Some(reply) = peer.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()) {
+                    let _ = reply.send(Ok(json!({"channel":9})));
+                }
+            } else if channel == 9 && kind == DATA && !payload.is_empty() {
+                input.extend(payload);
+            } else if channel == 9 && kind == DATA {
+                let _ = input_tx.send(input.clone());
+                let mut routes = peer.lock().unwrap();
+                let events = [Stream::Data(output.clone()), Stream::Closed(json!({"code":0}))];
+                for event in events {
+                    if let Some(tx) = routes.streams.get(&channel) {
+                        let _ = tx.try_send(event);
+                    } else {
+                        routes.early.entry(channel).or_default().push(event);
+                    }
+                }
+            }
+        }
+    });
+    (Arc::new(Core { hello: json!({"features":["exec_stream"]}), writer, routes,
+        next_id: AtomicU64::new(1), child: Mutex::new(child), lost }), input_rx)
 }
 
 #[cfg(test)]

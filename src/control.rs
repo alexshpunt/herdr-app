@@ -23,8 +23,6 @@ fn request_timeout(cmd: &Value) -> Duration {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
-        // A queued request waits for its predecessor, then gets its own verification window.
-        _ if is_pane_view_command(cmd) => return crate::commands::PANE_VIEW_TIMEOUT * 2 + Duration::from_secs(6),
         // Test input waits a frame per event and up to its own settle time.
         Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
@@ -57,7 +55,7 @@ mod request_timeout_tests {
         assert_eq!(request_timeout(&json!({"do":"agent.restore"})), Duration::from_secs(90));
         assert_eq!(request_timeout(&json!({"do":"agent.parked"})), Duration::from_secs(30));
         for command in ["pane.view", "pane.view:toggle"] {
-            assert_eq!(request_timeout(&json!({"do":command})), Duration::from_secs(426));
+            assert!(is_pane_view_command(&json!({"do":command})));
         }
         assert_eq!(
             request_timeout(&json!({"do":"workflow.get"})),
@@ -113,14 +111,21 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
             if cmd["do"] == "agent.send" {
                 cmd["_agent_deadline"] = json!(crate::agents::now_ms().saturating_add(timeout.as_millis() as u64).saturating_sub(5_000));
             }
+            let view_command = is_pane_view_command(&cmd);
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control {
                 cmd,
                 reply: reply_tx,
             });
-            reply_rx
-                .recv_timeout(timeout)
-                .unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            // A view handoff is supervised by phase-specific liveness, not a
+            // wall clock: a healthy history transfer may take any duration.
+            // A disconnected caller leaves this waiter until the handoff settles;
+            // EOF alone cannot distinguish a disconnect from a write half-close.
+            if view_command {
+                reply_rx.recv().unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            } else {
+                reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            }
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };
@@ -201,9 +206,9 @@ pub fn client(args: &[String]) -> i32 {
         }
         Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
     };
-    let _ = stream.set_read_timeout(Some(
-        request_timeout(&cmd).max(Duration::from_secs(30)) + Duration::from_secs(5),
-    ));
+    let timeout = (!is_pane_view_command(&cmd))
+        .then(|| request_timeout(&cmd).max(Duration::from_secs(30)) + Duration::from_secs(5));
+    let _ = stream.set_read_timeout(timeout);
     let mut line = String::new();
     if stream.write_all(format!("{cmd}\n").as_bytes()).is_err()
         || BufReader::new(&stream).read_line(&mut line).is_err()

@@ -71,7 +71,7 @@ export default class Probe extends View {
     let point_in_b = view.update(cx, |this, _| {
         let bounds = this.bounds.borrow()["b"];
         gpui::point(
-            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.x + bounds.size.width * 0.5,
             bounds.origin.y + bounds.size.height - gpui::px(10.0),
         )
     });
@@ -507,6 +507,27 @@ export default class Probe extends View {
         assert!(!this.pane_view_attempts.contains_key("pane"), "the old renderer cannot confirm GUI v2");
     });
     cx.run_until_parked();
+    // Replaying a person request to an already-mounted legacy renderer cannot
+    // confirm the destination synchronously and must not report a failure.
+    let count = view.update_in(cx, |this, window, cx| {
+        let parent = this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+            exact: false, followup_id: None, person: false,
+        }, window, cx).unwrap();
+        this.reply.take();
+        let queued = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), true, window, cx);
+        assert_eq!(queued["outcome"], "queued");
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &parent, "refused", Some("busy"), window, cx);
+        count
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, _, _| {
+        assert_eq!(this.overlays.len(), count + 1);
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "pane.view unconfirmed");
+        assert_eq!(notice["body"], "This Stereo View cannot confirm that GUI v2 mounted. Check the pane before retrying.");
+    });
+
     view.update_in(cx, |this, window, cx| {
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result["outcome"], "switching", "{result}");
@@ -576,7 +597,7 @@ export default class Stereo extends View {
     let (entry_reply, entry_result) = mpsc::channel();
     let start = |this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
         this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
-            exact: true, followup_id: None,
+            exact: true, followup_id: None, person: false,
         }, window, cx).unwrap()
     };
     let (entry, gui) = view.update_in(cx, |this, window, cx| {
@@ -745,7 +766,192 @@ export default class Stereo extends View {
         assert_ne!(result["attemptId"], entry);
         assert_eq!(target(cx), None);
     }
+    // The source execs the supervisor in place. A missing Pi label is normal
+    // during history loading, but a Core fallback proves that root was lost.
+    for loss in ["removed", "finished", "replaced", "fallback"] {
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            entry
+        });
+        let queued = request(cx, "tui");
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        view.update_in(cx, |this, window, cx| {
+            let record = this.live.get_mut("t1").unwrap();
+            record["labels"].as_object_mut().unwrap().remove("herdr.pi");
+            this.observe_view_attempts(window, cx);
+            assert!(this.pane_view_attempts.contains_key("pane"), "missing label alone is not loss");
+            if loss == "removed" {
+                this.live.remove("t1");
+            } else {
+                let record = this.live.get_mut("t1").unwrap();
+                match loss {
+                    "finished" => record["state"] = json!("finished"),
+                    "replaced" => record["pid"] = json!(19),
+                    "fallback" => record["exit_fallback_started"] = json!({"previous_pid":17}),
+                    _ => unreachable!(),
+                }
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        let outcome = result.try_recv().expect("lost source settles the request");
+        assert_eq!(outcome["attemptId"], entry);
+        assert_eq!(outcome["outcome"], "unknown");
+        let deferred = queued.try_recv().expect("queued request settles without retry");
+        assert_eq!(deferred["outcome"], "unknown");
+        assert_eq!(deferred["view"], "tui");
+        assert_eq!(target(cx), None);
+        assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    // A queued person request cancelled after an uncertain parent reports its
+    // own uncertainty once; the helper-owned parent does not notify the person.
+    let count = view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        this.reply.take();
+        let queued = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), true, window, cx);
+        assert_eq!(queued["outcome"], "queued");
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+        count
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, _, _| {
+        assert_eq!(this.overlays.len(), count + 1);
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "pane.view unconfirmed");
+        assert_eq!(notice["body"], "The switch was not confirmed for this Pi. Check the pane before retrying.");
+    });
+
+    // Observer and timer completions must notify the person, not only helper replies.
+    view.update_in(cx, |this, window, cx| {
+        for by_observer in [true, false] {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            this.reply.take();
+            this.pane_view_attempts.get_mut("pane").unwrap().person = true;
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            let count = this.overlays.len();
+            if by_observer {
+                this.live.remove("t1");
+                this.observe_view_attempts(window, cx);
+            } else {
+                this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+            }
+            assert_eq!(this.overlays.len(), count + 1);
+            this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+            assert_eq!(this.overlays.len(), count + 1, "late replies do not notify twice");
+        }
+    });
+
+    // Person-triggered startup and transport uncertainty must remain visible.
+    view.update_in(cx, |this, window, cx| {
+        for reason in ["startup stalled", "transport lost"] {
+            let count = this.overlays.len();
+            let outcome = json!({"outcome":"unknown", "reason":reason});
+            this.show_command_failure("pane.view", &outcome, window, cx);
+            assert_eq!(this.overlays.len(), count + 1);
+            let overlay = this.overlays.last().unwrap();
+            assert_eq!(this.copies[&overlay.slot].inst.props["body"], reason);
+            assert_eq!(this.copies[&overlay.slot].inst.props["title"], "pane.view unconfirmed");
+        }
+    });
+
+    // A caller can disappear while the handoff continues. Its outcome must
+    // still reach the App log even though the reply has no receiver.
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let output = captured.clone();
+    let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
+        .with_writer(move || LogWriter(output.clone())).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        let result = this.reply.take().unwrap();
+        let (reply, receiver) = mpsc::channel();
+        this.reply_to_pane_view(result, reply);
+        drop(receiver);
+        this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+    });
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("Pi view handoff finished") && log.contains("unknown"), "{log}");
     assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+
+    // Person-originated RPC returns notify on asynchronous failure; helper
+    // requests deliver results without opening a person-facing overlay.
+    for person in [true, false] {
+        view.update_in(cx, |this, window, cx| {
+            // These scenarios reuse a synthetic GUI route. The previous synthetic
+            // return (or direct completion below) does not drive recovery's normal
+            // lifecycle, so discard that route's recovery state between cases.
+            this.rpc_recovery.remove("pane");
+            this.live.insert("t1".into(), gui.clone());
+            this.sync(window, cx);
+            let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), person, window, cx);
+            assert_eq!(result["outcome"], "switching", "{result}");
+            let id = result["attemptId"].as_str().unwrap();
+            assert_eq!(this.pane_view_attempts["pane"].person, person);
+            let count = this.overlays.len();
+            this.finish_view_attempt("pane", id, "unknown", Some("renderer-return-timeout"), window, cx);
+            assert_eq!(this.overlays.len(), count + usize::from(person));
+            // Directly finishing the attempt above bypasses recovery cleanup.
+            this.rpc_recovery.remove("pane");
+        });
+    }
+
+    // A synchronous result belongs to the command caller, not the attempt's
+    // asynchronous notification path.
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let id = this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
+            exact: true, followup_id: None, person: true,
+        }, window, cx).unwrap();
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &id, "refused", Some("unavailable"), window, cx);
+        assert_eq!(this.overlays.len(), count);
+        let result = this.reply.take().unwrap();
+        this.show_command_failure("pane.view", &result, window, cx);
+        assert_eq!(this.overlays.len(), count + 1);
+    });
+
+    // A person request queued during GUI entry retains its origin on replay.
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        this.reply.take();
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), true, window, cx);
+        assert_eq!(result["outcome"], "queued");
+        let mut mounted = gui.clone();
+        mounted["labels"]["herdr.rpc.attempt"] = json!(entry);
+        this.live.insert("t1".into(), mounted);
+        this.sync(window, cx);
+        let copy = &this.copies["pane#view"];
+        let script = copy.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        let generation = script.read(cx).application_generation_id();
+        this.run_from_copy(copy.id, generation, "pane.view_result", json!({"outcome":"ready", "connected":true}), window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let attempt = &this.pane_view_attempts["pane"];
+        assert!(attempt.person, "replayed attempt retains the person origin");
+        let id = attempt.id.clone();
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &id, "unknown", Some("renderer-return-timeout"), window, cx);
+        assert_eq!(this.overlays.len(), count + 1);
+    });
 }
 
 #[test]

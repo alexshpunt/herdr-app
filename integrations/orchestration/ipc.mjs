@@ -97,13 +97,7 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
       }
       if (request.op !== undefined) { send({ error: 'Unsupported Pi request operation' }); return; }
       if (request.action === 'pane-rpc') {
-        if (request.handoffLiveness === 1) {
-          // This is a hard limit, not a socket-idle timer: client traffic must
-          // not keep an abandoned handoff alive indefinitely.
-          client.setTimeout(0);
-          const cap = setTimeout(() => client.destroy(), 90_000);
-          client.once('close', () => clearTimeout(cap));
-        }
+        if (request.handoffLiveness === 1) client.setTimeout(0);
         // Keep reading EOF even while the message handler is running. Additional
         // bytes are ignored by the processing guard above.
         client.resume();
@@ -118,7 +112,7 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
         } catch (error) {
           if (request.resultVersion === 3) {
             const code = handoffRefusalCode(error);
-            send(code ? { outcome: 'refused', code } : { outcome: 'failed' });
+            send(code ? { outcome: 'refused', code } : { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
           } else {
             send({ error: error instanceof Error ? error.message : String(error) });
           }
@@ -201,12 +195,21 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
   };
 }
 
+/** A known local handoff failure; never expose raw socket or process data. */
+export class HandoffTransportError extends Error {
+  constructor(reasonCode) {
+    super('Pi handoff startup was not confirmed');
+    this.reasonCode = ['stalled', 'identity-lost', 'exited', 'unavailable', 'transport'].includes(reasonCode) ? reasonCode : 'transport';
+  }
+}
+
+const handoffReason = state => ({ idle: 'stalled', reused: 'identity-lost', exited: 'exited', unavailable: 'unavailable' }[state] ?? 'transport');
 export async function requestAgentMessage({ socket, token }, request, { handoffLiveness = false } = {}) {
-  // The target PID must be observable before enabling the extended budget.
-  // Windows and inaccessible procfs keep the existing fixed idle timeout.
+  // Only opt-in Linux handoffs have a process identity we can supervise.
+  // Older peers and Windows retain their existing idle timeout.
   const baseline = handoffLiveness && request.action === 'pane-rpc' && process.platform === 'linux'
     ? await sampleLinuxProcess(request.pid) : undefined;
-  if (baseline?.state === 'exited') throw new Error('The Pi exited before the handoff; inspect the pane');
+  if (baseline && baseline.state !== 'live') throw new HandoffTransportError(handoffReason(baseline.state));
   const monitored = baseline?.state === 'live';
   const { handoffLiveness: _ignored, ...withoutLiveness } = request;
   const packet = monitored ? { ...withoutLiveness, handoffLiveness: 1 } : withoutLiveness;
@@ -217,7 +220,7 @@ export async function requestAgentMessage({ socket, token }, request, { handoffL
     client.setEncoding('utf8');
     if (monitored) {
       watchdog = supervisePiHandoff({ baseline, now: () => performance.now(),
-        sample: () => sampleLinuxProcess(request.pid), onTimeout: () => client.destroy(unconfirmed()) });
+        sample: () => sampleLinuxProcess(request.pid), onTimeout: reason => client.destroy(new HandoffTransportError(handoffReason(reason))) });
     } else client.setTimeout(timeout, () => client.destroy(unconfirmed()));
     client.once('close', () => { watchdog?.stop(); reject(unconfirmed()); });
     client.on('error', reject);

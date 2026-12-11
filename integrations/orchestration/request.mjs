@@ -6,8 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { connect } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { MESSAGE_LIMIT, isOwnershipReply, matchesOwnershipRecipient, requestAgentMessage } from './ipc.mjs';
+import { HandoffTransportError, MESSAGE_LIMIT, isOwnershipReply, matchesOwnershipRecipient, requestAgentMessage } from './ipc.mjs';
 import { rpcChildOf } from './rpc-owner.mjs';
+import { STARTUP_IDLE_MS } from './pi-watchdog.mjs';
 
 export function reachable(record, pid, session) {
   let label;
@@ -49,6 +50,11 @@ function stopViaBroker(record, identity) {
   });
 }
 
+export function handoffUnknown(error) {
+  const reasonCode = error instanceof HandoffTransportError ? error.reasonCode : 'transport';
+  return { outcome: 'unknown', stage: 'startup', reasonCode, ...(reasonCode === 'stalled' && { seconds: STARTUP_IDLE_MS / 1000 }) };
+}
+
 async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc', appAddress]) {
   const pid = Number(rawPid);
   if (!terminal || !Number.isSafeInteger(pid) || pid <= 0 || !session) throw new Error('A Pi message needs an exact terminal, PID and session');
@@ -60,6 +66,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   const reading = envelope.action === 'inspect' || envelope.action === 'history';
   const renaming = envelope.action === 'rename';
   const handingOff = envelope.action === 'pane-rpc';
+  const sendUnknown = error => process.stdout.write(`${JSON.stringify(handoffUnknown(error))}\n`);
   const stopping = envelope.action === 'rpc-stop';
   const followUp = envelope.action === 'rpc-send';
   const ownership = envelope.action === 'ownership-event';
@@ -70,6 +77,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   let record;
   try { record = JSON.parse(execFileSync(hc, ['get', terminal, '--json'], { encoding: 'utf8', timeout: 5000, windowsHide: true })); }
   catch {
+    if (handingOff && envelope.resultVersion === 3) { sendUnknown(new HandoffTransportError('unavailable')); return; }
     if (ownership) throw new Error('Cannot verify the ownership recipient Pi');
     throw new Error(renaming ? 'Cannot verify the target Pi; the session was not renamed' : 'Cannot verify the target Pi; no message was submitted');
   }
@@ -94,6 +102,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
     return;
   }
   if (!route || (renaming && (record.address !== terminal || route.rename !== 1))) {
+    if (handingOff && envelope.resultVersion === 3) { sendUnknown(new HandoffTransportError('identity-lost')); return; }
     throw new Error(renaming ? 'The Pi identity or rename route changed; reopen Rename or reload Pi' : 'The Pi identity or message route changed; inspect the agent and reload Pi');
   }
   if (followUp && (!rpcChildOf(record, route, pid, session) || route.rpcSend !== 1)) {
@@ -112,14 +121,20 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   try { result = await requestAgentMessage(route, request, {
     handoffLiveness: handingOff && envelope.handoffLiveness === 1 && route.handoffLiveness === 1,
   }); }
-  catch { throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending'); }
+  catch (error) {
+    if (handingOff && envelope.resultVersion === 3) {
+      sendUnknown(error);
+      return;
+    }
+    throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending');
+  }
   const outcome = handingOff ? 'switching' : renaming ? 'renamed' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
-  // Only a reply from Pi can be a refusal; route or transport failures still exit nonzero.
+  // A local transport failure is unknown, never a Pi refusal: the fence may have committed.
   if (handingOff && envelope.resultVersion === 3 && typeof result?.error === 'string') {
     process.stdout.write(`${JSON.stringify({ outcome: 'legacy-refused', reason: result.error })}\n`);
     return;
   }
-  const typedHandoffError = handingOff && envelope.resultVersion === 3 && ['refused', 'failed'].includes(result?.outcome);
+  const typedHandoffError = handingOff && envelope.resultVersion === 3 && ['refused', 'failed', 'unknown'].includes(result?.outcome);
   if (result?.outcome !== outcome && !typedHandoffError) throw new Error(result?.error || 'The Pi session did not confirm the request');
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

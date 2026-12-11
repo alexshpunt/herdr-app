@@ -470,10 +470,50 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
 pub(crate) fn supports_handoff_liveness(record: &Value) -> bool {
     current_pi(record) && pi_label(record).is_some_and(|label| label["handoffLiveness"] == 1)
 }
+/// A handoff can take arbitrarily long while its own startup watchdog reports
+/// activity. Unlike machine.exec, this stream has no total process deadline.
+fn handoff_stream(core: &Core, params: &Value) -> Result<Value, String> {
+    let argv: Vec<String> = serde_json::from_value(params["argv"].clone())
+        .map_err(|_| "Pi handoff transport: invalid helper arguments")?;
+    let input = base64::engine::general_purpose::STANDARD
+        .decode(params["input"].as_str().unwrap_or_default())
+        .map_err(|_| "Pi handoff transport: invalid helper input")?;
+    let started = core.exec_stream(argv, None, params["on"].as_str())
+        .map_err(|_| "Pi handoff transport: unable to start helper")?;
+    let channel = started.channel;
+    // exec_params bounds input below the stream's initial 256 KiB credit.
+    for chunk in input.chunks(64 * 1024) {
+        core.input(channel, chunk);
+    }
+    core.close_input(channel);
+    let mut output = Vec::new();
+    let answer = loop {
+        match started.stream.recv_blocking() {
+            Ok(crate::hc::Stream::Data(bytes)) => {
+                core.credit(channel, bytes.len());
+                if output.len() + bytes.len() > 128 * 1024 {
+                    break Err("Pi handoff transport: helper reply exceeds its bound".into());
+                }
+                output.extend_from_slice(&bytes);
+            }
+            Ok(crate::hc::Stream::Closed(reason)) if reason["code"] == 0 => {
+                break serde_json::from_slice::<Value>(&output)
+                    .map_err(|_| "Pi handoff transport: invalid helper reply".into());
+            }
+            Ok(crate::hc::Stream::Closed(_)) => break Err("Pi handoff transport: helper exited without a reply".into()),
+            Ok(crate::hc::Stream::Lost) | Err(_) => break Err("Pi handoff transport: connection lost".into()),
+            Ok(crate::hc::Stream::InputRejected(_)) => break Err("Pi handoff transport: helper input rejected".into()),
+        }
+    };
+    core.detach(channel);
+    answer
+}
+
 pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
     let ownership_event = envelope["action"] == "ownership-event";
     let rpc_send = envelope["action"] == "rpc-send";
+    let rpc_stop = envelope["action"] == "rpc-stop";
     let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else if rpc_send { "rpcSend" } else { "inspect" };
     if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
         let reason = if renaming { "Pi rename is unavailable; reload this Pi with Herdr Workflow enabled" }
@@ -502,9 +542,13 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelop
     } else {
         None
     };
-    // Route lookup can take five seconds before the 90-second IPC watchdog starts.
-    let seconds = if handoff_liveness { 100 } else if ownership_event { 12 } else if renaming || rpc_send || handing_off || envelope["action"] == "rpc-stop" { 15 } else { 5 };
     let mut params = exec_params(address, record, envelope, current_helper.as_deref())?;
+    if handoff_liveness && core.supports("exec_stream") {
+        return handoff_stream(core, &params);
+    }
+    // Older cores lack streams. Their bounded exec has a 600-second ceiling;
+    // this fallback cannot promise unlimited progress across that transport.
+    let seconds = if handoff_liveness { 600 } else if ownership_event { 12 } else if renaming || rpc_send || handing_off || rpc_stop { 15 } else { 5 };
     params["timeout"] = json!(seconds);
     let unconfirmed = "Pi did not confirm the rename; check the session name before retrying";
     let observed = core
@@ -951,6 +995,17 @@ mod tests {
     }
 
     #[test]
+    fn handoff_stream_sends_input_then_reads_the_correlated_helper_result() {
+        let response = json!({"outcome":"unknown", "stage":"startup", "reasonCode":"stalled", "seconds":10});
+        let (core, received) = crate::hc::test_exec_stream(response.to_string().into_bytes());
+        let input = br#"{"action":"pane-rpc","resultVersion":3}"#;
+        let params = json!({"argv":["node", "request.mjs"],
+                            "input":base64::engine::general_purpose::STANDARD.encode(input)});
+        assert_eq!(handoff_stream(&core, &params).unwrap(), response);
+        assert_eq!(received.recv().unwrap(), input);
+    }
+
+    #[test]
     fn pane_handoff_uses_the_installed_helper_for_a_pinned_pi_route() {
         let machine = "pane-handoff-pinned-pi";
         let address = format!("{machine}/t1");
@@ -995,7 +1050,7 @@ mod tests {
         pi["labels"]["herdr.pi"] = label.to_string().into();
         assert_eq!(pi_request(&core, &address, &pi, envelope.clone()).unwrap(), reply);
         let sent = received.try_recv().unwrap();
-        assert_eq!(sent["timeout"], 100);
+        assert_eq!(sent["timeout"], 600, "older cores have a 600-second exec ceiling");
         let input = base64::engine::general_purpose::STANDARD.decode(sent["input"].as_str().unwrap()).unwrap();
         let mut expected = envelope;
         expected["handoffLiveness"] = json!(1);

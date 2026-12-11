@@ -166,28 +166,79 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'no'
     Smoke-Assert 'saved-history-before-turn' $true
 
+    # Reproduce the first switch after restarting while the TUI is active.
+    $null = Stop-StandApp
+    $null = Start-FixtureApp 'smoke-tui-restart'
+    Select-Fixture
+    $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-restart' 'Saved history marker'
+    Smoke-Assert 'tui-history-after-app-restart' $true
+
+    $timings = [ordered]@{}
     Save-SmokeSwitchSnapshot 'smoke-before-gui'
+    $leg = [Diagnostics.Stopwatch]::StartNew()
     try {
         $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
         $gui = Wait-SmokeView 'gui-v2'
+        $timings.tuiRestartGuiViewSeconds = $leg.Elapsed.TotalSeconds
+        Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+        $timings.tuiRestartGuiRenderedSeconds = $leg.Elapsed.TotalSeconds
     } catch {
         Save-SmokeSwitchSnapshot 'smoke-gui-failed'
         throw
+    } finally {
+        $leg.Stop()
+        Save-Json 'smoke-switch-timings.json' $timings
     }
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
-    Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+
+    $leg = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+        $null = Wait-SmokeView 'tui'
+        $timings.tuiRestartReturnViewSeconds = $leg.Elapsed.TotalSeconds
+        Wait-SmokeRendered 'smoke-tui-after-first-gui' 'Saved history marker'
+        $timings.tuiRestartReturnRenderedSeconds = $leg.Elapsed.TotalSeconds
+    } catch {
+        Save-SmokeSwitchSnapshot 'smoke-first-return-failed'
+        throw
+    } finally {
+        $leg.Stop()
+        Save-Json 'smoke-switch-timings.json' $timings
+    }
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-before-restart' 'Saved history marker'
     $null = Stop-StandApp
     $null = Start-FixtureApp 'smoke-restart'
     Select-Fixture
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-restart' 'Saved history marker'
     Smoke-Assert 'gui-history-after-app-restart' $true
-    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
-    $null = Wait-SmokeView 'tui'
+    # Retain the GUI-restart measurements alongside the TUI-restart legs.
+    $leg = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+        $null = Wait-SmokeView 'tui'
+        $timings.tuiViewSeconds = $leg.Elapsed.TotalSeconds
+        Wait-SmokeRendered 'smoke-tui-after-restart' 'Saved history marker'
+        $timings.tuiRenderedSeconds = $leg.Elapsed.TotalSeconds
+    } finally {
+        $leg.Stop()
+        Save-Json 'smoke-switch-timings.json' $timings
+    }
     Save-SmokeSwitchSnapshot 'smoke-after-return-tui'
-    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
-    $null = Wait-SmokeView 'gui-v2'
-    Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
+    $leg = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+        $null = Wait-SmokeView 'gui-v2'
+        $timings.guiViewSeconds = $leg.Elapsed.TotalSeconds
+        Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
+        $timings.guiRenderedSeconds = $leg.Elapsed.TotalSeconds
+    } finally {
+        $leg.Stop()
+        Save-Json 'smoke-switch-timings.json' $timings
+    }
     Smoke-Assert 'gui-history-after-reswitch' $true
     Send-SmokePrompt
     Wait-SmokeRendered 'smoke-gui-reply' 'reply confirmed'

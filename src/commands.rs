@@ -4,9 +4,6 @@
 
 use serde_json::{json, Value};
 
-/// Maximum verification budget for one managed pane switch, excluding any predecessor.
-/// The control connection allows two budgets because a view selection can be queued.
-pub(crate) const PANE_VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(210);
 /// Older Pi integrations retain their existing shorter attempt budget.
 pub(crate) const LEGACY_PANE_VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(44);
 

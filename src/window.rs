@@ -4146,6 +4146,12 @@ impl AppWindow {
     }
 
     fn show_command_failure(&mut self, name: &str, result: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name.split(':').next() == Some("pane.view") && result["outcome"] == "unknown" {
+            if let Some(reason) = result["reason"].as_str() {
+                self.error_notice("pane.view unconfirmed", reason, window, cx);
+            }
+            return;
+        }
         let typed_failure = name.split(':').next() == Some("pane.view")
             && matches!(result["outcome"].as_str(), Some("refused" | "failed"))
             && result["code"] != "recovery-confirmation";
@@ -10977,7 +10983,7 @@ export default class Stereo extends View {
             if typed {
                 report(cx, json!({"request":id,"outcome":"unknown"}));
             } else {
-                cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT);
+                cx.executor().advance_clock(std::time::Duration::from_secs(30));
                 cx.run_until_parked();
             }
             let result = uncertain.try_recv().expect("an unconfirmed return completes the caller");

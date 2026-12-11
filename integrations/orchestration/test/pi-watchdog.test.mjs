@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPiWatchdog, sampleLinuxProcess, supervisePiHandoff } from '../pi-watchdog.mjs';
 
-const live = (start = '42', cpu = 0n, pid = 123) => ({ state: 'live', pid, start, cpu });
+const live = (start = '42', cpu = 0n, pid = 123, rchar = 0n, wchar = 0n) => ({ state: 'live', pid, start, cpu, rchar, wchar });
 // A monotonic clock lets these tests exercise real supervision without 90s sleeps.
 function clock() {
   let time = 0, id = 0;
@@ -31,13 +31,21 @@ function supervisor(sample) {
   return { timer, outcomes, watch };
 }
 
-test('supervisor accepts busy Pi beyond 10s but always stops at 90s', async () => {
+test('supervisor accepts continuously busy Pi beyond the old absolute limit', async () => {
   let cpu = 0n;
   const { timer, outcomes } = supervisor(() => live('42', ++cpu));
-  await timer.advance(89_000);
+  await timer.advance(120_000);
   assert.deepEqual(outcomes, []);
-  await timer.advance(1_000);
-  assert.deepEqual(outcomes, ['absolute']);
+});
+
+test('process I/O alone keeps startup alive beyond the old cap and then stops at idle', async () => {
+  let count = 0n, moving = true;
+  const { timer, outcomes } = supervisor(() => live('42', 0n, 123, moving ? ++count : count));
+  await timer.advance(120_000);
+  assert.deepEqual(outcomes, []);
+  moving = false;
+  await timer.advance(10_000);
+  assert.deepEqual(outcomes, ['idle']);
 });
 
 test('supervisor rejects an idle Pi at 10s and cannot revive it', async () => {
@@ -72,17 +80,18 @@ test('a hanging sample cannot hold the timeout and stop cancels timers', async (
   assert.deepEqual(stopped.outcomes, []);
 });
 
-test('CPU growth and verified output refresh idle, but never the absolute deadline', () => {
+test('CPU, process I/O, and verified output each refresh the startup idle interval', () => {
   const watch = createPiWatchdog({ pid: 123, start: '42', now: 0 });
   assert.equal(watch.observe(live(), 0), 'waiting');
   assert.equal(watch.observe(live('42', 1n), 9000), 'waiting');
-  assert.equal(watch.output(18000), 'waiting');
-  assert.equal(watch.check(27999), 'waiting');
-  assert.equal(watch.check(28000), 'idle');
+  assert.equal(watch.observe(live('42', 1n, 123, 10n), 18000), 'waiting');
+  assert.equal(watch.observe(live('42', 1n, 123, 10n, 10n), 27000), 'waiting');
+  assert.equal(watch.output(36000), 'waiting');
+  assert.equal(watch.check(45999), 'waiting');
+  assert.equal(watch.check(46000), 'idle');
 
   const active = createPiWatchdog({ pid: 123, start: '42', now: 0 });
-  for (let t = 0; t < 90000; t += 9000) assert.equal(active.output(t), 'waiting');
-  assert.equal(active.output(90000), 'absolute');
+  for (let t = 0; t <= 120000; t += 9000) assert.equal(active.output(t), 'waiting');
 });
 
 test('late observations cannot revive an expired watchdog and terminal states are sticky', () => {
@@ -121,9 +130,13 @@ test('Linux sampler observes this process without accessing its terminal', { ski
   assert.ok(sample.cpu >= 0n);
 });
 
-test('Linux sampler parses proc stat with spaces and parentheses in process name', async () => {
+test('Linux sampler reads process CPU and I/O and checks identity around I/O', async () => {
   const stat = '123 (my ) pi) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 42 20';
-  assert.deepEqual(await sampleLinuxProcess(123, async () => stat), { state: 'live', pid: 123, start: '42', cpu: 23n });
+  const read = async path => path.endsWith('/io') ? 'rchar: 123\nwchar: 456\nread_bytes: 0\n' : stat;
+  assert.deepEqual(await sampleLinuxProcess(123, read), { state: 'live', pid: 123, start: '42', cpu: 23n, rchar: 123n, wchar: 456n });
+  let statReads = 0;
+  assert.equal((await sampleLinuxProcess(123, async path => path.endsWith('/io') ? 'rchar: 1\nwchar: 2\n' : (++statReads === 1 ? stat : stat.replace('42 20', '43 20')))).state, 'reused');
+  assert.equal((await sampleLinuxProcess(123, async path => path.endsWith('/io') ? 'rchar: bad\nwchar: 2\n' : stat)).state, 'unavailable');
 });
 
 test('Linux sampler distinguishes a dead process from unavailable proc and zombie', async () => {
