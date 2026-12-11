@@ -194,7 +194,7 @@ function Get-ToastTree {
         undo=($nodes | Where-Object { $_.id -eq 'fonts-draft-undo' } | Select-Object -First 1)
         panel=($nodes | Where-Object { $_.id -eq 'fonts-panel' } | Select-Object -First 1)
         headers=$headers
-        selected=(($headers | Where-Object { $_.selected -eq $true } | ForEach-Object { $_.id } | Sort-Object) -join ',')
+        chatPreview=($nodes | Where-Object { $_.id -eq 'fonts-preview-chat' } | Select-Object -First 1)
     }
 }
 
@@ -230,18 +230,20 @@ function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$ha
         }
         $script:Evidence["$stamp-toast-hit-geometry"] = @{toast=$tree.toast.bounds; undo=$tree.undo.bounds; row=$target.bounds}
         $writeTime = (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks
-        $selected = $tree.selected
-        if (!$selected -or $selected -eq $target.id) { throw 'Toast hit-test requires a different selected row' }
+        if (!$tree.chatPreview -or $tree.chatPreview.selected -ne $true -or $target.id -eq 'fonts-chat-header') {
+            throw 'Toast hit-test requires Chat selected and a different row underneath'
+        }
         $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=$emptyX; y=$y; settle_ms=0}
         $afterEmpty = Get-ToastTree
-        Check "$stamp-toast-empty-no-row-selection" ($afterEmpty.selected -ceq $selected)
+        Check "$stamp-toast-empty-no-row-selection" ($afterEmpty.chatPreview -and $afterEmpty.chatPreview.selected -eq $true)
+        Check "$stamp-toast-empty-settings-remain" ((Get-AppStatus).overlays -contains 'frame-settings')
         Check "$stamp-toast-empty-no-write" ((Get-SettingsHash) -ceq $hash -and (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks -eq $writeTime)
         if (!$afterEmpty.undo) { throw 'Draft Undo disappeared after clicking empty toast area' }
-        $selectedBeforeUndo = $afterEmpty.selected
         Click-Font 'draft-undo'
         Wait-Apply $false
         $afterUndo = Get-ToastTree
-        Check "$stamp-toast-undo-no-row-selection" ($afterUndo.selected -ceq $selectedBeforeUndo)
+        Check "$stamp-toast-undo-no-row-selection" ($afterUndo.chatPreview -and $afterUndo.chatPreview.selected -eq $true)
+        Check "$stamp-toast-undo-settings-remain" ((Get-AppStatus).overlays -contains 'frame-settings')
         Check "$stamp-toast-undo-no-write" ((Get-SettingsHash) -ceq $hash -and (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks -eq $writeTime)
         Click-Font 'cancel'
         Check-LookReturn "$stamp-toast-hit-close"
