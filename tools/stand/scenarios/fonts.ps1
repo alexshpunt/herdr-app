@@ -274,6 +274,40 @@ function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$ha
     }
 }
 
+function Check-ToastErrorBounds([string]$stamp) {
+    $toast = (Wait-Font 'draft-toast').element.bounds
+    $errorBounds = (Wait-Font 'error').element.bounds
+    $script:Evidence["$stamp-write-failure-toast-bounds"] = @{toast=$toast; error=$errorBounds}
+    $overlap = $toast.x -lt ($errorBounds.x + $errorBounds.width) -and
+        ($toast.x + $toast.width) -gt $errorBounds.x -and
+        $toast.y -lt ($errorBounds.y + $errorBounds.height) -and
+        ($toast.y + $toast.height) -gt $errorBounds.y
+    Check "$stamp-write-failure-toast-does-not-cover-error" (!$overlap)
+}
+
+function Check-ToastFocus([string]$stamp, [string]$hash, $initialGrid) {
+    Open-Fonts
+    Click-Font 'preview-terminal'
+    $null = Wait-Font 'terminal-more-size'
+    Click-Font 'terminal-more-size'
+    Wait-Apply $true
+    Click-Font 'terminal-more-size'
+    Wait-Apply $true
+    $null = Wait-Font 'draft-toast'
+    $null = Save-StandShot "$stamp-dirty"
+    $lock = [IO.File]::Open($settingsPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        Click-Font 'apply'
+        $null = Wait-Font 'error'
+        Wait-Apply $true
+        Check "$stamp-write-failure-keeps-draft" ((Get-SettingsHash) -ceq $hash -and (Same-Grid $initialGrid (Get-GridPitch)))
+        Check-ToastErrorBounds $stamp
+        $null = Save-StandShot "$stamp-write-failed"
+    } finally { $lock.Dispose() }
+    Click-Font 'cancel'
+    Check-LookReturn "$stamp-cancel"
+}
+
 function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash, $initialGrid) {
     Open-Fonts
     $null = Invoke-UiHover @{id='fonts-activity-header'}
@@ -331,6 +365,7 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
         $null = Wait-Font 'error'
         Wait-Apply $true
         Check "$stamp-write-failure-keeps-draft" ((Get-SettingsHash) -ceq $hash -and (Same-Grid $initialGrid (Get-GridPitch)))
+        Check-ToastErrorBounds $stamp
         $null = Save-StandShot "$stamp-write-failed"
     } finally { $lock.Dispose() }
 
@@ -440,6 +475,15 @@ function Invoke-Scenario {
             $hash = Get-SettingsHash
             Open-Look
             $window = Get-StandWindow
+            # A short tf- run ID selects the focused toast regression without changing normal runs.
+            if ($Id.StartsWith('tf-')) {
+                Check-ToastFocus $stamp $hash $initialGrid
+                Send-StandKeys 'escape' 0
+                $null = Wait-Font 'entry' 'absent'
+                Assert-Identities
+                $null = Assert-StandWindow $window
+                continue
+            }
             $null = Save-StandShot "$stamp-look" @{window=$window}
             Save-Json "$stamp-look-tree.json" (Invoke-AppDo 'ui.tree' @{})
             $null = Invoke-UiHover @{id='fonts-entry'}
