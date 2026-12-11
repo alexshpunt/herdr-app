@@ -2852,6 +2852,7 @@ fn flex_element(
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
+        let element = observe_scroll_axes(element, scroll_handle, (scroll_x, scroll_y));
         return observe_size(element, identity, behavior.on_size_change, runtime, window, cx);
     }
     // The scroll position lives in window element state under this element's
@@ -2879,7 +2880,54 @@ fn flex_element(
     } else {
         stateful
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let element = finish(stateful, refinement, children);
+    let element = observe_scroll_axes(element, scroll_handle, (scroll_x, scroll_y));
+    observe_size(element, identity, behavior.on_size_change, runtime, window, cx)
+}
+
+fn observe_scroll_axes(
+    element: AnyElement, scroll: Option<crate::entities::PlainScrollHandle>, axes: (bool, bool),
+) -> AnyElement {
+    match scroll {
+        Some(scroll) => ScrollAxesObserver { element, axes, recorded: scroll.axes }.into_any_element(),
+        None => element,
+    }
+}
+
+struct ScrollAxesObserver {
+    element: AnyElement,
+    axes: (bool, bool),
+    recorded: Rc<Cell<Option<(bool, bool)>>>,
+}
+
+impl gpui::Element for ScrollAxesObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        window: &mut Window, cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        self.recorded.set(Some(self.axes));
+    }
+
+    fn paint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
 }
 
 fn observe_size(

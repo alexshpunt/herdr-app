@@ -826,6 +826,7 @@ export default class KitchenSink extends View {
           .track_scroll(this.scrollHandle)
           .on_scroll_wheel((ev, cx) => {
             this.events.push(`scroll:${ev.delta.y}`);
+            this.scrollHandle.set_offset(this.scrollHandle.offset());
             cx.notify();
           })
           .children(["row-0", "row-1", "row-2", "row-3"].map((r) => div().h(20).child(r))),

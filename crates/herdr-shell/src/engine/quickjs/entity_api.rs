@@ -1332,10 +1332,12 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             let scale = scale.get();
             let content = geometry.content_size();
             let viewport = geometry.viewport_bounds().size;
-            let max_x = crate::value::script_px(content.width - viewport.width, scale).max(0.);
-            let max_y = crate::value::script_px(content.height - viewport.height, scale).max(0.);
-            let x = x.clamp(0., max_x) as f32 * scale;
-            let y = y.clamp(0., max_y) as f32 * scale;
+            let (scroll_x, scroll_y) = scroll.axes.get().ok_or_else(||
+                Exception::throw_type(&ctx, "set_offset() needs a scroll area that has been laid out"))?;
+            let max_x = if scroll_x { f32::from(content.width - viewport.width).max(0.) } else { 0. };
+            let max_y = if scroll_y { f32::from(content.height - viewport.height).max(0.) } else { 0. };
+            let x = (x.max(0.) * f64::from(scale)).min(f64::from(max_x)) as f32;
+            let y = (y.max(0.) * f64::from(scale)).min(f64::from(max_y)) as f32;
             scope::with_current(|window, _| {
                 scroll.pending.set(None);
                 scroll.handle.set_offset(gpui::point(gpui::px(-x), gpui::px(-y)));
