@@ -24,7 +24,7 @@ class SnapshotProfileTest(unittest.TestCase):
             root = base / 'run' / 'profile'
             snapshot.assemble(root, 'linux', base / 'cache/pi/1.8.0', extensions, pins, 'c' * 40)
             settings = json.loads((root / 'agent/settings.json').read_text())
-            self.assertEqual(set(settings['packages']), {str(extensions[name] / 'linux') for name in snapshot.PACKAGES})
+            self.assertEqual(set(settings['packages']), {str(root / 'agent/pierdr-packages' / name) for name in snapshot.PACKAGES})
             receipt = json.loads((root / 'receipt.json').read_text())
             self.assertEqual(receipt['orchestrationRevision'], 'c' * 40)
             self.assertEqual(receipt['piBinDir'], str(base / 'cache/pi/1.8.0/linux/node_modules/.bin'))
@@ -35,6 +35,49 @@ class SnapshotProfileTest(unittest.TestCase):
                           (root / 'agent/extensions/herdr-orchestration/index.ts').read_text())
             with self.assertRaises(FileExistsError):
                 snapshot.assemble(root, 'linux', base / 'cache/pi/1.8.0', extensions, pins, 'c' * 40)
+
+    def test_stages_app_mods_from_selected_package_snapshots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            stereo = base / 'selected-stereo/linux'
+            paste = base / 'selected-paste/linux'
+            (stereo / 'scripts').mkdir(parents=True)
+            (stereo / 'scripts/install-herdr-mod.mjs').write_text(
+                "import fs from 'node:fs'; import path from 'node:path'; "
+                "const out = path.join(process.argv[2], 'mods/stereo-view'); "
+                "fs.mkdirSync(out, {recursive:true}); fs.writeFileSync(path.join(out, 'mod.json'), '{}');")
+            composer = paste / 'herdr/mods/paste-composer'
+            composer.mkdir(parents=True)
+            (composer / 'mod.json').write_text('{"selected":"pinned paste"}')
+            (composer / 'main.js').write_text('selected source')
+            mods = base / 'run/snapshots/app-mods'
+            snapshot.stage_app_mods(mods, stereo, paste)
+            self.assertTrue((mods / 'mods/stereo-view/mod.json').is_file())
+            self.assertEqual((mods / 'mods/paste-composer/main.js').read_text(), 'selected source')
+            self.assertEqual(json.loads((mods / 'mods/paste-composer/mod.json').read_text())['selected'], 'pinned paste')
+
+    def test_installer_uses_selected_pi_and_disposable_profile(self):
+        root = Path('/scratch/run/profile')
+        bin_dir = Path('/cache/pi/windows/node_modules/.bin')
+        with mock.patch.dict('os.environ', {'PI_BIN': '/real/pi', 'PI_CODING_AGENT_DIR': '/real/agent',
+                                           'HOME': '/real/home', 'SECRET_TOKEN': 'secret'}):
+            env = snapshot.installer_environment(root, bin_dir, 'pi.cmd')
+        self.assertEqual(env['PI_BIN'], str(bin_dir / 'pi.cmd'))
+        self.assertEqual(env['PATH'].split(snapshot.os.pathsep)[0], str(bin_dir))
+        self.assertEqual(env['PI_CODING_AGENT_DIR'], str(root / 'agent'))
+        self.assertEqual(env['HOME'], str(root / 'home'))
+        self.assertNotIn('SECRET_TOKEN', env)
+
+    def test_installer_applies_effective_pins_without_changing_other_pin_fields(self):
+        pins = {name: {'branch': 'main', 'revision': 'a' * 40} for name in snapshot.PACKAGES}
+        effective = {name: 'b' * 40 for name in snapshot.PACKAGES}
+        selected = snapshot.effective_curated_pins(pins, effective)
+        for name in snapshot.PACKAGES:
+            self.assertEqual(selected[name], {'branch': 'main', 'revision': 'b' * 40})
+            self.assertEqual(pins[name]['revision'], 'a' * 40)
+        with self.assertRaises(ValueError):
+            snapshot.effective_curated_pins(pins, {'pi-stereo-view': 'b' * 40})
+
     def test_requested_session_size_reaches_both_platforms(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

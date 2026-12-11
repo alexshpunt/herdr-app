@@ -20,7 +20,6 @@ try:
 except ImportError:
     from revisions import stereo_revision  # pyright: ignore[reportImplicitRelativeImport]
 
-PIERDR_REVISION = '4a246dc69fe9f513b5040c19a276a61d23d7c4ed'
 
 
 def git(*args: str) -> str:
@@ -30,7 +29,8 @@ def git(*args: str) -> str:
 def bundle(source: Path, revision: str, destination: Path, work: Path) -> None:
     checkout = work / destination.stem
     git('init', '--quiet', str(checkout))
-    git('-C', str(checkout), 'fetch', '--quiet', '--depth=1', str(source.resolve()), revision)
+    # A shallow bundle has missing prerequisites and cannot be cloned on the worker.
+    git('-C', str(checkout), 'fetch', '--quiet', str(source.resolve()), revision)
     git('-C', str(checkout), 'update-ref', 'refs/heads/snapshot', 'FETCH_HEAD')
     git('-C', str(checkout), 'bundle', 'create', '--quiet', str(destination.resolve()), 'refs/heads/snapshot')
 
@@ -52,22 +52,29 @@ def main() -> None:
     with (args.output / 'app-orchestration.tar').open('wb') as archive:
         subprocess.run(['git', '-C', str(args.app_checkout), 'archive', '--format=tar', app_revision, 'integrations/orchestration'], stdout=archive, check=True)
     (args.output / 'app-revision.txt').write_text(app_revision + '\n', encoding='ascii')
-    snapshot: Snapshot
-    if args.snapshot:
-        snapshot = json.loads(args.snapshot.read_text(encoding='utf-8'))
-    else:
-        pins = json.loads(git('-C', str(args.pierdr), 'show', f'{PIERDR_REVISION}:scripts/curated-packages.json'))
-        pins['pi-stereo-view']['revision'] = stereo_revision()
-        snapshot = {'piVersion': '1.8.0', 'pierdrRevision': PIERDR_REVISION,
-                    'extensions': {name: pin['revision'] for name, pin in pins.items()}}
-    if override is not None:
-        snapshot['extensions']['pi-stereo-view'] = override
-    selected_stereo = stereo_revision(snapshot['extensions']['pi-stereo-view'])
-    (args.output / 'snapshot.json').write_text(json.dumps(snapshot, indent=2) + '\n', encoding='utf-8')
-    (args.output / 'stereo-revision.txt').write_text(selected_stereo + '\n', encoding='ascii')
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
-        bundle(args.pierdr, snapshot['pierdrRevision'], args.output / 'pierdr.bundle', work)
+        snapshot: Snapshot
+        pierdr_source = args.pierdr
+        if args.snapshot:
+            snapshot = json.loads(args.snapshot.read_text(encoding='utf-8'))
+        else:
+            # Resolve the remote branch, not the checkout's possibly unrelated or stale HEAD.
+            pierdr_source = work / 'pierdr-main'
+            git('init', '--quiet', str(pierdr_source))
+            remote = git('-C', str(args.pierdr), 'remote', 'get-url', 'origin')
+            git('-C', str(pierdr_source), 'fetch', '--quiet', remote, 'refs/heads/main')
+            revision = git('-C', str(pierdr_source), 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+            pins = json.loads(git('-C', str(pierdr_source), 'show', f'{revision}:scripts/curated-packages.json'))
+            version = subprocess.check_output(['pi', '--version'], text=True).strip()
+            snapshot = {'piVersion': version, 'pierdrRevision': revision,
+                        'extensions': {name: pin['revision'] for name, pin in pins.items()}}
+        if override is not None:
+            snapshot['extensions']['pi-stereo-view'] = override
+        selected_stereo = stereo_revision(snapshot['extensions']['pi-stereo-view'])
+        (args.output / 'snapshot.json').write_text(json.dumps(snapshot, indent=2) + '\n', encoding='utf-8')
+        (args.output / 'stereo-revision.txt').write_text(selected_stereo + '\n', encoding='ascii')
+        bundle(pierdr_source, snapshot['pierdrRevision'], args.output / 'pierdr.bundle', work)
         for name, revision in snapshot['extensions'].items():
             bundle(args.packages / name, revision, args.output / f'{name}.bundle', work)
     print(args.output.resolve())

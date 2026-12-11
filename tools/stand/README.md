@@ -19,8 +19,37 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `scenarios/typography-recheck.ps1` | LPT-2417: Paper/Ink, 100%/150% Interface, Code and Terminal Apply/Undo, Settings controls and byte-preservation recheck. Evidence is under the run's `typography-evidence` directory. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
-| `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |
+| `scenarios/smoke.ps1` | Release smoke: the personal layout and mods, a real Pi turn and its sidebar row. |
+| `scenarios/gui-v2.ps1` | Real Pi TUI and GUI v2 view switches on a synthetic session. |
 | `scenarios/notice.ps1` | Pi notifications in Stereo GUI v2, with peer and notice hover captures and App-remount replay. |
+
+## Release check
+
+The release gate is CI plus the `smoke` scenario. For each explicitly selected
+candidate, the smoke uses its CI artifacts. An omitted candidate uses the
+current published release, verified by its asset hashes. The smoke uses plugins
+`main` and records each input's identity. It checks
+for mod errors during the first 60 seconds and runs a scripted Pi turn. It does
+not run `gui-v2`, theme or scale scenarios.
+
+Run `tools/release-check/release-check.py` from a committed checkout. It checks
+candidate ancestry and CI, fetches and verifies the builds, and runs the smoke
+on the native runner. The resulting evidence identifies the checked set.
+Promotion validates that set, then fast-forwards Core and App in that order. If
+the App push fails after Core was released, rerun promotion to finish it.
+
+```sh
+python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --results /tmp/release-evidence
+python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --receipt /tmp/release-evidence/release-result.json --promote --dry-run
+python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --receipt /tmp/release-evidence/release-result.json --promote
+```
+
+Omit `--app` or `--core` to use that product's current published release as
+the unchanged base; it will not be promoted. `--promote` can also follow a
+fresh smoke in the same invocation; `--dry-run` checks promotion without pushing.
+Use a new evidence directory outside a repository. The configured clanker Git
+credential helper is used for promotion; never force or roll a partially
+released pair back.
 
 ## Running
 

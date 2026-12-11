@@ -17,18 +17,23 @@ $WslDistro = 'Ubuntu'
 function Get-HomeShared { @{fixture='seeded'} }
 try {
     $source = Join-Path $standHome 'archive-source'
-    foreach ($dir in @('plugins', 'archive-source/mods', 'archive-source/layouts', 'archive-source/themes', 'archive-source/vendor', 'run/snapshots/app-mods/mods/stereo-view')) {
+    foreach ($dir in @('plugins', 'archive-source/mods', 'archive-source/layouts', 'archive-source/themes', 'archive-source/vendor', 'run/snapshots/app-mods/mods/stereo-view', 'run/snapshots/app-mods/mods/paste-composer', 'archive-source/mods/paste-composer')) {
         $null = [IO.Directory]::CreateDirectory((Join-Path $standHome $dir))
+    }
+    [IO.File]::WriteAllText((Join-Path $source 'mods/paste-composer/old.js'), 'old archive version')
+    foreach ($mod in 'stereo-view','paste-composer') {
+        [IO.File]::WriteAllText((Join-Path $root "snapshots/app-mods/mods/$mod/main.js"), "selected $mod")
     }
     [IO.File]::WriteAllText((Join-Path $source 'settings.json'), '{}')
     [IO.File]::WriteAllText((Join-Path $source 'keys.json'), '{}')
-    [IO.File]::WriteAllText((Join-Path $source 'layouts/personal.json'), '{"children":[{"id":"work-area","children":[]}]}')
+    [IO.File]::WriteAllText((Join-Path $source 'layouts/personal.json'), '{"children":[{"id":"work-area","children":[{"id":"paste-composer-capability"}]}]}')
     $archive = Join-Path $standHome 'plugins/fixture.tar.gz'
     & "$system\tar.exe" -czf $archive -C $source .
     if ($LASTEXITCODE -ne 0) { throw 'Could not create fixture archive' }
     $pin = @{commit=('a' * 40); sha256=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()}
     [IO.File]::WriteAllText((Join-Path $standHome 'plugins/fixture.archive.json'), ($pin | ConvertTo-Json))
     foreach ($phase in @('smoke', 'candidate', 'settings', 'workflow', 'typography')) {
+        $Scenario = if ($phase -eq 'smoke') { 'smoke' } else { 'fixture' }
         Prepare-Home $phase
         $expected = Join-Path $envMap.HOME "app-$phase"
         if ($appHome -ne $expected -or $envMap.HERDR_APP_HOME -ne $expected) { throw "App home is not private for $phase" }
@@ -36,6 +41,14 @@ try {
             if (!(Test-Path -LiteralPath (Join-Path $expected $file))) { throw "Missing $file for $phase" }
         }
         if ((Read-Json (Join-Path $expected 'shared.json')).fixture -ne 'seeded') { throw "Missing shared seed for $phase" }
+        foreach ($mod in 'stereo-view','paste-composer') {
+            $actual = [IO.File]::ReadAllText((Join-Path $expected "mods/$mod/main.js"))
+            if ($actual -cne "selected $mod") { throw "Wrong $mod snapshot for $phase" }
+        }
+        if (Test-Path -LiteralPath (Join-Path $expected 'mods/paste-composer/old.js')) { throw 'Archive composer was not replaced' }
+        $children = @((Read-Json (Join-Path $expected 'layouts/personal.json')).children[0].children)
+        $hasComposer = @($children | Where-Object id -eq 'paste-composer-capability').Count -eq 1
+        if ($hasComposer -ne ($phase -eq 'smoke')) { throw "Unexpected composer layout for $phase" }
     }
     Write-Output 'stand app home: PASS'
 } finally {
