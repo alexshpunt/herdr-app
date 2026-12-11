@@ -91,7 +91,6 @@ function Core-Rpc([string]$method, $argsObject) {
     $request = @{jsonrpc='2.0'; id=1; method=$method; params=$argsObject} | ConvertTo-Json -Depth 50 -Compress
     $reply = Invoke-Private $core @('connect') $request | ConvertFrom-Json
     if ($reply.error -or $reply.id -ne 1) { throw "Core $method refused: $($reply.error | ConvertTo-Json -Compress)" }
-    Remember-StandSecrets ($reply.result | ConvertTo-Json -Depth 50 -Compress)
     $reply.result
 }
 function Wsl-Fixture([string]$op, [string]$arg = '') {
