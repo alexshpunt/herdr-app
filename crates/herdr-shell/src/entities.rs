@@ -186,6 +186,8 @@ enum Record {
 pub(crate) struct PlainScrollHandle {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) pending: Rc<Cell<Option<usize>>>,
+    /// Axes from the last completed prepaint, absent before the first layout.
+    pub(crate) axes: Rc<Cell<Option<(bool, bool)>>>,
 }
 
 // HERDR: script editor construction options, decoded before retaining any state.

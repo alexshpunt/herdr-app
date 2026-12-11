@@ -569,6 +569,8 @@ pub struct AppWindow {
     rpc_overlay: Option<rpc_recovery::Overlay>,
     rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
+    pane_view_recent_returns: HashMap<String, pane_view_attempt::RecentReturn>,
+    pane_view_capability_waits: HashMap<String, pane_view_attempt::CapabilityWait>,
     pane_view_intents: HashMap<String, pane_view_attempt::QueuedView>,
     pane_view_refusals: HashMap<String, pane_view_attempt::Refusal>,
     focused_view_mode: Option<String>,
@@ -749,6 +751,8 @@ impl AppWindow {
             rpc_overlay: None,
             rpc_ready_probe: None,
             pane_view_attempts: HashMap::new(),
+            pane_view_recent_returns: HashMap::new(),
+            pane_view_capability_waits: HashMap::new(),
             pane_view_intents: HashMap::new(),
             pane_view_refusals: HashMap::new(),
             focused_view_mode: None,
@@ -2282,7 +2286,9 @@ impl AppWindow {
         {
             if crate::agents::pi_label(record).is_some() || crate::agents::is_pi(record) || record["program"]["key"] == "pi" {
                 let reason = if self.can_queue_pane_view(pane, cx) { None }
-                    else { self.gui_v2_unavailable(pane, &address, record, cx).map(|(_, reason)| reason) };
+                    else { self.gui_v2_unavailable(pane, &address, record, cx)
+                        .filter(|(code, _)| *code != "stereo-reload" || !self.can_wait_for_return_capability(pane, &address, cx))
+                        .map(|(_, reason)| reason) };
                 views.push(json!({"id": "gui-v2", "label": "GUI v2", "available": reason.is_none(), "reason": reason}));
             }
         }
@@ -2294,6 +2300,10 @@ impl AppWindow {
         if self.pane_view_attempts.contains_key(pane) {
             return Some(("switching", pane_view_attempt::SWITCHING_REASON.into()));
         }
+        self.gui_v2_unavailable_without_attempt(pane, address, record, cx)
+    }
+
+    fn gui_v2_unavailable_without_attempt(&self, pane: &str, address: &str, record: &Value, cx: &App) -> Option<(&'static str, String)> {
         if let Some(reason) = gui_v2_transition(record) { return Some(("switching", reason.to_owned())); }
         // Selecting the active view is a no-op, not a new handoff.
         if crate::agents::rpc_pane(record).is_some() { return None; }
