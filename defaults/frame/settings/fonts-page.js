@@ -685,6 +685,9 @@ export class FontsPage {
     return h_flex().id(draft ? "fonts-draft-toast" : "fonts-look-toast").absolute().right(uiSize(16)).bottom(uiSize(draft ? 64 : 16))
       .max_w_full().gap(uiSize(8)).items_center().px(uiSize(10)).py(uiSize(5)).rounded(uiSize(8)).bg(t.popover)
       .border_1().border_color(t.border).shadow_md().role(n.error ? "alert" : "status").accessibility_label(n.text)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation())
       .child(label(roles, "settings.label", n.error ? t.blocked : t.foreground, n.text).min_w(0))
       .when(Boolean(undo), el => el.child(this.control(t, roles, draft ? "draft-undo" : "apply-undo", "Undo", "Undo",
         cx => draft ? this.history(false, cx) : this.undoApply(cx, n.applied))));

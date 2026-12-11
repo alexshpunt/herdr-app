@@ -59,6 +59,8 @@ type Rendered = {
   items: (Rendered | string)[];
   id?: string;
   click?: (event: unknown, cx: unknown) => void;
+  mouseDown?: (event: unknown, cx: unknown) => void;
+  mouseUp?: (event: unknown, cx: unknown) => void;
   key?: (event: { key: string; modifiers?: { control?: boolean; platform?: boolean; shift?: boolean } }, cx: unknown) => void;
   outside?: (event: unknown, cx: unknown) => void;
   input?: TestInput;
@@ -67,7 +69,7 @@ type Rendered = {
 };
 
 function recordElement(input?: TestInput) {
-  const node: Rendered = { items: [], input, tooltipText: undefined };
+  const node: Rendered = { items: [], input, tooltipText: undefined, mouseDown: undefined, mouseUp: undefined };
   const proxy: any = new Proxy(node, {
     get(target, method) {
       if (method in target || method === "id" || method === "click") {
@@ -78,6 +80,8 @@ function recordElement(input?: TestInput) {
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      if (method === "on_mouse_down") return (_button: string, action: Rendered["mouseDown"]) => { node.mouseDown = action; return proxy; };
+      if (method === "on_mouse_up") return (_button: string, action: Rendered["mouseUp"]) => { node.mouseUp = action; return proxy; };
       if (method === "on_key_down") return (action: Rendered["key"]) => { node.key = action; return proxy; };
       if (method === "on_mouse_down_out") return (action: Rendered["outside"]) => { node.outside = action; return proxy; };
       if (method === "tooltip") return (message: string) => { node.tooltipText = message; return proxy; };
@@ -736,6 +740,35 @@ for (const path of ["back", "close", "cancel", "escape"]) {
     expect(actions).toEqual(["show", "read", "preview", "show"]);
   });
 }
+
+test("Fonts toast shields the underlying row while Undo restores the draft", async () => {
+  const ui = fontsEditor(async () => fontReply());
+  await ui.open();
+  ui.click("chat-more-line_height");
+  await ui.drain();
+  const tree = ui.renderFonts();
+  const toast = control(tree, "fonts-draft-toast")!;
+  const undo = control(toast, "fonts-draft-undo")!;
+  expect(toast.mouseDown).toBeFunction();
+  expect(toast.mouseUp).toBeFunction();
+  expect(toast.click).toBeFunction();
+
+  let rowCalls = 0;
+  const dispatch = (handler: Rendered["click"]) => {
+    let stopped = false;
+    const cx = { ...ui.cx, stop_propagation: () => { stopped = true; } };
+    handler?.(null, cx);
+    if (!stopped) rowCalls++;
+  };
+  dispatch(toast.mouseDown);
+  dispatch(toast.mouseUp);
+  dispatch(toast.click);
+  expect(rowCalls).toBe(0);
+  undo.click!(null, ui.cx);
+  await ui.drain();
+  expect(ui.page.session.model.changes).toBe(0);
+  expect(rowCalls).toBe(0);
+});
 
 test("Fonts Apply failure retains the draft; success closes and Look Undo reverses only font preferences", async () => {
   const before = { font: "Fixture Mono", terminal_cell_width: 1.15 };
