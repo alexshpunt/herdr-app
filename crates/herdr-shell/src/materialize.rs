@@ -119,6 +119,7 @@ fn materialize_factory_subtree(
 
 use smallvec::SmallVec;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement,
     Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _, SharedString,
