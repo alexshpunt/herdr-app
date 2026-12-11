@@ -67,17 +67,18 @@ fn published_typography_fixture_matches_the_windows_resolver() {
 
 #[test]
 fn factory_text_and_grid_use_distinct_units_weights_and_leading() {
-    let settings = Settings::default();
-    for (windows, grid_size, code_unit) in [
-        (true, 14.0 * 4.0 / 3.0, SizeUnit::Pt),
-        (false, 14.0, SizeUnit::Dip),
-    ] {
+    for (windows, font_size, code_unit) in [(true, 9.0, SizeUnit::Pt), (false, 12.0, SizeUnit::Dip)]
+    {
+        let settings = Settings {
+            font_size,
+            ..Settings::default()
+        };
         let t = resolve_with(&settings, windows, false, |_| true);
         assert_eq!(t.roles["chrome.tab"].family, "Geist");
         assert_eq!(t.roles["chrome.tab"].size_dip, 13.0);
         assert_eq!(t.roles["chat.body"].line_height, Some(1.55));
         assert_eq!(t.roles["activity.body"].line_height, Some(1.45));
-        assert!((t.roles["terminal.grid"].size_dip - grid_size).abs() < 0.00001);
+        assert!((t.roles["terminal.grid"].size_dip - 12.0).abs() < 0.00001);
         assert_eq!(t.roles["terminal.grid"].line_height_dip, None);
         assert_eq!(t.roles["terminal.grid"].weight, 500);
         assert_eq!(

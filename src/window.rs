@@ -13005,7 +13005,7 @@ export default class Probe extends View {
         });
         cx.update(|window, cx| {
             pane.update(cx, |term, cx| {
-                term.ingest_test_output(format!("界{}", "\r\nhistory".repeat(60)).as_bytes(), cx);
+                term.ingest_test_output(format!("界{}", "\r\nhistory".repeat(300)).as_bytes(), cx);
                 term.focus_handle().focus(window, cx);
             });
             float.update(cx, |term, cx| term.ingest_test_output(b"float", cx));
@@ -13029,6 +13029,7 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("probe.rejected"), Some(json!([true, true, true, true])));
 
         let from_bottom = pane.update(cx, |term, _| term.scroll_metrics().unwrap().from_bottom);
+        assert!(from_bottom > 0, "fixture must have scrollback and be scrolled up");
         command(cx, "remember");
         pane.update(cx, |term, cx| term.ingest_test_output(b"\r\nmore", cx));
         cx.executor().advance_clock(std::time::Duration::from_millis(40));
