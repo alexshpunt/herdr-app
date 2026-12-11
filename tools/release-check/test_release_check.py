@@ -227,6 +227,23 @@ class ReleaseCheckTests(unittest.TestCase):
                 release.smoke(self.pair, 'f' * 40, 'e' * 40, Path(tmp), Path(tmp), Path(tmp), Path(tmp))
             staged.assert_not_called()
 
+    def test_served_core_must_be_the_staged_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            windows, linux = Path(tmp) / 'herdr-core.exe', Path(tmp) / 'herdr-core'
+            windows.write_bytes(b'candidate windows')
+            linux.write_bytes(b'candidate linux')
+            digest = lambda data: hashlib.sha256(data).hexdigest()
+            served = {'core': {'windows': {'sha256': digest(b'candidate windows')},
+                               'linux': {'sha256': digest(b'candidate linux')}}}
+            release.check_served_core(served, windows, linux)
+            for side, replaced in [('windows', {'sha256': digest(b'latest release')}), ('linux', {}),
+                                   ('windows', None)]:
+                changed = {'core': {**served['core'], side: replaced}}
+                with self.subTest(side=side, replaced=replaced), self.assertRaisesRegex(RuntimeError, f'{side} Core that served'):
+                    release.check_served_core(changed, windows, linux)
+            with self.assertRaisesRegex(RuntimeError, 'windows Core that served'):
+                release.check_served_core({}, windows, linux)
+
     def test_wrong_ci_or_pair_is_refused(self):
         runs = {'workflow_runs': [{'id': 5, 'head_sha': 'a' * 40, 'event': 'push',
                                     'status': 'completed', 'conclusion': 'failure'}]}

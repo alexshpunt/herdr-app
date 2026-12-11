@@ -109,6 +109,11 @@ try {
         $scenarioTime.Stop()
         $receipt.scenarioSeconds = $scenarioTime.Elapsed.TotalSeconds
         $receipt.agentStartups = @($script:agentStartups)
+        # The Cores that served the run are the files left in place, not the staged manifests: an updater may replace them.
+        try {
+            $receipt.core.windows.sha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
+            $receipt.core.linux = Wsl-Fixture identity | ConvertFrom-Json
+        } catch { $receipt.coreIdentityError = "$_" }
     }
     $receipt.stage = 'complete'
     Save-Receipt

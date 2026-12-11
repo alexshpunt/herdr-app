@@ -265,7 +265,19 @@ bash tools/stand/stand.sh run release-smoke smoke main
     for name in ('app', 'core'):
         if result.get(name, {}).get('commit') != pair[name]['sha']:
             raise RuntimeError(f'stand returned the wrong {name} commit')
+    check_served_core(result, builds[1] / 'herdr-core.exe', builds[2] / 'herdr-core')
     return result
+
+
+def check_served_core(result, windows_exe, linux_exe):
+    """The Cores left in place after the run must be the staged ones, byte for byte."""
+    core = result.get('core') if isinstance(result.get('core'), dict) else {}
+    for side, staged in (('windows', windows_exe), ('linux', linux_exe)):
+        served = (core.get(side) or {}).get('sha256')
+        expected = hashlib.sha256(Path(staged).read_bytes()).hexdigest()
+        if served != expected:
+            raise RuntimeError(f'the {side} Core that served the run is not the staged candidate: '
+                               f'sha256 {served or "missing"}, expected {expected}')
 
 
 def promote(pair, work, dry_run=False, reuse_receipt=False):
