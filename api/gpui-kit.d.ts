@@ -746,6 +746,15 @@ declare module "gpui-kit" {
     /** div/h_flex/v_flex: initial size and changed layout size, in logical pixels.
      * Runs after layout, even without pointer movement. Use a stable id. */
     on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
+    /**
+     * Observe the initial position and subsequent changes after layout/prepaint.
+     * At most one callback per frame carries the latest offset and geometry; an
+     * unchanged position does not fire. Values use script pixels (DIP), like
+     * ScrollHandle. Use a stable id on div/h_flex/v_flex with plain
+     * overflow_x_scroll or overflow_y_scroll and an explicit track_scroll handle.
+     * Scrollbars and virtual lists are not supported.
+     */
+    on_scroll_change<Self extends Element>(this: Self, handler: (position: { offset: Point; content_size: Size; viewport_size: Size }, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
