@@ -381,6 +381,8 @@ function Check-PreviewScroll([string]$stamp, [double]$renderScale) {
         Open-Fonts
         Click-Font 'actual'
         $before = (Wait-Font 'preview-chat').element.bounds
+        Save-Json "$stamp-scroll-before-tree.json" @{window=(Get-StandWindow); tree=(Invoke-AppDo 'ui.tree' @{})}
+        $null = Save-StandShot "$stamp-scroll-before"
         $null = Invoke-AppDo 'ui.pointer' @{
             action='wheel'; unit='pixels'; x=($before.x + 24); y=($before.y + 48); dy=-120; settle_ms=0
         }
@@ -392,6 +394,10 @@ function Check-PreviewScroll([string]$stamp, [double]$renderScale) {
         $null = Save-StandShot "$stamp-actual-scrolled"
         Click-Font 'cancel'
         Check-LookReturn "$stamp-scroll-close"
+    } catch {
+        Save-Json "$stamp-scroll-failure-tree.json" @{window=(Get-StandWindow); tree=(Invoke-AppDo 'ui.tree' @{})}
+        $null = Save-StandShot "$stamp-scroll-failure"
+        throw
     } finally {
         $null = Invoke-AppDo 'window.resize' @{width=$window.client[0]; height=$window.client[1]}
     }
