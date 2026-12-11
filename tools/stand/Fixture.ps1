@@ -300,7 +300,11 @@ function Prepare-Home([string]$phase) {
     foreach ($name in 'mods','layouts','themes','vendor','keys.json') {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $appHome -Recurse
     }
-    Copy-Item -LiteralPath (Join-Path $root 'snapshots/app-mods/mods/stereo-view') -Destination (Join-Path $appHome 'mods') -Recurse
+    foreach ($mod in 'stereo-view','paste-composer') {
+        $destination = Join-Path $appHome "mods/$mod"
+        if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $root "snapshots/app-mods/mods/$mod") -Destination $destination -Recurse
+    }
     $settings = Read-Json (Join-Path $source 'settings.json')
     $appCore = if ($phase -eq 'smoke') { "$wslRoot/core/app-core" } else { $core }
     $appWsl = if ($phase -eq 'smoke') { $WslDistro } else { '' }
@@ -309,8 +313,10 @@ function Prepare-Home([string]$phase) {
         font='Cascadia Mono'; clipboard_write=$false; appearance=$appearance; copy_on_select=$false; sleep_enabled=$false
     } -Force
     $layout = Read-Json (Join-Path $source 'layouts/personal.json')
-    $work = $layout.children | Where-Object id -eq 'work-area'
-    $work.children = @($work.children | Where-Object id -ne 'paste-composer-capability')
+    if ($Scenario -ne 'smoke') {
+        $work = $layout.children | Where-Object id -eq 'work-area'
+        $work.children = @($work.children | Where-Object id -ne 'paste-composer-capability')
+    }
     Save-Json "$homeName/layouts/personal.json" $layout
     Save-Json "$homeName/settings.json" $settings
     Save-Json "$homeName/machines.json" @{}

@@ -149,17 +149,34 @@ cmd_run() {
     [[ -f '/mnt/c/Program Files/nodejs/node.exe' ]] || die 'Node.js is missing on Windows'
     printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
     mkdir -p -- "$runs/run-$run" "$root/core"
-    local cache_started=$SECONDS app_snapshot core_snapshot app_revision
-    app_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" app "$HERDR_STAND_APP_COMMIT")
-    core_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" core "$HERDR_STAND_CORE_COMMIT")
+    local cache_started=$SECONDS app_snapshot core_snapshot app_revision app_build core_windows core_linux
+    if [[ -n ${HERDR_STAND_APP_DIR:-}${HERDR_STAND_CORE_WINDOWS_DIR:-}${HERDR_STAND_CORE_LINUX_DIR:-} ]]; then
+        [[ -n ${HERDR_STAND_APP_DIR:-} && -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} && -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]] || die 'supply all three staged build directories'
+        [[ $(jq -er .commit "$HERDR_STAND_APP_DIR/manifest.json") == "$HERDR_STAND_APP_COMMIT" &&
+           $(jq -er .commit "$HERDR_STAND_CORE_WINDOWS_DIR/manifest.json") == "$HERDR_STAND_CORE_COMMIT" &&
+           $(jq -er .commit "$HERDR_STAND_CORE_LINUX_DIR/manifest.json") == "$HERDR_STAND_CORE_COMMIT" ]] || die 'staged build commit does not match the requested candidate'
+        # The worker runs on Windows; put its builds on the job-owned Windows volume.
+        app_build="$runs/run-$run/app-build"
+        core_windows="$runs/run-$run/core-build"
+        cp -R -- "$HERDR_STAND_APP_DIR" "$app_build"
+        cp -R -- "$HERDR_STAND_CORE_WINDOWS_DIR" "$core_windows"
+        core_linux=$HERDR_STAND_CORE_LINUX_DIR
+    else
+        app_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" app "$HERDR_STAND_APP_COMMIT")
+        core_snapshot=$(python3 "$PI_SNAPSHOT_CACHE" core "$HERDR_STAND_CORE_COMMIT")
+        app_build="$app_snapshot/windows-build"
+        core_windows="$core_snapshot/windows-build"
+        core_linux="$core_snapshot/linux-build"
+    fi
     local binary_cache_seconds=$((SECONDS-cache_started))
     # The Linux CI artifact loses its executable bit; repair a scratch copy, not the cache.
-    cp -- "$core_snapshot/linux-build/herdr-core" "$root/core/herdr-core"
-    cp -- "$core_snapshot/linux-build/manifest.json" "$root/core/manifest.json"
+    cp -- "$core_linux/herdr-core" "$root/core/herdr-core"
+    cp -- "$core_linux/manifest.json" "$root/core/manifest.json"
     chmod u+x "$root/core/herdr-core"
     app_revision=$HERDR_STAND_APP_COMMIT
     local snapshot_args=()
     if [[ -n ${HERDR_STAND_SNAPSHOT:-} ]]; then snapshot_args=(--snapshot "$HERDR_STAND_SNAPSHOT"); fi
+    if [[ $scenario == smoke ]]; then snapshot_args+=(--skip-stereo-broker); fi
     python3 "$wslhome/scripts/profile/snapshot.py" create --bundles "$HERDR_STAND_BUNDLES_DIR" \
         --cache-tool "$PI_SNAPSHOT_CACHE" --windows-root "$runs/run-$run/profile" \
         --linux-root "$root/profile" --app-revision "$app_revision" \
@@ -181,7 +198,7 @@ cmd_run() {
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
-        -AppBuild "$(wslpath -w "$app_snapshot/windows-build")" -CoreBuild "$(wslpath -w "$core_snapshot/windows-build")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
+        -AppBuild "$(wslpath -w "$app_build")" -CoreBuild "$(wslpath -w "$core_windows")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then

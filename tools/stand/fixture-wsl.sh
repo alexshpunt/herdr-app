@@ -28,7 +28,7 @@ case $mode in
         ;;
     identity)
         version=$("$core" --version)
-        jq --arg version "$version" '{commit, run_id, version:$version}' "$root/core/manifest.json"
+        jq --arg version "$version" '{commit, run_id, release, version:$version}' "$root/core/manifest.json"
         ;;
     connect) exec "$core" connect ;;
     set-state)

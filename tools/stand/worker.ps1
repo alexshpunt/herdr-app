@@ -98,9 +98,9 @@ try {
     $coreManifest = Read-Json (Join-Path $CoreBuild 'manifest.json')
     $winVersion = (Invoke-Private $core @('--version')).Trim()
     $linux = Wsl-Fixture identity | ConvertFrom-Json
-    $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; version=$winVersion}; linux=$linux}
+    $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; version=$winVersion; release=$coreManifest.release}; linux=$linux}
     $appManifest = Read-Json (Join-Path $AppBuild 'manifest.json')
-    $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id}
+    $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id; release=$appManifest.release}
     $receipt.pi = @{ windows=(Read-Json (Join-Path $root 'profile/receipt.json')); wsl=(Get-WslReceipt) }
     $receipt.stage = 'run'
     Save-Receipt

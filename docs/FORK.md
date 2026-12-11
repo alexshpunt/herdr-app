@@ -24,6 +24,21 @@ herdr-app --browser-api
 # {"module":"herdr-browser","version":1}
 ```
 
+## Release gate
+
+CI and the `smoke` scenario are the release checks for App and Core. The smoke
+runs on a private Windows desktop against candidate CI builds, unchanged
+published releases and plugins `main`. It starts the personal layout and mods,
+checks for mod errors for 60 seconds, and runs a scripted Pi turn with the
+installed extensions. GUI v2 checks are a separate scenario and do not gate
+App or Core releases.
+
+Use the release-check command described in the [stand guide](../tools/stand/README.md)
+to check the recorded candidates, base releases and plugins SHA. Promotion moves
+only selected candidates, Core first and App second, by fast-forward only. If
+the second push fails, rerun promotion to finish the checked set; never roll
+back the first push.
+
 ## Install a release
 
 Every master push that changes the app builds a Windows x64 release on GitHub

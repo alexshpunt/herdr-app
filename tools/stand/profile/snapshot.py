@@ -137,13 +137,12 @@ def assemble(root: Path, platform: str, runtime: Path, extensions: dict[str, Pat
     def uri(p: Path) -> str:
         return PureWindowsPath(path(p)).as_uri() if platform == 'windows' else p.as_uri()
     agent = root / 'agent'
-    settings = {'packages': [path(extensions[name] / platform) for name in sorted(PACKAGES)],
+    settings = {'packages': [path(agent / 'pierdr-packages' / name) for name in sorted(PACKAGES)],
                 'defaultProvider': 'stand', 'defaultModel': 'stand-model', 'defaultThinkingLevel': 'off'}
     (agent / 'settings.json').write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
-    for name in ('pierdr-target', 'herdr-orchestration'):
-        entry = agent / 'extensions' / name
-        entry.mkdir(parents=True)
-        (entry / 'index.ts').write_text(f'export {{ default }} from {json.dumps(uri(extensions[name] / platform / "index.ts"))};\n', encoding='utf-8')
+    entry = agent / 'extensions' / 'herdr-orchestration'
+    entry.mkdir(parents=True)
+    (entry / 'index.ts').write_text(f'export {{ default }} from {json.dumps(uri(extensions["herdr-orchestration"] / platform / "index.ts"))};\n', encoding='utf-8')
     orchestration = agent / 'extensions' / 'herdr-orchestration'
     (orchestration / '.herdr-managed.json').write_text(json.dumps({'owner': 'herdr-app', 'files': ['index.ts']}), encoding='utf-8')
     session = make_session(root, extensions['pi-stereo-view'] / 'linux', runtime / 'linux',
@@ -164,6 +163,64 @@ def assemble(root: Path, platform: str, runtime: Path, extensions: dict[str, Pat
     (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 
 
+def installer_environment(root: Path, bin_dir: Path, pi_name: str) -> dict[str, str]:
+    env = clean_environment(root)
+    env['PATH'] = str(bin_dir) + os.pathsep + env.get('PATH', '')
+    env['PI_BIN'] = str(bin_dir / pi_name)
+    return env
+
+
+def effective_curated_pins(pins: dict[str, dict[str, str]], revisions: dict[str, str]) -> dict[str, dict[str, str]]:
+    if set(pins) != PACKAGES or set(revisions) != PACKAGES:
+        raise ValueError('Pierdr curated packages do not match the stand snapshot')
+    return {name: {**pin, 'revision': revisions[name]} for name, pin in pins.items()}
+
+
+def install_pierdr(root: Path, bundles: Path, snapshot: dict[str, Any], bin_dir: Path) -> None:
+    """Run the selected Pierdr installer against this platform's disposable profile."""
+    pi_name = 'pi.cmd' if os.name == 'nt' else 'pi'
+    if not (bin_dir / pi_name).is_file():
+        raise FileNotFoundError(f'Selected Pi executable is missing: {bin_dir / pi_name}')
+    env = installer_environment(root, bin_dir, pi_name)
+    with tempfile.TemporaryDirectory(prefix='pierdr-source-', dir=root / 'tmp') as temporary:
+        work = Path(temporary)
+        checkout = work / 'pierdr-checkout'
+        fetch_checkout(bundles / 'pierdr.bundle', snapshot['pierdrRevision'], checkout, env)
+        source = work / 'pierdr'
+        source.mkdir()
+        archive(checkout, snapshot['pierdrRevision'], source, env)
+        pin_file = source / 'scripts/curated-packages.json'
+        pins = effective_curated_pins(json.loads(pin_file.read_text(encoding='utf-8')), snapshot['extensions'])
+        for name, revision in snapshot['extensions'].items():
+            fetch_checkout(bundles / f'{name}.bundle', revision, work / 'packages' / name, env)
+        pin_file.write_text(json.dumps(pins, indent=2) + '\n', encoding='utf-8')
+        command([sys.executable, str(source / 'scripts/install.py'), '--pi-only',
+                 '--root', str(root / 'pierdr'), '--sources', str(work / 'packages')], cwd=root, env=env)
+        receipt = json.loads((root / 'pierdr/install-receipt.json').read_text(encoding='utf-8'))
+        for name, revision in snapshot['extensions'].items():
+            if receipt['packages'][name]['revision'] != revision:
+                raise ValueError(f'Pierdr installed an unexpected revision for {name}')
+
+
+def windows_pierdr(root: Path, bundles: Path, snapshot: dict[str, Any], bin_dir: Path) -> None:
+    snapshot_file = root / 'installer-snapshot.json'
+    snapshot_file.write_text(json.dumps(snapshot), encoding='utf-8')
+    args = ['-3', windows_path(HERE), '_pierdr', windows_path(root), windows_path(bundles),
+            windows_path(snapshot_file), windows_path(bin_dir)]
+    quoted = ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
+    ps = f"Set-Location -LiteralPath '{windows_path(root).replace(chr(39), chr(39) * 2)}'; & py {quoted}; exit $LASTEXITCODE"
+    encoded = base64.b64encode(ps.encode('utf-16le')).decode('ascii')
+    command(['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
+             '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])
+    snapshot_file.unlink()
+
+
+def stage_app_mods(mods: Path, stereo: Path, paste: Path) -> None:
+    mods.mkdir(parents=True)
+    command(['node', str(stereo / 'scripts/install-herdr-mod.mjs'), str(mods), '--paste', str(paste)])
+    shutil.copytree(paste / 'herdr/mods/paste-composer', mods / 'mods/paste-composer')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
@@ -174,6 +231,7 @@ def main() -> None:
     create.add_argument('--snapshot', type=Path, help='Override the snapshot.json bundled with the sources')
     create.add_argument('--session-size', default='short', choices=('short', 'small', 'large', 'huge'))
     create.add_argument('--timing-file', type=Path)
+    create.add_argument('--skip-stereo-broker', action='store_true', help='Do not check the GUI v2 broker for release smoke')
     f = sub.add_parser('_fill')
     for name in ('kind', 'name', 'revision', 'bundles'):
         f.add_argument(name)
@@ -181,7 +239,13 @@ def main() -> None:
     for name in ('kind', 'version', 'output'):
         i.add_argument(name)
     i.add_argument('source', nargs='?')
+    p = sub.add_parser('_pierdr')
+    for name in ('root', 'bundles', 'snapshot', 'bin_dir'):
+        p.add_argument(name, type=Path)
     args = parser.parse_args()
+    if args.operation == '_pierdr':
+        install_pierdr(args.root, args.bundles, json.loads(args.snapshot.read_text(encoding='utf-8')), args.bin_dir)
+        return
     if args.operation == '_install':
         install(args.kind, args.version, Path(args.source) if args.source else None, Path(args.output))
         return
@@ -218,17 +282,18 @@ def main() -> None:
     revisions = {**snapshot['extensions'], 'pierdr-target': snapshot['pierdrRevision'], 'herdr-orchestration': args.app_revision}
     extensions = {name: cache(args.cache_tool, 'ext', name, revision, bundles) for name, revision in revisions.items()}
     cache_seconds = time.monotonic() - cache_started
-    command(['node', str(HERE.parent / 'check-stereo-broker.mjs'),
-             str(extensions['pi-stereo-view'] / 'linux'),
-             str(runtime / 'linux/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')])
+    if not args.skip_stereo_broker:
+        command(['node', str(HERE.parent / 'check-stereo-broker.mjs'),
+                 str(extensions['pi-stereo-view'] / 'linux'),
+                 str(runtime / 'linux/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')])
     args.linux_root = args.linux_root.resolve()
     args.windows_root = args.windows_root.resolve()
     assemble(args.linux_root, 'linux', runtime, extensions, snapshot, args.app_revision, args.session_size)
+    install_pierdr(args.linux_root, bundles, snapshot, runtime / 'linux/node_modules/.bin')
     assemble(args.windows_root, 'windows', runtime, extensions, snapshot, args.app_revision, args.session_size)
-    mods = args.windows_root.parent / 'snapshots/app-mods'
-    mods.mkdir(parents=True)
-    command(['node', str(extensions['pi-stereo-view'] / 'linux/scripts/install-herdr-mod.mjs'), str(mods),
-             '--paste', str(extensions['pi-agent-paste'] / 'linux')])
+    windows_pierdr(args.windows_root, bundles, snapshot, runtime / 'windows/node_modules/.bin')
+    stage_app_mods(args.windows_root.parent / 'snapshots/app-mods',
+                   extensions['pi-stereo-view'] / 'linux', extensions['pi-agent-paste'] / 'linux')
     if args.timing_file:
         args.timing_file.write_text(json.dumps({'cacheSeconds': cache_seconds}), encoding='utf-8')
     print(json.dumps({'windows': str(args.windows_root / 'receipt.json'), 'linux': str(args.linux_root / 'receipt.json'), 'seconds': time.monotonic() - started}))
