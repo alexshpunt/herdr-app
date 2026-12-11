@@ -724,6 +724,88 @@ export default class Probe extends View {
 }
 
 #[test]
+fn correlated_return_error_clears_graceful_recovery() {
+    in_own_process("correlated_return_error");
+}
+
+#[gpui::test]
+fn correlated_return_error(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::sync::mpsc::{self, TryRecvError};
+    if !running_alone("correlated_return_error") {
+        return;
+    }
+    let renderer = r#"import { View, div } from 'gpui-kit';
+import { nextCommand } from 'herdr';
+export default class Stereo extends View {
+  init(_, cx) { cx.spawn(async () => { for (;;) await nextCommand(); }); }
+  render() { return div(); }
+}
+"#;
+    let (view, cx) = open_window(cx, "stereo-view", renderer,
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    std::fs::write(crate::mods::app_dir().join("mods/stereo-view/mod.json"),
+        r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
+    let gui = json!({"address":"t1", "state":"live", "keep":true, "pid":17, "labels":{
+        "herdr.pi":json!({"version":1,"pid":18,"session":"chat","rpcOwner":17}).to_string(),
+        "herdr.rpc":json!({"version":1,"pid":18,"owner":17,"session":"chat",
+            "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string(),
+        "herdr.view":"gui-v2"
+    }});
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), gui);
+        this.sync(window, cx);
+    });
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let (reply, result) = mpsc::channel();
+    let id = view.update_in(cx, |this, window, cx| {
+        let copy = &this.copies["pane#view"];
+        let script = copy.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        let generation = script.read(cx).application_generation_id();
+        this.run_from_copy(copy.id, generation, "pane.view_result", json!({"outcome":"ready", "connected":true}), window, cx);
+        let switching = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), false, window, cx);
+        assert_eq!(switching["outcome"], "switching", "{switching}");
+        let id = switching["attemptId"].as_str().unwrap().to_owned();
+        this.reply_to_pane_view(switching, reply);
+        assert!(this.rpc_recovery.contains_key("pane"), "the active return has graceful recovery");
+        id
+    });
+    view.update_in(cx, |this, window, cx| {
+        let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+        labels["herdr.rpc.attempt"] = json!("stale-request");
+        labels["herdr.rpc.error"] = json!("secret-fixture");
+        this.observe_view_attempts(window, cx);
+        assert!(this.pane_view_attempts.contains_key("pane"));
+        assert!(this.rpc_recovery.contains_key("pane"), "a stale error cannot clear the active return");
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        this.clear_failed_rpc_handoff("pane", "stale-request");
+        this.clear_failed_rpc_handoff("other-pane", &id);
+        assert!(this.rpc_recovery.contains_key("pane"), "only the matching pane and attempt may clear recovery");
+        let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+        labels["herdr.rpc.attempt"] = json!(id);
+        labels["herdr.rpc.transition"] = json!("switching");
+        this.observe_view_attempts(window, cx);
+        assert!(this.rpc_recovery.contains_key("pane"), "an in-flight transition is not a finished error");
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("");
+        this.observe_view_attempts(window, cx);
+        assert!(!this.rpc_recovery.contains_key("pane"), "the correlated failure clears graceful recovery");
+        assert!(!this.pane_view_attempts.contains_key("pane"));
+    });
+    let failure = result.try_recv().expect("the matching error finishes the return");
+    assert_eq!(failure["outcome"], "failed");
+    assert_eq!(failure["attemptId"], id);
+    assert_eq!(failure["view"], "tui");
+    assert_eq!(failure["stage"], "handoff");
+    assert_eq!(failure["reasonCode"], "rpc-failed");
+    assert!(!failure.to_string().contains("secret-fixture"));
+}
+
+#[test]
 fn pane_view_remembers_only_the_last_request_during_gui_mount() {
     in_own_process("pane_view_pending_enter");
 }
@@ -969,9 +1051,117 @@ export default class Stereo extends View {
         let outcome = result.try_recv().expect("lost source settles the request");
         assert_eq!(outcome["attemptId"], entry);
         assert_eq!(outcome["outcome"], "unknown");
+        assert_eq!(outcome["stage"], "source");
+        assert_eq!(outcome["reasonCode"], if loss == "removed" { "source-missing" } else { "source-lost" });
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
         let deferred = queued.try_recv().expect("queued request settles without retry");
         assert_eq!(deferred["outcome"], "unknown");
         assert_eq!(deferred["view"], "tui");
+        assert_eq!(target(cx), None);
+        assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    // Observer diagnostics distinguish changed identity from a correlated Pi error,
+    // without leaking publisher-provided error text or replaying a queued switch.
+    for case in ["core", "pane", "session", "rpc-error"] {
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            entry
+        });
+        let queued = request(cx, "tui");
+        view.update_in(cx, |this, window, cx| {
+            match case {
+                "core" => this.core_generation += 1,
+                "pane" => {
+                    this.model = crate::model::Model::default();
+                    this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t2"));
+                }
+                "session" => this.live.get_mut("t1").unwrap()["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":17,"session":"different"}"#),
+                "rpc-error" => {
+                    let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+                    labels["herdr.rpc.attempt"] = json!("stale-request");
+                    labels["herdr.rpc.error"] = json!("secret-fixture");
+                    this.observe_view_attempts(window, cx);
+                    assert!(this.pane_view_attempts.contains_key("pane"), "stale error must not finish the attempt");
+                    this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.attempt"] = json!(entry);
+                }
+                _ => unreachable!(),
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        cx.run_until_parked();
+        let outcome = result.try_recv().expect("observer settles the request");
+        let (expected, code) = match case {
+            "core" => ("unknown", "core-changed"),
+            "pane" => ("unknown", "pane-changed"),
+            "session" => ("unknown", "session-changed"),
+            _ => ("failed", "rpc-failed"),
+        };
+        assert_eq!(outcome["outcome"], expected);
+        assert_eq!(outcome["reasonCode"], code);
+        assert!(!outcome.to_string().contains("secret-fixture"));
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
+        let deferred = queued.try_recv().expect("queued request settles");
+        if case != "rpc-error" {
+            assert_eq!(deferred["outcome"], "unknown");
+            assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+        }
+        assert_eq!(target(cx), None);
+        if case == "pane" {
+            view.update_in(cx, |this, _, _| {
+                this.model = crate::model::Model::default();
+                this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+            });
+        }
+    }
+
+    // GUI return attempts retain their original route and renderer generation.
+    for case in ["route", "renderer"] {
+        view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), gui.clone());
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            assert!(this.rpc_recovery_target("pane").is_some());
+            assert!(this.rpc_renderer("pane", cx).is_some());
+            let id = this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+                exact: true, followup_id: None, person: false,
+            }, window, cx).unwrap();
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            id
+        });
+        let queued = request(cx, "gui-v2");
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        view.update_in(cx, |this, window, cx| {
+            if case == "route" {
+                let mut route: serde_json::Value = serde_json::from_str(this.live["t1"]["labels"]["herdr.rpc"].as_str().unwrap()).unwrap();
+                let original = this.rpc_recovery_target("pane").unwrap();
+                // Broker socket suffixes have exactly six alphanumeric characters.
+                route["socket"] = json!("/tmp/pi-rpc-preview-Def456/s");
+                this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc"] = json!(route.to_string());
+                let changed = this.rpc_recovery_target("pane").expect("replacement route is valid");
+                assert_ne!(original, changed, "the broker published a different route");
+            } else {
+                this.copies.remove("pane#view");
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        cx.run_until_parked();
+        let outcome = result.try_recv().expect("route change settles the attempt");
+        assert_eq!(outcome["attemptId"], entry);
+        assert_eq!(outcome["outcome"], "unknown");
+        assert_eq!(outcome["stage"], "route");
+        assert_eq!(outcome["reasonCode"], if case == "route" { "rpc-target-changed" } else { "renderer-changed" });
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
+        assert_eq!(queued.try_recv().unwrap()["outcome"], "unknown");
         assert_eq!(target(cx), None);
         assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
     }

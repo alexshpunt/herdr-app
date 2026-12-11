@@ -137,18 +137,27 @@ fn handoff_diagnostic(value: &Value) -> Option<String> {
             "Pi handoff: internal error{stage}. The switch may have completed; inspect the pane before retrying."
         ));
     }
+    if value["stage"] == "helper"
+        && value["reasonCode"] == "helper-silent"
+        && value["seconds"] == 10
+    {
+        let stage = match value["helperStage"].as_str()? {
+            "helper" => "helper",
+            "starting" => "starting",
+            "identity" => "identity",
+            "sampling" => "sampling",
+            "waiting" => "waiting",
+            _ => return None,
+        };
+        return Some(format!(
+            "Pi handoff helper: silent for 10 s at stage {stage}. The switch may have completed; inspect the pane before retrying."
+        ));
+    }
     if value["stage"] != "startup" {
         return None;
     }
     let detail = match value["reasonCode"].as_str()? {
         "stalled" if value["seconds"] == 10 => "no Pi activity for 10 s",
-        "helper-silent" if value["seconds"] == 10 => match value["helperStage"].as_str()? {
-            "starting" => "helper silent for 10 s at stage starting",
-            "identity" => "helper silent for 10 s at stage identity",
-            "sampling" => "helper silent for 10 s at stage sampling",
-            "waiting" => "helper silent for 10 s at stage waiting",
-            _ => return None,
-        },
         "identity-lost" => "Pi process identity changed",
         "exited" => "Pi process exited",
         "unavailable" => "Pi process activity is unavailable",
@@ -207,27 +216,34 @@ mod diagnostic_tests {
     }
     #[test]
     fn silent_helper_diagnostic_accepts_only_known_stages_and_timeout() {
-        for stage in ["starting", "identity", "sampling", "waiting"] {
-            let response = json!({"outcome":"unknown", "stage":"startup", "reasonCode":"helper-silent",
+        for stage in ["helper", "starting", "identity", "sampling", "waiting"] {
+            let response = json!({"outcome":"unknown", "stage":"helper", "reasonCode":"helper-silent",
                                   "seconds":10, "helperStage":stage, "untrusted":"secret-fixture"});
             let reason = handoff_diagnostic(&response).expect("known helper stage");
-            assert!(reason.contains(stage));
+            assert!(reason.contains(&format!("stage {stage}")));
+            assert!(reason.contains("inspect the pane"));
             assert!(!reason.contains("secret-fixture"));
         }
         for stage in [json!("secret-fixture"), json!(null), json!(10)] {
             assert!(
-                handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"helper-silent",
-                                              "seconds":10, "helperStage":stage}))
+                handoff_diagnostic(&json!({"stage":"helper", "reasonCode":"helper-silent",
+                "seconds":10, "helperStage":stage}))
                 .is_none()
             );
         }
         for seconds in [json!(9), json!(11), json!("10"), json!(null)] {
             assert!(
-                handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"helper-silent",
-                                              "seconds":seconds, "helperStage":"starting"}))
+                handoff_diagnostic(&json!({"stage":"helper", "reasonCode":"helper-silent",
+                "seconds":seconds, "helperStage":"starting"}))
                 .is_none()
             );
         }
+        assert!(
+            handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"helper-silent",
+            "seconds":10, "helperStage":"starting"}))
+            .is_none()
+        );
+        assert!(handoff_diagnostic(&json!({"stage":"helper", "reasonCode":"exited"})).is_none());
     }
 
     #[test]
@@ -1346,6 +1362,11 @@ impl AppWindow {
             };
             result["reason"] = json!(legacy_reason.unwrap_or(message));
         }
+        if let Some((stage, reason_code, message)) = completion_cause(outcome, code) {
+            result["stage"] = json!(stage);
+            result["reasonCode"] = json!(reason_code);
+            result["reason"] = json!(message);
+        }
         // The requester may have disconnected while the handoff continued.
         tracing::info!(
             outcome,
@@ -1429,24 +1450,31 @@ impl AppWindow {
         if self.pane_view_capability_waits.contains_key(pane) {
             return None;
         }
-        if !self.view_identity(pane, attempt) {
-            return Some(("unknown", None));
+        if attempt.generation != self.core_generation {
+            return Some(("unknown", Some("core-changed")));
+        }
+        if self.pane_view_address(pane).as_deref() != Some(attempt.address.as_str()) {
+            return Some(("unknown", Some("pane-changed")));
         }
         let Some(record) = self.live.get(&attempt.address) else {
             // Live is a Core projection; a vanished acknowledged source cannot
             // provide proof of the handoff's outcome.
-            return attempt.entry_acknowledged.then_some(("unknown", None));
+            return attempt
+                .entry_acknowledged
+                .then_some(("unknown", Some("source-missing")));
         };
         if attempt.entry_acknowledged && entry_source_lost(record, attempt.source_root) {
-            return Some(("unknown", None));
+            return Some(("unknown", Some("source-lost")));
         }
         let target = self.rpc_recovery_target(pane);
         if let (Some(target), Some((source, renderer))) = (&target, &attempt.source_rpc) {
             // A real TUI destination may temporarily have no renderer while detaching.
             // Retire only while a GUI v2 route still exists.
-            if source != target || (renderer.is_some() && self.rpc_renderer(pane, cx) != *renderer)
-            {
-                return Some(("unknown", None));
+            if source != target {
+                return Some(("unknown", Some("rpc-target-changed")));
+            }
+            if renderer.is_some() && self.rpc_renderer(pane, cx) != *renderer {
+                return Some(("unknown", Some("renderer-changed")));
             }
         }
         destination_outcome(
@@ -1468,6 +1496,56 @@ impl AppWindow {
                 }
             },
         )
+    }
+}
+
+// Only these local codes may become user-visible diagnostic fields or messages.
+fn completion_cause(
+    outcome: &str,
+    code: Option<&str>,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match (outcome, code?) {
+        ("unknown", "core-changed") => Some((
+            "identity",
+            "core-changed",
+            "Core changed during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "pane-changed") => Some((
+            "identity",
+            "pane-changed",
+            "The pane changed during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "source-missing") => Some((
+            "source",
+            "source-missing",
+            "The acknowledged Pi source disappeared during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "source-lost") => Some((
+            "source",
+            "source-lost",
+            "The acknowledged Pi source stopped or was replaced during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "rpc-target-changed") => Some((
+            "route",
+            "rpc-target-changed",
+            "The Pi connection changed during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "renderer-changed") => Some((
+            "route",
+            "renderer-changed",
+            "The GUI renderer changed during the switch. Inspect the pane before retrying.",
+        )),
+        ("unknown", "session-changed") => Some((
+            "identity",
+            "session-changed",
+            "The Pi session changed during the switch. Inspect the pane before retrying.",
+        )),
+        ("failed", "rpc-failed") => Some((
+            "handoff",
+            "rpc-failed",
+            "Pi reported a handoff error. Inspect the pane before retrying.",
+        )),
+        _ => None,
     }
 }
 
@@ -1520,14 +1598,14 @@ fn destination_outcome(
         return None;
     }
     if pi["session"] != attempt.session {
-        return Some(("unknown", None));
+        return Some(("unknown", Some("session-changed")));
     }
     if attempt.exact {
         if labels["herdr.rpc.attempt"] != attempt.id {
             return None;
         }
         if exact_view_failed(record, &attempt.id) {
-            return Some(("failed", None));
+            return Some(("failed", Some("rpc-failed")));
         }
     }
     if labels["herdr.rpc.transition"]
@@ -1638,18 +1716,47 @@ mod tests {
     }
 
     #[test]
+    fn completion_diagnostics_are_allowlisted_and_actionable() {
+        for (outcome, code) in [
+            ("unknown", "core-changed"),
+            ("unknown", "pane-changed"),
+            ("unknown", "source-missing"),
+            ("unknown", "source-lost"),
+            ("unknown", "rpc-target-changed"),
+            ("unknown", "renderer-changed"),
+            ("unknown", "session-changed"),
+            ("failed", "rpc-failed"),
+        ] {
+            let (stage, actual, reason) = super::completion_cause(outcome, Some(code)).unwrap();
+            assert!(!stage.is_empty());
+            assert_eq!(actual, code);
+            assert!(reason.contains("Inspect the pane before retrying"));
+        }
+        assert_eq!(
+            super::completion_cause("unknown", Some("secret-fixture")),
+            None
+        );
+        assert_eq!(super::completion_cause("unknown", Some("rpc-failed")), None);
+    }
+
+    #[test]
     fn distinguishes_correlated_failure_from_an_untrusted_reason_or_stale_session() {
         let mut core = record(false);
         core["labels"]["herdr.rpc.error"] = json!("raw failure should not leave Core");
         let gui = attempt("gui-v2");
         assert_eq!(
             destination_outcome(&core, &gui, || "tui", || unreachable!()),
-            Some(("failed", None))
+            Some(("failed", Some("rpc-failed")))
+        );
+        core["labels"]["herdr.rpc.attempt"] = json!("stale-request");
+        assert_eq!(
+            destination_outcome(&core, &gui, || "tui", || unreachable!()),
+            None
         );
         core["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":1,"session":"changed"}"#);
         assert_eq!(
             destination_outcome(&core, &gui, || "tui", || unreachable!()),
-            Some(("unknown", None))
+            Some(("unknown", Some("session-changed")))
         );
         assert_eq!(reason("secret from publisher").0, "refused");
     }

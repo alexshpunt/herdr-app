@@ -524,7 +524,7 @@ fn read_handoff_stream(
             Ok(crate::hc::Stream::InputRejected(_)) => return Err("Pi handoff transport: helper input rejected".into()),
             Err(async_channel::TryRecvError::Empty) => {
                 if Instant::now() >= deadline {
-                    return Ok(json!({"outcome":"unknown", "stage":"startup", "reasonCode":"helper-silent", "seconds":10, "helperStage":stage}));
+                    return Ok(json!({"outcome":"unknown", "stage":"helper", "reasonCode":"helper-silent", "seconds":10, "helperStage":stage}));
                 }
                 std::thread::sleep(Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())));
             }
@@ -1079,10 +1079,10 @@ mod tests {
         use std::time::Duration;
         let (send, receive) = async_channel::unbounded();
         let result = read_handoff_stream(&receive, Duration::from_millis(30), |_| {}).unwrap();
-        assert_eq!(result, json!({"outcome":"unknown","stage":"startup","reasonCode":"helper-silent","seconds":10,"helperStage":"starting"}));
+        assert_eq!(result, json!({"outcome":"unknown","stage":"helper","reasonCode":"helper-silent","seconds":10,"helperStage":"starting"}));
         send.send_blocking(crate::hc::Stream::Data(b"{\"type\":\"heartbeat\",\"stage\":\"sampling\"}\n".to_vec())).unwrap();
         let result = read_handoff_stream(&receive, Duration::from_millis(30), |_| {}).unwrap();
-        assert_eq!(result["helperStage"], "sampling");
+        assert_eq!(result, json!({"outcome":"unknown","stage":"helper","reasonCode":"helper-silent","seconds":10,"helperStage":"sampling"}));
     }
 
     #[test]

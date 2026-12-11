@@ -156,6 +156,7 @@ A timeline includes `pending` and `pendingOmitted`: the current extension-report
 Items that the replacement Pi restores from the same saved session may set `paneHandoff: 'restore-from-session'`, as the helper-following publisher does. Other unfinished items block TUI ↔ GUI v2. The opt-in affects only pane handoff and is not part of the timeline. Unfinished work holds sleep even if resumable, except a bound task (`kind: 'task'`, `wakes: false`): its binding remains visible and follows the saved session, but cannot wake the agent.
 
 For opt-in Linux handoffs, the IPC wait samples only the target Pi's PID and process-start identity. Its CPU time and `/proc/<pid>/io` character read/write counters (including stdout writes) refresh a 10-second startup idle interval, with no total duration cap. Pi's synchronous initialization has no progress events, so these are startup liveness proxies, not proof of useful work. This supervisor ends with the Pi IPC request; it must not be used as history-transfer progress. Identity loss, process exit, unavailable sampling, and startup stall are reported distinctly without exposing the socket or token. Older peers and Windows retain their existing fixed idle timeout.
+On older Cores without streaming exec support, the liveness-enabled handoff falls back to bounded exec with a 600-second total ceiling.
 
 ## Workflow models
 
