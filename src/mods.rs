@@ -1807,7 +1807,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("_streamKill", |a| {
             let id = a.get(0).and_then(HostValue::as_number).ok_or_else(|| HostError::new("a stream id is expected"))? as u64;
-            crate::mod_stream::kill(id).map_err(HostError::new)?;
+            crate::mod_stream::kill(id);
             Ok(HostValue::Null)
         })
         .function("frameStats", move |_| Ok(to_host(&crate::frame_stats::take(copy))))

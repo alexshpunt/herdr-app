@@ -107,6 +107,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "model" => "Select a model before switching this Pi to GUI v2.",
         "session-changed" => "Pi’s session changed before the switch.",
         "recovery-confirmation" => "Confirm recovery in the pane to return to TUI.",
+        "unsupported-peek" => "Open the helper as a tab to recover it.",
         "check-switch-status" => {
             "Check the previous switch in the pane before taking further action."
         }
@@ -335,6 +336,14 @@ impl Writer {
     }
 }
 impl AppWindow {
+    pub(super) fn refuse_peek_view(&mut self, view: &'static str) {
+        let (code, message) = reason("unsupported-peek");
+        // A peek has no model pane. Report a result, but do not register an
+        // attempt or leave a refusal hint on the tab behind the overlay.
+        self.reply = Some(json!({"outcome":"refused", "attemptId":attempt_id(),
+            "view":view, "code":code, "reason":message}));
+    }
+
     pub(super) fn switch_pane_view(
         &mut self,
         a: &Value,
@@ -343,24 +352,27 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = Self::owned(a, "pane")
-            .or_else(|| {
-                Self::arg(a, "terminal").and_then(|t| {
-                    self.swapped
-                        .iter()
-                        .find_map(|(pane, shown)| (shown == t).then(|| pane.clone()))
-                        .or_else(|| self.model.pane_of(t))
-                })
-            })
-            .or_else(|| {
-                if Self::arg(a, "terminal").is_none() {
-                    self.model.focused_pane()
-                } else {
-                    None
-                }
-            });
-        let Some(pane) = target else {
-            return self.fail("no such terminal pane");
+        let requested = Self::arg(a, "view");
+        let pane = match self.pane_view_target(a) {
+            Ok(pane) => pane,
+            Err(PaneViewTargetError::Peek) => {
+                let view = match requested {
+                    Some("tui") => "tui",
+                    Some("gui") => "gui",
+                    Some("gui-v2") => "gui-v2",
+                    Some("toggle")
+                        if self.peek().is_some_and(|(_, peek)| {
+                            self.pane_view_mode(&peek.pane) == "gui-v2"
+                        }) =>
+                    {
+                        "tui"
+                    }
+                    Some("toggle") => "gui",
+                    _ => return self.fail("Choose GUI v2, GUI v1 or TUI."),
+                };
+                return self.refuse_peek_view(view);
+            }
+            Err(PaneViewTargetError::Missing) => return self.fail("no such terminal pane"),
         };
         let Some(address) = self
             .pane_view_address(&pane)
@@ -368,7 +380,6 @@ impl AppWindow {
         else {
             return self.fail("no running terminal in pane");
         };
-        let requested = Self::arg(a, "view");
         let recover = match a.get("recover") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(value)) => *value,

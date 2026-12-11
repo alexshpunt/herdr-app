@@ -226,10 +226,12 @@ pub fn write(id: u64, line: &str) -> Result<(), String> {
     }
 }
 
-/// Ends the program and everything it started. `onExit` still follows.
-pub fn kill(id: u64) -> Result<(), String> {
-    find(id)?.stop();
-    Ok(())
+/// Ends the program and everything it started. `onExit` still follows for
+/// a live stream. The copy may have already closed it before its JS close hook.
+pub fn kill(id: u64) {
+    if let Ok(stream) = find(id) {
+        stream.stop();
+    }
 }
 
 /// Ends every stream a mod copy opened: it unloaded or reloads.
@@ -708,7 +710,7 @@ mod tests {
         }
         assert_eq!(seen[0], "line 0");
         assert_eq!(seen[49], "line 49");
-        kill(id).unwrap();
+        kill(id);
         let (_, exit) = drain(id);
         assert_eq!(exit["killed"], true);
     }
@@ -745,7 +747,7 @@ mod tests {
             queued >= QUEUE_BYTES && queued < QUEUE_BYTES + 2 * CHUNK * 2,
             "queued {queued}"
         );
-        kill(id).unwrap();
+        kill(id);
         drain(id);
     }
 
@@ -755,8 +757,12 @@ mod tests {
         let id = open(6, spec("sh", &["-c", "sleep 300 & echo started; wait"])).unwrap();
         let batch = block_on(next(id).unwrap()).unwrap();
         assert_eq!(batch["lines"][0], "started");
+        let exit = next(id).unwrap();
         close_copy(6);
         assert!(find(id).is_err(), "closing a copy forgets its streams");
+        // View.close may still hold the handle to this already-stopped relay.
+        kill(id);
+        assert_eq!(block_on(exit).unwrap()["exit"]["killed"], true);
     }
 
     #[cfg(unix)]
@@ -848,7 +854,7 @@ mod tests {
             );
         }
         assert_eq!((seen[0].as_str(), seen[49].as_str()), ("line 0", "line 49"));
-        kill(id).unwrap();
+        kill(id);
         let (_, exit) = drain(id);
         assert_eq!(exit["killed"], true);
     }

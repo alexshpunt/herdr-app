@@ -585,6 +585,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.pane_in_shown_tab(&pane) {
+            return self.fail("Show this pane before switching it to TUI.");
+        }
         let Some(target) = self.rpc_recovery_target(&pane) else {
             return self.fail("No current GUI v2 Pi in this pane.");
         };
@@ -939,6 +942,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.pane_in_shown_tab(pane) || !self.rpc_recovery_current(pane, target) {
+            return false;
+        }
         let action = self.rpc_recovery_action(pane, target, cx);
         if self.rpc_dialog_for(pane) {
             return matches!(action, RecoveryAction::Confirm(_));
@@ -1055,27 +1061,55 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.rpc_recovery_target(pane)?;
-        let (title, detail) = match self.rpc_recovery_stage(pane, &target, cx) {
-            Some(Stage::Failed { error, .. }) if !self.rpc_dialog_for(pane) => {
-                let title = if error.can_retry() {
-                    "Force TUI failed"
-                } else {
-                    "Force TUI not confirmed"
-                };
-                (title, error.message())
-            }
-            Some(Stage::Failed { .. }) => return None,
-            Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
-            Some(Stage::ReturnUnknown { .. }) if !self.rpc_dialog_for(pane) => (
-                "View switch not confirmed",
-                "Open Pane actions to check the previous switch.",
-            ),
-            _ => match self.rpc_recovery_action(pane, &target, cx) {
-                RecoveryAction::Offer(reason) | RecoveryAction::Confirm(reason) => {
-                    (reason, "Open Pane actions to recover this pane.")
+        let (title, detail) = if self.is_peek_pane(pane) {
+            let reason = if self.rpc_mount_failed(pane, &target, cx) {
+                NO_RENDERER
+            } else if self.live[&target.address]["labels"]["herdr.rpc.error"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            {
+                "GUI v2 disconnected"
+            } else {
+                return None;
+            };
+            (reason, "Open the helper as a tab to recover it")
+        } else {
+            match self.rpc_recovery_stage(pane, &target, cx) {
+                Some(Stage::Failed { error, .. }) if !self.rpc_dialog_for(pane) => {
+                    let title = if error.can_retry() {
+                        "Force TUI failed"
+                    } else {
+                        "Force TUI not confirmed"
+                    };
+                    (title, error.message())
                 }
-                _ => return None,
-            },
+                Some(Stage::Failed { .. }) => return None,
+                Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
+                Some(Stage::ReturnUnknown { .. }) if !self.rpc_dialog_for(pane) => (
+                    "View switch not confirmed",
+                    "Open Pane actions to check the previous switch.",
+                ),
+                _ => match self.rpc_recovery_action(pane, &target, cx) {
+                    RecoveryAction::Offer(reason) | RecoveryAction::Confirm(reason) => {
+                        (reason, "Open Pane actions to recover this pane.")
+                    }
+                    _ => return None,
+                },
+            }
+        };
+        let detail_element = if self.is_peek_pane(pane) {
+            div()
+                .text_color(c("muted"))
+                .child(detail)
+                .id("rpc-peek-recovery-notice")
+                .role(gpui::Role::Status)
+                .aria_label("Open the helper as a tab to recover it")
+                .into_any_element()
+        } else {
+            div()
+                .text_color(c("muted"))
+                .child(detail)
+                .into_any_element()
         };
         Some(
             div()
@@ -1089,7 +1123,7 @@ impl AppWindow {
                 .bg(c("blocked").opacity(0.08))
                 .type_role("settings.help")
                 .child(div().type_role("chrome.title").child(title))
-                .child(div().text_color(c("muted")).child(detail))
+                .child(detail_element)
                 .into_any_element(),
         )
     }
