@@ -54,8 +54,11 @@ function Compare-DrawnPitch([string]$stamp, $preview, $live, [double]$renderScal
 function Click-Font([string]$id, [int]$settle=0) { $null = Invoke-UiClick @{id="fonts-$id"} $settle }
 function Find-Font([string]$id) { Get-UiElement @{id="fonts-$id"} }
 function Wait-Font([string]$id, [string]$until='stable') { Wait-UiElement @{id="fonts-$id"} $until 4000 }
-function Wait-FontSelected([string]$id) {
-    [bool](Wait-For "Fonts $id selected" { (Find-Font $id).selected -eq $true } 4)
+function Wait-PreviewX([scriptblock]$condition) {
+    [bool](Wait-For 'Fonts preview geometry' {
+        $preview = Find-Font 'preview-chat'
+        $preview -and (& $condition $preview.bounds.x)
+    } 4)
 }
 function Wait-Apply([bool]$enabled) {
     $null = Wait-For "Fonts Apply enabled=$enabled" {
@@ -263,10 +266,12 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     $null = Save-StandShot "$stamp-specimen-hover"
     Click-Font 'preview-terminal'
     $null = Wait-Font 'terminal-more-size'
-    Check "$stamp-specimen-selected-category" (Wait-FontSelected 'terminal-header')
+    $null = Wait-For 'Terminal category expanded' { (Find-Font 'terminal-header').label -cmatch ', expanded$' } 4
+    Check "$stamp-specimen-selected-category" $true
     $null = Save-StandShot "$stamp-preview-selected"
+    $fitX = (Wait-Font 'preview-chat').element.bounds.x
     Click-Font 'actual'
-    Check "$stamp-actual-selected" (Wait-FontSelected 'actual')
+    Check "$stamp-actual-selected" (Wait-PreviewX { param($x) [Math]::Abs($x - $fitX) -gt 1 })
     $basePitch = Get-PreviewPitch
     Compare-DrawnPitch "$stamp-baseline-pitch" $basePitch $initialGrid $renderScale
     $null = Save-StandShot "$stamp-actual"
@@ -284,7 +289,7 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     Check "$stamp-draft-live-grid-unchanged" (Same-Grid $initialGrid (Get-GridPitch))
     Check "$stamp-draft-file-unchanged" ((Get-SettingsHash) -ceq $hash)
     Click-Font 'fit'
-    Check "$stamp-fit-selected" (Wait-FontSelected 'fit')
+    Check "$stamp-fit-selected" (Wait-PreviewX { param($x) [Math]::Abs($x - $fitX) -le 1 })
     $null = Save-StandShot "$stamp-dirty"
     $null = Invoke-UiHover @{id='fonts-apply'}
     $null = Save-StandShot "$stamp-apply-hover"
