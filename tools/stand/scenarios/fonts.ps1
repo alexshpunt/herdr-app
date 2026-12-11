@@ -54,6 +54,9 @@ function Compare-DrawnPitch([string]$stamp, $preview, $live, [double]$renderScal
 function Click-Font([string]$id, [int]$settle=0) { $null = Invoke-UiClick @{id="fonts-$id"} $settle }
 function Find-Font([string]$id) { Get-UiElement @{id="fonts-$id"} }
 function Wait-Font([string]$id, [string]$until='stable') { Wait-UiElement @{id="fonts-$id"} $until 4000 }
+function Wait-FontSelected([string]$id) {
+    [bool](Wait-For "Fonts $id selected" { (Find-Font $id).selected -eq $true } 4)
+}
 function Wait-Apply([bool]$enabled) {
     $null = Wait-For "Fonts Apply enabled=$enabled" {
         $now = Find-Font 'apply'
@@ -260,10 +263,10 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     $null = Save-StandShot "$stamp-specimen-hover"
     Click-Font 'preview-terminal'
     $null = Wait-Font 'terminal-more-size'
-    Check "$stamp-specimen-selected-category" ((Find-Font 'terminal-header').selected -eq $true)
+    Check "$stamp-specimen-selected-category" (Wait-FontSelected 'terminal-header')
     $null = Save-StandShot "$stamp-preview-selected"
     Click-Font 'actual'
-    Check "$stamp-actual-selected" ((Wait-Font 'actual').element.selected -eq $true)
+    Check "$stamp-actual-selected" (Wait-FontSelected 'actual')
     $basePitch = Get-PreviewPitch
     Compare-DrawnPitch "$stamp-baseline-pitch" $basePitch $initialGrid $renderScale
     $null = Save-StandShot "$stamp-actual"
@@ -281,7 +284,7 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     Check "$stamp-draft-live-grid-unchanged" (Same-Grid $initialGrid (Get-GridPitch))
     Check "$stamp-draft-file-unchanged" ((Get-SettingsHash) -ceq $hash)
     Click-Font 'fit'
-    Check "$stamp-fit-selected" ((Wait-Font 'fit').element.selected -eq $true)
+    Check "$stamp-fit-selected" (Wait-FontSelected 'fit')
     $null = Save-StandShot "$stamp-dirty"
     $null = Invoke-UiHover @{id='fonts-apply'}
     $null = Save-StandShot "$stamp-apply-hover"
