@@ -6,6 +6,21 @@ pub(super) use crate::commands::PANE_VIEW_TIMEOUT as TIMEOUT;
 pub(super) const SWITCHING_REASON: &str = "Wait for the current pane switch to finish.";
 
 type ViewReply = std::sync::mpsc::Sender<Value>;
+const CAPABILITY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(super) struct RecentReturn {
+    address: String,
+    session: String,
+    generation: u64,
+    root: u64,
+    at: std::time::Instant,
+}
+
+pub(super) struct CapabilityWait {
+    id: String,
+    person: bool,
+    writer: Writer,
+}
 
 #[derive(Clone, PartialEq)]
 struct Writer {
@@ -281,6 +296,18 @@ impl AppWindow {
             match self.gui_v2_unavailable(&pane, &address, record, cx) {
                 None => true,
                 Some((code, reason)) if requested == Some("gui-v2") || code == "stereo-reload" => {
+                    if code == "stereo-reload"
+                        && self.wait_for_return_capability(
+                            &pane,
+                            &address,
+                            person,
+                            followup_id.clone(),
+                            window,
+                            cx,
+                        )
+                    {
+                        return;
+                    }
                     return self.refuse_view_attempt_with_reason(
                         &pane,
                         &address,
@@ -332,6 +359,146 @@ impl AppWindow {
         self.sync(window, cx);
     }
 
+    pub(super) fn can_wait_for_return_capability(
+        &self,
+        pane: &str,
+        address: &str,
+        cx: &App,
+    ) -> bool {
+        let Some(record) = self.live.get(address) else {
+            return false;
+        };
+        let Some(recent) = self.pane_view_recent_returns.get(pane) else {
+            return false;
+        };
+        missing_switch_capability(record)
+            && recent.at.elapsed() < CAPABILITY_WAIT
+            && recent.address == address
+            && recent.generation == self.core_generation
+            && record["pid"].as_u64() == Some(recent.root)
+            && crate::agents::pi_label(record).is_some_and(|pi| pi["session"] == recent.session)
+            && self
+                .view_writer(pane, address, &recent.session, cx)
+                .is_some()
+    }
+
+    fn wait_for_return_capability(
+        &mut self,
+        pane: &str,
+        address: &str,
+        person: bool,
+        followup_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_wait_for_return_capability(pane, address, cx) {
+            return false;
+        }
+        let recent = &self.pane_view_recent_returns[pane];
+        let Some(writer) = self.view_writer(pane, address, &recent.session, cx) else {
+            return false;
+        };
+        let exact = self.rpc_probe_version(cx) == Some(3);
+        let Some(id) = self.begin_view_attempt(
+            pane,
+            address,
+            "gui-v2",
+            Correlation { exact, followup_id },
+            window,
+            cx,
+        ) else {
+            return true;
+        };
+        self.pane_view_capability_waits.insert(
+            pane.to_owned(),
+            CapabilityWait {
+                id: id.clone(),
+                person,
+                writer,
+            },
+        );
+        let pane = pane.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(CAPABILITY_WAIT).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.observe_capability_waits(window, cx);
+                if this
+                    .pane_view_capability_waits
+                    .get(&pane)
+                    .is_some_and(|wait| wait.id == id)
+                {
+                    let person = this.pane_view_capability_waits[&pane].person;
+                    if let Some(result) = this.finish_view_attempt(
+                        &pane,
+                        &id,
+                        "refused",
+                        Some("stereo-reload"),
+                        window,
+                        cx,
+                    ) && person
+                    {
+                        this.show_command_failure("pane.view", &result, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn observe_capability_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<_> = self.pane_view_capability_waits.keys().cloned().collect();
+        for pane in panes {
+            let Some(wait) = self.pane_view_capability_waits.get(&pane) else {
+                continue;
+            };
+            let Some(attempt) = self.pane_view_attempts.get(&pane) else {
+                self.pane_view_capability_waits.remove(&pane);
+                continue;
+            };
+            let id = wait.id.clone();
+            let person = wait.person;
+            let address = attempt.address.clone();
+            let exact = attempt.exact;
+            let identity_ok = attempt.id == id
+                && self.view_identity(&pane, attempt)
+                && self
+                    .view_writer(&pane, &address, &attempt.session, cx)
+                    .as_ref()
+                    == Some(&wait.writer);
+            if !identity_ok {
+                if let Some(result) =
+                    self.finish_view_attempt(&pane, &id, "unknown", None, window, cx)
+                    && person
+                {
+                    self.show_command_failure("pane.view", &result, window, cx);
+                }
+                continue;
+            }
+            let record = &self.live[&address];
+            let admission = self.gui_v2_unavailable_without_attempt(&pane, &address, record, cx);
+            // A stale or incomplete capability is not ready yet, including one
+            // advertised by an old process. Keep waiting for this writer's contract.
+            if admission
+                .as_ref()
+                .is_some_and(|(code, _)| *code == "stereo-reload")
+            {
+                continue;
+            }
+            if let Some((code, _)) = admission {
+                if let Some(result) =
+                    self.finish_view_attempt(&pane, &id, "refused", Some(code), window, cx)
+                    && person
+                {
+                    self.show_command_failure("pane.view", &result, window, cx);
+                }
+            } else {
+                self.pane_view_capability_waits.remove(&pane);
+                self.dispatch_gui_v2_entry(pane, address, person, id, exact, window, cx);
+            }
+        }
+    }
+
     fn request_gui_v2_entry(
         &mut self,
         pane: String,
@@ -341,7 +508,6 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let record = self.live[&address].clone();
         let exact = self.rpc_probe_version(cx) == Some(3);
         let Some(id) = self.begin_view_attempt(
             &pane,
@@ -353,6 +519,20 @@ impl AppWindow {
         ) else {
             return;
         };
+        self.dispatch_gui_v2_entry(pane, address, person, id, exact, window, cx);
+    }
+
+    fn dispatch_gui_v2_entry(
+        &mut self,
+        pane: String,
+        address: String,
+        person: bool,
+        id: String,
+        exact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let record = self.live[&address].clone();
         let core = self.core.clone();
         let mut wire = json!({"action":"pane-rpc", "resultVersion":3});
         if exact {
@@ -867,6 +1047,31 @@ impl AppWindow {
             .remove(pane)
             .expect("matching attempt");
         let reply = attempt.reply.take();
+        self.pane_view_capability_waits.remove(pane);
+        if outcome == "committed"
+            && attempt.view == "tui"
+            && attempt.source_rpc.is_some()
+            && self.view_identity(pane, &attempt)
+            && let Some(root) = self
+                .live
+                .get(&attempt.address)
+                .and_then(|record| record["pid"].as_u64())
+            && attempt
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.root == root)
+        {
+            self.pane_view_recent_returns.insert(
+                pane.to_owned(),
+                RecentReturn {
+                    address: attempt.address.clone(),
+                    session: attempt.session.clone(),
+                    generation: attempt.generation,
+                    root,
+                    at: std::time::Instant::now(),
+                },
+            );
+        }
         self.settle_queued_view(pane, &attempt, outcome, window, cx);
         let mut result = json!({"outcome":outcome, "attemptId":id, "view":attempt.view});
         if outcome == "refused" {
@@ -930,6 +1135,9 @@ impl AppWindow {
     }
 
     pub(super) fn observe_view_attempts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_view_recent_returns
+            .retain(|_, recent| recent.at.elapsed() < CAPABILITY_WAIT);
+        self.observe_capability_waits(window, cx);
         let finished: Vec<_> = self
             .pane_view_attempts
             .iter()
@@ -959,6 +1167,9 @@ impl AppWindow {
     }
 
     fn observe_view_attempt(&self, pane: &str, attempt: &Attempt, cx: &App) -> Option<Completion> {
+        if self.pane_view_capability_waits.contains_key(pane) {
+            return None;
+        }
         if !self.view_identity(pane, attempt) {
             return Some(("unknown", None));
         }
@@ -1003,6 +1214,14 @@ pub(super) fn exact_view_failed(record: &Value, id: &str) -> bool {
         && labels["herdr.rpc.error"]
             .as_str()
             .is_some_and(|error| !error.is_empty())
+}
+
+fn missing_switch_capability(record: &Value) -> bool {
+    match record["labels"].get("herdr.stereo.switch") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) => value.is_empty(),
+        _ => false,
+    }
 }
 
 fn writer_profile(record: &Value) -> Option<String> {
