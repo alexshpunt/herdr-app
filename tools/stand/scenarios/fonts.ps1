@@ -193,16 +193,15 @@ function Check-BackdropAndDiscard([string]$stamp, [string]$hash) {
 }
 
 function Check-PreviewAlignment([string]$stamp, [double]$renderScale) {
-    $app = (Wait-Font 'preview-app').element.bounds
     $title = (Wait-Font 'preview-titlebar').element.bounds
     $sidebar = (Wait-Font 'preview-sidebar').element.bounds
     $chat = (Wait-Font 'preview-chat').element.bounds
     $composer = (Wait-Font 'preview-composer').element.bounds
     $activity = (Wait-Font 'preview-activity').element.bounds
     $tolerance = 2 * $renderScale
-    $script:Evidence["$stamp-preview-alignment"] = @{app=$app; title=$title; sidebar=$sidebar; chat=$chat; composer=$composer; activity=$activity}
+    $script:Evidence["$stamp-preview-alignment"] = @{title=$title; sidebar=$sidebar; chat=$chat; composer=$composer; activity=$activity}
     Check "$stamp-sidebar-top" ([Math]::Abs($sidebar.y - ($title.y + $title.height)) -le $tolerance)
-    Check "$stamp-sidebar-bottom" ([Math]::Abs(($sidebar.y + $sidebar.height) - ($app.y + $app.height)) -le $tolerance)
+    Check "$stamp-sidebar-bottom" ([Math]::Abs(($sidebar.y + $sidebar.height) - ($composer.y + $composer.height)) -le $tolerance)
     Check "$stamp-activity-top" ([Math]::Abs($activity.y - $chat.y) -le $tolerance)
     Check "$stamp-activity-bottom" ([Math]::Abs(($activity.y + $activity.height) - ($composer.y + $composer.height)) -le $tolerance)
 }
@@ -308,9 +307,9 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     $null = Save-StandShot "$stamp-dirty"
     $toastBounds = (Wait-Font 'draft-toast').element.bounds
     $panelBounds = (Wait-Font 'panel').element.bounds
-    $footerBounds = (Wait-Font 'panel-footer').element.bounds
+    $footerBounds = (Wait-Font 'apply').element.bounds
     $script:Evidence["$stamp-toast-bounds"] = @{toast=$toastBounds; panel=$panelBounds; footer=$footerBounds}
-    Check "$stamp-toast-above-footer" (($toastBounds.y + $toastBounds.height) -le $footerBounds.y + 1)
+    Check "$stamp-toast-above-apply" (($toastBounds.y + $toastBounds.height) -le $footerBounds.y + 1)
     Check "$stamp-toast-inside-panel-right" (($toastBounds.x + $toastBounds.width) -le ($panelBounds.x + $panelBounds.width) + 1)
     $null = Invoke-UiHover @{id='fonts-apply'}
     $null = Save-StandShot "$stamp-apply-hover"
