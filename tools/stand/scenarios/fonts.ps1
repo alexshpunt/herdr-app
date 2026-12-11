@@ -201,7 +201,9 @@ function Check-PreviewAlignment([string]$stamp, [double]$renderScale) {
     $tolerance = 2 * $renderScale
     $script:Evidence["$stamp-preview-alignment"] = @{title=$title; sidebar=$sidebar; chat=$chat; composer=$composer; activity=$activity}
     Check "$stamp-sidebar-top" ([Math]::Abs($sidebar.y - ($title.y + $title.height)) -le $tolerance)
-    Check "$stamp-sidebar-bottom" ([Math]::Abs(($sidebar.y + $sidebar.height) - ($composer.y + $composer.height)) -le $tolerance)
+    # The specimen keeps the r3 1280:800 aspect ratio at every preview scale.
+    $specimenBottom = $title.y + $title.width * 800 / 1280
+    Check "$stamp-sidebar-bottom" ([Math]::Abs(($sidebar.y + $sidebar.height) - $specimenBottom) -le $tolerance)
     Check "$stamp-activity-top" ([Math]::Abs($activity.y - $chat.y) -le $tolerance)
     Check "$stamp-activity-bottom" ([Math]::Abs(($activity.y + $activity.height) - ($composer.y + $composer.height)) -le $tolerance)
 }
