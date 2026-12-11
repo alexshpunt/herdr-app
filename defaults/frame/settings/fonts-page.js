@@ -405,7 +405,6 @@ export class FontsPage {
     const close = session.applying ? null : cx => this.leave(cx);
     const reset = !session.applying && model && CATEGORIES.some(cat => Object.keys(ownFields(model.draft, cat)).length)
       ? cx => this.edit(cx, {}, "All fonts back to defaults") : null;
-    const notice = this.toast(t, roles, true);
     return v_flex().id("fonts-page").role("dialog").accessibility_label("Settings, Look, Fonts, Global")
       .relative().w_full().h(height).min_h(0).bg(t.background)
       .when(!session.menu, el => el.key_context("FontsDraft"))
@@ -423,8 +422,7 @@ export class FontsPage {
         .child(this.control(t, roles, "close", "Close", icon("x", t.muted), close, { quiet: true, title: true })))
       .child((stacked ? v_flex() : h_flex()).flex_1().min_h(0).min_w(0).w_full()
         .child(this.canvas(t, roles, stacked, applied.zoom))
-        .child(this.panel(t, roles, stacked, width)))
-      .when(Boolean(notice), el => el.child(notice));
+        .child(this.panel(t, roles, stacked, width)));
   }
 
   canvas(t, r, stacked, zoom) {
@@ -479,6 +477,7 @@ export class FontsPage {
     const model = session.model;
     const changes = model?.changes ?? 0;
     const error = session.error ?? model?.error;
+    const notice = this.toast(t, r, true);
     const count = changes ? `${changes} unsaved change${changes === 1 ? "" : "s"}` : "No changes yet";
     const footer = h_flex().id("fonts-panel-footer").flex_none().min_h(uiSize(48)).gap(uiSize(8)).px(uiSize(16)).py(uiSize(8))
       .items_center().bg(t.surface).border_t(1).border_color(t.border)
@@ -496,9 +495,11 @@ export class FontsPage {
         .when(Boolean(model), el => el.children(CATEGORIES.map((cat, i) => this.category(t, r, cat, i)))
           .child(label(r, "settings.help", t.dim, "Weights and heading sizes derive from these values. Defaults for Interface and Terminal come from Herdr settings.").mt(uiSize(12))))
         .when(!model && !error, el => el.child(label(r, "settings.label", t.muted, "Loading fonts…"))))
-      .when(Boolean(error), el => el.child(label(r, "settings.help", t.blocked, error).id("fonts-error").role("alert")
-        .accessibility_label(error).px(uiSize(16)).py(uiSize(8)).border_t(1).border_color(t.border)))
-      .child(footer);
+      .child(v_flex().flex_none().w_full()
+        .when(Boolean(notice), el => el.child(div().relative().w_full().h(0).child(notice)))
+        .when(Boolean(error), el => el.child(label(r, "settings.help", t.blocked, error).id("fonts-error").role("alert")
+          .accessibility_label(error).px(uiSize(16)).py(uiSize(8)).border_t(1).border_color(t.border)))
+        .child(footer));
   }
 
   category(t, r, cat, index) {
@@ -682,7 +683,7 @@ export class FontsPage {
     const n = this.notice;
     if (!n || Boolean(n.draft) !== draft) return null;
     const undo = draft ? n.canUndo && !this.session.applying : n.applied && !this.undoing;
-    return h_flex().id(draft ? "fonts-draft-toast" : "fonts-look-toast").absolute().right(uiSize(16)).bottom(uiSize(draft ? 64 : 16))
+    return h_flex().id(draft ? "fonts-draft-toast" : "fonts-look-toast").absolute().right(uiSize(16)).bottom(uiSize(16))
       .max_w_full().gap(uiSize(8)).items_center().px(uiSize(10)).py(uiSize(5)).rounded(uiSize(8)).bg(t.popover)
       .border_1().border_color(t.border).shadow_md().role(n.error ? "alert" : "status").accessibility_label(n.text)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
