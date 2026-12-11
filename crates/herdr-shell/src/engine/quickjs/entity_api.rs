@@ -1315,6 +1315,37 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             Ok(())
         }),
     )?;
+    let set_scroll_offset = runtime.clone();
+    globals.set(
+        "__scroll_set_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, x: f64, y: f64| -> JsResult<()> {
+            refuse_mutation_in_render(&ctx, "ScrollHandle.set_offset()")?;
+            if !x.is_finite() || !y.is_finite() {
+                return Err(Exception::throw_type(&ctx, "scroll offsets must be finite numbers"));
+            }
+            let runtime = alive(&ctx, &set_scroll_offset)?;
+            let entities = runtime.entities();
+            let scroll = entities.scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let (geometry, scale) = entities.scroll_geometry(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let scale = scale.get();
+            let content = geometry.content_size();
+            let viewport = geometry.viewport_bounds().size;
+            let (scroll_x, scroll_y) = scroll.axes.get().ok_or_else(||
+                Exception::throw_type(&ctx, "set_offset() needs a scroll area that has been laid out"))?;
+            let max_x = if scroll_x { f32::from(content.width - viewport.width).max(0.) } else { 0. };
+            let max_y = if scroll_y { f32::from(content.height - viewport.height).max(0.) } else { 0. };
+            let x = (x.max(0.) * f64::from(scale)).min(f64::from(max_x)) as f32;
+            let y = (y.max(0.) * f64::from(scale)).min(f64::from(max_y)) as f32;
+            scope::with_current(|window, _| {
+                scroll.pending.set(None);
+                scroll.handle.set_offset(gpui::point(gpui::px(-x), gpui::px(-y)));
+                window.refresh();
+            }).ok_or_else(|| needs_call(&ctx, "set_offset()"))?;
+            Ok(())
+        }),
+    )?;
     let discard_scroll = runtime.clone();
     globals.set(
         "__scroll_release",
