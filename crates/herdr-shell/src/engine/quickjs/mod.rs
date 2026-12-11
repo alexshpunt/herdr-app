@@ -1315,7 +1315,9 @@ pub(crate) mod exports {
         "v_virtual_list",
         "h_virtual_list",
         "VirtualListScrollHandle",
+        "TextViewScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -6209,6 +6211,14 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "track_scroll", [handle.__handle]);
     return this;
   };
+  methods.scroll_handle = function (handle) {
+    if (typeof handle?.__handle !== "number") {
+      throw new TypeError("scroll_handle(handle) expects a TextViewScrollHandle");
+    }
+    __text_view_scroll_validate(handle.__handle);
+    __apply(this.__id, "scroll_handle", [handle.__handle]);
+    return this;
+  };
   // The second handle a combobox root needs: the one the keyboard moves to when
   // the surface opens. Checked here for the same reason `track_focus` is — a
   // name or an element would otherwise be dropped on the Rust side and the
@@ -7588,6 +7598,11 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    TextViewScrollHandle: { new: () => {
+      const handle = __text_view_scroll_new();
+      return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
+    } },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group
@@ -7796,6 +7811,8 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "max_lines",
+                "focus_ring_color",
                 "scrollable",
                 "raw_html",
                 "static_code",
@@ -8855,6 +8872,8 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "max_lines"
+            | "focus_ring_color"
             | "scrollable"
             | "raw_html"
             | "static_code"
@@ -8869,6 +8888,7 @@ impl ShellRuntime {
             | "aria_active_descendant"
             | "track_focus"
             | "track_scroll"
+            | "scroll_handle"
             | "with_item_to_measure_index"
             | "content_focus_handle"
             | "key_context"
@@ -8919,6 +8939,8 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "max_lines" => "max_lines",
+                    "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
@@ -8932,6 +8954,7 @@ impl ShellRuntime {
                     "aria_active_descendant" => "aria_active_descendant",
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
+                    "scroll_handle" => "scroll_handle",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
@@ -9030,6 +9053,15 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         "value(percent) expects a number between 0 and 100",
+                    ));
+                }
+                if name == "max_lines"
+                    && !matches!(bridged.as_slice(), [Bridged::Number(count)]
+                        if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < usize::MAX as f64)
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "max_lines(count) expects a finite nonnegative whole number",
                     ));
                 }
                 if name == "set_position" {
