@@ -8,6 +8,221 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startAgentIpc, requestAgentMessage } from '../ipc.mjs';
+import { HandoffTransportError } from '../ipc.mjs';
+import { handoffUnknown } from '../request.mjs';
+
+test('helper preserves known startup causes without leaking arbitrary error details', () => {
+  for (const reasonCode of ['stalled', 'identity-lost', 'exited', 'unavailable', 'transport']) {
+    assert.deepEqual(handoffUnknown(new HandoffTransportError(reasonCode)),
+      { outcome: 'unknown', stage: 'startup', reasonCode, ...(reasonCode === 'stalled' && { seconds: 10 }) });
+  }
+  assert.deepEqual(handoffUnknown(new Error('secret socket token')),
+    { outcome: 'unknown', stage: 'startup', reasonCode: 'transport' });
+  assert.equal(handoffUnknown(new HandoffTransportError('secret token')).reasonCode, 'transport');
+});
+test('a hung initial sampler ends as an unknown unavailable startup', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async () => {
+  const stages = [];
+  await assert.rejects(requestAgentMessage({ socket: 'unused', token: 'unused' },
+    { action: 'pane-rpc', pid: 7, session: 'saved' },
+    { handoffLiveness: true, sample: () => new Promise(() => {}), baselineTimeout: 20, onStage: stage => stages.push(stage) }),
+  error => error instanceof HandoffTransportError && error.reasonCode === 'unavailable');
+  assert.deepEqual(stages, ['sampling', 'waiting']);
+});
+
+test('stream helper sends heartbeat while the identity lookup is pending', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-heartbeat-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await writeFile(path.join(cwd, 'get'), 'setTimeout(() => process.stdout.write("{}"), 3200);\n');
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  const child = spawn(process.execPath, [cli, 't1', '7', 'saved', process.execPath], { cwd });
+  t.after(() => child.kill());
+  const closed = once(child, 'close');
+  let output = '', errors = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { errors += chunk; });
+  child.stdin.end(JSON.stringify({ action: 'pane-rpc', resultVersion: 3, handoffLiveness: 1, handoffStream: 1 }));
+  assert.equal((await closed)[0], 0, errors);
+  const frames = output.trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(frames.filter(frame => frame.type === 'heartbeat' && frame.stage === 'identity').length >= 2);
+  assert.deepEqual(frames.at(-1), { outcome: 'unknown', stage: 'startup', reasonCode: 'identity-lost' });
+});
+
+test('helper enables long handoff only when both the App and the live Pi support it', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-capability-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const socket = path.join(cwd, 'socket');
+  const requests = [];
+  const ipc = createServer(client => {
+    let input = '';
+    client.setEncoding('utf8');
+    client.on('data', chunk => {
+      input += chunk;
+      if (!input.includes('\n')) return;
+      requests.push(JSON.parse(input));
+      client.end('{"outcome":"switching"}\n');
+    });
+  });
+  ipc.listen(socket);
+  await once(ipc, 'listening');
+  t.after(() => new Promise(resolve => ipc.close(resolve)));
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  async function run(capability, optedIn) {
+    const label = { version: 1, pid: process.pid, session: 'saved', socket, token: 'fixture',
+      node: process.execPath, request: cli, hc: process.execPath, ...(capability && { handoffLiveness: 1 }) };
+    const record = { address: 't1', pid: process.pid, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
+    await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
+    const child = spawn(process.execPath, [cli, 't1', String(process.pid), 'saved', process.execPath], { cwd });
+    const closed = once(child, 'close');
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdin.end(JSON.stringify({ action: 'pane-rpc', resultVersion: 3, ...(optedIn && { handoffLiveness: 1 }) }));
+    const [exit] = await closed;
+    assert.equal(exit, 0, stderr);
+    assert.deepEqual(JSON.parse(stdout), { outcome: 'switching' });
+  }
+  await run(false, true);
+  await run(true, false);
+  await run(true, true);
+  assert.deepEqual(requests.map(request => request.handoffLiveness), [undefined, undefined, 1]);
+});
+
+test('helper reports a sanitized startup transport cause without claiming the switch failed', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-error-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  const socket = path.join(cwd, 'absent-secret-socket');
+  const label = { version: 1, pid: process.pid, session: 'saved', socket, token: 'fixture-secret-token',
+    node: process.execPath, request: cli, hc: process.execPath, handoffLiveness: 1 };
+  const record = { address: 't1', pid: process.pid, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
+  await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
+  const child = spawn(process.execPath, [cli, 't1', String(process.pid), 'saved', process.execPath], { cwd });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const closed = once(child, 'close');
+  child.stdin.end(JSON.stringify({ action: 'pane-rpc', resultVersion: 3, handoffLiveness: 1 }));
+  assert.equal((await closed)[0], 0, stderr);
+  assert.deepEqual(JSON.parse(stdout), { outcome: 'unknown', stage: 'startup', reasonCode: 'transport' });
+  assert.doesNotMatch(stdout + stderr, /fixture-secret-token|absent-secret-socket/u);
+});
+
+test('supervisor reports a target process exit, not a generic transport failure', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-exit-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const socket = path.join(cwd, 'socket');
+  let connected;
+  const accepted = new Promise(resolve => { connected = resolve; });
+  const server = createServer(client => {
+    client.on('error', () => {});
+    // Drain the request so the socket can observe the client's EOF and close.
+    client.resume();
+    connected();
+  });
+  server.listen(socket);
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const pi = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  t.after(() => pi.kill());
+  const piClosed = once(pi, 'close');
+  const request = requestAgentMessage({ socket, token: 'test' }, { action: 'pane-rpc', pid: pi.pid, session: 'saved' }, { handoffLiveness: true });
+  await accepted;
+  pi.kill();
+  await piClosed;
+  await assert.rejects(request, error => error.reasonCode === 'exited');
+});
+
+test('Pi handoff unexpected errors have a fixed, sanitized unknown result', async t => {
+  const ipc = await startAgentIpc({ pid: 7, session: 'saved', handoff: async () => { throw new Error('secret token socket'); } });
+  t.after(() => ipc.stop());
+  const reply = await requestAgentMessage(ipc, { action: 'pane-rpc', pid: 7, session: 'saved', resultVersion: 3 });
+  assert.deepEqual(reply, { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
+});
+
+test('Pi handoff reports only a whitelisted failure phase without leaking errors or changing refusals', async t => {
+  let phase, refused = false;
+  const ipc = await startAgentIpc({
+    pid: 7, session: 'saved',
+    handoff: async (_disconnected, _attempt, setStage) => {
+      setStage(phase);
+      throw new Error('secret token socket');
+    },
+    handoffRefusalCode: () => refused ? 'dialog' : undefined,
+  });
+  t.after(() => ipc.stop());
+  const request = () => requestAgentMessage(ipc, { action: 'pane-rpc', pid: 7, session: 'saved', resultVersion: 3 });
+  for (phase of ['owner', 'readiness', 'fence-prepare', 'stereo-stage', 'fence-commit', 'cleanup', 'shutdown']) {
+    assert.deepEqual(await request(), { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal', handoffStage: phase });
+  }
+  phase = 'secret token socket';
+  assert.deepEqual(await request(), { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
+  phase = 'readiness'; refused = true;
+  assert.deepEqual(await request(), { outcome: 'refused', code: 'dialog' });
+});
+
+test('opt-in handoff connection has no absolute duration limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let entered, finish;
+  const received = new Promise(resolve => { entered = resolve; });
+  const pending = new Promise(resolve => { finish = resolve; });
+  const ipc = await startAgentIpc({ pid: 7, session: 'saved', handoff: async () => { entered(); await pending; } });
+  t.after(() => ipc.stop());
+  const wire = createConnection(ipc.socket);
+  await once(wire, 'connect');
+  wire.write(JSON.stringify({ action: 'pane-rpc', pid: 7, session: 'saved', token: ipc.token, handoffLiveness: 1 }) + '\n');
+  await received;
+  t.mock.timers.tick(120_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wire.destroyed, false);
+  const data = once(wire, 'data');
+  finish();
+  assert.deepEqual(JSON.parse((await data)[0].toString()), { outcome: 'switching' });
+  wire.destroy();
+});
+
+test('disconnect before the handoff fence is visible to the Pi handler', async t => {
+  let entered, finish, committed = false;
+  const received = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { finish = resolve; });
+  const ipc = await startAgentIpc({ pid: 7, session: 'saved', handoff: async disconnected => {
+    entered();
+    await gate;
+    if (!disconnected()) committed = true;
+  } });
+  t.after(() => ipc.stop());
+  const wire = createConnection(ipc.socket);
+  await once(wire, 'connect');
+  wire.write(JSON.stringify({ action: 'pane-rpc', pid: 7, session: 'saved', token: ipc.token, handoffLiveness: 1 }) + '\n');
+  await received;
+  const closed = once(wire, 'close');
+  wire.resume(); wire.end();
+  await closed;
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(committed, false);
+});
+
+test('a lost handoff reply does not turn a committed effect into a safe refusal', async t => {
+  let entered, finish, committed = false;
+  const received = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { finish = resolve; });
+  const ipc = await startAgentIpc({ pid: 7, session: 'saved', handoff: async () => {
+    committed = true;
+    entered();
+    await gate;
+  } });
+  t.after(() => ipc.stop());
+  const wire = createConnection(ipc.socket);
+  await once(wire, 'connect');
+  wire.write(JSON.stringify({ action: 'pane-rpc', pid: 7, session: 'saved', token: ipc.token, handoffLiveness: 1 }) + '\n');
+  await received;
+  const closed = once(wire, 'close');
+  wire.resume(); wire.end();
+  await closed;
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(committed, true);
+});
 
 test('authenticated inspection reads a blocked agent without submitting or using the message ledger', async () => {
   let submitted = 0, inspected = 0;
@@ -275,7 +490,7 @@ test('pane handoff distinguishes a legacy IPC refusal from a lost reply', async 
     token: 'fixture-token', node: process.execPath, request: path.join(cwd, 'published-203', 'request.mjs'), hc: process.execPath };
   const record = { address: 't1', pid: label.pid, state: 'live', labels: { 'herdr.pi': JSON.stringify(label) } };
   await writeFile(path.join(cwd, 'get'), `process.stdout.write(${JSON.stringify(JSON.stringify(record))});\n`);
-  let reply = true;
+  let reply = { error: 'fixture legacy refusal' };
   const ipc = createServer(client => {
     let line = '';
     client.setEncoding('utf8');
@@ -285,7 +500,7 @@ test('pane handoff distinguishes a legacy IPC refusal from a lost reply', async 
       const request = JSON.parse(line);
       assert.equal(request.action, 'pane-rpc');
       assert.equal(request.resultVersion, 3);
-      if (reply) client.end(JSON.stringify({ error: 'fixture legacy refusal' }) + '\n');
+      if (reply) client.end(JSON.stringify(reply) + '\n');
       else client.destroy();
     });
   });
@@ -305,8 +520,14 @@ test('pane handoff distinguishes a legacy IPC refusal from a lost reply', async 
   const refused = await run();
   assert.equal(refused.exit, 0);
   assert.deepEqual(JSON.parse(refused.stdout), { outcome: 'legacy-refused', reason: 'fixture legacy refusal' });
-  reply = false;
-  assert.deepEqual(await run(), { exit: 1, stdout: '' });
+  reply = { outcome: 'failed' };
+  assert.deepEqual(JSON.parse((await run()).stdout), reply);
+  reply = { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' };
+  assert.deepEqual(JSON.parse((await run()).stdout), reply);
+  reply = null;
+  const lost = await run();
+  assert.equal(lost.exit, 0);
+  assert.deepEqual(JSON.parse(lost.stdout), { outcome: 'unknown', stage: 'startup', reasonCode: 'transport' });
 });
 
 test('machine.exec helper preserves the exact App address and ownership reply across local IPC', async t => {

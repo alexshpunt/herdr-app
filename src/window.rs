@@ -390,6 +390,14 @@ struct PendingTerminalChange {
 
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
+const TERMINAL_PEEK: &str = "terminal-peek";
+
+#[derive(Debug, PartialEq, Eq)]
+enum PaneViewTargetError {
+    Peek,
+    Missing,
+}
+
 /// Terminal label a program sets while it shows a screen its pane view cannot
 /// draw. Its value is the reason. The pane shows the terminal until the label is
 /// gone; the saved `herdr.view` does not change.
@@ -492,6 +500,11 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
     }
 }
 
+struct TerminalPeek {
+    pane: String,
+    gui: bool,
+}
+
 struct Overlay {
     id: String,
     kind: OverlayKind,
@@ -504,6 +517,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
+    /// Native terminal.peek only; other terminal overlays remain TUI.
+    peek: Option<TerminalPeek>,
     /// `at: "top"`: centered, this far below the window's top.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
@@ -1666,7 +1681,7 @@ impl AppWindow {
                     }
                 }
                 // A pane view that is not ready yet is laid out beneath the terminal.
-                if (self.pane_view_mode(&n.id) != "tui" || self.pane_view_preparing(&n.id)) && let Some(inst) = self.pane_view_instance(n) {
+                if (self.pane_view_mode(&n.id) != "tui" || self.pane_view_preparing(&n.id)) && let Some(inst) = self.pane_view_instance(&n.id) {
                     mods.push((format!("{}#view", n.id), inst));
                 }
                 match n.content() {
@@ -1688,6 +1703,7 @@ impl AppWindow {
                 }
             }
         }
+        mods.extend(self.peek_view());
         (terms, mods)
     }
 
@@ -1738,7 +1754,7 @@ impl AppWindow {
                             }
                         }
                     }
-                    if let Some(inst) = self.pane_view_instance(n) {
+                    if let Some(inst) = self.pane_view_instance(&n.id) {
                         out.insert(format!("{}#view", n.id), inst);
                     }
                 }
@@ -1756,6 +1772,7 @@ impl AppWindow {
                 }
             }
         }
+        out.extend(self.peek_view());
         out
     }
 
@@ -1775,8 +1792,11 @@ impl AppWindow {
     /// Another layout: its mods start fresh. Pane mods (they belong to their
     /// tab) and overlays stay.
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let peek_slot = self.peek().map(|(_, peek)| format!("{}#view", peek.pane));
         let gone: Vec<_> = self.copies.keys().filter(|s| {
-            s.as_str() != rpc_recovery::PROBE_SLOT && self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
+            s.as_str() != rpc_recovery::PROBE_SLOT
+                && self.model.tab_of(s).is_none() && peek_slot.as_ref() != Some(*s)
+                && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
         }).cloned().collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
@@ -1993,6 +2013,16 @@ impl AppWindow {
         self.kept_pi_exits.retain(|address, _| model.pane_of(address).is_some());
         self.header_heights.retain(|p, _| model.tab_of(p).is_some());
         self.footer_heights.retain(|p, _| model.tab_of(p).is_some());
+        // A tab takes precedence over a writable peek. Remove the overlay (and
+        // stop its owner streams in the nested sync) before loading a tab copy.
+        if self.peek().is_some_and(|(_, peek)| {
+            self.copies.get(&format!("{}#view", peek.pane)).is_some_and(|copy| {
+                copy.inst.props["rpcReadOnly"] != true && self.tab_hosts_peek_route(&copy.inst)
+            })
+        }) {
+            self.remove_overlay(TERMINAL_PEEK, window, cx);
+            return;
+        }
         let (mut terms, mods_visible) = self.visible();
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
@@ -2084,6 +2114,7 @@ impl AppWindow {
         }
         self.sync_rpc_probe(window, cx);
         self.prune_rpc_recovery(window, cx);
+        self.sync_peek_focus(window, cx);
         // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
         // that starts it (on the first show of its pane there is no copy before).
         self.tend_view_gates(window, cx);
@@ -2249,19 +2280,33 @@ impl AppWindow {
 
     /// The terminal whose view is shown in this pane.
     fn pane_view_address(&self, pane: &str) -> Option<String> {
-        self.swapped.get(pane).cloned().or_else(|| self.model.address_of(pane))
+        self.swapped.get(pane).cloned().or_else(|| self.model.address_of(pane)).or_else(|| {
+            let (overlay, peek) = self.peek().filter(|(_, peek)| peek.pane == pane)?;
+            match overlay.layout.as_ref()?.find(&peek.pane)?.content() {
+                Some(Content::Terminal { terminal }) => Some(terminal.clone()),
+                _ => None,
+            }
+        })
     }
 
-    fn pane_view_instance(&self, n: &Node) -> Option<Instance> {
-        let terminal = self.pane_view_address(&n.id)?;
+    fn pane_view_instance(&self, pane: &str) -> Option<Instance> {
+        let terminal = self.pane_view_address(pane)?;
         if let Some(route) = self.live.get(&terminal).and_then(crate::agents::rpc_pane) {
             self.view_mod("stereo-view")?;
             let machine = terminal.split_once('/').map(|(machine, _)| machine).unwrap_or("");
-            return Some(Instance { name: "stereo-view".into(), props: json!({ "pane": n.id, "terminal": terminal,
-                "view": "gui-v2", "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"], "rpcMachine": machine, "rpcViewResults": 3 }) });
+            let mut props = json!({ "pane": pane, "terminal": terminal, "view": "gui-v2",
+                "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"],
+                "rpcMachine": machine, "rpcViewResults": 3 });
+            if self.is_peek_pane(pane) {
+                props["overlay"] = json!(TERMINAL_PEEK);
+            }
+            return Some(Instance { name: "stereo-view".into(), props });
         }
-        let (view, _) = self.pane_views_for(&n.id).into_iter().find(|(v, available)| v.id() == "gui" && *available)?;
-        Some(Instance { name: view.name, props: json!({ "pane": n.id, "terminal": terminal, "view": "gui" }) })
+        if self.is_peek_pane(pane) {
+            return None;
+        }
+        let (view, _) = self.pane_views_for(pane).into_iter().find(|(v, available)| v.id() == "gui" && *available)?;
+        Some(Instance { name: view.name, props: json!({ "pane": pane, "terminal": terminal, "view": "gui" }) })
     }
 
     fn pane_view_options(&self, pane: &str, cx: &App) -> Vec<Value> {
@@ -2328,10 +2373,16 @@ impl AppWindow {
     }
 
     /// The reason to tell the person when a chosen GUI shows the terminal for now.
-    fn pane_view_notice(&self, pane: &str) -> Option<String> {
+    fn pane_view_notice(&self, pane: &str, cx: &App) -> Option<String> {
+        if self.is_peek_pane(pane) { return None; }
         let record = self.pane_view_address(pane).and_then(|address| self.live.get(&address));
-        record.and_then(|r| ["herdr.rpc.transition", "herdr.rpc.error"].into_iter()
-            .find_map(|key| r["labels"][key].as_str().filter(|s| !s.is_empty()).map(str::to_owned)))
+        let label = |key| record.and_then(|r| r["labels"][key].as_str().filter(|s| !s.is_empty()));
+        let opening = self.opening_gui_notice(pane, cx);
+        label("herdr.rpc.error")
+            .or_else(|| opening.filter(|_| self.pending_pane_view(pane) == Some("tui")))
+            .or_else(|| label("herdr.rpc.transition"))
+            .or(opening)
+            .map(str::to_owned)
             .or_else(|| self.pane_view_hold(pane).filter(|_| self.pane_view_choice(pane) == "gui"))
     }
 
@@ -2350,6 +2401,7 @@ impl AppWindow {
     }
 
     fn pane_view_gate(&self, pane: &str) -> ViewState {
+        if self.is_peek_pane(pane) { return ViewState::Terminal; }
         let mode = self.pane_view_choice(pane);
         let failed = self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
         let timeout = if mode == "gui" && !failed && self.pane_view_hold(pane).is_none() {
@@ -4176,6 +4228,12 @@ impl AppWindow {
     }
 
     fn show_command_failure(&mut self, name: &str, result: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name.split(':').next() == Some("pane.view") && result["outcome"] == "unknown" {
+            if let Some(reason) = result["reason"].as_str() {
+                self.error_notice("pane.view unconfirmed", reason, window, cx);
+            }
+            return;
+        }
         let typed_failure = name.split(':').next() == Some("pane.view")
             && matches!(result["outcome"].as_str(), Some("refused" | "failed"))
             && result["code"] != "recovery-confirmation";
@@ -4372,6 +4430,7 @@ impl AppWindow {
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
+            && !(name == "pane.view" && self.modal_overlay_id() == Some(TERMINAL_PEEK))
             && !(name == "pane.go" && self.focused_block.is_some())
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
@@ -5523,6 +5582,8 @@ impl AppWindow {
         }
         let first_term = layout.as_ref().and_then(|l| l.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Terminal { .. }))).map(|n| n.id.clone()));
         let has_layout = layout.is_some();
+        let peek = first_term.as_ref().filter(|_| id == TERMINAL_PEEK)
+            .map(|pane| TerminalPeek { pane: pane.clone(), gui: false });
         self.overlays.push(Overlay {
             id,
             kind,
@@ -5532,6 +5593,7 @@ impl AppWindow {
             expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             focus,
             layout,
+            peek,
             top,
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
@@ -5551,10 +5613,13 @@ impl AppWindow {
         if kind == OverlayKind::Toast {
             self.toast_scroll.set_offset(Point::default());
         }
+        if kind.modal_keys() && mods::publish_window(self.window_json(window)) {
+            self.refresh_snapshot_mods(cx);
+        }
         if has_layout {
             self.sync(window, cx);
             if kind.modal_keys()
-                && let Some(t) = first_term.and_then(|b| self.terms.get(&b))
+                && let Some(t) = first_term.filter(|pane| self.pane_view_mode(pane) == "tui").and_then(|b| self.terms.get(&b))
             {
                 t.focus.focus(window, cx);
             }
@@ -5564,9 +5629,84 @@ impl AppWindow {
         cx.notify();
     }
 
+    fn peek(&self) -> Option<(&Overlay, &TerminalPeek)> {
+        self.overlays.iter().find_map(|o| o.peek.as_ref().map(|peek| (o, peek)))
+    }
+
+    fn is_peek_pane(&self, pane: &str) -> bool {
+        self.peek().is_some_and(|(_, peek)| peek.pane == pane)
+    }
+
+    fn modal_overlay_id(&self) -> Option<&str> {
+        self.overlays.iter().rfind(|o| o.kind.modal_keys()).map(|o| o.id.as_str())
+    }
+
+    fn pane_view_target(&self, args: &Value) -> Result<String, PaneViewTargetError> {
+        let target = if let Some(pane) = Self::owned(args, "pane") {
+            if self.is_peek_pane(&pane) { return Err(PaneViewTargetError::Peek); }
+            Some(pane)
+        } else if let Some(terminal) = Self::arg(args, "terminal") {
+            let pane = self.swapped.iter().find_map(|(pane, shown)| (shown == terminal).then(|| pane.clone()))
+                .or_else(|| self.model.pane_of(terminal));
+            if pane.is_none() && self.peek().is_some_and(|(_, peek)| {
+                self.pane_view_address(&peek.pane).as_deref() == Some(terminal)
+            }) {
+                return Err(PaneViewTargetError::Peek);
+            }
+            pane
+        } else {
+            if self.modal_overlay_id() == Some(TERMINAL_PEEK) { return Err(PaneViewTargetError::Peek); }
+            self.model.focused_pane()
+        };
+        target.filter(|p| self.model.tab_of(p).is_some()).ok_or(PaneViewTargetError::Missing)
+    }
+
+    /// The matching tab copy may own a writer even when its pane is hidden.
+    /// Include a shown tab that is about to load in this sync.
+    fn tab_hosts_peek_route(&self, peek: &Instance) -> bool {
+        let Some(address) = peek.props["terminal"].as_str() else { return false };
+        if self.live.get(address).and_then(crate::agents::rpc_pane).is_none() { return false; }
+        self.model.tabs().any(|tab| tab.root.terminals().iter().any(|n| {
+            self.pane_view_address(&n.id).as_deref() == Some(address) &&
+                self.pane_view_instance(&n.id).is_some_and(|wanted| {
+                    self.pane_in_shown_tab(&n.id) ||
+                        self.copies.get(&format!("{}#view", n.id)).is_some_and(|copy| copy.inst == wanted)
+                })
+        }))
+    }
+
+    fn peek_view(&self) -> Option<(String, Instance)> {
+        let (_, peek) = self.peek()?;
+        let mut instance = self.pane_view_instance(&peek.pane)?;
+        if self.tab_hosts_peek_route(&instance) {
+            instance.props["rpcReadOnly"] = json!(true);
+        }
+        Some((format!("{}#view", peek.pane), instance))
+    }
+
+    fn sync_peek_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((i, peek)) = self.overlays.iter().enumerate().find_map(|(i, o)| o.peek.as_ref().map(|peek| (i, peek))) else { return };
+        let gui = self.pane_view_mode(&peek.pane) == "gui-v2";
+        if gui == peek.gui { return; }
+        if self.overlays.iter().rposition(|o| o.kind.modal_keys()) == Some(i)
+            && let Some(term) = self.terms.get(&peek.pane)
+        {
+            if gui {
+                if term.focus.contains_focused(window, cx) {
+                    self.overlays[i].focus.focus(window, cx);
+                }
+            } else {
+                term.focus.focus(window, cx);
+            }
+        }
+        self.overlays[i].peek.as_mut().unwrap().gui = gui;
+    }
+
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlay("terminal-peek", window, cx);
-        self.open_overlay("terminal-peek".into(), json!({
+        self.close_overlay(TERMINAL_PEEK, window, cx);
+        // A reopened peek must not accept recovery from the previous mount.
+        let pane = mods::new_overlay_id();
+        self.open_overlay(TERMINAL_PEEK.into(), json!({
             "kind": "dialog",
             "width": 0.8,
             "height": 0.8,
@@ -5574,7 +5714,7 @@ impl AppWindow {
                 "type": "column",
                 "children": [
                     { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
-                    { "type": "block", "content": { "terminal": address } }
+                    { "id": pane, "type": "block", "content": { "terminal": address } }
                 ]
             }
         }), window, cx);
@@ -5629,8 +5769,19 @@ impl AppWindow {
             if self.win_drag.as_ref().is_some_and(|d| d.id == o.id) {
                 self.win_drag = None;
             }
-            self.bounds.borrow_mut().remove(&o.slot);
+            {
+                let mut bounds = self.bounds.borrow_mut();
+                bounds.remove(&o.slot);
+                if let Some(layout) = &o.layout {
+                    for node in layout.walk() {
+                        bounds.remove(&node.id);
+                    }
+                }
+            }
             self.remove_copy(&o.slot, window, cx);
+            if o.kind.modal_keys() && mods::publish_window(self.window_json(window)) {
+                self.refresh_snapshot_mods(cx);
+            }
             if o.layout.is_some() {
                 self.sync(window, cx);
             } else {
@@ -7107,6 +7258,10 @@ impl AppWindow {
     }
 
     fn rpc_view_recovery(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_peek_pane(pane) {
+            return div().size_full().flex().items_center().justify_center()
+                .children(self.render_rpc_recovery(pane, cx)).into_any_element();
+        }
         let address = self.pane_view_address(pane);
         let restartable = address.as_ref().and_then(|a| self.live.get(a)).is_some_and(|r| r["restartable"] == true);
         let recovery = self.render_rpc_recovery(pane, cx);
@@ -7149,7 +7304,7 @@ impl AppWindow {
                     self.render_slot(&slot, cx)
                 };
                 div().size_full().on_any_mouse_down(cx.listener(move |this, _, window, cx| {
-                    if this.focused_pane.as_deref() != Some(id.as_str()) {
+                    if !this.is_peek_pane(&id) && this.focused_pane.as_deref() != Some(id.as_str()) {
                         this.model.focus_pane(&id);
                         this.focused_pane = None;
                         this.sync(window, cx);
@@ -7174,7 +7329,7 @@ impl AppWindow {
                                 cx.notify();
                             }
                         }))
-                        .map(|body| match self.pane_view_notice(&n.id) {
+                        .map(|body| match self.pane_view_notice(&n.id, cx) {
                             // A row of its own above the terminal: the terminal gives up those rows,
                             // so the banner never hides its text, and takes them back when it goes.
                             Some(reason) => body.flex().flex_col()
@@ -11039,7 +11194,7 @@ export default class Stereo extends View {
             if typed {
                 report(cx, json!({"request":id,"outcome":"unknown"}));
             } else {
-                cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT);
+                cx.executor().advance_clock(std::time::Duration::from_secs(30));
                 cx.run_until_parked();
             }
             let result = uncertain.try_recv().expect("an unconfirmed return completes the caller");

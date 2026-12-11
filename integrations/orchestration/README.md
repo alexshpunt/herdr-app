@@ -24,6 +24,8 @@ On older Linux Cores and on SSH peers, fresh and reopened chats still use the sh
 
 In a supported pane, use **GUI v2** in the pane header to switch the saved chat, and **TUI** to return to the same session and pane. A disabled control explains what is missing or what must finish first. Save a new chat by sending a message before switching. Finish the current turn, answer any open dialog and send or clear a draft before changing views.
 
+While the switch is pending, the pane shows **Opening GUI v2…**. Choosing **TUI** queues a return after the current switch succeeds; it does not cancel the switch. If the switch cannot be confirmed, check the pane before taking another action.
+
 Running shell-hosted chats are not converted by an App restart or `/reload`. After updating the local Core, save the chat, quit Pi and reopen it from **Previous sessions**. SSH chats still use the shell-hosted launcher and can continue in TUI.
 
 ## Resume after a lost terminal
@@ -152,6 +154,9 @@ The real-Pi form delivery integration test requires a separate pi-agent-ask chec
 A timeline includes `pending` and `pendingOmitted`: the current extension-reported work and the number omitted to fit the snapshot. On each read, the integration emits the synchronous `agent:pending-work` event with `{ version: 1, add }`. Extensions subscribe and call `add({ kind, summary, state, wakes, startedAt })` for each relevant item. `kind`, `summary` and `state` are strings, `wakes` is true if it can wake the agent, false if it cannot, or null if that depends on a later decision, and `startedAt` is a Unix timestamp in milliseconds. A publisher may provide `wakeOn` as a short description of the event that wakes the agent. A finished item may also provide `endedAt` in the same units. Publishers own the lifecycle and report current facts, including recently finished work they retain; the collector holds no registry between reads. Items that wake the agent come first, then newer items. The list is capped at 40 and further bounded by the timeline transport budget.
 
 Items that the replacement Pi restores from the same saved session may set `paneHandoff: 'restore-from-session'`, as the helper-following publisher does. Other unfinished items block TUI ↔ GUI v2. The opt-in affects only pane handoff and is not part of the timeline. Unfinished work holds sleep even if resumable, except a bound task (`kind: 'task'`, `wakes: false`): its binding remains visible and follows the saved session, but cannot wake the agent.
+
+For opt-in Linux handoffs, the IPC wait samples only the target Pi's PID and process-start identity. Its CPU time and `/proc/<pid>/io` character read/write counters (including stdout writes) refresh a 10-second startup idle interval, with no total duration cap. Pi's synchronous initialization has no progress events, so these are startup liveness proxies, not proof of useful work. This supervisor ends with the Pi IPC request; it must not be used as history-transfer progress. Identity loss, process exit, unavailable sampling, and startup stall are reported distinctly without exposing the socket or token. Older peers and Windows retain their existing fixed idle timeout.
+On older Cores without streaming exec support, the liveness-enabled handoff falls back to bounded exec with a 600-second total ceiling.
 
 ## Workflow models
 

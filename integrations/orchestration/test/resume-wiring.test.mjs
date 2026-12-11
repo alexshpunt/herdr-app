@@ -70,7 +70,7 @@ async function run(messages, { recovered, mode, abortSource }) {
     await rm(root, { recursive: true, force: true });
   };
   try {
-    for (const file of ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs']) {
+    for (const file of ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'pi-watchdog.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs']) {
       await copyFile(path.join(here, '..', file), path.join(root, file));
     }
     await writeFile(path.join(root, 'client.mjs'), client);

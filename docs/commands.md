@@ -303,7 +303,9 @@ Focus a pane (or the pane showing a terminal).
 
 ## `pane.view`
 
-Show a pane's view: `"gui"`, `"tui"`, `"gui-v2"` or `"toggle"`. Target a pane or terminal; default: the focused pane. GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI.
+Show a tab pane's view: `"gui"`, `"tui"`, `"gui-v2"` or `"toggle"`. Target a tab pane or its terminal; default: the focused tab pane. Sidebar helper peeks are not switch targets. An explicit peek target, or an implicit request when a peek has the keyboard, returns `refused` with code `unsupported-peek`. It does not switch the tab behind the peek. Open the helper as a tab to switch or recover it.
+
+GUI v2 switches an eligible idle Pi in place and leaves other panes and the default unchanged. Show a GUI v2 pane before returning it to TUI.
 
 For a normal switch into or out of GUI v2, the CLI waits for a final result with `attemptId` and `view`. `committed` (exit 0) means the destination was verified on the same Pi session; for GUI v2, Stereo View also confirmed that it mounted and connected. `refused` (exit 1) includes a stable `code` and a human-readable `reason`. `failed` (exit 1) means Pi or the switch reported a failure. `unknown` (exit 1) means the result could not be verified. Inspect the pane before retrying; the CLI does not retry.
 

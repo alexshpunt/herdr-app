@@ -18,7 +18,7 @@ export class AppClient {
  close(){}
  async terminal(){return {pid:process.pid,labels:{...await readViewLabels(),'herdr.pi':await readFile(label,'utf8').catch(()=>'{}')}}}
  async labels(value){await writeFile(viewLabels,JSON.stringify({...await readViewLabels(),...value}))}
- async owner(){return this.terminal()}
+ async owner(){const failure=await readFile(new URL('./owner-failure',import.meta.url),'utf8').catch(()=>undefined);if(failure!==undefined)throw new Error(failure);return this.terminal()}
  async context(){return {pid:process.pid,session:'s',terminal:'m/t1',machine:'m',space:'m/sp1'}}
  async publish(value){await writeFile(label,JSON.stringify(value))}
  async command(name,args){return {version:${JSON.stringify(version)},name,args}}
@@ -36,7 +36,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
  const prior=new Map(['HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PI_CODING_AGENT_DIR'].map(key=>[key,process.env[key]]));
  let session;
  try {
-  for(const file of ['index.ts','orchestration.mjs','ipc.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs','workflow-prompt.mjs','interrupted-turn.mjs','pane-handoff.mjs','pane-input-fence.mjs','recovery-record.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
+  for(const file of ['index.ts','orchestration.mjs','ipc.mjs', 'pi-watchdog.mjs','inspect.mjs','pending.mjs','sleep-hold.mjs','workflow-prompt.mjs','interrupted-turn.mjs','pane-handoff.mjs','pane-input-fence.mjs','recovery-record.mjs']) await copyFile(path.join(here,'..',file),path.join(root,file));
   await writeFile(path.join(root,'client.mjs'),clientModule('first'));
   process.env.HC_TERMINAL_ID='fixture';process.env.HC_TERMINAL_SOCKET='fixture';process.env.PI_CODING_AGENT_DIR=root;
   const bus=createEventBus(),settings=SettingsManager.inMemory();
@@ -111,6 +111,15 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   const viewLabels = async () => JSON.parse(await readFile(viewLabelPath, 'utf8'));
   assert.match((await switchPane('old-session')).error, /message identity changed/);
   assert.equal((await viewLabels())['herdr.rpc.error'], previousFailure);
+  // Fail the real handoff callback's owner lookup, after its IPC route is published.
+  // Core errors can contain private paths or credentials; only the stage may cross IPC.
+  const ownerFailurePath = path.join(root, 'owner-failure');
+  await writeFile(ownerFailurePath, 'private core failure /secret/path');
+  const failedOwner = await requestAgentMessage(route, {
+    action: 'pane-rpc', resultVersion: 3, attemptId: 'owner-error', pid: route.pid, session: route.session,
+  });
+  assert.deepEqual(failedOwner, { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal', handoffStage: 'owner' });
+  await rm(ownerFailurePath);
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.deepEqual(await switchPane(route.session), { error: 'This launch does not support GUI v2.' });
     assert.deepEqual(await viewLabels(), { 'herdr.view': 'tui', 'herdr.rpc.error': '' });

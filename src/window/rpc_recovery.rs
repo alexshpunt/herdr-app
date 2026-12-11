@@ -3,6 +3,7 @@
 use super::*;
 
 const HANDOFF_WAIT: Duration = Duration::from_secs(8);
+const RETURN_CONFIRMATION_WAIT: Duration = Duration::from_secs(30);
 const RETURN_WAIT: Duration = Duration::from_secs(16);
 mod ui;
 
@@ -580,9 +581,13 @@ impl AppWindow {
         mode: &'static str,
         recover: bool,
         id: Option<String>,
+        person: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.pane_in_shown_tab(&pane) {
+            return self.fail("Show this pane before switching it to TUI.");
+        }
         let Some(target) = self.rpc_recovery_target(&pane) else {
             return self.fail("No current GUI v2 Pi in this pane.");
         };
@@ -652,6 +657,7 @@ impl AppWindow {
             pane_view_attempt::Correlation {
                 exact: version == Some(3),
                 followup_id: id,
+                person,
             },
             window,
             cx,
@@ -693,11 +699,9 @@ impl AppWindow {
                 self.close_rpc_overlay(true, window, cx);
             }
         }
-        let deadline = match (mode, version) {
-            (_, Some(3)) => pane_view_attempt::TIMEOUT,
-            ("tui", Some(2)) => HANDOFF_WAIT,
-            _ => return,
-        };
+        if version != Some(3) && !(mode == "tui" && version == Some(2)) {
+            return;
+        }
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
@@ -709,7 +713,14 @@ impl AppWindow {
                 },
             },
         );
-        self.watch_rpc_handoff(pane, target, id, deadline, version == Some(2), window, cx);
+        // Returning to the kept TUI does not transfer history, so it has a
+        // bounded renderer-confirmation stage even for arbitrarily large sessions.
+        let timeout = if version == Some(2) {
+            HANDOFF_WAIT
+        } else {
+            RETURN_CONFIRMATION_WAIT
+        };
+        self.watch_rpc_handoff(pane, target, id, timeout, version == Some(2), window, cx);
     }
 
     pub(super) fn clear_failed_rpc_handoff(&mut self, pane: &str, id: &str) {
@@ -745,7 +756,22 @@ impl AppWindow {
                     return;
                 }
                 let attempt = attempt.clone();
-                this.finish_view_attempt(&pane, &attempt, "unknown", None, window, cx);
+                tracing::warn!(
+                    stage = "renderer-return",
+                    "Renderer did not confirm the return from GUI v2 before the stage deadline"
+                );
+                this.finish_view_attempt(
+                    &pane,
+                    &attempt,
+                    "unknown",
+                    Some(if legacy {
+                        "renderer-return-timeout-legacy"
+                    } else {
+                        "renderer-return-timeout"
+                    }),
+                    window,
+                    cx,
+                );
                 if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
                     entry.stage = if legacy {
                         Stage::Available(NO_REPLY)
@@ -916,6 +942,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.pane_in_shown_tab(pane) || !self.rpc_recovery_current(pane, target) {
+            return false;
+        }
         let action = self.rpc_recovery_action(pane, target, cx);
         if self.rpc_dialog_for(pane) {
             return matches!(action, RecoveryAction::Confirm(_));
@@ -1032,27 +1061,55 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.rpc_recovery_target(pane)?;
-        let (title, detail) = match self.rpc_recovery_stage(pane, &target, cx) {
-            Some(Stage::Failed { error, .. }) if !self.rpc_dialog_for(pane) => {
-                let title = if error.can_retry() {
-                    "Force TUI failed"
-                } else {
-                    "Force TUI not confirmed"
-                };
-                (title, error.message())
-            }
-            Some(Stage::Failed { .. }) => return None,
-            Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
-            Some(Stage::ReturnUnknown { .. }) if !self.rpc_dialog_for(pane) => (
-                "View switch not confirmed",
-                "Open Pane actions to check the previous switch.",
-            ),
-            _ => match self.rpc_recovery_action(pane, &target, cx) {
-                RecoveryAction::Offer(reason) | RecoveryAction::Confirm(reason) => {
-                    (reason, "Open Pane actions to recover this pane.")
+        let (title, detail) = if self.is_peek_pane(pane) {
+            let reason = if self.rpc_mount_failed(pane, &target, cx) {
+                NO_RENDERER
+            } else if self.live[&target.address]["labels"]["herdr.rpc.error"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            {
+                "GUI v2 disconnected"
+            } else {
+                return None;
+            };
+            (reason, "Open the helper as a tab to recover it")
+        } else {
+            match self.rpc_recovery_stage(pane, &target, cx) {
+                Some(Stage::Failed { error, .. }) if !self.rpc_dialog_for(pane) => {
+                    let title = if error.can_retry() {
+                        "Force TUI failed"
+                    } else {
+                        "Force TUI not confirmed"
+                    };
+                    (title, error.message())
                 }
-                _ => return None,
-            },
+                Some(Stage::Failed { .. }) => return None,
+                Some(Stage::Forcing { reason, .. }) => (*reason, "Returning to TUI…"),
+                Some(Stage::ReturnUnknown { .. }) if !self.rpc_dialog_for(pane) => (
+                    "View switch not confirmed",
+                    "Open Pane actions to check the previous switch.",
+                ),
+                _ => match self.rpc_recovery_action(pane, &target, cx) {
+                    RecoveryAction::Offer(reason) | RecoveryAction::Confirm(reason) => {
+                        (reason, "Open Pane actions to recover this pane.")
+                    }
+                    _ => return None,
+                },
+            }
+        };
+        let detail_element = if self.is_peek_pane(pane) {
+            div()
+                .text_color(c("muted"))
+                .child(detail)
+                .id("rpc-peek-recovery-notice")
+                .role(gpui::Role::Status)
+                .aria_label("Open the helper as a tab to recover it")
+                .into_any_element()
+        } else {
+            div()
+                .text_color(c("muted"))
+                .child(detail)
+                .into_any_element()
         };
         Some(
             div()
@@ -1066,7 +1123,7 @@ impl AppWindow {
                 .bg(c("blocked").opacity(0.08))
                 .type_role("settings.help")
                 .child(div().type_role("chrome.title").child(title))
-                .child(div().text_color(c("muted")).child(detail))
+                .child(detail_element)
                 .into_any_element(),
         )
     }

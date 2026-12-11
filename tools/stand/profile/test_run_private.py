@@ -11,16 +11,19 @@ STAND = Path(__file__).resolve().parent.parent / 'stand.sh'
 
 
 class StandRunTest(unittest.TestCase):
-    def test_invalid_run_reports_safe_reason_and_exports_sanitized_evidence(self):
+    def test_early_failure_exports_raw_streams(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, PI_NATIVE_RESULT_DIR=tmp)
-            result = subprocess.run(['bash', str(STAND), 'run', 'token=private-value', 'states', 'plugins'],
-                                    env=env, capture_output=True, text=True, timeout=10)
-            evidence = (Path(tmp) / 'stand' / 'stand.stderr.log').read_text()
+            script = '''source <(sed '/^case ${1:-} in/,$d' "$0")
+cmd_run() { printf 'token=private-value\\377' >&2; return 64; }
+run_private
+'''
+            result = subprocess.run(['bash', '-c', script, str(STAND)], env=env,
+                                    capture_output=True, timeout=10)
+            evidence = (Path(tmp) / 'stand' / 'stand.stderr.log').read_bytes()
             self.assertEqual(result.returncode, 64)
-            self.assertIn('invalid run ID', result.stderr)
-            self.assertIn('invalid run ID', evidence)
-            self.assertNotIn('private-value', result.stderr + result.stdout + evidence)
+            self.assertEqual(evidence, b'token=private-value\xff')
+            self.assertIn(evidence, result.stderr)
 
     def test_parent_forwards_signals_and_waits_for_child_cleanup(self):
         for sig, expected in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):

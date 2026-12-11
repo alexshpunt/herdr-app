@@ -1,3 +1,239 @@
+const PEEK_STEREO: &str = r#"
+import { View, div } from "gpui-kit";
+export default class Stereo extends View {
+    render() { return div().child("Stereo"); }
+}
+"#;
+
+#[test]
+fn sidebar_peek_mounts_only_a_validated_gui_v2_route_and_drops_it_on_close() {
+    in_own_process("sidebar_peek_gui_v2");
+}
+
+#[gpui::test]
+fn sidebar_peek_gui_v2(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_gui_v2") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        let pane = open_sidebar_peek(this, terminal, window, cx);
+        let slot = format!("{pane}#view");
+        let copy = &this.copies[&slot];
+        assert!(copy.root.is_some(), "{:?}", copy.error);
+        assert_eq!(copy.inst.props, json!({
+            "pane":pane, "terminal":terminal, "view":"gui-v2", "overlay":"terminal-peek",
+            "rpcSocket":"/tmp/pi-rpc-preview-Abc123/s", "rpcOwner":101,
+            "rpcSession":"saved", "rpcMachine":"machine", "rpcViewResults":3
+        }));
+        assert!(this.terms.contains_key(&pane));
+        assert_eq!(this.pane_view_mode(&pane), "gui-v2");
+        assert!(this.model.pane_of(terminal).is_none());
+        this.bounds.borrow_mut().insert(pane.clone(), gpui::Bounds::default());
+
+        this.close_overlay("terminal-peek", window, cx);
+        assert!(!this.copies.contains_key(&slot));
+        assert!(!this.terms.contains_key(&pane));
+        assert!(!this.bounds.borrow().contains_key(&pane));
+        let reopened = open_sidebar_peek(this, terminal, window, cx);
+        assert_ne!(reopened, pane, "a reopened peek is a different recovery target");
+        assert!(this.copies.contains_key(&format!("{reopened}#view")));
+
+        // The live label changes after returning to TUI. Even if the user's
+        // legacy view is GUI, the open peek returns to its terminal.
+        this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc"] = json!("stale route");
+        this.sync(window, cx);
+        assert!(!this.copies.contains_key(&format!("{reopened}#view")));
+        assert_eq!(this.pane_view_mode(&reopened), "tui");
+        assert!(this.terms[&reopened].focus.is_focused(window));
+    });
+}
+
+fn parked_rpc_terminal(terminal: &str) -> serde_json::Value {
+    use serde_json::json;
+    json!({
+        "address": terminal, "state":"live", "keep":false, "pid":101, "labels":{
+            "herdr.pi":json!({"version":1,"pid":102,"session":"saved","rpcOwner":101}).to_string(),
+            "herdr.rpc":json!({"version":1,"pid":102,"owner":101,"session":"saved",
+                "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string(),
+            "herdr.view":"gui"
+        }
+    })
+}
+
+fn open_sidebar_peek(
+    this: &mut super::AppWindow,
+    terminal: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<super::AppWindow>,
+) -> String {
+    use serde_json::json;
+    let reply = this.run_as("terminal.peek", json!({"terminal":terminal}), false, window, cx);
+    assert!(reply.get("error").is_none(), "{reply}");
+    this.overlays.iter().find(|o| o.id == "terminal-peek").unwrap()
+        .layout.as_ref().unwrap().visible_blocks().into_iter()
+        .find(|n| matches!(n.content(), Some(super::Content::Terminal { .. }))).unwrap().id.clone()
+}
+
+#[test]
+fn sidebar_peek_reports_broker_loss_without_switching_the_tab() {
+    in_own_process("sidebar_peek_broker_loss");
+}
+
+#[gpui::test]
+fn sidebar_peek_broker_loss(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_broker_loss") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", "other"));
+        this.live.insert("other".into(), parked_rpc_terminal("other"));
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.sync(window, cx);
+        let pane = open_sidebar_peek(this, terminal, window, cx);
+        assert!(this.render_rpc_recovery(&pane, cx).is_none());
+        let renderer = this.copies[&format!("{pane}#view")].id;
+
+        // The supervisor leaves the route published and labels the outage.
+        // App must explain it even though Stereo itself still renders.
+        this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc.error"] =
+            json!("GUI v2 broker disconnected. Switch to TUI to recover.");
+        this.sync(window, cx);
+        assert!(!this.rpc_renderer_failed(&pane, cx));
+        assert_eq!(this.copies[&format!("{pane}#view")].id, renderer);
+        assert!(this.render_rpc_recovery(&pane, cx).is_some());
+        for args in [
+            json!({"view":"tui", "pane":pane, "recover":true}),
+            json!({"view":"tui", "terminal":terminal}),
+            json!({"view":"tui"}),
+        ] {
+            let reply = this.run_as("pane.view", args, true, window, cx);
+            assert_eq!(reply["outcome"], "refused");
+            assert_eq!(reply["code"], "unsupported-peek");
+            assert_eq!(reply["view"], "tui");
+            assert_eq!(reply["reason"], "Open the helper as a tab to recover it.");
+            assert!(reply["attemptId"].as_str().is_some_and(|id| !id.is_empty()));
+        }
+        assert!(this.rpc_recovery.is_empty(), "neither peek nor backdrop can start switching");
+        assert!(this.pane_view_attempts.is_empty());
+        assert!(this.pane_view_refusals.is_empty(), "the backdrop tab must not get a refusal hint");
+        assert_eq!(this.model.focused_pane().as_deref(), Some("under"));
+        assert_eq!(this.pane_view_mode("under"), "gui-v2");
+    });
+
+    std::fs::write(crate::mods::app_dir().join("mods/stereo-view/main.js"), "throw new Error('test unavailable');").unwrap();
+    save_notified(&view, vec!["mods/stereo-view/main.js".into()], cx);
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let pane = this.peek().unwrap().1.pane.clone();
+        this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc.error"] = serde_json::Value::Null;
+        this.sync(window, cx);
+        assert!(this.copies[&format!("{pane}#view")].error.is_some(), "the transactional reload must fail");
+        assert!(this.render_rpc_recovery(&pane, cx).is_some(), "the failed reload must explain recovery");
+        assert!(this.rpc_recovery.is_empty());
+    });
+}
+
+#[test]
+fn sidebar_peek_defers_to_a_hidden_tab_and_closes_before_tab_attach() {
+    in_own_process("sidebar_peek_writer");
+}
+
+#[gpui::test]
+fn sidebar_peek_writer(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_writer") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("other", "", "under", "other"));
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        let writable = open_sidebar_peek(this, terminal, window, cx);
+        let writable_slot = format!("{writable}#view");
+        assert!(this.copies[&writable_slot].inst.props["rpcReadOnly"].is_null());
+
+        this.model.add_tab("space", super::Tab::new("helper", "", "tab-pane", terminal));
+        this.model.select_tab("helper");
+        this.sync(window, cx);
+        assert!(this.peek().is_none(), "close the writer peek when a tab attaches");
+        assert!(!this.copies.contains_key(&writable_slot));
+        assert!(!this.terms.contains_key(&writable));
+        let tab = &this.copies["tab-pane#view"];
+        assert!(tab.inst.props["rpcReadOnly"].is_null());
+        let tab_copy = tab.id;
+
+        this.model.select_tab("other");
+        this.sync(window, cx);
+        assert!(!this.pane_in_shown_tab("tab-pane"));
+        for _ in 0..2 {
+            let reader = open_sidebar_peek(this, terminal, window, cx);
+            assert_eq!(this.copies[&format!("{reader}#view")].inst.props["rpcReadOnly"], true);
+            assert_eq!(this.pane_view_target(&json!({"terminal":terminal})), Ok("tab-pane".into()));
+            this.close_overlay("terminal-peek", window, cx);
+            assert_eq!(this.copies["tab-pane#view"].id, tab_copy);
+        }
+    });
+}
+
+#[test]
+fn sidebar_peek_modal_identity_follows_the_keyboard_not_the_tab() {
+    in_own_process("sidebar_peek_modal_identity");
+}
+
+#[gpui::test]
+fn sidebar_peek_modal_identity(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("sidebar_peek_modal_identity") {
+        return;
+    }
+    let script = r#"
+import { View, div } from "gpui-kit";
+import { window } from "herdr";
+export default class Stereo extends View {
+    render() { return div().child(window()?.modal_overlay ?? "none"); }
+}
+"#;
+    let (view, cx) = open_window(cx, "stereo-view", script, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        open_sidebar_peek(this, terminal, window, cx);
+        assert_eq!(this.window_json(window)["modal_overlay"], "terminal-peek");
+    });
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.open_overlay("dialog-over-peek".into(),
+            json!({"mod":"stereo-view", "kind":"dialog"}), window, cx);
+        assert_eq!(this.window_json(window)["modal_overlay"], "dialog-over-peek");
+        this.close_overlay("dialog-over-peek", window, cx);
+        assert_eq!(this.window_json(window)["modal_overlay"], "terminal-peek");
+        assert!(this.peek().unwrap().0.focus.is_focused(window));
+        this.close_overlay("terminal-peek", window, cx);
+        assert!(this.window_json(window)["modal_overlay"].is_null());
+    });
+}
+
 #[test]
 fn pane_views_keep_their_copies_and_keyboard_across_switches() {
     in_own_process("pane_view_switching");
@@ -71,7 +307,7 @@ export default class Probe extends View {
     let point_in_b = view.update(cx, |this, _| {
         let bounds = this.bounds.borrow()["b"];
         gpui::point(
-            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.x + bounds.size.width * 0.5,
             bounds.origin.y + bounds.size.height - gpui::px(10.0),
         )
     });
@@ -450,6 +686,8 @@ fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
         return;
     }
     let (exec, calls) = std::sync::mpsc::channel();
+    let diagnostic_reply = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let helper_diagnostic = diagnostic_reply.clone();
     let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
         Some("machine.exec") if request["params"]["argv"][1] == "--input-type=commonjs" => {
             let receipt = json!({"state":"ready", "path":"/fixture/extension", "revision":"a".repeat(64),
@@ -458,7 +696,13 @@ fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
         }
         Some("machine.exec") => {
             let _ = exec.send(request["params"].clone());
-            Ok(json!({"code":0, "stdout":STANDARD.encode(r#"{"outcome":"switching"}"#)}))
+            let response = if helper_diagnostic.load(std::sync::atomic::Ordering::SeqCst) {
+                json!({"outcome":"unknown", "stage":"handoff", "reasonCode":"internal",
+                    "handoffStage":"fence-commit", "untrusted":"secret-fixture"})
+            } else {
+                json!({"outcome":"switching"})
+            };
+            Ok(json!({"code":0, "stdout":STANDARD.encode(response.to_string())}))
         }
         _ => Ok(json!({})),
     });
@@ -529,6 +773,27 @@ export default class Probe extends View {
         assert!(!this.pane_view_attempts.contains_key("pane"), "the old renderer cannot confirm GUI v2");
     });
     cx.run_until_parked();
+    // Replaying a person request to an already-mounted legacy renderer cannot
+    // confirm the destination synchronously and must not report a failure.
+    let count = view.update_in(cx, |this, window, cx| {
+        let parent = this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+            exact: false, followup_id: None, person: false,
+        }, window, cx).unwrap();
+        this.reply.take();
+        let queued = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), true, window, cx);
+        assert_eq!(queued["outcome"], "queued");
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &parent, "refused", Some("busy"), window, cx);
+        count
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, _, _| {
+        assert_eq!(this.overlays.len(), count + 1);
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "pane.view unconfirmed");
+        assert_eq!(notice["body"], "This Stereo View cannot confirm that GUI v2 mounted. Check the pane before retrying.");
+    });
+
     view.update_in(cx, |this, window, cx| {
         let result = this.run_as("pane.view:toggle", json!({}), false, window, cx);
         assert_eq!(result["outcome"], "switching", "{result}");
@@ -538,6 +803,7 @@ export default class Probe extends View {
         .as_ref().and_then(serde_json::Value::as_str)
         .is_some_and(|command| command.starts_with("rpc-return:tui:")));
 
+    let (legacy_reply, legacy_result) = std::sync::mpsc::channel();
     view.update_in(cx, |this, window, cx| {
         pi["pid"] = json!(17);
         pi.as_object_mut().unwrap().remove("rpcOwner");
@@ -552,22 +818,38 @@ export default class Probe extends View {
         // A capability published just after the return must not cause a false reload refusal.
         let result = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
         assert_eq!(result["outcome"], "switching", "{result}");
+        this.reply_to_pane_view(result, legacy_reply);
         assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"));
         assert!(calls.try_recv().is_err(), "do not contact Pi until its capability is published");
         this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":18,"contract":1}"#);
         this.observe_view_attempts(window, cx);
         assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"));
         assert!(calls.try_recv().is_err(), "a capability from another PID must not start a handoff");
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
         this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
         this.observe_view_attempts(window, cx);
     });
     cx.run_until_parked();
     calls.try_recv().expect("the matching capability starts the handoff");
+    cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT - std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"), "legacy timeout starts at dispatch, not while waiting for capability");
+    });
+    assert!(legacy_result.try_recv().is_err(), "the reply remains pending before the full dispatch interval");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let result = legacy_result.try_recv().expect("legacy handoff expires after the full dispatch interval");
+    assert_eq!(result["outcome"], "unknown", "{result}");
+    view.update(cx, |this, _| {
+        assert_eq!(this.pending_pane_view("pane"), None);
+    });
     let (timeout_reply, timeout_result) = std::sync::mpsc::channel();
     view.update_in(cx, |this, window, cx| {
-        let id = this.pane_view_attempts["pane"].id.clone();
-        this.finish_view_attempt("pane", &id, "failed", None, window, cx);
-
         // A second confirmed return without a capability is bounded, not an indefinite wait.
         let mut gui_pi = pi.clone();
         gui_pi["pid"] = json!(18);
@@ -576,7 +858,7 @@ export default class Probe extends View {
             "labels":{"herdr.pi":gui_pi.to_string(), "herdr.rpc":json!({"version":1,"owner":17,"pid":18,
                 "session":"chat","socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string(), "herdr.view":"gui-v2"}}));
         this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
-            exact: false, followup_id: None,
+            exact: false, followup_id: None, person: false,
         }, window, cx).unwrap();
         this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
             "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
@@ -607,7 +889,7 @@ export default class Probe extends View {
                 "labels":{"herdr.pi":gui_pi.to_string(), "herdr.rpc":json!({"version":1,"owner":17,"pid":18,
                     "session":"chat","socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string(), "herdr.view":"gui-v2"}}));
             this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
-                exact: false, followup_id: None,
+                exact: false, followup_id: None, person: false,
             }, window, cx).unwrap();
             this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
                 "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
@@ -630,6 +912,40 @@ export default class Probe extends View {
         view.update(cx, |this, _| { this.swapped.remove("pane"); });
     }
 
+    // Exercise the helper's actual IPC reply through the command result and log.
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let output = captured.clone();
+    let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
+        .with_writer(move || LogWriter(output.clone())).finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    diagnostic_reply.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (reply, result) = std::sync::mpsc::channel();
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(),
+                "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string(), "herdr.view":"tui"}}));
+        let pending = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+        assert_eq!(pending["outcome"], "switching", "{pending}");
+        this.reply_to_pane_view(pending, reply);
+    });
+    cx.run_until_parked();
+    let result = result.try_recv().expect("helper diagnostic completes the command");
+    assert_eq!(result["outcome"], "unknown", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(reason.contains("fence-commit") && !reason.contains("secret-fixture"), "{result}");
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("fence-commit") && !log.contains("secret-fixture"), "{log}");
+    drop(guard);
+    diagnostic_reply.store(false, std::sync::atomic::Ordering::SeqCst);
+
     view.update_in(cx, |this, window, cx| {
         // A Pi without Stereo uses the per-pane legacy toggle, not the upgrade refusal.
         let default = this.person.default_pane_view;
@@ -641,6 +957,88 @@ export default class Probe extends View {
         assert_eq!(this.written_views["t1"], "gui");
         assert_eq!(this.person.default_pane_view, default);
     });
+}
+
+#[test]
+fn correlated_return_error_clears_graceful_recovery() {
+    in_own_process("correlated_return_error");
+}
+
+#[gpui::test]
+fn correlated_return_error(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::sync::mpsc::{self, TryRecvError};
+    if !running_alone("correlated_return_error") {
+        return;
+    }
+    let renderer = r#"import { View, div } from 'gpui-kit';
+import { nextCommand } from 'herdr';
+export default class Stereo extends View {
+  init(_, cx) { cx.spawn(async () => { for (;;) await nextCommand(); }); }
+  render() { return div(); }
+}
+"#;
+    let (view, cx) = open_window(cx, "stereo-view", renderer,
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    std::fs::write(crate::mods::app_dir().join("mods/stereo-view/mod.json"),
+        r#"{"place":"none","rpc_return_result_version":2,"rpc_return_result_versions":[2,3]}"#).unwrap();
+    let gui = json!({"address":"t1", "state":"live", "keep":true, "pid":17, "labels":{
+        "herdr.pi":json!({"version":1,"pid":18,"session":"chat","rpcOwner":17}).to_string(),
+        "herdr.rpc":json!({"version":1,"pid":18,"owner":17,"session":"chat",
+            "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string(),
+        "herdr.view":"gui-v2"
+    }});
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), gui);
+        this.sync(window, cx);
+    });
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let (reply, result) = mpsc::channel();
+    let id = view.update_in(cx, |this, window, cx| {
+        let copy = &this.copies["pane#view"];
+        let script = copy.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        let generation = script.read(cx).application_generation_id();
+        this.run_from_copy(copy.id, generation, "pane.view_result", json!({"outcome":"ready", "connected":true}), window, cx);
+        let switching = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), false, window, cx);
+        assert_eq!(switching["outcome"], "switching", "{switching}");
+        let id = switching["attemptId"].as_str().unwrap().to_owned();
+        this.reply_to_pane_view(switching, reply);
+        assert!(this.rpc_recovery.contains_key("pane"), "the active return has graceful recovery");
+        id
+    });
+    view.update_in(cx, |this, window, cx| {
+        let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+        labels["herdr.rpc.attempt"] = json!("stale-request");
+        labels["herdr.rpc.error"] = json!("secret-fixture");
+        this.observe_view_attempts(window, cx);
+        assert!(this.pane_view_attempts.contains_key("pane"));
+        assert!(this.rpc_recovery.contains_key("pane"), "a stale error cannot clear the active return");
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        this.clear_failed_rpc_handoff("pane", "stale-request");
+        this.clear_failed_rpc_handoff("other-pane", &id);
+        assert!(this.rpc_recovery.contains_key("pane"), "only the matching pane and attempt may clear recovery");
+        let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+        labels["herdr.rpc.attempt"] = json!(id);
+        labels["herdr.rpc.transition"] = json!("switching");
+        this.observe_view_attempts(window, cx);
+        assert!(this.rpc_recovery.contains_key("pane"), "an in-flight transition is not a finished error");
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("");
+        this.observe_view_attempts(window, cx);
+        assert!(!this.rpc_recovery.contains_key("pane"), "the correlated failure clears graceful recovery");
+        assert!(!this.pane_view_attempts.contains_key("pane"));
+    });
+    let failure = result.try_recv().expect("the matching error finishes the return");
+    assert_eq!(failure["outcome"], "failed");
+    assert_eq!(failure["attemptId"], id);
+    assert_eq!(failure["view"], "tui");
+    assert_eq!(failure["stage"], "handoff");
+    assert_eq!(failure["reasonCode"], "rpc-failed");
+    assert!(!failure.to_string().contains("secret-fixture"));
 }
 
 #[test]
@@ -685,7 +1083,7 @@ export default class Stereo extends View {
     let (entry_reply, entry_result) = mpsc::channel();
     let start = |this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
         this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
-            exact: true, followup_id: None,
+            exact: true, followup_id: None, person: false,
         }, window, cx).unwrap()
     };
     let (entry, gui) = view.update_in(cx, |this, window, cx| {
@@ -695,6 +1093,17 @@ export default class Stereo extends View {
         this.live.insert("t1".into(), tui.clone());
         let entry = start(this, window, cx);
         let result = this.reply.take().unwrap();
+        assert!(this.pane_view_notice("pane", cx).is_some(), "the terminal shows the in-flight GUI switch before Core publishes a transition");
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("broker transition");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker transition"));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.error"] = json!("broker error");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker error"));
+        this.live.insert("t1".into(), tui.clone());
+        let mut other_session = tui.clone();
+        other_session["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":17,"session":"other"}).to_string());
+        this.live.insert("t1".into(), other_session);
+        assert!(this.pane_view_notice("pane", cx).is_none(), "a different Pi session cannot inherit the notice");
+        this.live.insert("t1".into(), tui.clone());
         this.reply_to_pane_view(result, entry_reply);
         let mut gui = tui.clone();
         gui["labels"] = json!({
@@ -789,8 +1198,18 @@ export default class Stereo extends View {
         this.live.insert("t1".into(), tui.clone());
         start(this, window, cx)
     });
+    let opening = view.update(cx, |this, cx| this.pane_view_notice("pane", cx).unwrap());
     let back = request(cx, "tui");
     assert_eq!(back.try_recv(), Err(TryRecvError::Empty));
+    view.update_in(cx, |this, _, cx| {
+        let notice = this.pane_view_notice("pane", cx).expect("queued TUI is visible");
+        assert_ne!(notice, opening, "the queued return changes the notice");
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.transition"] = json!("broker transition");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some(notice.as_str()));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.error"] = json!("broker error");
+        assert_eq!(this.pane_view_notice("pane", cx).as_deref(), Some("broker error"));
+        this.live.insert("t1".into(), tui.clone());
+    });
     view.update_in(cx, |this, window, cx| {
         this.finish_view_attempt("pane", &entry, "refused", Some("busy"), window, cx);
     });
@@ -833,7 +1252,300 @@ export default class Stereo extends View {
         assert_ne!(result["attemptId"], entry);
         assert_eq!(target(cx), None);
     }
+    // The source execs the supervisor in place. A missing Pi label is normal
+    // during history loading, but a Core fallback proves that root was lost.
+    for loss in ["removed", "finished", "replaced", "fallback"] {
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            entry
+        });
+        let queued = request(cx, "tui");
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        view.update_in(cx, |this, window, cx| {
+            let record = this.live.get_mut("t1").unwrap();
+            record["labels"].as_object_mut().unwrap().remove("herdr.pi");
+            this.observe_view_attempts(window, cx);
+            assert!(this.pane_view_attempts.contains_key("pane"), "missing label alone is not loss");
+            if loss == "removed" {
+                this.live.remove("t1");
+            } else {
+                let record = this.live.get_mut("t1").unwrap();
+                match loss {
+                    "finished" => record["state"] = json!("finished"),
+                    "replaced" => record["pid"] = json!(19),
+                    "fallback" => record["exit_fallback_started"] = json!({"previous_pid":17}),
+                    _ => unreachable!(),
+                }
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        let outcome = result.try_recv().expect("lost source settles the request");
+        assert_eq!(outcome["attemptId"], entry);
+        assert_eq!(outcome["outcome"], "unknown");
+        assert_eq!(outcome["stage"], "source");
+        assert_eq!(outcome["reasonCode"], if loss == "removed" { "source-missing" } else { "source-lost" });
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
+        let deferred = queued.try_recv().expect("queued request settles without retry");
+        assert_eq!(deferred["outcome"], "unknown");
+        assert_eq!(deferred["view"], "tui");
+        assert_eq!(target(cx), None);
+        assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    // Observer diagnostics distinguish changed identity from a correlated Pi error,
+    // without leaking publisher-provided error text or replaying a queued switch.
+    for case in ["core", "pane", "session", "rpc-error"] {
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            entry
+        });
+        let queued = request(cx, "tui");
+        view.update_in(cx, |this, window, cx| {
+            match case {
+                "core" => this.core_generation += 1,
+                "pane" => {
+                    this.model = crate::model::Model::default();
+                    this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t2"));
+                }
+                "session" => this.live.get_mut("t1").unwrap()["labels"]["herdr.pi"] = json!(r#"{"version":1,"pid":17,"session":"different"}"#),
+                "rpc-error" => {
+                    let labels = &mut this.live.get_mut("t1").unwrap()["labels"];
+                    labels["herdr.rpc.attempt"] = json!("stale-request");
+                    labels["herdr.rpc.error"] = json!("secret-fixture");
+                    this.observe_view_attempts(window, cx);
+                    assert!(this.pane_view_attempts.contains_key("pane"), "stale error must not finish the attempt");
+                    this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc.attempt"] = json!(entry);
+                }
+                _ => unreachable!(),
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        cx.run_until_parked();
+        let outcome = result.try_recv().expect("observer settles the request");
+        let (expected, code) = match case {
+            "core" => ("unknown", "core-changed"),
+            "pane" => ("unknown", "pane-changed"),
+            "session" => ("unknown", "session-changed"),
+            _ => ("failed", "rpc-failed"),
+        };
+        assert_eq!(outcome["outcome"], expected);
+        assert_eq!(outcome["reasonCode"], code);
+        assert!(!outcome.to_string().contains("secret-fixture"));
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
+        let deferred = queued.try_recv().expect("queued request settles");
+        if case != "rpc-error" {
+            assert_eq!(deferred["outcome"], "unknown");
+            assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+        }
+        assert_eq!(target(cx), None);
+        if case == "pane" {
+            view.update_in(cx, |this, _, _| {
+                this.model = crate::model::Model::default();
+                this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+            });
+        }
+    }
+
+    // GUI return attempts retain their original route and renderer generation.
+    for case in ["route", "renderer"] {
+        view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), gui.clone());
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let (reply, result) = mpsc::channel();
+        let entry = view.update_in(cx, |this, window, cx| {
+            assert!(this.rpc_recovery_target("pane").is_some());
+            assert!(this.rpc_renderer("pane", cx).is_some());
+            let id = this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+                exact: true, followup_id: None, person: false,
+            }, window, cx).unwrap();
+            let switching = this.reply.take().unwrap();
+            this.reply_to_pane_view(switching, reply);
+            id
+        });
+        let queued = request(cx, "gui-v2");
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        view.update_in(cx, |this, window, cx| {
+            if case == "route" {
+                let mut route: serde_json::Value = serde_json::from_str(this.live["t1"]["labels"]["herdr.rpc"].as_str().unwrap()).unwrap();
+                let original = this.rpc_recovery_target("pane").unwrap();
+                // Broker socket suffixes have exactly six alphanumeric characters.
+                route["socket"] = json!("/tmp/pi-rpc-preview-Def456/s");
+                this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc"] = json!(route.to_string());
+                let changed = this.rpc_recovery_target("pane").expect("replacement route is valid");
+                assert_ne!(original, changed, "the broker published a different route");
+            } else {
+                this.copies.remove("pane#view");
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        cx.run_until_parked();
+        let outcome = result.try_recv().expect("route change settles the attempt");
+        assert_eq!(outcome["attemptId"], entry);
+        assert_eq!(outcome["outcome"], "unknown");
+        assert_eq!(outcome["stage"], "route");
+        assert_eq!(outcome["reasonCode"], if case == "route" { "rpc-target-changed" } else { "renderer-changed" });
+        assert!(outcome["reason"].as_str().unwrap().contains("Inspect the pane"));
+        assert_eq!(queued.try_recv().unwrap()["outcome"], "unknown");
+        assert_eq!(target(cx), None);
+        assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    // A queued person request cancelled after an uncertain parent reports its
+    // own uncertainty once; the helper-owned parent does not notify the person.
+    let count = view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        this.reply.take();
+        let queued = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), true, window, cx);
+        assert_eq!(queued["outcome"], "queued");
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+        count
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, _, _| {
+        assert_eq!(this.overlays.len(), count + 1);
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "pane.view unconfirmed");
+        assert_eq!(notice["body"], "The switch was not confirmed for this Pi. Check the pane before retrying.");
+    });
+
+    // Observer and timer completions must notify the person, not only helper replies.
+    view.update_in(cx, |this, window, cx| {
+        for by_observer in [true, false] {
+            this.live.insert("t1".into(), tui.clone());
+            let entry = start(this, window, cx);
+            this.reply.take();
+            this.pane_view_attempts.get_mut("pane").unwrap().person = true;
+            this.acknowledge_gui_entry("pane", &entry, window, cx);
+            let count = this.overlays.len();
+            if by_observer {
+                this.live.remove("t1");
+                this.observe_view_attempts(window, cx);
+            } else {
+                this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+            }
+            assert_eq!(this.overlays.len(), count + 1);
+            this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+            assert_eq!(this.overlays.len(), count + 1, "late replies do not notify twice");
+        }
+    });
+
+    // Person-triggered startup and transport uncertainty must remain visible.
+    view.update_in(cx, |this, window, cx| {
+        for reason in ["startup stalled", "transport lost"] {
+            let count = this.overlays.len();
+            let outcome = json!({"outcome":"unknown", "reason":reason});
+            this.show_command_failure("pane.view", &outcome, window, cx);
+            assert_eq!(this.overlays.len(), count + 1);
+            let overlay = this.overlays.last().unwrap();
+            assert_eq!(this.copies[&overlay.slot].inst.props["body"], reason);
+            assert_eq!(this.copies[&overlay.slot].inst.props["title"], "pane.view unconfirmed");
+        }
+    });
+
+    // A caller can disappear while the handoff continues. Its outcome must
+    // still reach the App log even though the reply has no receiver.
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let output = captured.clone();
+    let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
+        .with_writer(move || LogWriter(output.clone())).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        let result = this.reply.take().unwrap();
+        let (reply, receiver) = mpsc::channel();
+        this.reply_to_pane_view(result, reply);
+        drop(receiver);
+        this.finish_view_attempt("pane", &entry, "unknown", None, window, cx);
+    });
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("Pi view handoff finished") && log.contains("unknown"), "{log}");
     assert_eq!(crate::mods::shared("pending-enter.returns").unwrap().as_array().unwrap().len(), 1);
+
+    // Person-originated RPC returns notify on asynchronous failure; helper
+    // requests deliver results without opening a person-facing overlay.
+    for person in [true, false] {
+        view.update_in(cx, |this, window, cx| {
+            // These scenarios reuse a synthetic GUI route. The previous synthetic
+            // return (or direct completion below) does not drive recovery's normal
+            // lifecycle, so discard that route's recovery state between cases.
+            this.rpc_recovery.remove("pane");
+            this.live.insert("t1".into(), gui.clone());
+            this.sync(window, cx);
+            let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), person, window, cx);
+            assert_eq!(result["outcome"], "switching", "{result}");
+            let id = result["attemptId"].as_str().unwrap();
+            assert_eq!(this.pane_view_attempts["pane"].person, person);
+            let count = this.overlays.len();
+            this.finish_view_attempt("pane", id, "unknown", Some("renderer-return-timeout"), window, cx);
+            assert_eq!(this.overlays.len(), count + usize::from(person));
+            // Directly finishing the attempt above bypasses recovery cleanup.
+            this.rpc_recovery.remove("pane");
+        });
+    }
+
+    // A synchronous result belongs to the command caller, not the attempt's
+    // asynchronous notification path.
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let id = this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
+            exact: true, followup_id: None, person: true,
+        }, window, cx).unwrap();
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &id, "refused", Some("unavailable"), window, cx);
+        assert_eq!(this.overlays.len(), count);
+        let result = this.reply.take().unwrap();
+        this.show_command_failure("pane.view", &result, window, cx);
+        assert_eq!(this.overlays.len(), count + 1);
+    });
+
+    // A person request queued during GUI entry retains its origin on replay.
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), tui.clone());
+        let entry = start(this, window, cx);
+        this.reply.take();
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), true, window, cx);
+        assert_eq!(result["outcome"], "queued");
+        let mut mounted = gui.clone();
+        mounted["labels"]["herdr.rpc.attempt"] = json!(entry);
+        this.live.insert("t1".into(), mounted);
+        this.sync(window, cx);
+        let copy = &this.copies["pane#view"];
+        let script = copy.root.as_ref().unwrap().read(cx).script_view().unwrap();
+        let generation = script.read(cx).application_generation_id();
+        this.run_from_copy(copy.id, generation, "pane.view_result", json!({"outcome":"ready", "connected":true}), window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        let attempt = &this.pane_view_attempts["pane"];
+        assert!(attempt.person, "replayed attempt retains the person origin");
+        let id = attempt.id.clone();
+        let count = this.overlays.len();
+        this.finish_view_attempt("pane", &id, "unknown", Some("renderer-return-timeout"), window, cx);
+        assert_eq!(this.overlays.len(), count + 1);
+    });
 }
 
 #[test]
