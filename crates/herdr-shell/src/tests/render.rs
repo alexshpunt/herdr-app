@@ -11352,6 +11352,42 @@ fn scroll_by(context: &mut VisualTestContext, dy: f32) {
 }
 
 #[gpui::test]
+fn two_axis_scrollbar_scrolls_a_static_specimen_under_the_pointer(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+
+export default class Specimen extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  render() {
+    const content = this.scroll.content_size();
+    const viewport = this.scroll.viewport_size();
+    const offset = this.scroll.offset();
+    return div().flex().flex_col()
+      .child(div().id("specimen-scroll").w(300).h(200).overflow_scrollbar().track_scroll(this.scroll)
+        .child(div().w(1280).h(800).flex_none()
+          .child(div().w(200).h(150).child("static specimen"))))
+      .child(`extent ${content.width > viewport.width},${content.height > viewport.height} offset ${offset.x > 0},${offset.y > 0}`);
+  }
+}
+"#;
+    let (_, _, view, mut context) = mount_list_source(cx, source);
+    let initial = redraw_and_read(&mut context, &view);
+    assert!(initial.contains("extent true,true offset false,false"), "{initial}");
+
+    let position = point(px(100.), px(100.));
+    context.simulate_mouse_move(position, None, Modifiers::default());
+    context.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(-40.), px(-50.))),
+        ..Default::default()
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let scrolled = redraw_and_read(&mut context, &view);
+    assert!(scrolled.contains("extent true,true offset true,true"), "{scrolled}");
+}
+
+#[gpui::test]
 fn nested_tool_viewports_chain_wheel_only_at_the_directional_edge(cx: &mut TestAppContext) {
     let source = r#"
 import { View, div } from "gpui-kit";
