@@ -11379,12 +11379,21 @@ export default class Specimen extends View {
     context.simulate_mouse_move(position, None, Modifiers::default());
     context.simulate_event(gpui::ScrollEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(-40.), px(-50.))),
+        delta: gpui::ScrollDelta::Lines(point(0., -3.)),
         ..Default::default()
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let scrolled = redraw_and_read(&mut context, &view);
-    assert!(scrolled.contains("extent true,true offset true,true"), "{scrolled}");
+    let vertical = redraw_and_read(&mut context, &view);
+    assert!(vertical.contains("extent true,true offset false,true"), "{vertical}");
+
+    context.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(point(-3., 0.)),
+        ..Default::default()
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let horizontal = redraw_and_read(&mut context, &view);
+    assert!(horizontal.contains("extent true,true offset true,true"), "{horizontal}");
 }
 
 #[gpui::test]
