@@ -377,7 +377,7 @@ impl Claim {
         let session = self.accepted["session"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Missing caller session"))?;
         let mut owner = json!({"terminal":address,"session":session});
         if let Some(relation) = flag.as_str() { owner["relation"] = json!(relation); }
-        // `askUser` only asks for a headless helper; the App decides at launch (`helper_relations::launch_headless`).
+        // `askUser` only asks for a headless helper; the App decides at launch (`helper_relations::bind_headless`).
         if let Some(ask) = wire["args"].as_object_mut().and_then(|args| args.remove("askUser")) {
             anyhow::ensure!(ask.is_boolean(), "askUser must be true or false");
             owner["askUser"] = ask;
