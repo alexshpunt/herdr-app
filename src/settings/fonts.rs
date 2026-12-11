@@ -28,6 +28,17 @@ pub(crate) const WEIGHT_RANGE: std::ops::RangeInclusive<u16> = 100..=900;
 const TEXT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=24.0;
 const TEXT_LINE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=2.0;
 
+pub(crate) fn editor_limits() -> Value {
+    let bounds = |range: &std::ops::RangeInclusive<f32>| [*range.start(), *range.end()];
+    serde_json::json!({
+        "interfaceSize": bounds(&INTERFACE_SIZE_RANGE),
+        "terminalSize": bounds(&TERMINAL_SIZE_RANGE),
+        "textSize": bounds(&TEXT_SIZE_RANGE),
+        "terminalLine": bounds(&GRID_FACTOR_RANGE),
+        "textLine": bounds(&TEXT_LINE_RANGE),
+    })
+}
+
 pub(crate) fn clamp_grid_factor(value: f32) -> f32 {
     value.clamp(*GRID_FACTOR_RANGE.start(), *GRID_FACTOR_RANGE.end())
 }
@@ -243,7 +254,11 @@ impl FontPreferences {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FontSettingsRequest {
+    Show {
+        open: bool,
+    },
     Read,
+    Families,
     Preview {
         #[serde(deserialize_with = "editor_preferences")]
         draft: FontPreferences,

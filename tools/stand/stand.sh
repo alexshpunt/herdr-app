@@ -6,8 +6,7 @@
 #
 #   stand.sh install                              copy these scripts into the stand home (WSL and Windows side)
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
-#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a scenario (states | settings | typography | typography-recheck | smoke | workflow);
-#                                                 RUN_ID is lowercase letters,
+#   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a discovered scenario; RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
 #   stand.sh stop RUN_ID                          stop the run's desktop and fixture Core (for a run that was cut off)
 #

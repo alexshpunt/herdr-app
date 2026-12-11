@@ -9900,6 +9900,88 @@ export default class Options extends View {
     draw(&mut context, &view);
 }
 
+/// Script-built controls expose their disabled state to assistive technology.
+#[gpui::test]
+fn disabled_div_and_button_publish_their_state(cx: &mut TestAppContext) {
+    struct A11yGuard;
+    impl Drop for A11yGuard {
+        fn drop(&mut self) { gpui::force_a11y_active(false); }
+    }
+    gpui::force_a11y_active(true);
+    let _a11y = A11yGuard;
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Button } from "gpui-base";
+export default class Controls extends View {
+  render() {
+    return v_flex()
+      .child(div().id("disabled-div").role("button").accessibility_label("Disabled div").disabled(true).w(100).h(40))
+      .child(div().id("enabled-div").role("button").accessibility_label("Enabled div").disabled(false).w(100).h(40))
+      .child(div().id("disabled-scroll").role("button").accessibility_label("Disabled scroll").disabled(true).overflow_y_scrollbar().w(100).h(40))
+      .child(div().id("enabled-scroll").role("button").accessibility_label("Enabled scroll").disabled(false).overflow_y_scrollbar().w(100).h(40))
+      .child(Button.new("disabled-button").accessibility_label("Disabled button").disabled(true).w(100).h(40))
+      .child(Button.new("enabled-button").accessibility_label("Enabled button").disabled(false).w(100).h(40));
+  }
+}
+"#;
+    let view_type = runtime.load_source("disabled-semantics", source).expect("load");
+    let (_view, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let nodes = context.update(|window, _| window.a11y_snapshot());
+    for (label, disabled) in [("Disabled div", true), ("Enabled div", false), ("Disabled scroll", true), ("Enabled scroll", false), ("Disabled button", true), ("Enabled button", false)] {
+        let node = nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("missing {label}: {nodes:?}"));
+        assert_eq!(node.disabled, disabled, "wrong disabled state for {label}");
+    }
+}
+
+/// An Input's script identity and name belong to its editable native node.
+#[gpui::test]
+fn input_publishes_its_id_and_label_in_the_native_tree(cx: &mut TestAppContext) {
+    struct A11yGuard;
+    impl Drop for A11yGuard {
+        fn drop(&mut self) {
+            gpui::force_a11y_active(false);
+        }
+    }
+    gpui::force_a11y_active(true);
+    let _a11y = A11yGuard;
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+export default class Search extends View {
+  init() { this.search = InputState.new({ value: "" }); }
+  render() {
+    return Input.new(this.search).id("font-search").accessibility_label("Search installed fonts").w(300).h(40);
+  }
+}
+"#;
+    let view_type = runtime.load_source("named-input", source).expect("load");
+    let (_view, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let nodes = context.update(|window, _| window.a11y_snapshot());
+    let matching: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.author_id.as_deref() == Some("font-search"))
+        .collect();
+    assert_eq!(matching.len(), 1, "expected one input with the script id: {nodes:?}");
+    assert_eq!(matching[0].role, "TextInput");
+    assert_eq!(matching[0].label.as_deref(), Some("Search installed fonts"));
+}
+
 /// An unknown role is silence in the accessibility tree, which is exactly what
 /// calling `role` was meant to prevent — so it fails at the call site.
 #[gpui::test]
@@ -11267,6 +11349,51 @@ fn scroll_by(context: &mut VisualTestContext, dy: f32) {
         ..Default::default()
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn two_axis_scrollbar_scrolls_a_static_specimen_under_the_pointer(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+
+export default class Specimen extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  render() {
+    const content = this.scroll.content_size();
+    const viewport = this.scroll.viewport_size();
+    const offset = this.scroll.offset();
+    return div().flex().flex_col()
+      .child(div().id("specimen-scroll").w(300).h(200).self_start().overflow_scrollbar().track_scroll(this.scroll)
+        .child(div().w(1280).h(800).flex_none()
+          .child(div().w(200).h(150).child("static specimen"))))
+      .child(`extent ${content.width > viewport.width},${content.height > viewport.height} offset ${offset.x > 0},${offset.y > 0}`);
+  }
+}
+"#;
+    let (_, _, view, mut context) = mount_list_source(cx, source);
+    let initial = redraw_and_read(&mut context, &view);
+    assert!(initial.contains("extent true,true offset false,false"), "{initial}");
+
+    let position = point(px(100.), px(100.));
+    context.simulate_mouse_move(position, None, Modifiers::default());
+    context.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let vertical = redraw_and_read(&mut context, &view);
+    assert!(vertical.contains("extent true,true offset false,true"), "{vertical}");
+
+    context.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(point(-3., 0.)),
+        ..Default::default()
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let horizontal = redraw_and_read(&mut context, &view);
+    assert!(horizontal.contains("extent true,true offset true,true"), "{horizontal}");
 }
 
 #[gpui::test]

@@ -15,6 +15,7 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
 | `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, Markdown/ANSI alongside a live inert TUI, measured cell-grid invariants, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/fonts.ps1` | LPT-2418: shipped Look and Fonts pages at 100% and 150%. Drives the draft, family menu, resets, discard, Apply and Undo. Compares measured preview cell pitch with the live terminal. |
 | `scenarios/typography-recheck.ps1` | LPT-2417: Paper/Ink, 100%/150% Interface, Code and Terminal Apply/Undo, Settings controls and byte-preservation recheck. Evidence is under the run's `typography-evidence` directory. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
@@ -35,7 +36,10 @@ export HERDR_STAND_CORE_COMMIT=<full-core-commit>
 export HERDR_STAND_SESSION_SIZE=large
 bash tools/stand/stand.sh install
 bash tools/stand/stand.sh plugins main <plugins-commit> /path/to/herdr-app-plugins
+# Run one scenario per native-check job. Examples (choose one):
 bash tools/stand/stand.sh run <run-id> smoke main
+bash tools/stand/stand.sh run fonts-private-light-1 fonts main # Paper
+bash tools/stand/stand.sh run fonts-private-ink-1 fonts main   # Ink
 ```
 
 The job requests the App and Core CI artifacts from the runner's cache. Pi and extension versions are named by `snapshot.json` in the bundles; set `HERDR_STAND_SNAPSHOT` to select another snapshot file. Cache entries are shared and read-only; each run has its own App homes under `profile/home/app-<stage>`, Pi profiles, Core state, and Core session named for the run ID. Keeping each App home inside the private HOME lets mods read its data through the App's home-scoped file capabilities. The Windows worker joins the runner's desktop rather than creating another one.
@@ -60,6 +64,8 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 | `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
+
+The `fonts` scenario needs an App build with the native typography consumer and the Fonts editor. Compare the `paper-100-*`, `paper-150-*`, `ink-100-*` and `ink-150-*` frames with the accepted From Settings design. `fonts-evidence.json` records cell pitch in both renderers and the driver's time from the size-step click to an enabled Apply. This timing includes the test driver's command and wait overhead; it is not display latency.
 
 To use a different Stereo commit, set `STAND_STEREO_REVISION` before preparing sources as described in [profile/README.md](profile/README.md).
 

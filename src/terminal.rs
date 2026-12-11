@@ -2542,7 +2542,6 @@ pub(crate) fn test_grid_metrics(window: &Window) -> serde_json::Value {
 /// Measure a draft grid at the target window's device scale and the snapshot's
 /// App zoom. Undo only the App zoom *after* platform snapping, so applying the
 /// same role paints the previewed pitch. A draft does not replace the live cache.
-#[allow(dead_code, reason = "The Fonts editor consumes this after the A3 transition")]
 pub(crate) fn preview_cell_size(typography: &Typography, window: &Window) -> Size<Pixels> {
     let grid = GridTypography::from_snapshot(typography);
     let text_system = window.text_system();

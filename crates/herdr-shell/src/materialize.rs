@@ -119,6 +119,7 @@ fn materialize_factory_subtree(
 
 use smallvec::SmallVec;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement,
     Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _, SharedString,
@@ -1193,7 +1194,7 @@ fn materialize_component(
         | Component::DockContent
         | Component::VirtualList(_)
         | Component::List(_) => materialize_dock_or_list(runtime, component, parts, window, cx),
-        Component::Input(handle) => materialize_input(runtime, handle, parts),
+        Component::Input(handle) => materialize_input(runtime, handle, parts, cx),
         Component::OtpInput(_)
         | Component::Textarea(_)
         | Component::Editor(_)
@@ -2063,6 +2064,7 @@ fn materialize_input(
     runtime: &Rc<ShellRuntime>,
     handle: u64,
     parts: Box<MaterializeParts>,
+    cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
         refinement,
@@ -2096,8 +2098,21 @@ fn materialize_input(
     //   width of the text already in it;
     // * a click anywhere in the frame focuses the input, because the
     //   padding is part of the control as far as a user is concerned.
+    let semantic = behavior.key.is_some() || behavior.accessibility_label.is_some();
+    let accessibility = gpui_base::input::InputAccessibility::new(
+        semantic.then_some(gpui::Role::TextInput),
+    )
+    .with_accessibility_id(behavior.key.clone())
+    .with_label(behavior.accessibility_label.clone());
+    state.update(cx, |state, _| state.set_accessibility(accessibility));
+
+    let frame_id = behavior.key.clone().map_or_else(
+        || gpui::ElementId::NamedInteger("gpui-shell-input".into(), handle),
+        gpui::ElementId::Name,
+    );
     let focus_target = state.clone();
-    let mut frame = InputBase::new(("gpui-shell-input", handle))
+    let mut frame = InputBase::new(frame_id)
+        .when(semantic, |frame| frame.role(None).semantic_owner(state.entity_id()))
         .flex()
         .items_center()
         .w_full()
@@ -2852,6 +2867,7 @@ fn flex_element(
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
         stateful.extend(children);
+        let stateful = gpui_base::a11y_disabled::A11yDisabled::new(stateful, behavior.disabled);
         let element = match (scroll_x, scroll_y) {
             (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
                 .id(identity.clone())
@@ -2898,7 +2914,10 @@ fn flex_element(
     } else {
         stateful
     };
-    let element = finish(stateful, refinement, children);
+    let mut stateful = stateful;
+    stateful.style().refine(&refinement);
+    stateful.extend(children);
+    let element = gpui_base::a11y_disabled::A11yDisabled::new(stateful, behavior.disabled).into_any_element();
     let element = observe_scroll_axes(element, scroll_handle.clone(), (scroll_x, scroll_y));
     let element = observe_scroll_change(
         element, identity.clone(), behavior.on_scroll_change,

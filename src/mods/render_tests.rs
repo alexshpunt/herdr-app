@@ -279,9 +279,21 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>, name: &str
         let seconds = options["sleep_after"].as_u64().unwrap_or(900);
         Ok(std::future::ready(Ok(to_host(&json!({"sleep_after": seconds})))))
     });
-    module = module.async_function("fontSettings", |_| Ok(async {
-        Ok(to_host(&json!({"preferences": {}, "typography": &*crate::ui_scale::typography()})))
-    }));
+    module = module.async_function("fontSettings", |a| {
+        let request = a.get(0).map(from_host).unwrap_or_default();
+        let reply = match request["action"].as_str() {
+            Some("show") => Value::Null,
+            Some("families") => json!({"monospace": ["Fixture Mono"], "other": ["Fixture Serif"]}),
+            Some("read" | "preview") => json!({
+                "preferences": {}, "typography": &*crate::ui_scale::typography(),
+                "terminalCell": {"widthDip": 9.0, "heightDip": 20.0},
+                "limits": crate::settings::fonts::editor_limits(),
+            }),
+            Some("apply") => json!({"changed": true, "typography": &*crate::ui_scale::typography()}),
+            _ => panic!("unexpected font settings request: {request}"),
+        };
+        Ok(std::future::ready(Ok(to_host(&reply))))
+    });
     module = module.async_function("terminalSleepOptions", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
@@ -1638,6 +1650,91 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
         }
         assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
     }
+}
+
+#[gpui::test]
+fn fonts_route_renders_look_and_the_draft_specimen(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("look");
+    let look = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), None).unwrap();
+    for id in ["fonts-entry", "st-f-ui_font", "st-f-font", "st-terminal_cell_width-value"] {
+        assert!(look.contains(id), "missing {id}: {look}");
+    }
+    let snapshot = serde_json::to_string(&*crate::ui_scale::typography()).unwrap();
+    let setup = format!(r#"
+        const preview = {{ typography: {snapshot}, terminalCell: {{ widthDip: 9, heightDip: 20 }} }};
+        this.fontsPage.session = {{ selected: 'chat', fit: false, model: {{
+            draft: {{ typography: {{ chat: {{ line_height: 1.65 }} }} }},
+            committed: preview, preview, changes: 1, canApply: true, limits: {} }} }};
+    "#, crate::settings::fonts::editor_limits());
+    let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&setup)).unwrap();
+    for id in ["fonts-titlebar", "fonts-preview-app", "fonts-preview-chat", "fonts-preview-code-fence", "fonts-preview-terminal",
+        "fonts-chat-reset-line_height", "fonts-category-code", "fonts-draft-badge", "fonts-cancel", "fonts-apply"] {
+        assert!(tree.contains(id), "missing {id}: {tree}");
+    }
+    assert!(tree.contains("1 unsaved change"), "{tree}");
+    assert!(!tree.contains("fonts-entry"), "{tree}");
+}
+
+fn fonts_notice_after_action(cx: &mut TestAppContext, apply: bool) -> String {
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("look");
+    let mut values = fixture(true, p, updates("current", "current"));
+    values.insert("unavailableLayoutOptions".into(), json!({}));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-font-notice.json"))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone(), "frame-settings")).unwrap();
+    let snapshot = serde_json::to_string(&*crate::ui_scale::typography()).unwrap();
+    let setup = format!(r#"
+        const initial = {{ preferences: {{}}, typography: {snapshot}, terminalCell: {{ widthDip: 9, heightDip: 20 }}, limits: {} }};
+        const page = this.fontsPage;
+        const model = new FontDraft(initial);
+        page.session = {{ selected: 'chat', fit: false, model, environment: page.environment() }};
+        page.change('chat', 'line_height', 1.65, cx);
+        if ({apply}) {{
+            model.validated = model.draft;
+            page.apply(cx);
+        }}
+    "#, crate::settings::fonts::editor_limits());
+    let root = staged.wrapper("frame/settings", &setup);
+    let main = root.join("main.js");
+    let source = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("import {{ FontDraft }} from './frame/settings/fonts-model.js';\n{source}")).unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut session = window.update(cx, |_, window, cx| {
+        DescriptionSession::load(ShellRuntime::new_isolated_with_components(crate::browser::components()).unwrap(), root, policy, window, cx).unwrap()
+    }).unwrap();
+    if apply {
+        cx.run_until_parked();
+    }
+    let result = window.update(cx, |_, window, cx| {
+        let result = session.describe(window, cx);
+        window.remove_window();
+        result
+    }).unwrap();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+    result.unwrap()
+}
+
+#[gpui::test]
+fn fonts_edit_shows_a_draft_toast_with_undo(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = fonts_notice_after_action(cx, false);
+    assert!(tree.contains("fonts-draft-toast"), "draft notice must render: {tree}");
+    assert!(tree.contains("fonts-draft-undo"), "draft notice must offer Undo: {tree}");
+}
+
+#[gpui::test]
+fn fonts_apply_shows_a_look_toast_with_undo(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = fonts_notice_after_action(cx, true);
+    assert!(tree.contains("fonts-look-toast"), "apply notice must render on Look: {tree}");
+    assert!(tree.contains("fonts-apply-undo"), "apply notice must offer Undo: {tree}");
 }
 
 #[gpui::test]
