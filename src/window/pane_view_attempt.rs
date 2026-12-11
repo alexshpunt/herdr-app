@@ -87,6 +87,12 @@ fn reason(code: &str) -> (&str, &'static str) {
         "web-search" => "Wait for the background web search to finish before switching.",
         "pending-work" => "Wait for background work to finish before switching.",
         "stereo-reload" => "Reload Pi to update GUI v2: run /reload in the terminal.",
+        "capability-wait" => {
+            "Stereo View did not confirm it is ready after returning to TUI. Try again."
+        }
+        "capability-wait-identity" => {
+            "Pi’s process, session, connection or pane changed while waiting for Stereo View. Try again."
+        }
         "unavailable" => "GUI v2 is unavailable. Reconnect or use the pane’s recovery action.",
         "warming" => "GUI v2 is still connecting to Pi.",
         "unsaved-session" => "Send a message before switching an unsaved session.",
@@ -432,7 +438,7 @@ impl AppWindow {
                         &pane,
                         &id,
                         "refused",
-                        Some("stereo-reload"),
+                        Some("capability-wait"),
                         window,
                         cx,
                     ) && person
@@ -467,9 +473,14 @@ impl AppWindow {
                     .as_ref()
                     == Some(&wait.writer);
             if !identity_ok {
-                if let Some(result) =
-                    self.finish_view_attempt(&pane, &id, "unknown", None, window, cx)
-                    && person
+                if let Some(result) = self.finish_view_attempt(
+                    &pane,
+                    &id,
+                    "refused",
+                    Some("capability-wait-identity"),
+                    window,
+                    cx,
+                ) && person
                 {
                     self.show_command_failure("pane.view", &result, window, cx);
                 }

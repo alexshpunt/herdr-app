@@ -593,8 +593,42 @@ export default class Probe extends View {
     cx.run_until_parked();
     let result = timeout_result.try_recv().expect("the request settles at the bound");
     assert_eq!(result["outcome"], "refused", "{result}");
-    assert_eq!(result["code"], "stereo-reload", "{result}");
+    assert_eq!(result["code"], "capability-wait", "{result}");
+    assert_eq!(result["reason"], "Stereo View did not confirm it is ready after returning to TUI. Try again.");
     assert!(calls.try_recv().is_err(), "a missing capability must never dispatch a handoff");
+
+    for change in ["process", "pane"] {
+        let (reply, result) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            let mut gui_pi = pi.clone();
+            gui_pi["pid"] = json!(18);
+            gui_pi["rpcOwner"] = json!(17);
+            this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+                "labels":{"herdr.pi":gui_pi.to_string(), "herdr.rpc":json!({"version":1,"owner":17,"pid":18,
+                    "session":"chat","socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string(), "herdr.view":"gui-v2"}}));
+            this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+                exact: false, followup_id: None,
+            }, window, cx).unwrap();
+            this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+                "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+            this.observe_view_attempts(window, cx);
+            let pending = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+            assert_eq!(pending["outcome"], "switching", "{pending}");
+            this.reply_to_pane_view(pending, reply);
+            match change {
+                "process" => this.live.get_mut("t1").unwrap()["pid"] = json!(19),
+                "pane" => { this.swapped.insert("pane".into(), "t2".into()); }
+                _ => unreachable!(),
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        let result = result.try_recv().expect("identity change settles the wait");
+        assert_eq!(result["outcome"], "refused", "{change}: {result}");
+        assert_eq!(result["code"], "capability-wait-identity", "{change}: {result}");
+        assert_eq!(result["reason"], "Pi’s process, session, connection or pane changed while waiting for Stereo View. Try again.", "{change}: {result}");
+        assert!(calls.try_recv().is_err(), "identity change must never dispatch a handoff");
+        view.update(cx, |this, _| { this.swapped.remove("pane"); });
+    }
 
     view.update_in(cx, |this, window, cx| {
         // A Pi without Stereo uses the per-pane legacy toggle, not the upgrade refusal.
