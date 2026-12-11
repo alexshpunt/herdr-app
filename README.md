@@ -200,3 +200,20 @@ python scripts/bench.py --bin <app executable> --set spinners --seconds 20
 The runner requires `hc` on PATH and uses the Python executable running the script. It prints a unique artifact folder with the run settings, counters and results, then stops its private app, terminals and core. Every set uses Python fixture programs; the default set’s TUI workload replaces historical `btop` measurements. `--only spinners` measures just the quiet native spinner scenario. `--set titles` runs eight agents whose titles spin after a prefix (`π ⠹ task`) on the main layout. Keep the window visible and the display awake, and compare the same window activity and display settings; inactive windows may draw at a lower rate. Windows records visibility, foreground activity and display Hz at each measurement boundary; other platforms mark these observations unavailable. Visibility does not establish occlusion. Draws are window render calls. Render-to-paint elapsed time stops before scene finalization, backend drawing, uploads and presentation; it is separate from OS process CPU time. Neither measures physical presentation or the FPS HUD’s derived MAX FPS.
 
 `python scripts/bench_compare.py ghostty --root <artifact folder>` reuses a run’s fake agent for the macOS comparison. Benchmark checks: `python -m unittest discover -s scripts -p test_bench.py`.
+
+### Performance recorder
+
+`scripts/perf/recorder` runs on the laptop in WSL and writes the numbers that performance tasks compare before and after, one JSON line every 5 seconds, to `~/.local/state/herdr-perf/<start time>.jsonl`. It only reads (`/proc`, `hc ls --json` of both Cores, and one long-lived `powershell.exe` for Windows), never signals or reconfigures the App, Core or Pi, and keeps process kinds, never command lines. Each line holds live and working agents and live terminals per Core; Windows available memory and the `vmmemWSL` working set and commit; CPU (% of one core over the interval) and memory of the live and other-instance App and Core `serve` processes and the clipboard readers; each Pi, by its terminal where `hc events --terminal` names it (else `unattributed`), with its helpers by kind (`pi-clanker-broker`, `linear-axi`, `hc-connect`, `hc-events`, `lsp-host`, `powershell-interop`, `other`), the helpers no Pi owns, WSL load average and page cache; and the recorder's own CPU, memory and sampling time. `bench` holds the latest second of the App's `HERDR_APP_BENCH` counters (`src/bench.rs`) when the App writes them to the file given by `start --bench FILE` (or `$HERDR_APP_BENCH`; a Windows path works) and says `unset`, `missing`, `empty` or `stale` when it can't.
+
+Record a "before" and an "after" under the same conditions (the same agents, the same task, the same length), then report the difference:
+
+```sh
+scripts/perf/recorder start [--bench C:\path\to\frames.jsonl]
+scripts/perf/recorder mark "lagging now"   # any time; the note is optional
+scripts/perf/recorder stop                 # prints the recording's path
+# ... change something, then start and stop again for the "after" ...
+scripts/perf/recorder summary before.jsonl --json > before.json   # median and p95 of every field; --from/--to (ISO UTC or epoch) pick a window
+scripts/perf/recorder compare before.jsonl after.jsonl            # per-field delta (a recording or a saved summary each)
+```
+
+Paste the `compare` rows of the fields the task is about into its report, with the two recording paths. `status` shows whether it runs and where it writes. Checks: `python -m unittest discover -s scripts/perf -p test_recorder.py`.
