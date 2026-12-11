@@ -11364,7 +11364,7 @@ export default class Specimen extends View {
     const viewport = this.scroll.viewport_size();
     const offset = this.scroll.offset();
     return div().flex().flex_col()
-      .child(div().id("specimen-scroll").w(300).h(200).overflow_scrollbar().track_scroll(this.scroll)
+      .child(div().id("specimen-scroll").w(300).h(200).self_start().overflow_scrollbar().track_scroll(this.scroll)
         .child(div().w(1280).h(800).flex_none()
           .child(div().w(200).h(150).child("static specimen"))))
       .child(`extent ${content.width > viewport.width},${content.height > viewport.height} offset ${offset.x > 0},${offset.y > 0}`);

@@ -467,7 +467,7 @@ export class FontsPage {
           cx.notify();
         })
         .when(session.fit, el => el.overflow_hidden().flex().justify_center())
-        .when(!session.fit, el => el.overflow_scrollbar())
+        .when(!session.fit, el => el.self_start().overflow_scrollbar())
         .when(Boolean(preview), el => el.child(div().flex_none().pt(pad)
           .when(!session.fit, wrapper => wrapper.pl(pad).pr(pad).pb(pad))
           .child(div().id("fonts-preview-frame").w(FONTS_PREVIEW_WIDTH * scale).h(FONTS_PREVIEW_HEIGHT * scale).flex_none()

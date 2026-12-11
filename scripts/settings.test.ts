@@ -66,10 +66,11 @@ type Rendered = {
   input?: TestInput;
   tooltipText?: string;
   typeStyle?: Record<string, string | number>;
+  selfStart?: boolean;
 };
 
 function recordElement(input?: TestInput) {
-  const node: Rendered = { items: [], input, tooltipText: undefined, mouseDown: undefined, mouseUp: undefined };
+  const node: Rendered = { items: [], input, tooltipText: undefined, mouseDown: undefined, mouseUp: undefined, selfStart: false };
   const proxy: any = new Proxy(node, {
     get(target, method) {
       if (method in target || method === "id" || method === "click") {
@@ -80,6 +81,7 @@ function recordElement(input?: TestInput) {
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      if (method === "self_start") return () => { node.selfStart = true; return proxy; };
       if (method === "on_mouse_down") return (_button: string, action: Rendered["mouseDown"]) => { node.mouseDown = action; return proxy; };
       if (method === "on_mouse_up") return (_button: string, action: Rendered["mouseUp"]) => { node.mouseUp = action; return proxy; };
       if (method === "on_key_down") return (action: Rendered["key"]) => { node.key = action; return proxy; };
@@ -740,6 +742,16 @@ for (const path of ["back", "close", "cancel", "escape"]) {
     expect(actions).toEqual(["show", "read", "preview", "show"]);
   });
 }
+
+test("Fonts 100% preview lets its scroll content keep its natural height", async () => {
+  const ui = fontsEditor(async () => fontReply());
+  await ui.open();
+  expect(control(ui.renderFonts(), "fonts-preview-stage")?.selfStart).toBe(false);
+  ui.click("actual");
+  expect(control(ui.renderFonts(), "fonts-preview-stage")?.selfStart).toBe(true);
+  ui.click("fit");
+  expect(control(ui.renderFonts(), "fonts-preview-stage")?.selfStart).toBe(false);
+});
 
 test("Fonts toast shields the underlying row while Undo restores the draft", async () => {
   const ui = fontsEditor(async () => fontReply());
