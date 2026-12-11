@@ -9941,6 +9941,47 @@ export default class Controls extends View {
     }
 }
 
+/// An Input's script identity and name belong to its editable native node.
+#[gpui::test]
+fn input_publishes_its_id_and_label_in_the_native_tree(cx: &mut TestAppContext) {
+    struct A11yGuard;
+    impl Drop for A11yGuard {
+        fn drop(&mut self) {
+            gpui::force_a11y_active(false);
+        }
+    }
+    gpui::force_a11y_active(true);
+    let _a11y = A11yGuard;
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+export default class Search extends View {
+  init() { this.search = InputState.new({ value: "" }); }
+  render() {
+    return Input.new(this.search).id("font-search").accessibility_label("Search installed fonts").w(300).h(40);
+  }
+}
+"#;
+    let view_type = runtime.load_source("named-input", source).expect("load");
+    let (_view, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let nodes = context.update(|window, _| window.a11y_snapshot());
+    let matching: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.author_id.as_deref() == Some("font-search"))
+        .collect();
+    assert_eq!(matching.len(), 1, "expected one input with the script id: {nodes:?}");
+    assert_eq!(matching[0].role, "TextInput");
+    assert_eq!(matching[0].label.as_deref(), Some("Search installed fonts"));
+}
+
 /// An unknown role is silence in the accessibility tree, which is exactly what
 /// calling `role` was meant to prevent — so it fails at the call site.
 #[gpui::test]
