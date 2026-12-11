@@ -318,9 +318,9 @@ class Preview {
         if (!entered && this.hovered !== null) this.onHover(this.hovered, false, cx);
       })
       .child(this.titlebar())
-      .child(h_flex().flex_1().min_h(0).min_w(0).child(this.sidebar())
+      .child(h_flex().items_stretch().flex_1().min_h(0).min_w(0).child(this.sidebar())
         .child(v_flex().flex_1().min_w(0).min_h(0).child(this.tabs()).child(this.paneHeader(false))
-          .child(h_flex().flex_1().min_w(0).min_h(0)
+          .child(h_flex().items_stretch().flex_1().min_w(0).min_h(0)
             .child(v_flex().flex_1().min_w(0).min_h(0).child(this.chat()).child(this.composer()))
             .child(this.activity()))
           .child(v_flex().flex_none().min_h(0).h(this.px((FONTS_PREVIEW_HEIGHT - TITLEBAR_HEIGHT) * TERMINAL_SHARE))
