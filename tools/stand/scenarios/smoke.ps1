@@ -115,8 +115,6 @@ function Send-SmokePrompt {
 }
 
 function Invoke-Scenario {
-    $script:appHome = Join-Path $root 'app-smoke'
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'smoke'
     $install = Wait-For 'App-managed Pi integration' {

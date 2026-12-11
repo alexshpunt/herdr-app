@@ -331,6 +331,9 @@ struct Behavior {
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
+    text_max_lines: Option<usize>,
+    text_focus_ring_color: Option<gpui::Hsla>,
+    text_view_scroll_handle: Option<crate::entities::EntityHandle>,
     /// HERDR: `raw_html(false)` keeps a TextView's Markdown HTML as text.
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
@@ -480,6 +483,7 @@ struct Behavior {
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
     on_size_change: Option<CallbackId>,
+    on_scroll_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// This list-level handler receives the key captured with the row.
@@ -899,6 +903,22 @@ fn materialize_node(
 
     components::tooltip::warn_unhonoured_tooltip(&component, &behavior);
     warn_unhonoured_input(&component, &behavior);
+    // This first version observes only plain overflow areas with their own
+    // script handle. Say so once rather than accepting an inert callback.
+    if behavior.on_scroll_change.is_some() && !checking() {
+        let supported = matches!(component, Component::Div | Component::HFlex | Component::VFlex)
+            && (behavior.scroll_x || behavior.scroll_y)
+            && !behavior.scrollbar
+            && behavior.virtual_scroll.is_some_and(|handle| runtime.entities().scroll(handle).is_some());
+        if !supported {
+            let identity = element_id(id, behavior.key.clone());
+            let warned = window.use_keyed_state((identity, "scroll-change-unsupported"), cx, |_, _| false);
+            if !*warned.read(cx) {
+                warned.update(cx, |warned, _| *warned = true);
+                tracing::warn!("`on_scroll_change` requires a plain overflow scroll area with an explicit track_scroll handle");
+            }
+        }
+    }
 
     match component {
         Component::Registered(component) => materialize_registered_component(
@@ -1360,8 +1380,19 @@ fn materialize_text_view(
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }
+    if let Some(max_lines) = behavior.text_max_lines {
+        view = view.max_lines(max_lines);
+    }
+    if let Some(color) = behavior.text_focus_ring_color {
+        view = view.focus_ring_color(color);
+    }
     if let Some(scrollable) = behavior.text_scrollable {
         view = view.scrollable(scrollable);
+    }
+    if let Some(handle) = behavior.text_view_scroll_handle
+        .and_then(|handle| runtime.entities().text_view_scroll(handle))
+    {
+        view = view.scroll_handle(&handle);
     }
     if let Some(raw_html) = behavior.raw_html {
         view = view.markdown_raw_html(raw_html);
@@ -2749,6 +2780,7 @@ fn flex_element(
         && behavior.on_click.is_none()
         && behavior.on_mouse_move.is_none()
         && behavior.on_size_change.is_none()
+        && behavior.on_scroll_change.is_none()
         && behavior.on_hover.is_none()
         && behavior.on_key_down.is_none()
         && behavior.on_key_up.is_none()
@@ -2865,9 +2897,137 @@ fn flex_element(
     } else {
         stateful
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let element = finish(stateful, refinement, children);
+    let element = observe_scroll_change(
+        element, identity.clone(), behavior.on_scroll_change,
+        behavior.virtual_scroll.filter(|_| (scroll_x || scroll_y) && !behavior.scrollbar && scroll_handle.is_some()),
+        runtime, window, cx,
+    );
+    observe_size(element, identity, behavior.on_size_change, runtime, window, cx)
 }
 
+// Coalesce repeated prepaints before the deferred event runs. Keep the last
+// delivered value, not just the last measured one, across snapshot rebuilds.
+#[derive(Default)]
+struct ScrollChangeState {
+    last: Option<(Option<u64>, [f64; 6])>,
+    pending: Option<(Option<u64>, CallbackId, [f64; 6])>,
+    scheduled: bool,
+    ready: bool,
+    delivery_queued: bool,
+}
+
+fn observe_scroll_change(
+    element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
+    handle: Option<crate::entities::EntityHandle>, runtime: &Rc<ShellRuntime>,
+    window: &mut Window, cx: &mut App,
+) -> AnyElement {
+    let (Some(callback), Some(handle)) = (callback, handle) else { return element };
+    if checking() { return element }
+    // The keyed entity belongs to the rendered element, not the queued callback.
+    // GPUI drops its frame's keyed state when that element is absent from the
+    // next completed frame. A weak handle below is therefore a mount generation:
+    // removing or replacing the element cannot keep its old event alive.
+    let state = window.use_keyed_state((identity, format!("scroll-change-{handle}")), cx, |_, _| {
+        RefCell::new(ScrollChangeState::default())
+    });
+    ScrollChangeObserver {
+        element, state, handle, callback,
+        application: runtime.callback_application_id(callback),
+        runtime: Rc::downgrade(runtime),
+    }.into_any_element()
+}
+
+struct ScrollChangeObserver {
+    element: AnyElement,
+    state: gpui::Entity<RefCell<ScrollChangeState>>,
+    handle: crate::entities::EntityHandle,
+    callback: CallbackId,
+    application: Option<u64>,
+    runtime: Weak<ShellRuntime>,
+}
+
+impl gpui::Element for ScrollChangeObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        window: &mut Window, cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        let Some(runtime) = self.runtime.upgrade() else { return };
+        let values = {
+            let entities = runtime.entities();
+            let Some((scroll, scale)) = entities.scroll_geometry(self.handle) else { return };
+            let offset = scroll.offset();
+            let content = scroll.content_size();
+            let viewport = scroll.viewport_bounds().size;
+            let px = |value| crate::value::script_px(value, scale.get());
+            [(-px(offset.x)).max(0.), (-px(offset.y)).max(0.),
+                px(content.width), px(content.height), px(viewport.width), px(viewport.height)]
+        };
+        let mut state = self.state.read(cx).borrow_mut();
+        state.pending = Some((self.application, self.callback, values));
+        if state.ready {
+            if state.delivery_queued { return }
+            state.delivery_queued = true;
+            drop(state);
+            let state = self.state.downgrade();
+            let runtime = self.runtime.clone();
+            // Prepaint occurs inside draw. Defer until that draw finishes, so an
+            // element removed by the dirty frame cannot deliver its old event.
+            window.defer(cx, move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                let event = {
+                    let mut state = state.read(cx).borrow_mut();
+                    state.ready = false;
+                    state.delivery_queued = false;
+                    state.scheduled = false;
+                    let Some((application, callback, values)) = state.pending.take() else { return };
+                    if state.last == Some((application, values)) { return }
+                    state.last = Some((application, values));
+                    (application, callback, values)
+                };
+                let delivered = runtime.upgrade().is_some_and(|runtime| {
+                    runtime.dispatch_scroll_change(event.1, event.2, window, cx)
+                });
+                if !delivered {
+                    let mut state = state.read(cx).borrow_mut();
+                    if state.last == Some((event.0, event.2)) { state.last = None; }
+                }
+            });
+        } else if !state.scheduled && state.last != Some((self.application, values)) {
+            state.scheduled = true;
+            drop(state);
+            let state = self.state.downgrade();
+            // Next-frame callbacks run before the dirty frame is drawn. Arm a
+            // fresh prepaint instead of dispatching stale geometry here.
+            window.on_next_frame(move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                state.read(cx).borrow_mut().ready = true;
+                window.refresh();
+            });
+        }
+    }
+
+    fn paint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
 fn observe_size(
     element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
     runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App,
@@ -3372,6 +3532,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
                 "on_size_change" => behavior.on_size_change = Some(*id),
+                "on_scroll_change" => behavior.on_scroll_change = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),
@@ -4122,6 +4283,15 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
             _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
+        "max_lines" => {
+            behavior.text_max_lines = match args.first() {
+                Some(Bridged::Number(count)) => Some(*count as usize),
+                _ => None,
+            };
+        }
+        "focus_ring_color" => {
+            behavior.text_focus_ring_color = args.first().and_then(|value| value.as_color().ok());
+        }
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
         "inline_code_style" => behavior.inline_code_style = inline_code_refinement(args),
         "unified_typography" => behavior.unified_typography = flag.unwrap_or(true),
@@ -4235,6 +4405,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         // script.
         "track_scroll" => {
             behavior.virtual_scroll = match args.first() {
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
+                    Some(*handle as crate::entities::EntityHandle)
+                }
+                _ => None,
+            };
+        }
+        "scroll_handle" => {
+            behavior.text_view_scroll_handle = match args.first() {
                 Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
                     Some(*handle as crate::entities::EntityHandle)
                 }

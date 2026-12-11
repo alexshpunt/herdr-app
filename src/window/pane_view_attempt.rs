@@ -76,6 +76,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "background-wait" => "Wait for the background agent wait to finish before switching.",
         "web-search" => "Wait for the background web search to finish before switching.",
         "pending-work" => "Wait for background work to finish before switching.",
+        "stereo-reload" => "Reload Pi to update GUI v2: run /reload in the terminal.",
         "unavailable" => "GUI v2 is unavailable. Reconnect or use the pane’s recovery action.",
         "warming" => "GUI v2 is still connecting to Pi.",
         "unsaved-session" => "Send a message before switching an unsaved session.",
@@ -368,7 +369,7 @@ impl AppWindow {
         let use_gui_v2 = if wants_gui_v2 {
             match self.gui_v2_unavailable(&pane, &address, record, cx) {
                 None => true,
-                Some((code, reason)) if requested == Some("gui-v2") => {
+                Some((code, reason)) if requested == Some("gui-v2") || code == "stereo-reload" => {
                     return self.refuse_view_attempt_with_reason(
                         &pane,
                         &address,

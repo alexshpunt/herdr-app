@@ -1422,6 +1422,15 @@ const ELEMENT_METHODS: &str = r#"    /**
     /** div/h_flex/v_flex: initial size and changed layout size, in logical pixels.
      * Runs after layout, even without pointer movement. Use a stable id. */
     on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
+    /**
+     * Observe the initial position and subsequent changes after layout/prepaint.
+     * At most one callback per frame carries the latest offset and geometry; an
+     * unchanged position does not fire. Values use script pixels (DIP), like
+     * ScrollHandle. Use a stable id on div/h_flex/v_flex with plain
+     * overflow_x_scroll or overflow_y_scroll and an explicit track_scroll handle.
+     * Scrollbars and virtual lists are not supported.
+     */
+    on_scroll_change<Self extends Element>(this: Self, handler: (position: { offset: Point; content_size: Size; viewport_size: Size }, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
@@ -2467,7 +2476,10 @@ const INLINE_TOKEN_TYPES: &str = r#"
   }
 "#;
 
-const BASE: &str = r#"  /** A row. */
+const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested in a virtual list item. */
+  export const supports_nested_scroll_reveal: true;
+
+  /** A row. */
   export function h_flex(): NativeElement;
   /** A column. */
   export function v_flex(): NativeElement;
@@ -2529,6 +2541,16 @@ const BASE: &str = r#"  /** A row. */
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /**
+   * Controls one scrollable TextView after it has been rendered.
+   * Mods supporting older App versions must feature-detect this export before using it.
+   */
+  export interface TextViewScrollHandle {
+    /** Scroll by a line, a viewport, or to an edge. Returns false if the view is not attached or scrollable. */
+    scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
+    release(): boolean;
+  }
+  export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
   /** Font values in logical pixels (DIP) at App zoom 1. */
   export interface NativeFontRole {
     family: string;
@@ -2569,6 +2591,15 @@ const BASE: &str = r#"  /** A row. */
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /**
+     * Cap a non-scrollable view to `count` body-line heights (a nonnegative integer),
+     * snapping the text clip to whole lines when possible. Ignored when scrollable.
+     */
+    max_lines(count: number): this;
+    /** Override the keyboard focus outline color; defaults to the kit theme ring. */
+    focus_ring_color(color: Color): this;
+    /** Attach a retained handle for programmatic scrolling. */
+    scroll_handle(handle: TextViewScrollHandle): this;
     /**
      * Whether raw HTML in Markdown renders as HTML (the default). `false`
      * shows HTML tags and blocks as literal text. Markdown autolinks outside
@@ -4280,6 +4311,7 @@ mod tests {
         "on_mouse_down_out",
         "on_drop",
         "on_size_change",
+        "on_scroll_change",
         "drag_paths",
         "on_scroll_wheel",
         "on_pinch",

@@ -15,8 +15,6 @@ function Get-NoticeSwitchDiagnostic {
 function Invoke-Scenario {
     if ($Id -notmatch '-w(280|520)(-|$)') { throw 'Run ID must include -w280 or -w520' }
     $activityWidth = [int]$Matches[1]
-    $script:appHome = Join-Path $root 'app-smoke'
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'notice'
     $null = Invoke-AppDo 'app.test_scale' @{factor=1.5}

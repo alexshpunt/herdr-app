@@ -1315,7 +1315,9 @@ pub(crate) mod exports {
         "v_virtual_list",
         "h_virtual_list",
         "VirtualListScrollHandle",
+        "TextViewScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -4520,6 +4522,44 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// Deliver an after-layout position only while its application and view live.
+    /// A false return leaves the observer free to report the value to a newer callback.
+    pub(crate) fn dispatch_scroll_change(
+        self: &Rc<Self>, id: CallbackId, values: [f64; 6], window: &mut Window, cx: &mut App,
+    ) -> bool {
+        let Some(entry) = self.callbacks.borrow().get(id) else { return false };
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
+            return false;
+        }
+        let Some(view) = entry.live_view() else { return false };
+        let policy = view.as_ref().map(|view| view.read(cx).policy())
+            .unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(
+            self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
+        );
+        let result = self.with_js(|ctx| {
+            let handler = entry.value.clone().restore(ctx)?;
+            let payload = Object::new(ctx.clone())?;
+            let offset = Object::new(ctx.clone())?;
+            offset.set("x", values[0])?;
+            offset.set("y", values[1])?;
+            let content = Object::new(ctx.clone())?;
+            content.set("width", values[2])?;
+            content.set("height", values[3])?;
+            let viewport = Object::new(ctx.clone())?;
+            viewport.set("width", values[4])?;
+            viewport.set("height", values[5])?;
+            payload.set("offset", offset)?;
+            payload.set("content_size", content)?;
+            payload.set("viewport_size", viewport)?;
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
+        });
+        if let Err(error) = result {
+            tracing::error!("error in scroll change handler: {error}");
+        }
+        scheduler::drain_runtime_jobs(self, window, cx);
+        true
+    }
     pub(crate) fn dispatch_mouse_move(
         self: &Rc<Self>,
         id: CallbackId,
@@ -6209,6 +6249,14 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "track_scroll", [handle.__handle]);
     return this;
   };
+  methods.scroll_handle = function (handle) {
+    if (typeof handle?.__handle !== "number") {
+      throw new TypeError("scroll_handle(handle) expects a TextViewScrollHandle");
+    }
+    __text_view_scroll_validate(handle.__handle);
+    __apply(this.__id, "scroll_handle", [handle.__handle]);
+    return this;
+  };
   // The second handle a combobox root needs: the one the keyboard moves to when
   // the surface opens. Checked here for the same reason `track_focus` is — a
   // name or an element would otherwise be dropped on the Rust side and the
@@ -7588,6 +7636,11 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    TextViewScrollHandle: { new: () => {
+      const handle = __text_view_scroll_new();
+      return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
+    } },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group
@@ -7796,6 +7849,8 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "max_lines",
+                "focus_ring_color",
                 "scrollable",
                 "raw_html",
                 "static_code",
@@ -7823,6 +7878,7 @@ impl ShellRuntime {
                 "controls_right",
                 "on_resize",
                 "on_size_change",
+                "on_scroll_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8804,6 +8860,7 @@ impl ShellRuntime {
             | "on_selection_change"
             | "on_resize"
             | "on_size_change"
+            | "on_scroll_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -8855,6 +8912,8 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "max_lines"
+            | "focus_ring_color"
             | "scrollable"
             | "raw_html"
             | "static_code"
@@ -8869,6 +8928,7 @@ impl ShellRuntime {
             | "aria_active_descendant"
             | "track_focus"
             | "track_scroll"
+            | "scroll_handle"
             | "with_item_to_measure_index"
             | "content_focus_handle"
             | "key_context"
@@ -8919,6 +8979,8 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "max_lines" => "max_lines",
+                    "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
@@ -8932,6 +8994,7 @@ impl ShellRuntime {
                     "aria_active_descendant" => "aria_active_descendant",
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
+                    "scroll_handle" => "scroll_handle",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
@@ -9030,6 +9093,15 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         "value(percent) expects a number between 0 and 100",
+                    ));
+                }
+                if name == "max_lines"
+                    && !matches!(bridged.as_slice(), [Bridged::Number(count)]
+                        if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < usize::MAX as f64)
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "max_lines(count) expects a finite nonnegative whole number",
                     ));
                 }
                 if name == "set_position" {
@@ -11125,6 +11197,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
+        "on_scroll_change" => "on_scroll_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

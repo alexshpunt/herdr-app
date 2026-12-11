@@ -1323,6 +1323,56 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }),
     )?;
 
+    let create_text_view_scroll = runtime.clone();
+    globals.set(
+        "__text_view_scroll_new",
+        Func::from(move |ctx: Ctx<'_>| -> JsResult<EntityHandle> {
+            refuse_creation_in_render(&ctx, "TextViewScrollHandle.new()")?;
+            alive(&ctx, &create_text_view_scroll)?
+                .entities()
+                .create_text_view_scroll(scope::current_application_generation())
+                .map_err(|_| entity_limit_reached(&ctx))
+        }),
+    )?;
+    let validate_text_view_scroll = runtime.clone();
+    globals.set(
+        "__text_view_scroll_validate",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<()> {
+            if alive(&ctx, &validate_text_view_scroll)?.entities().text_view_scroll(handle).is_none() {
+                return Err(Exception::throw_type(&ctx, "scroll_handle expects a live TextViewScrollHandle"));
+            }
+            Ok(())
+        }),
+    )?;
+    let move_text_view_scroll = runtime.clone();
+    globals.set(
+        "__text_view_scroll",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, command: String| -> JsResult<bool> {
+            refuse_mutation_in_render(&ctx, "TextViewScrollHandle.scroll()")?;
+            let command = match command.as_str() {
+                "up" => gpui_base::TextViewScrollCommand::Up,
+                "down" => gpui_base::TextViewScrollCommand::Down,
+                "page_up" => gpui_base::TextViewScrollCommand::PageUp,
+                "page_down" => gpui_base::TextViewScrollCommand::PageDown,
+                "home" => gpui_base::TextViewScrollCommand::Home,
+                "end" => gpui_base::TextViewScrollCommand::End,
+                _ => return Err(Exception::throw_type(&ctx, "unknown TextView scroll command")),
+            };
+            let scroll = alive(&ctx, &move_text_view_scroll)?
+                .entities().text_view_scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this TextView scroll handle has been released"))?;
+            scope::with_current_app(|cx| scroll.scroll(command, cx))
+                .ok_or_else(|| needs_call(&ctx, "TextViewScrollHandle.scroll()"))
+        }),
+    )?;
+    let discard_text_view_scroll = runtime.clone();
+    globals.set(
+        "__text_view_scroll_release",
+        Func::from(move |handle: EntityHandle| {
+            discard_text_view_scroll.upgrade().is_some_and(|runtime| runtime.entities().release(handle))
+        }),
+    )?;
+
     let create_virtual_scroll = runtime.clone();
     globals.set(
         "__virtual_scroll_new",
