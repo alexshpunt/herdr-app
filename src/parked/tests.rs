@@ -883,6 +883,44 @@ fn listing_and_forgetting_cannot_remove_a_park_in_progress() {
     assert_eq!(world.items("owner-s")[0]["state"], "parked");
 }
 
+/// A parked world whose child carries the headless label.
+fn parked_headless_world() -> (World, String) {
+    let world = world();
+    world.edit("t5", |record| record["labels"][crate::helper_relations::HEADLESS_LABEL] = json!("true"));
+    let id = world.park(args()).unwrap()["bookmark"].as_str().unwrap().to_owned();
+    world.state.lock().unwrap().terminals.remove("t5");
+    (world, id)
+}
+
+#[test]
+fn the_headless_mark_survives_park_and_restore_and_a_headless_restorer_passes_it_on() {
+    // A visible helper is parked and restored visible.
+    let (world, id) = parked_world();
+    assert_eq!(world.items("owner-s")[0]["headless"], false);
+    let visible = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    assert!(!visible.headless);
+    assert!(launch_owner(&visible).unwrap().get("headless").is_none());
+
+    // A headless helper is parked with its mark and restored headless, by its owner and by the user.
+    let (world, id) = parked_headless_world();
+    assert_eq!(world.items("owner-s")[0]["headless"], true);
+    let by_owner = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    assert!(by_owner.headless);
+    let owner = launch_owner(&by_owner).unwrap();
+    assert_eq!((owner["headless"].clone(), owner["terminal"].as_str(), owner["relation"].as_str()), (json!(true), Some("t1"), Some("replica")));
+    let (world, id) = parked_headless_world();
+    let by_user = restore(&world, None, json!({"id": id, "requestId": "u1"})).unwrap();
+    assert!(by_user.headless);
+    assert_eq!(launch_owner(&by_user), Some(json!({"headless": true})), "the user's restore has the mark and no owner");
+
+    // A visible helper restored by a headless owner is headless: the restorer's mark wins.
+    let (world, id) = parked_world();
+    world.edit("t1", |record| record["labels"][crate::helper_relations::HEADLESS_LABEL] = json!("true"));
+    let inherited = restore(&world, Some(&OWNER), json!({"id": id, "requestId": "r1"})).unwrap();
+    assert!(inherited.headless);
+    assert_eq!(launch_owner(&inherited).unwrap()["headless"], true);
+}
+
 #[test]
 fn user_restore_retry_returns_the_recorded_launch_without_starting_again() {
     let (world, id) = parked_world();

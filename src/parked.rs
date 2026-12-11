@@ -1070,6 +1070,7 @@ fn park_impl(
         let new = new_id(doc);
         let item = json!({
             "id": new, "name": unique_name(doc, &agent_name), "state": "closing", "relation": relation, "parkedAt": now,
+            "headless": crate::helper_relations::is_headless(&record),
             "parkedBy": if authority.is_user() { json!({"user":true}) } else { json!({"terminal":owner_terminal,"session":owner_session}) },
             "child": {
                 "session": session, "sessionFile": file, "folder": folder, "machine": machine.unwrap_or_default(),
@@ -1523,6 +1524,8 @@ pub struct Prepared {
     pub request_id: String,
     pub name: String,
     pub relation: String,
+    /// The bookmark was headless, or its restorer is: the restored agent is headless too.
+    pub headless: bool,
     pub task: String,
     pub session: String,
     pub session_file: String,
@@ -1764,6 +1767,12 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
         request_id,
         name: text(&item, "name").to_owned(),
         relation: text(&item, "relation").to_owned(),
+        headless: item["headless"] == true
+            || caller.is_some_and(|caller| {
+                ctx.live
+                    .get(caller.terminal)
+                    .is_some_and(crate::helper_relations::is_headless)
+            }),
         task: text(&item, "task").to_owned(),
         session,
         session_file: text(&item["child"], "sessionFile").to_owned(),
@@ -1793,10 +1802,15 @@ pub fn launch_args(prepared: &Prepared) -> Value {
 /// The owner a launch binds: the verified caller and the bookmark's relation, with the original
 /// assignment kept as the launch label. None for a restore by the user.
 pub fn launch_owner(prepared: &Prepared) -> Option<Value> {
-    let (terminal, session) = prepared.owner.as_ref()?;
-    Some(
-        json!({"terminal": terminal, "session": session, "relation": prepared.relation, "assignment": prepared.task}),
-    )
+    let Some((terminal, session)) = prepared.owner.as_ref() else {
+        // The user's restore of a headless agent has a mark but no owner.
+        return prepared.headless.then(|| json!({"headless": true}));
+    };
+    let mut owner = json!({"terminal": terminal, "session": session, "relation": prepared.relation, "assignment": prepared.task});
+    if prepared.headless {
+        owner["headless"] = json!(true);
+    }
+    Some(owner)
 }
 
 /// After the launch: settle the item and wait briefly for the new Pi to publish its session.

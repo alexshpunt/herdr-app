@@ -452,6 +452,16 @@ test('each agent opens in a new space named after it; a fallback joins its given
   assert.deepEqual(calls[3][1].argv.slice(-2), ['--herdr-depth', '1']);
   assert.equal(calls[3][1].helper, 'subagent');
   assert.equal(calls[0][1].helper, undefined);
+  // `askUser` rides a helper launch, on a new space and on a fallback tab alike; without it the App keeps the helper visible.
+  assert.equal('askUser' in calls[3][1], false);
+  for (const askUser of [false, true]) {
+    await app.launch({ ...input, depth: 1, askUser });
+    await app.launch({ ...input, depth: 1, askUser, space: 'laptop/sp1' });
+    assert.deepEqual(calls.slice(-2).map(([, args]) => [args.helper, args.askUser]), [['subagent', askUser], ['subagent', askUser]]);
+  }
+  // Only a helper launch carries it: an agent the user asked for is never marked from here.
+  await app.launch({ ...input, askUser: false });
+  assert.equal('askUser' in calls.at(-1)[1], false);
 });
 test('a replica opens its session copy with Pi in a new space on the caller’s machine', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');
