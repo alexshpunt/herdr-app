@@ -331,12 +331,16 @@ struct Behavior {
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
+    text_max_lines: Option<usize>,
+    text_focus_ring_color: Option<gpui::Hsla>,
+    text_view_scroll_handle: Option<crate::entities::EntityHandle>,
     /// HERDR: `raw_html(false)` keeps a TextView's Markdown HTML as text.
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
     static_code: Option<StaticCode>,
     static_code_font_size: Option<Pixels>,
     inline_code_style: Option<StyleRefinement>,
+    text_typography: Option<Rc<crate::spec::TextViewTypography>>,
     unified_typography: bool,
     on_link_click: Option<CallbackId>,
     /// HERDR: `on_selection_change(handler)` on a TextView.
@@ -479,6 +483,7 @@ struct Behavior {
     /// Reports the panel sizes of a resizable group once a drag has ended.
     on_resize: Option<CallbackId>,
     on_size_change: Option<CallbackId>,
+    on_scroll_change: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// This list-level handler receives the key captured with the row.
@@ -898,6 +903,22 @@ fn materialize_node(
 
     components::tooltip::warn_unhonoured_tooltip(&component, &behavior);
     warn_unhonoured_input(&component, &behavior);
+    // This first version observes only plain overflow areas with their own
+    // script handle. Say so once rather than accepting an inert callback.
+    if behavior.on_scroll_change.is_some() && !checking() {
+        let supported = matches!(component, Component::Div | Component::HFlex | Component::VFlex)
+            && (behavior.scroll_x || behavior.scroll_y)
+            && !behavior.scrollbar
+            && behavior.virtual_scroll.is_some_and(|handle| runtime.entities().scroll(handle).is_some());
+        if !supported {
+            let identity = element_id(id, behavior.key.clone());
+            let warned = window.use_keyed_state((identity, "scroll-change-unsupported"), cx, |_, _| false);
+            if !*warned.read(cx) {
+                warned.update(cx, |warned, _| *warned = true);
+                tracing::warn!("`on_scroll_change` requires a plain overflow scroll area with an explicit track_scroll handle");
+            }
+        }
+    }
 
     match component {
         Component::Registered(component) => materialize_registered_component(
@@ -1261,6 +1282,15 @@ fn materialize_module_component(
     )
 }
 
+fn apply_font_role(style: &mut StyleRefinement, role: &crate::spec::FontRole, leading: bool) {
+    style.text.font_family = Some(role.family.clone());
+    style.text.font_size = Some(scaled_px(role.size_dip).into());
+    style.text.font_weight = Some(role.weight);
+    if leading && let Some(height) = role.line_height_dip {
+        style.text.line_height = Some(scaled_px(height).into());
+    }
+}
+
 #[inline(never)]
 fn materialize_text_view(
     runtime: &Rc<ShellRuntime>,
@@ -1269,21 +1299,39 @@ fn materialize_text_view(
     cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
-        refinement,
+        mut refinement,
         behavior,
         ..
     } = *parts;
+    let typography = behavior.text_typography.as_deref();
+    if let Some(roles) = typography {
+        apply_font_role(&mut refinement, &roles.body, true);
+    }
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
     let theme = Theme::global(cx);
-    let mut text_view_style =
-        TextViewStyle::from_theme(&theme).with_unified_typography(behavior.unified_typography);
+    let mut text_view_style = TextViewStyle::from_theme(&theme)
+        .with_unified_typography(behavior.unified_typography || typography.is_some());
+    if let Some(roles) = typography {
+        let headings = roles.headings.each_ref().map(|role| {
+            let mut refinement = StyleRefinement::default();
+            if let Some(role) = role {
+                apply_font_role(&mut refinement, role, true);
+            }
+            refinement
+        });
+        text_view_style = text_view_style
+            .with_heading(move |level| headings[usize::from(level.clamp(1, 3) - 1)].clone())
+            .with_emphasis_weights(roles.strong_weight, roles.code_emphasis_weight);
+    }
     let mut view = match spec.format {
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
     };
+    let block_code = typography.and_then(|roles| roles.block_code.as_ref());
+    let mut code_style = StyleRefinement::default();
     if let Some(mode) = behavior.static_code {
-        let mut code_style = match mode {
+        code_style = match mode {
             StaticCode::Bare => StyleRefinement::default()
                 .px(gpui::px(0.0))
                 .pb(gpui::px(0.0))
@@ -1302,7 +1350,6 @@ fn materialize_text_view(
             .map(Into::into)
             .or(refinement.text.font_size);
         code_style.corner_radii.refine(&refinement.corner_radii);
-        text_view_style = text_view_style.with_code_block(code_style);
         view = view
             .shared_code_block_highlighter(crate::syntax::code_highlighter(
                 theme.appearance == gpui_base::ThemeAppearance::Dark,
@@ -1312,21 +1359,40 @@ fn materialize_text_view(
             .background_code_block_highlighting(
                 matches!(mode, StaticCode::Bare)
                     && spec.format == crate::spec::TextViewFormat::Markdown
-                    && behavior.static_code_font_size.is_some()
+                    && (behavior.static_code_font_size.is_some() || block_code.is_some())
                     && behavior.text_scrollable == Some(false),
             )
             // A header or copy action is still the caller's choice.
             .code_block_actions(|_, _, _| div().into_any_element());
     }
-    view = view.style(text_view_style);
-    if let Some(style) = behavior.inline_code_style {
+    if let Some(role) = block_code {
+        apply_font_role(&mut code_style, role, true);
+    }
+    view = view.style(text_view_style.with_code_block(code_style));
+    let inline_code = typography.and_then(|roles| roles.inline_code.as_ref());
+    if behavior.inline_code_style.is_some() || inline_code.is_some() {
+        let mut style = behavior.inline_code_style.unwrap_or_default();
+        if let Some(role) = inline_code {
+            apply_font_role(&mut style, role, false);
+        }
         view = view.inline_code_style(style);
     }
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }
+    if let Some(max_lines) = behavior.text_max_lines {
+        view = view.max_lines(max_lines);
+    }
+    if let Some(color) = behavior.text_focus_ring_color {
+        view = view.focus_ring_color(color);
+    }
     if let Some(scrollable) = behavior.text_scrollable {
         view = view.scrollable(scrollable);
+    }
+    if let Some(handle) = behavior.text_view_scroll_handle
+        .and_then(|handle| runtime.entities().text_view_scroll(handle))
+    {
+        view = view.scroll_handle(&handle);
     }
     if let Some(raw_html) = behavior.raw_html {
         view = view.markdown_raw_html(raw_html);
@@ -2714,6 +2780,7 @@ fn flex_element(
         && behavior.on_click.is_none()
         && behavior.on_mouse_move.is_none()
         && behavior.on_size_change.is_none()
+        && behavior.on_scroll_change.is_none()
         && behavior.on_hover.is_none()
         && behavior.on_key_down.is_none()
         && behavior.on_key_up.is_none()
@@ -2773,7 +2840,7 @@ fn flex_element(
         });
     }
     let stateful = components::tooltip::with_tooltip(stateful, &behavior, window);
-    let scroll_handle = behavior.virtual_scroll.filter(|_| scroll_x || scroll_y).and_then(|handle| {
+    let scroll_handle = behavior.virtual_scroll.and_then(|handle| {
         let entities = runtime.entities();
         let scroll = entities.scroll(handle)?;
         if !checking() {
@@ -2803,6 +2870,7 @@ fn flex_element(
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
+        let element = observe_scroll_axes(element, scroll_handle, (scroll_x, scroll_y));
         return observe_size(element, identity, behavior.on_size_change, runtime, window, cx);
     }
     // The scroll position lives in window element state under this element's
@@ -2830,9 +2898,183 @@ fn flex_element(
     } else {
         stateful
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    let element = finish(stateful, refinement, children);
+    let element = observe_scroll_axes(element, scroll_handle.clone(), (scroll_x, scroll_y));
+    let element = observe_scroll_change(
+        element, identity.clone(), behavior.on_scroll_change,
+        behavior.virtual_scroll.filter(|_| (scroll_x || scroll_y) && !behavior.scrollbar && scroll_handle.is_some()),
+        runtime, window, cx,
+    );
+    observe_size(element, identity, behavior.on_size_change, runtime, window, cx)
 }
 
+fn observe_scroll_axes(
+    element: AnyElement, scroll: Option<crate::entities::PlainScrollHandle>, axes: (bool, bool),
+) -> AnyElement {
+    match scroll {
+        Some(scroll) => ScrollAxesObserver { element, axes, recorded: scroll.axes }.into_any_element(),
+        None => element,
+    }
+}
+
+struct ScrollAxesObserver {
+    element: AnyElement,
+    axes: (bool, bool),
+    recorded: Rc<Cell<Option<(bool, bool)>>>,
+}
+
+impl gpui::Element for ScrollAxesObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        window: &mut Window, cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        self.recorded.set(Some(self.axes));
+    }
+
+    fn paint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
+
+// Coalesce repeated prepaints before the deferred event runs. Keep the last
+// delivered value, not just the last measured one, across snapshot rebuilds.
+#[derive(Default)]
+struct ScrollChangeState {
+    last: Option<(Option<u64>, [f64; 6])>,
+    pending: Option<(Option<u64>, CallbackId, [f64; 6])>,
+    scheduled: bool,
+    ready: bool,
+    delivery_queued: bool,
+}
+
+fn observe_scroll_change(
+    element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
+    handle: Option<crate::entities::EntityHandle>, runtime: &Rc<ShellRuntime>,
+    window: &mut Window, cx: &mut App,
+) -> AnyElement {
+    let (Some(callback), Some(handle)) = (callback, handle) else { return element };
+    if checking() { return element }
+    // The keyed entity belongs to the rendered element, not the queued callback.
+    // GPUI drops its frame's keyed state when that element is absent from the
+    // next completed frame. A weak handle below is therefore a mount generation:
+    // removing or replacing the element cannot keep its old event alive.
+    let state = window.use_keyed_state((identity, format!("scroll-change-{handle}")), cx, |_, _| {
+        RefCell::new(ScrollChangeState::default())
+    });
+    ScrollChangeObserver {
+        element, state, handle, callback,
+        application: runtime.callback_application_id(callback),
+        runtime: Rc::downgrade(runtime),
+    }.into_any_element()
+}
+
+struct ScrollChangeObserver {
+    element: AnyElement,
+    state: gpui::Entity<RefCell<ScrollChangeState>>,
+    handle: crate::entities::EntityHandle,
+    callback: CallbackId,
+    application: Option<u64>,
+    runtime: Weak<ShellRuntime>,
+}
+
+impl gpui::Element for ScrollChangeObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        window: &mut Window, cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        let Some(runtime) = self.runtime.upgrade() else { return };
+        let values = {
+            let entities = runtime.entities();
+            let Some((scroll, scale)) = entities.scroll_geometry(self.handle) else { return };
+            let offset = scroll.offset();
+            let content = scroll.content_size();
+            let viewport = scroll.viewport_bounds().size;
+            let px = |value| crate::value::script_px(value, scale.get());
+            [(-px(offset.x)).max(0.), (-px(offset.y)).max(0.),
+                px(content.width), px(content.height), px(viewport.width), px(viewport.height)]
+        };
+        let mut state = self.state.read(cx).borrow_mut();
+        state.pending = Some((self.application, self.callback, values));
+        if state.ready {
+            if state.delivery_queued { return }
+            state.delivery_queued = true;
+            drop(state);
+            let state = self.state.downgrade();
+            let runtime = self.runtime.clone();
+            // Prepaint occurs inside draw. Defer until that draw finishes, so an
+            // element removed by the dirty frame cannot deliver its old event.
+            window.defer(cx, move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                let event = {
+                    let mut state = state.read(cx).borrow_mut();
+                    state.ready = false;
+                    state.delivery_queued = false;
+                    state.scheduled = false;
+                    let Some((application, callback, values)) = state.pending.take() else { return };
+                    if state.last == Some((application, values)) { return }
+                    state.last = Some((application, values));
+                    (application, callback, values)
+                };
+                let delivered = runtime.upgrade().is_some_and(|runtime| {
+                    runtime.dispatch_scroll_change(event.1, event.2, window, cx)
+                });
+                if !delivered {
+                    let mut state = state.read(cx).borrow_mut();
+                    if state.last == Some((event.0, event.2)) { state.last = None; }
+                }
+            });
+        } else if !state.scheduled && state.last != Some((self.application, values)) {
+            state.scheduled = true;
+            drop(state);
+            let state = self.state.downgrade();
+            // Next-frame callbacks run before the dirty frame is drawn. Arm a
+            // fresh prepaint instead of dispatching stale geometry here.
+            window.on_next_frame(move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                state.read(cx).borrow_mut().ready = true;
+                window.refresh();
+            });
+        }
+    }
+
+    fn paint(
+        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
 fn observe_size(
     element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
     runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App,
@@ -3337,6 +3579,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_pinch" => behavior.on_pinch = Some(*id),
                 "on_resize" => behavior.on_resize = Some(*id),
                 "on_size_change" => behavior.on_size_change = Some(*id),
+                "on_scroll_change" => behavior.on_scroll_change = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),
@@ -3357,6 +3600,7 @@ pub(in crate::materialize) fn resolve_ops(
                 behavior.on_action.push((id.clone(), *callback))
             }
             SpecOp::RegisteredMethod(_) => {}
+            SpecOp::TextTypography(roles) => behavior.text_typography = Some(roles.clone()),
             // Filling the same slot twice replaces it, the way a second
             // `open(...)` replaces the first: the last call in the chain is
             // what the script meant.
@@ -4086,6 +4330,15 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
             _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
+        "max_lines" => {
+            behavior.text_max_lines = match args.first() {
+                Some(Bridged::Number(count)) => Some(*count as usize),
+                _ => None,
+            };
+        }
+        "focus_ring_color" => {
+            behavior.text_focus_ring_color = args.first().and_then(|value| value.as_color().ok());
+        }
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),
         "inline_code_style" => behavior.inline_code_style = inline_code_refinement(args),
         "unified_typography" => behavior.unified_typography = flag.unwrap_or(true),
@@ -4199,6 +4452,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         // script.
         "track_scroll" => {
             behavior.virtual_scroll = match args.first() {
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
+                    Some(*handle as crate::entities::EntityHandle)
+                }
+                _ => None,
+            };
+        }
+        "scroll_handle" => {
+            behavior.text_view_scroll_handle = match args.first() {
                 Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
                     Some(*handle as crate::entities::EntityHandle)
                 }

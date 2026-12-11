@@ -6,9 +6,11 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { STARTUP_IDLE_MS, sampleLinuxProcess, supervisePiHandoff } from './pi-watchdog.mjs';
 
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
+const handoffStages = new Set(['owner', 'readiness', 'fence-prepare', 'stereo-stage', 'fence-commit', 'cleanup', 'shutdown']);
 
 const localTerminal = address => typeof address === 'string' && /^(?:[^/\s]+\/)?t[A-Za-z0-9]+$/u.test(address)
   ? address.slice(address.lastIndexOf('/') + 1) : undefined;
@@ -96,6 +98,7 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
       }
       if (request.op !== undefined) { send({ error: 'Unsupported Pi request operation' }); return; }
       if (request.action === 'pane-rpc') {
+        if (request.handoffLiveness === 1) client.setTimeout(0);
         // Keep reading EOF even while the message handler is running. Additional
         // bytes are ignored by the processing guard above.
         client.resume();
@@ -103,14 +106,17 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
           send(request.resultVersion === 3 ? { outcome: 'refused', code: 'unavailable' } : { error: 'Pi handoff is unavailable; reload Pi' });
           return;
         }
+        let handoffStage;
         try {
           const attempt = typeof request.attemptId === 'string' && /^[a-z0-9-]{1,64}$/.test(request.attemptId) ? request.attemptId : undefined;
-          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt);
+          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt, stage => {
+            handoffStage = handoffStages.has(stage) ? stage : undefined;
+          });
           send({ outcome: 'switching' });
         } catch (error) {
           if (request.resultVersion === 3) {
             const code = handoffRefusalCode(error);
-            send(code ? { outcome: 'refused', code } : { outcome: 'failed' });
+            send(code ? { outcome: 'refused', code } : { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal', ...(handoffStage && { handoffStage }) });
           } else {
             send({ error: error instanceof Error ? error.message : String(error) });
           }
@@ -193,13 +199,47 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
   };
 }
 
-export function requestAgentMessage({ socket, token }, request) {
+/** A known local handoff failure; never expose raw socket or process data. */
+export class HandoffTransportError extends Error {
+  constructor(reasonCode) {
+    super('Pi handoff startup was not confirmed');
+    this.reasonCode = ['stalled', 'identity-lost', 'exited', 'unavailable', 'transport'].includes(reasonCode) ? reasonCode : 'transport';
+  }
+}
+
+const handoffReason = state => ({ idle: 'stalled', reused: 'identity-lost', exited: 'exited', unavailable: 'unavailable' }[state] ?? 'transport');
+export async function requestAgentMessage({ socket, token }, request, { handoffLiveness = false, onStage = () => {}, sample = sampleLinuxProcess, baselineTimeout = STARTUP_IDLE_MS } = {}) {
+  // Only opt-in Linux handoffs have a process identity we can supervise.
+  // Older peers and Windows retain their existing idle timeout.
+  let baseline;
+  if (handoffLiveness && request.action === 'pane-rpc' && process.platform === 'linux') {
+    onStage('sampling');
+    let timer;
+    try {
+      baseline = await Promise.race([
+        sample(request.pid),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ state: 'unavailable' }), baselineTimeout); }),
+      ]);
+    } catch { baseline = { state: 'unavailable' }; }
+    finally { clearTimeout(timer); }
+  }
+  onStage('waiting');
+  if (baseline && baseline.state !== 'live') throw new HandoffTransportError(handoffReason(baseline.state));
+  const monitored = baseline?.state === 'live';
+  const { handoffLiveness: _ignored, ...withoutLiveness } = request;
+  const packet = monitored ? { ...withoutLiveness, handoffLiveness: 1 } : withoutLiveness;
   return new Promise((resolve, reject) => {
     const client = net.createConnection(socket);
-    let input = '';
-    client.setEncoding('utf8'); client.setTimeout(timeout, () => client.destroy(new Error('The Pi did not confirm the message; do not resend it automatically')));
+    let input = '', watchdog;
+    const unconfirmed = () => new Error('The Pi did not confirm the message; do not resend it automatically');
+    client.setEncoding('utf8');
+    if (monitored) {
+      watchdog = supervisePiHandoff({ baseline, now: () => performance.now(),
+        sample: () => sample(request.pid), onTimeout: reason => client.destroy(new HandoffTransportError(handoffReason(reason))) });
+    } else client.setTimeout(timeout, () => client.destroy(unconfirmed()));
+    client.once('close', () => { watchdog?.stop(); reject(unconfirmed()); });
     client.on('error', reject);
-    client.on('connect', () => client.write(`${JSON.stringify({ ...request, token })}\n`));
+    client.on('connect', () => client.write(`${JSON.stringify({ ...packet, token })}\n`));
     client.on('data', chunk => { input += chunk; if (Buffer.byteLength(input) > MESSAGE_LIMIT) client.destroy(new Error('The Pi message confirmation is too large')); });
     client.on('end', () => {
       try { resolve(JSON.parse(input)); }

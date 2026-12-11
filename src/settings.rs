@@ -1067,12 +1067,14 @@ impl Settings {
         let mut value = serde_json::to_value(self)?;
         value["ui_font_size"] = self.ui_font_pixels().into();
         value["ui_font_size_pt"] = self.ui_font_size.into();
+        value["font_defaults"] = serde_json::json!({
+            "terminalFamily": DEFAULT_FONT,
+            "interfaceFamily": INTERFACE_FAMILY,
+            "terminalWeight": TERMINAL_WEIGHT,
+            "win98GridSize": fonts::WIN98_GRID_SIZE,
+        });
         Ok(value)
     }
-}
-
-pub fn ui_font_size() -> f32 {
-    get().ui_font_pixels() * zoom()
 }
 
 /// Font families on this machine (the bundled ones and the home's included).
@@ -1118,13 +1120,6 @@ static FONTS_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// fall back to other glyphs.
 pub fn fonts_added() -> u64 {
     FONTS_ADDED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The terminal font, or the bundled default when this machine lacks it:
-/// the platform's own fallback is proportional and breaks the grid.
-pub fn terminal_font() -> String {
-    let family = get().font_family.clone();
-    if with_family_support(|exists| exists(&family)) { family } else { DEFAULT_FONT.into() }
 }
 
 /// Resolve all roles against one catalogue, so a parent and its followers see the same fonts.
@@ -1429,6 +1424,22 @@ mod tests {
     }
 
     #[test]
+    fn terminal_size_default_and_explicit_preferences() {
+        let default: Person = serde_json::from_str("{}").unwrap();
+        let look = crate::layout::Look::default();
+        let expected = if cfg!(windows) { 9.0 } else { 12.0 };
+        assert_eq!(Settings::default().font_size, expected);
+        assert_eq!(Settings::compose(&default, &look, true).font_size, expected);
+        assert!(serde_json::to_value(&default).unwrap().get("font_size").is_none());
+
+        let explicit: Person = serde_json::from_str(r#"{"font_size":14}"#).unwrap();
+        assert_eq!(Settings::compose(&explicit, &look, true).font_size, 14.0);
+        assert_eq!(serde_json::to_value(&explicit).unwrap()["font_size"], 14.0);
+        let layout = crate::layout::Look { font_size: Some(18.0), ..Default::default() };
+        assert_eq!(Settings::compose(&explicit, &layout, true).font_size, 18.0);
+    }
+
+    #[test]
     fn font_weight_defaults_to_medium_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 500);
@@ -1500,7 +1511,7 @@ mod tests {
         let person = Person { fonts: FontPreferences { font_size: Some(19.0), ..Default::default() }, theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
-        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
+        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, if cfg!(windows) { 9.0 } else { 12.0 });
         assert_eq!(main.look.terminal_padding, Some(crate::layout::TerminalPadding::Xy([6.0, 18.0])));
         let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);

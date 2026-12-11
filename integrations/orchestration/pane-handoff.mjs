@@ -110,25 +110,56 @@ export function paneHandoffBusyCode(pi, ctx) {
 
 /** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, attempt?: string, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
 function paneHandoffComponents(pi, probe) {
-  /** @type {{ stereo?: StagePane, paste?: true, refusal?: string }} */
+  /** @type {{ stereo?: StagePane, incompatibleStereo?: boolean, paste?: true, refusal?: string }} */
   const replies = {};
   const request = {
     version: 1, probe,
     // A compatible Stereo returns plain argv. Only the pinned Core fence
     // transaction may add the freshly authorized login wrapper.
-    setStereo(value, plainRecovery) { if (plainRecovery === 1 && typeof value === 'function') replies.stereo = value; },
+    setStereo(value, plainRecovery) {
+      if (plainRecovery === 1 && typeof value === 'function') replies.stereo = value;
+      else replies.incompatibleStereo = true;
+    },
     setPaste() { replies.paste = true; },
     refuse(reason) { replies.refusal ??= reason; },
   };
   pi.events.emit('herdr:prepare-rpc-pane', request);
   if (!probe && replies.refusal) throw new PaneHandoffRefusal('dialog', replies.refusal);
-  if (!replies.stereo) throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Stereo View. Update it and reload Pi.');
+  if (!replies.stereo && replies.incompatibleStereo) throw new PaneHandoffRefusal('unavailable', 'Stereo View cannot prepare this GUI v2 switch.');
   // The supported Paste Composer reports a current draft refusal instead of
   // setPaste(). The probe must distinguish that from an absent extension.
   if (!replies.paste && !(probe && replies.refusal)) {
     throw new PaneHandoffRefusal('unavailable', 'GUI v2 needs a compatible Paste Composer. Update it and reload Pi.');
   }
+  if (!probe && !replies.stereo) throw new StereoNotReady();
   return replies.stereo;
+}
+
+class StereoNotReady extends PaneHandoffRefusal {
+  constructor() { super('unavailable', 'Stereo View is not ready for GUI v2. Try again later.'); }
+}
+
+// Subscribe before the first check so a readiness notification cannot be lost.
+// Every retry repeats all admission checks before any input is fenced.
+export function waitForPaneHandoff(pi, check, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      unsubscribe();
+      if (error) reject(error); else resolve(value);
+    };
+    const retry = () => {
+      try { finish(undefined, check()); }
+      catch (error) { if (!(error instanceof StereoNotReady)) finish(error); }
+    };
+    const unsubscribe = pi.events.on('herdr:rpc-pane-support-changed', retry);
+    timer = setTimeout(() => {
+      try { finish(undefined, check()); }
+      catch (error) { finish(error); }
+    }, timeoutMs);
+    retry();
+  });
 }
 
 export function paneHandoffComponentRefusal(pi) {
@@ -150,6 +181,7 @@ export function preparePaneHandoff(pi, ctx, launch) {
     throw new PaneHandoffRefusal('branch');
   }
   const stereo = paneHandoffComponents(pi, false);
+  if (!stereo) throw new StereoNotReady();
   const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
   if (!model) throw new PaneHandoffRefusal('model');
   const thinking = pi.getThinkingLevel();

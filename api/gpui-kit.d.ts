@@ -746,6 +746,15 @@ declare module "gpui-kit" {
     /** div/h_flex/v_flex: initial size and changed layout size, in logical pixels.
      * Runs after layout, even without pointer movement. Use a stable id. */
     on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
+    /**
+     * Observe the initial position and subsequent changes after layout/prepaint.
+     * At most one callback per frame carries the latest offset and geometry; an
+     * unchanged position does not fire. Values use script pixels (DIP), like
+     * ScrollHandle. Use a stable id on div/h_flex/v_flex with plain
+     * overflow_x_scroll or overflow_y_scroll and an explicit track_scroll handle.
+     * Scrollbars and virtual lists are not supported.
+     */
+    on_scroll_change<Self extends Element>(this: Self, handler: (position: { offset: Point; content_size: Size; viewport_size: Size }, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
@@ -20759,6 +20768,9 @@ declare module "gpui-base" {
     hovered: boolean;
     bounds: { x: number; y: number; width: number; height: number };
   }
+  /** Whether scroll_to_item reveals a scroll area nested in a virtual list item. */
+  export const supports_nested_scroll_reveal: true;
+
   /** A row. */
   export function h_flex(): NativeElement;
   /** A column. */
@@ -20776,7 +20788,7 @@ declare module "gpui-base" {
    * Paints one unwrapped row per ANSI string, without opening links or interpreting cursor commands.
    * Pass a visible slice or opt in to clipping a bounded batch. Both calls accept up to 10,000 rows and 1 MiB of UTF-8 text.
    */
-  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions): NativeElement;
+  export function AnsiRows(lines: readonly string[], options: AnsiRowsOptions | AnsiRowsRoleOptions): NativeElement;
   export namespace AnsiRows {
     /** Plain text and uniform ANSI background, if present. Does not resolve palette indices. */
     function inspect(lines: readonly string[]): AnsiRowInfo[];
@@ -20796,6 +20808,13 @@ declare module "gpui-base" {
     /** Lay out only rows near the native clip while retaining the full shaped extent. Default: false. */
     clipRows?: boolean;
   }
+  /** Shape ANSI text and measure rows with the same role. */
+  export interface AnsiRowsRoleOptions extends Omit<AnsiRowsOptions, "fontFamily" | "fontSize" | "lineHeight"> {
+    /** Use a role with a non-null lineHeightDip (for example code.block). */
+    role: NativeFontRole;
+    /** Weight for ANSI SGR bold. */
+    boldWeight: number;
+  }
   export interface AnsiRowInfo {
     text: string;
     background?: Color | { ansi: number };
@@ -20814,8 +20833,40 @@ declare module "gpui-base" {
     /** Where the selection ended, in logical window pixels. Absent for select-all. */
     position?: import("gpui-kit").Point;
   }
+  /**
+   * Controls one scrollable TextView after it has been rendered.
+   * Mods supporting older App versions must feature-detect this export before using it.
+   */
+  export interface TextViewScrollHandle {
+    /** Scroll by a line, a viewport, or to an edge. Returns false if the view is not attached or scrollable. */
+    scroll(command: "up" | "down" | "page_up" | "page_down" | "home" | "end"): boolean;
+    release(): boolean;
+  }
+  export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
+  /** Font values in logical pixels (DIP) at App zoom 1. */
+  export interface NativeFontRole {
+    family: string;
+    sizeDip: number;
+    weight: number;
+    lineHeightDip?: number | null;
+  }
+  export interface TextViewTypography {
+    /** Prose, tables and native code language labels. */
+    body: NativeFontRole;
+    h1?: NativeFontRole;
+    h2?: NativeFontRole;
+    /** Used for H3–H6. */
+    h3?: NativeFontRole;
+    /** Inline code keeps the line height of the surrounding prose. */
+    inlineCode?: NativeFontRole;
+    blockCode?: NativeFontRole;
+    strongWeight?: number;
+    codeEmphasisWeight?: number;
+  }
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
+    /** Applies font roles over the generic text refinements; colors and padding stay unchanged. */
+    typography(roles: TextViewTypography): this;
     /** Overrides TextView's default URL opening and reports the resolved URL. */
     on_link_click(handler: (url: string, cx: Context) => void): this;
     /**
@@ -20832,6 +20883,15 @@ declare module "gpui-base" {
     highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /**
+     * Cap a non-scrollable view to `count` body-line heights (a nonnegative integer),
+     * snapping the text clip to whole lines when possible. Ignored when scrollable.
+     */
+    max_lines(count: number): this;
+    /** Override the keyboard focus outline color; defaults to the kit theme ring. */
+    focus_ring_color(color: Color): this;
+    /** Attach a retained handle for programmatic scrolling. */
+    scroll_handle(handle: TextViewScrollHandle): this;
     /**
      * Whether raw HTML in Markdown renders as HTML (the default). `false`
      * shows HTML tags and blocks as literal text. Markdown autolinks outside
@@ -21498,6 +21558,11 @@ declare module "gpui-base" {
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** Set the scroll position in script pixels, clamped to the last laid-out extent.
+     * Finite x and y are required; negative values and disabled axes clamp to zero.
+     * Throws before the first layout. Call from an event or task, not render.
+     * Cancels a pending scroll_to_item request. */
+    set_offset(position: import("gpui-kit").Point): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }

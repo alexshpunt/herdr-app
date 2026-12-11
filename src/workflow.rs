@@ -301,6 +301,16 @@ fn remove_at(path: &Path, args: &Value) -> Result<Config, String> {
     })
 }
 
+fn restore_defaults_at(path: &Path) -> Result<Config, String> {
+    update_at(path, |config| {
+        if !config.profiles.is_empty() {
+            return Err("Workflow profiles are not empty".into());
+        }
+        config.profiles = Config::default().profiles;
+        Ok(())
+    })
+}
+
 fn config_path() -> std::path::PathBuf {
     crate::mods::app_dir().join("workflow.json")
 }
@@ -321,8 +331,13 @@ fn command_at(path: &Path, action: &str, args: &Value, editor: bool) -> Result<V
     if !editor && (args.get("systemPrompt").is_some() || args.get("systemPromptMode").is_some()) {
         return Err("Edit system prompts in Settings → Workflow.".into());
     }
+    if !editor && matches!(action, "defaults" | "restore_defaults") {
+        return Err("Workflow defaults are only available in Workflow settings".into());
+    }
     let config = match action {
         "get" => load_at(path),
+        "defaults" => Ok(Config::default()),
+        "restore_defaults" => restore_defaults_at(path),
         "set" => set_at(path, args),
         "add" => add_at(path, args),
         "remove" => remove_at(path, args),
@@ -542,6 +557,27 @@ mod tests {
             stage(&profile, |bytes| { assert_eq!(bytes, body.as_bytes()); Ok(ref_id.into()) }).unwrap(),
             Some(format!("replace:{ref_id}"))
         );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn shipped_defaults_are_read_only_and_restore_only_an_empty_list() {
+        let path = scratch();
+        let defaults = command_at(&path, "defaults", &Value::Null, true).unwrap();
+        assert_eq!(defaults, serde_json::to_value(Config::default()).unwrap());
+        assert!(!path.exists());
+        for action in ["defaults", "restore_defaults"] {
+            assert!(command_at(&path, action, &Value::Null, false).is_err());
+        }
+        command_at(&path, "set", &json!({"profile":"feature", "name":"Edited"}), true).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(command_at(&path, "restore_defaults", &Value::Null, true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        for id in ["feature", "bug"] {
+            command_at(&path, "remove", &json!({"profile":id}), true).unwrap();
+        }
+        assert_eq!(command_at(&path, "restore_defaults", &Value::Null, true).unwrap(), defaults);
+        assert_eq!(load_at(&path).unwrap(), Config::default());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

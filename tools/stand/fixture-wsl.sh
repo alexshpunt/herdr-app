@@ -9,11 +9,12 @@ root="$base/runs/run-$id"
 core="$root/core/herdr-core"
 export HC_SESSION="$id" HC_SOCKET="$root/runtime/core.sock"
 export HOME="$root/home" PI_CODING_AGENT_DIR="$root/profile/agent" PI_OFFLINE=1 HC_BIN="$core"
-export PATH="$root/snapshots/pi/1.8.0/node_modules/.bin:$PATH"
+# Per-run tools may shadow system commands without changing the shared Pi snapshot.
+export PATH="$root/bin:$(jq -er '.piBinDir' "$root/profile/receipt.json"):$PATH"
 
 case $mode in
     init)
-        mkdir -p -- "$root"/{home/Workbench,home/Notes,runtime}
+        mkdir -p -- "$root"/{bin,home/Workbench,home/Notes,runtime}
         ;;
     serve)
         node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" "$here/scenarios/${3:?scenario required}.provider.json" >"$root/provider.log" 2>&1 &

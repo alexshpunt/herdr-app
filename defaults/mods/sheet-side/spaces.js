@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, uiText, uiSize } from "herdr";
+import { typography, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, uiText, uiSize } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -76,7 +76,7 @@ const luminance = hex => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const letterMark = (name, fill, size, role) => h_flex().size(uiSize(size)).flex_none().rounded(uiSize(5)).bg(fill)
-  .items_center().justify_center().text_size(role).font_bold()
+  .items_center().justify_center().text_size(role).font_weight(typography("weights").strong)
   // White on the strong colors; on a custom color, whichever of white or near-black reads better.
   .text_color(/^#[0-9a-f]{6}$/i.test(fill) && !Object.values(STRONG).includes(fill) && luminance(fill) > 0.18 ? "#1b1b1b" : "#ffffff")
   .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));

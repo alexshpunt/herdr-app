@@ -3,11 +3,15 @@
 # It writes <run>.worker.json (stage, error) next to the run folder and exits 0 only when every check passed.
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9][a-z0-9-]{5,31}$')][string]$Id,
-    [Parameter(Mandatory=$true)][ValidateSet('states','settings','typography','smoke')][string]$Scenario,
+    [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')][string]$Scenario,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$PluginsName,
     [Parameter(Mandatory=$true)][string]$PdExe,
+    [Parameter(Mandatory=$true)][string]$Desktop,
     [Parameter(Mandatory=$true)][string]$WslHome,
-    [string]$PdHome = ''
+    [Parameter(Mandatory=$true)][string]$AppBuild,
+    [Parameter(Mandatory=$true)][string]$CoreBuild,
+    [string]$PdHome = '',
+    [string]$AppLog = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($PdHome) { $env:PRIVATE_DESKTOP_HOME = $PdHome }
@@ -15,8 +19,66 @@ $workspace = $PSScriptRoot
 $log = Join-Path (Split-Path -Parent $workspace) "runs\$Id.worker.json"
 $receipt = [ordered]@{ id=$Id; scenario=$Scenario; windowsSession=[Diagnostics.Process]::GetCurrentProcess().SessionId; pid=$PID; stage='start' }
 function Save-Receipt { [IO.File]::WriteAllText($log, ($receipt | ConvertTo-Json -Depth 50)) }
+# The runner's desktop is shared for the native-check job, so the worker must own a nested job.
+# Its non-inherited handle closes when the worker exits, including on forced termination, and Windows
+# then terminates every remaining process started by this run without stopping the desktop itself.
+function Start-FixtureJob {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public static class StandWorkerJob {
+    [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ActiveProcesses;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct IoCounters {
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct ExtendedLimits {
+        public BasicLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool SetInformationJobObject(IntPtr job, int type, ref ExtendedLimits limits, uint length);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    static IntPtr job;
+    public static void Start() {
+        job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var limits = new ExtendedLimits();
+        limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))) ||
+            !AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle)) {
+            int error = Marshal.GetLastWin32Error();
+            CloseHandle(job);
+            job = IntPtr.Zero;
+            throw new Win32Exception(error);
+        }
+    }
+}
+'@
+    [StandWorkerJob]::Start()
+}
+
 try {
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $log))
+    Start-FixtureJob
+    if (!(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.ps1") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.provider.json") -PathType Leaf)) {
+        throw "Scenario or provider missing: $Scenario"
+    }
     . (Join-Path $workspace 'Stand.ps1')
     . (Join-Path $workspace 'Fixture.ps1')
     Initialize-Fixture
@@ -33,11 +95,11 @@ try {
     $receipt.stage = 'start-core'
     Save-Receipt
     Start-FixtureCore
-    $coreManifest = Read-Json (Join-Path $root 'core/manifest.json')
+    $coreManifest = Read-Json (Join-Path $CoreBuild 'manifest.json')
     $winVersion = (Invoke-Private $core @('--version')).Trim()
     $linux = Wsl-Fixture identity | ConvertFrom-Json
     $receipt.core = @{windows=@{commit=$coreManifest.commit; run_id=$coreManifest.run_id; version=$winVersion}; linux=$linux}
-    $appManifest = Read-Json (Join-Path $root 'app-build/manifest.json')
+    $appManifest = Read-Json (Join-Path $AppBuild 'manifest.json')
     $receipt.app = @{commit=$appManifest.commit; run_id=$appManifest.run_id}
     $receipt.pi = @{ windows=(Read-Json (Join-Path $root 'profile/receipt.json')); wsl=(Get-WslReceipt) }
     $receipt.stage = 'run'
@@ -57,4 +119,10 @@ try {
     exit 1
 } finally {
     if ($provider -and !$provider.HasExited) { $provider.Kill(); $provider.WaitForExit() }
+    if ($script:coreProcess) {
+        if (!$script:coreProcess.HasExited -and !$script:coreProcess.WaitForExit(5000)) {
+            $script:coreProcess.Kill(); $script:coreProcess.WaitForExit()
+        }
+        Finish-StandLog $script:coreProcess
+    }
 }

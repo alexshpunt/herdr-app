@@ -18,13 +18,17 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, Corners, Edges, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, PaintQuad, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, WeakEntity, Window, div, px, relative, rems, transparent_black,
+    Styled, StyledText, WeakEntity, Window, div, px, rems, transparent_black,
 };
 use gpui_base::{
     Button, ColorTokens, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
 
 use crate::{spec::CallbackId, view::ScriptView};
+
+#[path = "runtime/diagnostic_type.rs"]
+mod diagnostic_type;
+use diagnostic_type::{COPY_LABEL, DETAIL, DiagnosticTypography, HEADING, system_monospace_font};
 
 /// Where an application's data lives, given who it is.
 pub(crate) fn app_data_dir(id: &str) -> Result<PathBuf> {
@@ -499,86 +503,6 @@ pub fn clear_exit_handler() {
     EXIT_HANDLER.with(|installed| *installed.borrow_mut() = None);
 }
 
-/// A failure reported over an interface that still works.
-///
-/// A render that throws does not take the last valid description with it — the
-/// snapshot is only replaced after a build succeeds — so there is usually still
-/// a working interface to show. Blanking it would lose the reader's scroll
-/// position, their focus, and whatever they were reading, in exchange for a
-/// message that fits in a strip.
-///
-/// So the strip is what they get: it sits over the interface, says what broke
-/// and what to do, and hands over the detail for pasting elsewhere. The
-/// interface underneath is one render behind, which the banner says out loud
-/// rather than leaving the reader to discover.
-pub fn error_banner(message: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let defaults = ColorTokens::default();
-    let surface = token("surface", defaults.surface);
-    let foreground = token("foreground", defaults.foreground);
-    let muted = token("muted_foreground", defaults.muted_foreground);
-    let border = token("border", defaults.border);
-    let accent = token("destructive", defaults.destructive);
-
-    let copied =
-        window.use_keyed_state(SharedString::from("shell-banner-copied"), cx, |_, _| false);
-    let is_copied = copied.read(cx).to_owned();
-    let payload = format!("This view could not be re-rendered\n\n{message}");
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .flex()
-        .flex_col()
-        .bg(surface)
-        .border_b_1()
-        .border_color(border)
-        .child(div().h(px(2.)).w_full().bg(accent))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(rems(1.))
-                .px(rems(1.))
-                .py(rems(0.625))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rems(0.125))
-                        .child(
-                            div()
-                                .text_size(rems(0.75))
-                                .line_height(relative(1.4))
-                                .text_color(foreground)
-                                .child(SharedString::from(
-                                    "This view could not be re-rendered; showing the last \
-                                     version that worked",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(rems(0.6875))
-                                .line_height(relative(1.45))
-                                .text_color(muted)
-                                .child(SharedString::from(first_line(message))),
-                        ),
-                )
-                .child(copy_button(
-                    copied, is_copied, payload, foreground, border, muted,
-                )),
-        )
-        .into_any_element()
-}
-
-/// A banner has one line for the detail, so it shows the first one and the copy
-/// action carries the rest. A stack trace truncated mid-frame reads as noise.
-fn first_line(message: &str) -> String {
-    relative_error_paths(message.lines().next().unwrap_or(message))
-}
-
 /// Shortens paths owned by the process working directory while leaving every
 /// external path untouched. This is presentation only: copied diagnostics keep
 /// the original path and therefore remain unambiguous.
@@ -588,16 +512,6 @@ fn relative_error_paths(message: &str) -> String {
     };
     let root = current_dir.to_string_lossy();
     message.replace(&format!("{root}/"), "")
-}
-
-fn system_monospace_font() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(target_os = "windows") {
-        "Consolas"
-    } else {
-        "DejaVu Sans Mono"
-    }
 }
 
 /// A visible, non-fatal failure surface.
@@ -682,8 +596,7 @@ pub fn failure_surface(
                         .p(rems(1.25))
                         .child(
                             div()
-                                .text_size(rems(0.875))
-                                .line_height(relative(1.4))
+                                .pipe_diag(HEADING)
                                 .text_color(foreground)
                                 .child(SharedString::from(heading.to_owned())),
                         )
@@ -693,8 +606,7 @@ pub fn failure_surface(
                                 .max_h(rems(18.))
                                 .overflow_y_scroll()
                                 .font_family(system_monospace_font())
-                                .text_size(rems(0.75))
-                                .line_height(relative(1.5))
+                                .pipe_diag(DETAIL)
                                 .text_color(muted)
                                 .child(FailureDetailText::new(selection, displayed_message)),
                         )
@@ -709,8 +621,7 @@ pub fn failure_surface(
                                 .border_color(border)
                                 .child(
                                     div()
-                                        .text_size(rems(0.75))
-                                        .line_height(relative(1.5))
+                                        .pipe_diag(DETAIL)
                                         .text_color(muted)
                                         .child(SharedString::from(recovery.to_owned())),
                                 )
@@ -872,8 +783,7 @@ fn copy_button(
         .px(rems(0.75))
         .border_1()
         .border_color(border)
-        .text_size(rems(0.75))
-        .line_height(relative(1.))
+        .pipe_diag(COPY_LABEL)
         .text_color(if copied { muted } else { foreground })
         .hover(|style| style.opacity(0.8))
         .on_click(move |_, _, cx| {

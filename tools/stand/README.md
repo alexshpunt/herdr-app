@@ -8,43 +8,41 @@ What it replaces: the per-task `PrivateDesktop.cs`, the scheduled task and `laun
 
 | File | Role |
 |---|---|
-| `stand.sh` | WSL entry: `install`, `release`, `plugins`, `run`, `stop`. Starts the WSL Core, then `private-desktop.sh run` with the worker, and cleans up. |
+| `stand.sh` | WSL entry: `install`, `plugins`, `run`, `stop`. Starts the WSL Core, joins the runner's desktop with the worker, and cleans up. |
 | `worker.ps1` | Runs on the private desktop: loads the library, builds the fixture, runs the scenario, writes `<run>.worker.json`. |
 | `Stand.ps1` | The driver library (below). |
 | `Fixture.ps1` | Starts Windows and WSL Cores, real Pi agents, and an App home from a plugins archive. |
 | `scenarios/states.ps1` | LPT-2273: the sidebar's Collection / Hierarchy switch states (hover, tooltip, focus ring) at widths 300/260/200/170 and render scales 100/150/175: 84 frames. |
 | `scenarios/settings.ps1` | LPT-2278: the Sidebar page a mod declares in App Settings: three choices and a switch, each flipped by its label at four scales, persistence across an App restart. |
-| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/typography.ps1` | LPT-2416: applied and draft native font specimens, Markdown/ANSI alongside a live inert TUI, measured cell-grid invariants, raw settings and status parity, Apply/Undo, zoom and layout precedence. Run once in Paper (`-light` in the run ID) and once in Ink. |
+| `scenarios/typography-recheck.ps1` | LPT-2417: Paper/Ink, 100%/150% Interface, Code and Terminal Apply/Undo, Settings controls and byte-preservation recheck. Evidence is under the run's `typography-evidence` directory. |
 | `compare-frames.py` | Pixel comparison of two stands' frames that allows for animation noise (Pillow). |
 | `fixture-wsl.sh`, `profile/`, `provider/` | WSL Core, per-run Pi snapshots and a scripted local model provider. |
 | `scenarios/smoke.ps1` | A real Pi turn and TUI → GUI v2 → TUI view switches on a synthetic session. |
+| `scenarios/notice.ps1` | Pi notifications in Stereo GUI v2, with peer and notice hover captures and App-remount replay. |
 
 ## Running
 
-On ZinPC, in WSL, from a checkout of this folder:
+Run the stand inside an admitted `native-check` job on ZinPC. The runner supplies its private desktop, scratch directories, and leased snapshot cache. Prepare the Pi source bundles on the controller as described in [profile/README.md](profile/README.md), and provide them to the job with the pinned plugins archive.
+
+When selecting source paths for `native-check`, stage both `--path tools/stand` and `--path defaults/frame/settings`. The latter contains the Settings specimen installed for typography scenarios; `stand.sh install` requires it for every scenario. The prepared Pi bundles and pinned plugins archive are separate inputs, not repository source paths.
 
 ```bash
 export HERDR_STAND_BUNDLES_DIR=/path/to/prepared-bundles
+export HERDR_STAND_APP_COMMIT=<full-app-commit>
+export HERDR_STAND_CORE_COMMIT=<full-core-commit>
 # Optional: use the Stereo kit's real-size synthetic history for smoke.
 export HERDR_STAND_SESSION_SIZE=large
-bash tools/stand/stand.sh install                      # copies scripts and bundles to both sides
-bash tools/stand/stand.sh release /path/build/app      # CI windows-build directory with manifest.json
-export HERDR_STAND_CORE_WINDOWS_DIR=/path/build/core-windows
-export HERDR_STAND_CORE_LINUX_DIR=/path/build/core-linux
-bash tools/stand/stand.sh plugins main COMMIT          # a herdr-app-plugins commit as plugins/main.tar.gz + pin
-bash tools/stand/stand.sh run stand-dark-states-1 states main
-bash tools/stand/stand.sh run stand-dark-set-1 settings main
+bash tools/stand/stand.sh install
+bash tools/stand/stand.sh plugins main <plugins-commit> /path/to/herdr-app-plugins
+bash tools/stand/stand.sh run <run-id> smoke main
 ```
 
-`run RUN_ID SCENARIO PLUGINS`: the run ID is 6-32 characters of lowercase letters, digits and dashes (it names the private desktop `pd-RUN_ID`), and `-light` in it picks the light theme. `run` refuses to start when an installed script differs from the checkout, so a stale copy cannot be tested by mistake. Start every run as an admission job (`PI_WORKER_MEM=512M PI_WORKER_WINDOWS_MEM=2G`, see the remote-machines skill) and read the result from `runs\<RUN_ID>.result.json` (`code` 0 = every check passed), not from the job's exit code. Frames, sidecar JSON, `checks.json` and `<run>.worker.json` (the stage and the error of a failed run) are under `C:\Users\user\.tmp\herdr-stand\runs\run-<RUN_ID>`. Delete a run folder when you are done with it.
+The job requests the App and Core CI artifacts from the runner's cache. Pi and extension versions are named by `snapshot.json` in the bundles; set `HERDR_STAND_SNAPSHOT` to select another snapshot file. Cache entries are shared and read-only; each run has its own App homes under `profile/home/app-<stage>`, Pi profiles, Core state, and Core session named for the run ID. Keeping each App home inside the private HOME lets mods read its data through the App's home-scoped file capabilities. The Windows worker joins the runner's desktop rather than creating another one.
 
-The stand home is `C:\Users\user\.tmp\herdr-stand` (`/mnt/c/Users/user/.tmp/herdr-stand` in WSL) and `/home/user/.tmp/herdr-stand`. Fetch the App `windows-build` and Core `windows-build` and `linux-build` artifacts with `fetch-build.mjs`; native-check can deliver them under `build/app`, `build/core-windows` and `build/core-linux`. Each directory needs its CI `manifest.json`: the result records the commit and run ID for each artifact and the Windows and Linux Core versions. The stand copies the artifacts without validating their manifests or hashes. Both Core directories are required.
+A run ID is 6–32 lowercase letters, digits and dashes. `-light` selects the light theme. The result is `stand/result.json` under `PI_NATIVE_RESULT_DIR`, alongside screenshots and worker logs; the native runner can return these with `--results`. Check its `code`, not only the launch receipt. The result includes cache hit/miss and CI run records, snapshot identities, timings and screenshots. `requestedSnapshot` records the selected Pi and extension pins even if preparation fails; it is null if the snapshot file could not be read. App and Core commit fields also record the requested commits when a worker fails before reporting its artifact identities. Scenarios run on separate desktops.
 
-A run installs Pi and the pinned Pierdr extensions separately on Windows and WSL, with a small private profile and synthetic sessions. A local scripted provider supplies the smoke reply with a dummy key. No real Pi credentials or sessions are needed; this is not a network-isolation boundary. `result.json` records the Pi and extension versions, installation and scenario times, per-agent startup times and screenshots. See [profile/README.md](profile/README.md).
-
-Set `HERDR_STAND_INSTANCE` to a task-specific label for **each** command when testing a candidate beside another stand. It suffixes both stand homes with that label, including the scripts and release binary. Run IDs still need to be unique across all stand instances. Inside native-check, the stand uses the job's `PI_NATIVE_WINDOWS_TMP` and `PI_NATIVE_WSL_TMP` scratch roots instead; the runner removes them after the job.
-
-Installing the snapshots is part of every run; they are not yet a shared cache. Scenarios run on separate desktops.
+For App diagnostics, set `HERDR_APP_LOG=debug` in the environment of `stand.sh run` (or use a tracing filter such as `warn,herdr_app=debug`). It is passed into the fixture's isolated process environment; without it the App uses its normal default filter. The App's per-start `app-NNN.stdout.log` and `app-NNN.stderr.log`, Windows Core streams, WSL Core journal and available holder logs are collected under `stand/` in `PI_NATIVE_RESULT_DIR`, alongside the worker's stdout and stderr. Core has no equivalent log-level switch; the stand saves its existing diagnostic output. Evidence is raw and may contain credentials or other private data. Use synthetic sessions; keep all results in local evidence folders outside repositories and never commit or upload them.
 
 ## The driver library (`Stand.ps1`)
 
@@ -62,6 +60,12 @@ Dot-source it in the worker (`Initialize-Stand`), then:
 | `Invoke-StandPd`, `Start-StandProcess`, `Wait-StandFor` | The machine runner's commands; a process with the run's environment; a polling wait. |
 
 A scenario file defines `Seed-Fixture` (agents), `Get-HomeShared` (the shared keys of the App home), `Get-SelectedTab` and `Invoke-Scenario`, and records its assertions with `Check`; a failed check fails the run after the frames are saved.
+
+To use a different Stereo commit, set `STAND_STEREO_REVISION` before preparing sources as described in [profile/README.md](profile/README.md).
+
+A scenario is a `scenarios/<name>.ps1` file with a matching `scenarios/<name>.provider.json`. Names contain lowercase letters, digits and hyphens, beginning with a letter or digit. The stand discovers and installs these pairs automatically.
+
+The private WSL Core prepends its run's `bin/` directory to `PATH`. A scenario may put a fixture executable there before starting the App; the directory is per-run and does not modify shared snapshots.
 
 ## Comparing two stands
 

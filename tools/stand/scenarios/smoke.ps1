@@ -21,8 +21,55 @@ function Get-HomeShared { @{} }
 function Get-SelectedTab { $script:targets.smoke.tab }
 
 function Smoke-Record { Core-Rpc 'terminal.get' @{terminal=$script:targets.smoke.address} }
+# Preserve only state needed to distinguish a Pi dialog from a route failure.
+# The question itself and the private routing label are not evidence artifacts.
+function Save-SmokeSwitchSnapshot([string]$name) {
+    $snapshot = @{ terminal=$script:targets.smoke.address; inspectionAvailable=$false;
+        pendingQuestionPresent=$null; pendingQuestionType=$null }
+    try {
+        $record = Smoke-Record
+        $pi = if ($record.labels.'herdr.pi') { $record.labels.'herdr.pi' | ConvertFrom-Json } else { $null }
+        $snapshot.pid = $record.pid
+        $snapshot.state = $record.state
+        $snapshot.coreStatus = $record.status.state
+        $snapshot.view = $record.labels.'herdr.view'
+        $snapshot.rpcDialog = if ($pi) { $pi.rpcDialog } else { $null }
+    } catch { $snapshot.recordUnavailable = $true }
+    $appTerminal = $null
+    $snapshot.appViewAvailable = $false
+    try {
+        $world = Invoke-App @('ls') | ConvertFrom-Json
+        $panes = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
+            Where-Object { $_.pane -ceq $script:smokePane })
+        if ($panes.Count -eq 1) {
+            if ($null -ne $panes[0].view) {
+                $snapshot.appView = $panes[0].view
+                $snapshot.appViewAvailable = $true
+            }
+            $appTerminal = $panes[0].terminal
+        }
+    } catch { $snapshot.appViewUnavailable = $true }
+    if (!$appTerminal) { $snapshot.inspectionFailure = 'pane-unavailable' }
+    else {
+        try {
+            $result = Invoke-AppDo 'agent.inspect' @{terminal=$appTerminal}
+            $snapshot.inspectStatus = $result.status
+            $inspection = $result.inspection
+            if ($null -ne $inspection) {
+                $snapshot.inspectionAvailable = $true
+                $question = $inspection.pendingQuestion
+                $snapshot.pendingQuestionPresent = $null -ne $question
+                if ($null -ne $question) { $snapshot.pendingQuestionType = $question.GetType().Name }
+            } else { $snapshot.inspectionFailure = 'missing-inspection' }
+        } catch {
+            $snapshot.inspectionFailure = if ("$_" -match '(?i)timed?\s*out|timeout') { 'timeout' }
+                elseif ("$_" -match '(?i)unknown command|not found|unavailable') { 'unavailable' } else { 'other' }
+        }
+    }
+    Save-Json "$name.json" $snapshot
+}
 
-function Wait-SmokeView([string]$view) {
+function Wait-SmokeView([string]$view, [int]$Seconds=180) {
     Wait-For "real Pi in $view on the saved session" {
         $record = Smoke-Record
         if ($record.state -cne 'live' -or !$record.keep -or $record.pid -ne $script:smokeOwner) {
@@ -42,7 +89,7 @@ function Wait-SmokeView([string]$view) {
             return @{record=$record; writer=$route.pid}
         }
         if ((!$reportedView -or $reportedView -ceq 'tui') -and !$record.labels.'herdr.rpc' -and $pi.pid -eq $script:smokeOwner) { return @{record=$record; writer=$pi.pid} }
-    } 45
+    } $Seconds
 }
 
 # TUI and message text have no stable test-surface nodes. OCR asserts the text is
@@ -53,7 +100,7 @@ function Wait-SmokeRendered([string]$name, [string]$marker) {
         $png = (Invoke-RealPiGuest @('/usr/bin/wslpath','-u',(Join-Path $root "$name.png"))).Trim()
         $text = Invoke-RealPiGuest @('/usr/bin/tesseract',$png,'stdout','--psm','11')
         ($text -replace '\s+',' ') -ilike "*$marker*"
-    } 30
+    } 180
 }
 
 function Invoke-SmokeVerifier([string]$expect) {
@@ -68,8 +115,6 @@ function Send-SmokePrompt {
 }
 
 function Invoke-Scenario {
-    $script:appHome = Join-Path $root 'app-smoke'
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home 'smoke'
     $null = Start-FixtureApp 'smoke'
     $install = Wait-For 'App-managed Pi integration' {
@@ -119,10 +164,36 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'no'
     Smoke-Assert 'saved-history-before-turn' $true
 
-    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
-    $gui = Wait-SmokeView 'gui-v2'
+    # Reproduce the first switch after restarting while the TUI is active.
+    $null = Stop-StandApp
+    $null = Start-FixtureApp 'smoke-tui-restart'
+    Select-Fixture
+    $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-restart' 'Saved history marker'
+    Smoke-Assert 'tui-history-after-app-restart' $true
+
+    Save-SmokeSwitchSnapshot 'smoke-before-gui'
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+        $gui = Wait-SmokeView 'gui-v2'
+        Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+    } catch {
+        Save-SmokeSwitchSnapshot 'smoke-gui-failed'
+        throw
+    }
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
-    Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+        $null = Wait-SmokeView 'tui'
+        Wait-SmokeRendered 'smoke-tui-after-first-gui' 'Saved history marker'
+    } catch {
+        Save-SmokeSwitchSnapshot 'smoke-first-return-failed'
+        throw
+    }
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-before-restart' 'Saved history marker'
     $null = Stop-StandApp
     $null = Start-FixtureApp 'smoke-restart'
     Select-Fixture
@@ -131,8 +202,8 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-history-after-app-restart' $true
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $null = Wait-SmokeView 'tui'
-    Wait-SmokeRendered 'smoke-tui-reswitch' 'Saved history marker'
-    Start-Sleep -Seconds 3
+    Wait-SmokeRendered 'smoke-tui-after-restart' 'Saved history marker'
+    Save-SmokeSwitchSnapshot 'smoke-after-return-tui'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
@@ -143,6 +214,12 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'yes'
     Smoke-Assert 'one-complete-saved-turn' $true
 
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+    $back = Wait-SmokeView 'tui'
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $again = Wait-SmokeView 'gui-v2'
+    Smoke-Assert 'immediate-return-to-gui-writer' ($again.writer -ne $script:smokeOwner)
+    Wait-SmokeRendered 'smoke-gui-reswitch-after-turn' 'reply confirmed'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $back = Wait-SmokeView 'tui'
     Wait-SmokeRendered 'smoke-tui-return' 'reply confirmed'

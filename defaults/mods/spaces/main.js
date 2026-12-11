@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, uiText, uiSize } from "herdr";
+import { typography, spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, uiText, uiSize } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -517,7 +517,7 @@ export default class Spaces extends View {
           .gap(uiSize(9))
           .items_center()
           .when(Boolean(tree), el => el.pl(uiSize(22)).child(svg("mods/workspace-chrome/branch.svg").size(uiSize(13)).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(uiSize(18)).flex_none().rounded(uiSize(5)).bg(fill).items_center().justify_center().text_size(uiText.caption).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
+          .when(!tree, el => el.child(h_flex().size(uiSize(18)).flex_none().rounded(uiSize(5)).bg(fill).items_center().justify_center().text_size(uiText.caption).font_weight(typography("weights").strong).text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(uiSize(SIDE_MIN)).truncate().text_color(t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );

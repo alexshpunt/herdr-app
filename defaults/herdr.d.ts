@@ -786,7 +786,12 @@ export type TypographyRoleKey =
   | "legacy.stereoChrome" | "legacy.stereoHistory" | "legacy.stereoPreview" | "legacy.stereoPreviewCode" | "legacy.stereoPreviewMeta"
   | "legacy.stereoDiagramLabel" | "legacy.stereoDiagramTitle"
   | "legacy.pasteBody" | "legacy.pasteMeta" | "legacy.pasteShell" | "legacy.pasteRpcBody" | "legacy.pasteRpcShell"
-  | "legacy.pasteAnswerMeta" | "legacy.answerBody" | "legacy.answerMeta";
+  | "legacy.pasteAnswerMeta" | "legacy.answerBody" | "legacy.answerMeta"
+  | "legacy.win98Body" | "legacy.win98Dos" | "legacy.win98Splash" | "legacy.win98Welcome"
+  | "legacy.win98WelcomeTitle" | "legacy.win98HelpTitle" | "legacy.win98MineNumber" | "legacy.win98Stock"
+  | "legacy.feedbackJson" | "legacy.releaseNotes" | "legacy.machineWarning"
+  | "legacy.machineIntro" | "legacy.stepperGlyph" | "legacy.settingsList"
+  | "legacy.workflowPrompt" | "legacy.settingsNavHint" | "legacy.sidebarEmpty";
 export interface TypographyRole {
   category: TypographyCategory;
   family: string;
@@ -816,6 +821,9 @@ export interface TypographySnapshot {
 /** Applied roles. Pass logical DIP directly to numeric mod styles. Rerenders preserve mod
  * state; invalidate cached text and row measurements when the revision changes. */
 export function typography(): TypographySnapshot & { revision: number };
+/** Read one role without creating a copy of the full snapshot. */
+export function typography(role: TypographyRoleKey): TypographyRole;
+export function typography(role: "weights"): TypographySnapshot["weights"];
 
 export interface FontCategoryOverrides {
   family?: string;

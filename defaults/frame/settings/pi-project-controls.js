@@ -1,7 +1,7 @@
 // The Settings title bar and its popups/sheets. PiExtensionsSettings owns the machine, registry and active page.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
-import { machines, settings, uiText, uiSize, uiPixels } from "herdr";
+import { machines, settings, typography, uiText, uiSize, uiPixels } from "herdr";
 import { AccountControls, I, CONTROL_HEIGHT, ICON } from "./account-controls.js";
 import { AccountSheet } from "./account-sheet.js";
 import { errorText, projectOverrideCountText, projectRemovalSummary } from "./pi-model.js";
@@ -216,14 +216,16 @@ export class PiProjectControls {
       this.menu === PROJECT ? this.projectMenu(t, popupWidth) : null, maxCrumb, interactive)
       : plain("pi-project-global", "Global");
     const count = pi.resetRows.length;
+    const countType = typography("settings.resetCount");
+    const titleType = typography("settings.title");
     const resetLabel = count ? `Reset ${pi.currentPage.schema.extension.title} to ${pi.editingProject ? "Global" : "defaults"}` : null;
     const reset = count ? this.button(t, RESET, `${resetLabel} · ${count}`, [icon("refresh", t.foreground),
       ...(!compact ? [div().whitespace_nowrap().child(resetLabel), div().child("·")] : []),
-      div().id("pi-reset-count").font_semibold().child(String(count))], (_e, kx) => this.openReset(kx), { enabled: interactive && pi.activeModel.supports("settings.resetPage"), title: compact ? resetLabel : null }) : null;
+      div().id("pi-reset-count").flex_none().text_size(countType.sizeDip).font_weight(countType.weight).child(String(count))], (_e, kx) => this.openReset(kx), { enabled: interactive && pi.activeModel.supports("settings.resetPage"), title: compact ? resetLabel : null }) : null;
     const shortcut = pi.shortcut;
     const shortcutLabel = shortcut && `${pi.projects.includes(shortcut) ? "Switch to project" : "Add project"} ${shortcut.name}`;
     return h_flex().id("st-titlebar").w_full().flex_none().min_h(uiSize(39)).px(uiSize(narrow ? 8 : 16)).py(uiSize(4)).gap(uiSize(8)).items_center().bg(t.surface).border_b(1).border_color(t.border)
-      .child(div().id("st-title").flex_none().text_size(uiText.body).font_semibold().text_color(t.foreground).child("Settings"))
+      .child(div().id("st-title").flex_none().text_size(titleType.sizeDip).font_weight(titleType.weight).text_color(t.foreground).child("Settings"))
       .child(h_flex().id("st-target").flex_1().min_w(0).flex_wrap().gap(uiSize(2)).items_center()
         .child(h_flex().id("st-target-controls").min_w(0).gap(uiSize(6)).items_center()
           .child(h_flex().id("st-target-breadcrumb").min_w(0).gap(uiSize(2)).items_center().child(machine).child(icon("chevron-right", t.dim, 12)).child(project))
@@ -231,7 +233,7 @@ export class PiProjectControls {
         .when(pi.editingProject && pi.fromFocusedPi, el => el.child(div().id("pi-focused-origin").px(uiSize(6)).text_size(uiText.body).text_color(t.muted).child("· from the focused Pi")))
         .when(Boolean(shortcut), el => el.child(this.button(t, SHORTCUT, shortcutLabel, [div().min_w(0).truncate().child(shortcutLabel)],
           (_e, kx) => this.useShortcut(shortcut, kx), { title: shortcutLabel, enabled: interactive, color: t.muted }).max_w(uiSize(Math.min(265, width - 112))))))
-      .child(this.button(t, CLOSE, "Close Settings", [icon("x", t.muted)], () => pi.view.close(), { enabled: !this.focus.modal, title: "Close Settings" }).flex_none());
+      .child(this.button(t, CLOSE, "Close Settings", [icon("x", t.muted)], (_e, cx) => pi.view.close(cx), { enabled: !this.focus.modal, title: "Close Settings" }).flex_none());
   }
 
   machineOption(machine) { return `st-machine-option-${machine ?? "local"}`; }
@@ -281,7 +283,7 @@ export class PiProjectControls {
       const showTrash = this.hovered === entry.path || [id, remove].some(key => this.focus.handles.get(key)?.is_focused());
       const count = projectOverrideCountText(entry.overrideCount);
       const chooseRow = this.button(t, id, `${entry.name}, ${count}`, [
-        v_flex().flex_1().min_w(0).child(div().font_semibold().truncate().child(entry.name))
+        v_flex().flex_1().min_w(0).child(div().font_weight(typography("weights").label).truncate().child(entry.name))
           .child(div().text_size(uiText.secondary).text_color(t.muted).truncate().tooltip(entry.path).child(entry.path)),
         ...(on ? [icon("check", t.accent)] : []),
       ], (_e, cx) => choose(entry, cx)).flex_1().min_h(uiSize(42)).when(on, el => el.bg(t.raised)).selected(on);
@@ -298,7 +300,7 @@ export class PiProjectControls {
     return this.popup(t, "pi-project-menu", width).role("dialog").accessibility_label("Choose a project")
       .child(this.search(t, "pi-project-search", this.projectSearch, "Search project folders"))
       .child(v_flex().id("pi-project-options").max_h(uiSize(250)).overflow_y_scrollbar()
-        .child(this.button(t, global, "Global", [div().flex_1().font_semibold().child("Global"), ...(!selected ? [icon("check", t.accent)] : [])], (_e, cx) => choose(null, cx))
+        .child(this.button(t, global, "Global", [div().flex_1().font_weight(typography("weights").label).child("Global"), ...(!selected ? [icon("check", t.accent)] : [])], (_e, cx) => choose(null, cx))
           .when(!selected, el => el.bg(t.raised)).selected(!selected))
         .child(this.button(t, add, "Add project…", [icon("plus", t.accent), div().child("Add project…")], (_e, kx) => this.openFolder(kx), { color: t.accent }))
         .child(v_flex().mt(uiSize(4)).pt(uiSize(4)).border_t(1).border_color(t.border)
@@ -386,7 +388,7 @@ export class PiProjectControls {
         return [element, icon("chevron-right", t.dim, PATH_CHEVRON)];
       }))
       .child(div().id(`${id}-current`).role("label").accessibility_label(path).min_w(0).px(uiSize(BUTTON_PAD_X)).truncate()
-        .font_semibold().text_color(t.foreground).tooltip(path).child(current.name));
+        .font_weight(typography("weights").label).text_color(t.foreground).tooltip(path).child(current.name));
     return h_flex().w_full().gap(uiSize(PATH_GAP)).items_center()
       .child(this.button(t, up, "Up", [icon("up", t.muted), div().child("Up")],
         (_e, cx) => this.browse(listing.parent, cx), { behind: false, enabled: Boolean(listing.parent && enabled) }).flex_none())

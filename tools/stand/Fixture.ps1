@@ -6,8 +6,10 @@
 $utf8 = New-Object Text.UTF8Encoding($false)
 
 function Read-Json([string]$path) { [IO.File]::ReadAllText($path) | ConvertFrom-Json }
+
 function Save-Json([string]$path, $value) {
-    [IO.File]::WriteAllText((Join-Path $root $path), ($value | ConvertTo-Json -Depth 50), $utf8)
+    $text = $value | ConvertTo-Json -Depth 50
+    [IO.File]::WriteAllText((Join-Path $root $path), $text, $utf8)
 }
 
 function Initialize-Fixture {
@@ -17,7 +19,7 @@ function Initialize-Fixture {
     $script:WslWorkspace = "$WslHome/scripts"
     $script:WslDistro = 'Ubuntu'
     $script:session = $Id
-    $script:core = Join-Path $root 'core/herdr-core.exe'
+    $script:core = Join-Path $CoreBuild 'herdr-core.exe'
     $script:system = Join-Path $env:SystemRoot 'System32'
     $script:windows = $env:SystemRoot
     $script:ps = Join-Path $system 'WindowsPowerShell/v1.0/powershell.exe'
@@ -34,7 +36,7 @@ function Initialize-Fixture {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $envMap[$name] = $value }
     }
-    $envMap.PATH = (Join-Path $root 'snapshots/pi/1.8.0/node_modules/.bin') + ';' + $envMap.PATH
+    $envMap.PATH = (Read-Json (Join-Path $root 'profile/receipt.json')).piBinDir + ';' + $envMap.PATH
     $envMap.HOME = Join-Path $root 'profile/home'
     $envMap.USERPROFILE = $envMap.HOME
     $envMap.APPDATA = Join-Path $root 'profile/appdata'
@@ -42,7 +44,7 @@ function Initialize-Fixture {
     $envMap.TEMP = Join-Path $root 'profile/tmp'
     $envMap.TMP = $envMap.TEMP
     $envMap.HERDR_APP_ID = $Id
-    $envMap.HERDR_APP_HOME = Join-Path $root 'app'
+    $envMap.HERDR_APP_HOME = Join-Path $envMap.HOME 'app'
     $envMap.HC_SESSION = $session
     $envMap.HC_NO_REGISTRY_ENV = '1'
     $envMap.PI_OFFLINE = '1'
@@ -50,18 +52,20 @@ function Initialize-Fixture {
     $envMap.HC_BIN = $core
     $envMap.PI_CODING_AGENT_DIR = Join-Path $root 'profile/agent'
     $envMap.HERDR_USAGE_SOURCE = 'windows'
-    $script:exe = (Resolve-Path -LiteralPath (Join-Path $root 'app-build/herdr-app.exe')).ProviderPath
+    if ($AppLog) { $envMap.HERDR_APP_LOG = $AppLog }
+    $script:exe = (Resolve-Path -LiteralPath (Join-Path $AppBuild 'herdr-app.exe')).ProviderPath
     $script:appHome = $envMap.HERDR_APP_HOME
     $processEnv = @{} + $envMap
     $processEnv.Remove('HC_SOCKET')
-    Initialize-Stand -Id $Id -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
+    Initialize-Stand -Id $Desktop -Root $root -Exe $exe -PdExe $PdExe -EnvMap $processEnv
 }
 
 # The run's private desktop must exist, be live and be this process's: the runner lists it under this run ID.
 function Assert-StandDesktop {
     $list = Invoke-StandPd @('list')
-    $mine = @($list.desktops | Where-Object { $_.desktop -ceq "pd-$Id" })
-    if ($mine.Count -ne 1 -or $mine[0].state -cne 'live') { throw "No live private desktop pd-$Id" }
+    $desktopName = if ($Desktop.StartsWith('pd-')) { $Desktop } else { "pd-$Desktop" }
+    $mine = @($list.desktops | Where-Object { $_.desktop -ceq $desktopName })
+    if ($mine.Count -ne 1 -or $mine[0].state -cne 'live') { throw "No live private desktop $desktopName" }
     $mine[0]
 }
 
@@ -179,11 +183,9 @@ function Start-FixtureCore {
     foreach ($dir in 'Workbench', 'Notes') {
         $null = [IO.Directory]::CreateDirectory((Join-Path $envMap.HOME $dir))
     }
-    $proc = Start-StandProcess $core @('serve') -Capture
-    $null = $proc.StandardOutput.ReadToEndAsync()
-    $null = $proc.StandardError.ReadToEndAsync()
+    $script:coreProcess = Start-StandLoggedProcess $core @('serve') 'core-windows'
     Start-Sleep -Milliseconds 750
-    if ($proc.HasExited) { throw 'Windows Core exited during startup' }
+    if ($script:coreProcess.HasExited) { throw 'Windows Core exited during startup' }
     $via = "$wsl -d $WslDistro --user user --exec /bin/bash $WslWorkspace/fixture-wsl.sh $Id connect"
     $null = Core-Json @('machine','add','--via',$via,'--name',$peerName,'--session',$session)
 }
@@ -282,6 +284,9 @@ function Remove-OwnTerminals {
 # Extracts the pinned plugins archive into the App home and writes settings, layout and the shared keys the scenario
 # asks for (Get-HomeShared).
 function Prepare-Home([string]$phase) {
+    $homeName = "profile/home/app-$phase"
+    $script:appHome = Join-Path $root $homeName
+    $envMap.HERDR_APP_HOME = $script:appHome
     $pin = Read-Json (Join-Path $standHome "plugins\$PluginsName.archive.json")
     if ($pin.commit -cnotmatch '^[a-f0-9]{40}$' -or $pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid archive pin' }
     $archiveFile = Join-Path $standHome "plugins\$PluginsName.tar.gz"
@@ -306,7 +311,6 @@ function Prepare-Home([string]$phase) {
     $layout = Read-Json (Join-Path $source 'layouts/personal.json')
     $work = $layout.children | Where-Object id -eq 'work-area'
     $work.children = @($work.children | Where-Object id -ne 'paste-composer-capability')
-    $homeName = Split-Path -Leaf $appHome
     Save-Json "$homeName/layouts/personal.json" $layout
     Save-Json "$homeName/settings.json" $settings
     Save-Json "$homeName/machines.json" @{}

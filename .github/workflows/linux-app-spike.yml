@@ -46,6 +46,8 @@ jobs:
           set -o pipefail
           cargo build --release --locked -p herdr-app 2>&1 | tee "$EVIDENCE/build.log"
       - name: Fetch and verify Core artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 tools/stand/linux-ci-core.py
       - name: Run App scenario under Xvfb and lavapipe
         run: |

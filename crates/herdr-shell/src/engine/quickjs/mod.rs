@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use gpui::{App, AppContext as _, ClickEvent, Entity, Global, Subscription, WeakEntity, Window};
+use gpui::{App, AppContext as _, ClickEvent, Entity, Global, SharedString, Subscription, WeakEntity, Window};
 use rquickjs::{
     Array, Context as JsContext, Ctx, Error as JsError, Exception, FromJs, Function, Object,
     Persistent, Result as JsResult, Value,
@@ -1315,7 +1315,9 @@ pub(crate) mod exports {
         "v_virtual_list",
         "h_virtual_list",
         "VirtualListScrollHandle",
+        "TextViewScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -4520,6 +4522,44 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// Deliver an after-layout position only while its application and view live.
+    /// A false return leaves the observer free to report the value to a newer callback.
+    pub(crate) fn dispatch_scroll_change(
+        self: &Rc<Self>, id: CallbackId, values: [f64; 6], window: &mut Window, cx: &mut App,
+    ) -> bool {
+        let Some(entry) = self.callbacks.borrow().get(id) else { return false };
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
+            return false;
+        }
+        let Some(view) = entry.live_view() else { return false };
+        let policy = view.as_ref().map(|view| view.read(cx).policy())
+            .unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(
+            self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
+        );
+        let result = self.with_js(|ctx| {
+            let handler = entry.value.clone().restore(ctx)?;
+            let payload = Object::new(ctx.clone())?;
+            let offset = Object::new(ctx.clone())?;
+            offset.set("x", values[0])?;
+            offset.set("y", values[1])?;
+            let content = Object::new(ctx.clone())?;
+            content.set("width", values[2])?;
+            content.set("height", values[3])?;
+            let viewport = Object::new(ctx.clone())?;
+            viewport.set("width", values[4])?;
+            viewport.set("height", values[5])?;
+            payload.set("offset", offset)?;
+            payload.set("content_size", content)?;
+            payload.set("viewport_size", viewport)?;
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
+        });
+        if let Err(error) = result {
+            tracing::error!("error in scroll change handler: {error}");
+        }
+        scheduler::drain_runtime_jobs(self, window, cx);
+        true
+    }
     pub(crate) fn dispatch_mouse_move(
         self: &Rc<Self>,
         id: CallbackId,
@@ -6073,6 +6113,15 @@ globalThis.__gpui = (() => {
     return object;
   };
 
+  const textView = (id, text, format) => {
+    const view = element(__text_view(String(id), String(text), format));
+    view.typography = function (roles) {
+      __text_view_typography(this.__id, roles);
+      return this;
+    };
+    return view;
+  };
+
   const define = (name) => {
     methods[name] = function (...args) {
       __apply(this.__id, name, args);
@@ -6198,6 +6247,14 @@ globalThis.__gpui = (() => {
       );
     }
     __apply(this.__id, "track_scroll", [handle.__handle]);
+    return this;
+  };
+  methods.scroll_handle = function (handle) {
+    if (typeof handle?.__handle !== "number") {
+      throw new TypeError("scroll_handle(handle) expects a TextViewScrollHandle");
+    }
+    __text_view_scroll_validate(handle.__handle);
+    __apply(this.__id, "scroll_handle", [handle.__handle]);
     return this;
   };
   // The second handle a combobox root needs: the one the keyboard moves to when
@@ -7064,6 +7121,13 @@ globalThis.__gpui = (() => {
       }
       __scroll_to_item(handle, index);
     },
+    set_offset: (position) => {
+      if (!position || typeof position.x !== "number" || !Number.isFinite(position.x) ||
+          typeof position.y !== "number" || !Number.isFinite(position.y)) {
+        throw new TypeError("set_offset(position) needs finite numeric x and y");
+      }
+      __scroll_set_offset(handle, position.x, position.y);
+    },
     ...scrollPosition(handle),
     release: () => __scroll_release(handle),
   });
@@ -7579,6 +7643,11 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    TextViewScrollHandle: { new: () => {
+      const handle = __text_view_scroll_new();
+      return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
+    } },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group
@@ -7632,8 +7701,8 @@ globalThis.__gpui = (() => {
     },
     Textarea: { new: (state) => element(__textarea_element(state.__handle)) },
     TextView: {
-      html: (id, text) => element(__text_view(String(id), String(text), "html")),
-      markdown: (id, text) => element(__text_view(String(id), String(text), "markdown")),
+      html: (id, text) => textView(id, text, "html"),
+      markdown: (id, text) => textView(id, text, "markdown"),
     },
     AnsiRows: Object.assign((lines, options) => element(__ansi_rows(lines, options)), {
       inspect: (lines) => __ansi_rows_inspect(lines),
@@ -7787,6 +7856,8 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "max_lines",
+                "focus_ring_color",
                 "scrollable",
                 "raw_html",
                 "static_code",
@@ -7814,6 +7885,7 @@ impl ShellRuntime {
                 "controls_right",
                 "on_resize",
                 "on_size_change",
+                "on_scroll_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -7894,6 +7966,25 @@ impl ShellRuntime {
                             policy: crate::scope::policy(),
                         },
                     )))
+                }),
+            )?;
+            let typography_runtime = runtime.clone();
+            globals.set(
+                "__text_view_typography",
+                Func::from(move |ctx: Ctx<'_>, id: SpecId, roles: Object<'_>| -> JsResult<()> {
+                    let typography = text_view_typography(&ctx, &roles)?;
+                    let runtime = upgrade(&typography_runtime, &ctx)?;
+                    let mut arena = runtime.arena_mut();
+                    if !matches!(
+                        arena.node(id).and_then(|node| node.component()),
+                        Some(Component::TextView(_))
+                    ) {
+                        return Err(Exception::throw_type(&ctx, "typography requires a TextView"));
+                    }
+                    runtime.push_op_checked(
+                        &ctx,
+                        arena.push_op(id, SpecOp::TextTypography(Rc::new(typography))),
+                    )
                 }),
             )?;
             let ansi_rows_runtime = runtime.clone();
@@ -8776,6 +8867,7 @@ impl ShellRuntime {
             | "on_selection_change"
             | "on_resize"
             | "on_size_change"
+            | "on_scroll_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -8827,6 +8919,8 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "max_lines"
+            | "focus_ring_color"
             | "scrollable"
             | "raw_html"
             | "static_code"
@@ -8841,6 +8935,7 @@ impl ShellRuntime {
             | "aria_active_descendant"
             | "track_focus"
             | "track_scroll"
+            | "scroll_handle"
             | "with_item_to_measure_index"
             | "content_focus_handle"
             | "key_context"
@@ -8891,6 +8986,8 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "max_lines" => "max_lines",
+                    "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
@@ -8904,6 +9001,7 @@ impl ShellRuntime {
                     "aria_active_descendant" => "aria_active_descendant",
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
+                    "scroll_handle" => "scroll_handle",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
@@ -9002,6 +9100,15 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         "value(percent) expects a number between 0 and 100",
+                    ));
+                }
+                if name == "max_lines"
+                    && !matches!(bridged.as_slice(), [Bridged::Number(count)]
+                        if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < usize::MAX as f64)
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "max_lines(count) expects a finite nonnegative whole number",
                     ));
                 }
                 if name == "set_position" {
@@ -9500,6 +9607,64 @@ fn ansi_row_strings(ctx: &Ctx<'_>, lines: Array<'_>) -> JsResult<Vec<String>> {
     Ok(rows)
 }
 
+fn positive_dip(ctx: &Ctx<'_>, value: f32, name: &str) -> JsResult<f32> {
+    if !value.is_finite() || value <= 0. {
+        return Err(Exception::throw_range(ctx, &format!("{name} must be finite and positive")));
+    }
+    Ok(value)
+}
+
+fn font_weight(ctx: &Ctx<'_>, value: f32, name: &str) -> JsResult<gpui::FontWeight> {
+    if !(1. ..=1000.).contains(&value) {
+        return Err(Exception::throw_range(ctx, &format!("{name} must be between 1 and 1000")));
+    }
+    Ok(gpui::FontWeight(value))
+}
+
+fn font_family(ctx: &Ctx<'_>, value: String, name: &str) -> JsResult<SharedString> {
+    if value.trim().is_empty() {
+        return Err(Exception::throw_type(ctx, &format!("{name} must not be empty")));
+    }
+    Ok(value.into())
+}
+
+fn font_role(ctx: &Ctx<'_>, role: &Object<'_>) -> JsResult<crate::spec::FontRole> {
+    Ok(crate::spec::FontRole {
+        family: font_family(ctx, role.get("family")?, "font role family")?,
+        size_dip: positive_dip(ctx, role.get("sizeDip")?, "font role sizeDip")?,
+        weight: font_weight(ctx, role.get("weight")?, "font role weight")?,
+        line_height_dip: role
+            .get::<_, Option<f32>>("lineHeightDip")?
+            .map(|value| positive_dip(ctx, value, "font role lineHeightDip"))
+            .transpose()?,
+    })
+}
+
+fn text_view_typography(
+    ctx: &Ctx<'_>,
+    roles: &Object<'_>,
+) -> JsResult<crate::spec::TextViewTypography> {
+    let optional_role = |key| -> JsResult<_> {
+        roles.get::<_, Option<Object<'_>>>(key)?
+            .as_ref()
+            .map(|role| font_role(ctx, role))
+            .transpose()
+    };
+    let optional_weight = |key| -> JsResult<_> {
+        roles.get::<_, Option<f32>>(key)?
+            .map(|value| font_weight(ctx, value, key))
+            .transpose()
+    };
+    Ok(crate::spec::TextViewTypography {
+        body: font_role(ctx, &roles.get("body")?)?,
+        headings: [optional_role("h1")?, optional_role("h2")?, optional_role("h3")?],
+        inline_code: optional_role("inlineCode")?,
+        block_code: optional_role("blockCode")?,
+        strong_weight: optional_weight("strongWeight")?,
+        code_emphasis_weight: optional_weight("codeEmphasisWeight")?,
+    })
+}
+
 fn ansi_rows_spec(
     ctx: &Ctx<'_>,
     lines: Array<'_>,
@@ -9510,17 +9675,6 @@ fn ansi_rows_spec(
             Exception::throw_type(ctx, &format!("AnsiRows {name} must be a hex color"))
         })
     };
-    let positive_pixels = |name| -> JsResult<f32> {
-        let value = options.get::<_, f64>(name)? as f32;
-        if !value.is_finite() || value <= 0.0 {
-            return Err(Exception::throw_range(
-                ctx,
-                &format!("AnsiRows {name} must be finite and positive"),
-            ));
-        }
-        Ok(value)
-    };
-
     let palette: Array<'_> = options.get("palette")?;
     if host_modules::array_len_within(ctx, &palette, 16)? != 16 {
         return Err(Exception::throw_range(ctx, "AnsiRows palette must have 16 colors"));
@@ -9549,10 +9703,25 @@ fn ansi_rows_spec(
         Vec::new()
     };
 
-    let font_family: String = options.get("fontFamily")?;
-    if font_family.trim().is_empty() {
-        return Err(Exception::throw_type(ctx, "AnsiRows fontFamily must not be empty"));
-    }
+    let (font, line_height, bold_weight) = if let Some(role) =
+        options.get::<_, Option<Object<'_>>>("role")?
+    {
+        let font = font_role(ctx, &role)?;
+        let line_height = font.line_height_dip.ok_or_else(|| {
+            Exception::throw_type(ctx, "AnsiRows role requires lineHeightDip")
+        })?;
+        let bold_weight = font_weight(ctx, options.get("boldWeight")?, "AnsiRows boldWeight")?;
+        (font, line_height, bold_weight)
+    } else {
+        let font = crate::spec::FontRole {
+            family: font_family(ctx, options.get("fontFamily")?, "AnsiRows fontFamily")?,
+            size_dip: positive_dip(ctx, options.get("fontSize")?, "AnsiRows fontSize")?,
+            weight: gpui::FontWeight::NORMAL,
+            line_height_dip: None,
+        };
+        let line_height = positive_dip(ctx, options.get("lineHeight")?, "AnsiRows lineHeight")?;
+        (font, line_height, gpui::FontWeight::SEMIBOLD)
+    };
 
     Ok(crate::spec::AnsiRowsSpec {
         lines,
@@ -9560,9 +9729,9 @@ fn ansi_rows_spec(
         foreground: parse_color(options.get("foreground")?, "foreground")?,
         palette,
         inverse_background: parse_color(options.get("inverseBackground")?, "inverseBackground")?,
-        font_family,
-        font_size: positive_pixels("fontSize")?,
-        line_height: positive_pixels("lineHeight")?,
+        font,
+        line_height,
+        bold_weight,
         clip_rows: options.get::<_, Option<bool>>("clipRows")?.unwrap_or(false),
         intrinsic_width: Default::default(),
     })
@@ -11035,6 +11204,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
+        "on_scroll_change" => "on_scroll_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",
@@ -11225,7 +11395,6 @@ pub(crate) fn report_render_failure(
     error: &anyhow::Error,
     policy: &crate::policy::Policy,
     view_id: u64,
-    banner_requested: bool,
     retry_scheduled: bool,
 ) {
     let code = error.downcast_ref::<CodeError>();
@@ -11242,7 +11411,7 @@ pub(crate) fn report_render_failure(
         message_text = message,
         stack,
         interrupted,
-        banner_requested,
+        banner_requested = false,
         retry_scheduled,
         budget_kind = deadline.map(|_| "render"),
         reason = deadline.map(|info| info.reason),

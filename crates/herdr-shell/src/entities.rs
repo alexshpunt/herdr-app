@@ -25,7 +25,7 @@ use std::{
 };
 
 use gpui::{App, AppContext as _, Entity, EntityId, FocusHandle, Subscription, Window};
-use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
+use gpui_base::{ScrollbarHandle, TextViewScrollHandle, VirtualListScrollHandle};
 use gpui_base::dock::{DockArea, DockEvent};
 use gpui_base::input::{
     EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, TabSize,
@@ -175,6 +175,10 @@ enum Record {
         layout_scale: Cell<f32>,
         application: Option<Rc<ApplicationGeneration>>,
     },
+    TextViewScroll {
+        handle: TextViewScrollHandle,
+        application: Option<Rc<ApplicationGeneration>>,
+    },
 }
 
 /// A plain scroll area's position and a request consumed during its next layout.
@@ -182,6 +186,8 @@ enum Record {
 pub(crate) struct PlainScrollHandle {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) pending: Rc<Cell<Option<usize>>>,
+    /// Axes from the last completed prepaint, absent before the first layout.
+    pub(crate) axes: Rc<Cell<Option<(bool, bool)>>>,
 }
 
 // HERDR: script editor construction options, decoded before retaining any state.
@@ -328,6 +334,7 @@ impl EntityStore {
             Record::Dock { .. } => Some("DockArea"),
             Record::Scroll { .. } => Some("ScrollHandle"),
             Record::VirtualScroll { .. } => Some("VirtualListScrollHandle"),
+            Record::TextViewScroll { .. } => Some("TextViewScrollHandle"),
         }
     }
 
@@ -835,6 +842,23 @@ impl EntityStore {
         }
     }
 
+    pub(crate) fn create_text_view_scroll(
+        &mut self,
+        application: Option<Rc<ApplicationGeneration>>,
+    ) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::TextViewScroll {
+            handle: TextViewScrollHandle::new(),
+            application,
+        })
+    }
+
+    pub(crate) fn text_view_scroll(&self, handle: EntityHandle) -> Option<TextViewScrollHandle> {
+        match self.record(handle) {
+            Some(Record::TextViewScroll { handle, .. }) => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
     /// Update the conversion when the element is built, so a hidden area keeps
     /// the scale of the geometry it last laid out.
     pub(crate) fn record_scroll_layout(&self, handle: EntityHandle) {
@@ -1089,6 +1113,7 @@ impl EntityStore {
                 | Record::VirtualScroll {
                     application: owner, ..
                 }
+                | Record::TextViewScroll { application: owner, .. }
                 | Record::Dock {
                     application: owner, ..
                 } => owner,
