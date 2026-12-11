@@ -1315,6 +1315,35 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             Ok(())
         }),
     )?;
+    let set_scroll_offset = runtime.clone();
+    globals.set(
+        "__scroll_set_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, x: f64, y: f64| -> JsResult<()> {
+            refuse_mutation_in_render(&ctx, "ScrollHandle.set_offset()")?;
+            if !x.is_finite() || !y.is_finite() {
+                return Err(Exception::throw_type(&ctx, "scroll offsets must be finite numbers"));
+            }
+            let runtime = alive(&ctx, &set_scroll_offset)?;
+            let entities = runtime.entities();
+            let scroll = entities.scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let (geometry, scale) = entities.scroll_geometry(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let scale = scale.get();
+            let content = geometry.content_size();
+            let viewport = geometry.viewport_bounds().size;
+            let max_x = crate::value::script_px(content.width - viewport.width, scale).max(0.);
+            let max_y = crate::value::script_px(content.height - viewport.height, scale).max(0.);
+            let x = x.clamp(0., max_x) as f32 * scale;
+            let y = y.clamp(0., max_y) as f32 * scale;
+            scope::with_current(|window, _| {
+                scroll.pending.set(None);
+                scroll.handle.set_offset(gpui::point(gpui::px(-x), gpui::px(-y)));
+                window.refresh();
+            }).ok_or_else(|| needs_call(&ctx, "set_offset()"))?;
+            Ok(())
+        }),
+    )?;
     let discard_scroll = runtime.clone();
     globals.set(
         "__scroll_release",

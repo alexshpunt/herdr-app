@@ -7083,6 +7083,13 @@ globalThis.__gpui = (() => {
       }
       __scroll_to_item(handle, index);
     },
+    set_offset: (position) => {
+      if (!position || typeof position.x !== "number" || !Number.isFinite(position.x) ||
+          typeof position.y !== "number" || !Number.isFinite(position.y)) {
+        throw new TypeError("set_offset(position) needs finite numeric x and y");
+      }
+      __scroll_set_offset(handle, position.x, position.y);
+    },
     ...scrollPosition(handle),
     release: () => __scroll_release(handle),
   });

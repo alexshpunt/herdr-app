@@ -3257,6 +3257,10 @@ const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested 
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** Set the scroll position in script pixels, clamped to the last laid-out extent.
+     * Finite x and y are required; negative values clamp to zero. Call after layout
+     * from an event or task, not render. Cancels a pending scroll_to_item request. */
+    set_offset(position: import("gpui-kit").Point): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
