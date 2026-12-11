@@ -594,6 +594,7 @@ function settingsEditor() {
   const cx = {
     spawn(task: (cx: unknown) => Promise<void>) { pending.push(task(cx)); },
     notify() {},
+    bind_keys() {},
     focus_handle: () => ({
       focus() { focusChanges++; focused = this; },
       is_focused() { return focused === this; },

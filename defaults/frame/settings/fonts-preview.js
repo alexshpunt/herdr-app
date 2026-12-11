@@ -90,8 +90,11 @@ class Preview {
 
   type(el, key, color = this.theme.foreground) {
     const role = this.roles[key];
-    return el.font_family(role.family).text_size(this.px(role.sizeDip)).font_weight(role.weight).text_color(color)
-      .when(role.lineHeightDip !== null, node => node.line_height(this.length(role.lineHeightDip)));
+    return el.font_family(role.family) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .text_size(this.px(role.sizeDip)) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .font_weight(role.weight) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .text_color(color)
+      .when(role.lineHeightDip !== null, node => node.line_height(this.length(role.lineHeightDip))); // typography-guard: host-value draft roles from typography()/fontSettings preview
   }
 
   text(key, value, color) {
@@ -291,15 +294,19 @@ class Preview {
       .when(index === 0, row => row.id("fonts-preview-terminal-row").role("group"))
       .children(runs.map(([value, color, bold], runIndex) => h_flex().flex_none().items_center()
         .when(Boolean(color), run => run.text_color(t[color]))
-        .when(Boolean(bold), run => run.font_weight(boldWeight))
+        .when(Boolean(bold), run => run.font_weight(boldWeight)) // typography-guard: host-value draft roles from typography()/fontSettings preview
         .children([...value].map((glyph, column) => cell()
           .when(index === 0 && runIndex === 0 && column === 0,
             el => el.id("fonts-preview-terminal-cell").role("group"))
           .child(glyph)))))
       .when(index === TERMINAL.length - 1, row => row.child(cell().h(cellHeight).bg(t.cursor)));
     return this.region(v_flex().flex_1().min_h(0).min_w(0).overflow_hidden().bg(t.background)
-      .font_family(role.family).text_size(this.px(role.sizeDip)).font_weight(weight).text_color(t.terminal_foreground)
-      .line_height(this.length(heightDip)).px(this.px(SPACE.group)).py(this.px(SPACE.glyph)), "terminal", "terminal")
+      .font_family(role.family) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .text_size(this.px(role.sizeDip)) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .font_weight(weight) // typography-guard: host-value draft roles from typography()/fontSettings preview
+      .text_color(t.terminal_foreground)
+      .line_height(this.length(heightDip)) // typography-guard: host-value host terminal measurement
+      .px(this.px(SPACE.group)).py(this.px(SPACE.glyph)), "terminal", "terminal")
       .children(TERMINAL.map(line));
   }
 

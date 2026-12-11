@@ -6,6 +6,16 @@ const scan = (file, source) => auditTypography(new Map([[file, source]]));
 const rules = findings => findings.map(({ rule }) => rule).sort();
 const all = ['font-family', 'font-size', 'font-weight', 'line-height'];
 
+test('host-value suppression requires a trailing reason', () => {
+  const findings = scan('defaults/fake/main.js', [
+    'div().text_size(host.size); // typography-guard: host-value measured by host',
+    'div().text_size(other.size); // typography-guard: host-value',
+    'div().text_size(third.size); // typography-guard: host-value   ',
+    'div().text_size("// typography-guard: host-value not a comment");',
+  ].join('\n'));
+  expect(findings.map(({ line }) => line)).toEqual([2, 3, 4]);
+});
+
 test('mod styles reject locally aliased faces, rem sizes, fixed weights and literal leading', () => {
   const findings = scan('defaults/fake/main.js', [
     'const F = "Arial", BASE = 15, LH = 1.3;',

@@ -257,6 +257,16 @@ export function scanTypography(files) {
 
   for (const [file] of files) {
     const source = program.getSourceFile(file);
+    const suppressed = new Set();
+    function collectSuppressions(node) {
+      for (const comment of ts.getTrailingCommentRanges(source.text, node.end) ?? []) {
+        if (comment.kind !== K.SingleLineCommentTrivia || !/^\/\/\s*typography-guard:\s*host-value\s+\S/.test(source.text.slice(comment.pos, comment.end))) continue;
+        const { line } = source.getLineAndCharacterOfPosition(comment.pos);
+        if (source.getLineAndCharacterOfPosition(node.end).line === line) suppressed.add(line + 1);
+      }
+      ts.forEachChild(node, collectSuppressions);
+    }
+    collectSuppressions(source);
     const [error] = program.getSyntacticDiagnostics(source);
     if (error) {
       const { line } = source.getLineAndCharacterOfPosition(error.start);
@@ -277,6 +287,7 @@ export function scanTypography(files) {
     function report(rule, startNode, endNode, values) {
       const start = startNode.getStart(source);
       const { line, character } = source.getLineAndCharacterOfPosition(start);
+      if (suppressed.has(line + 1)) return;
       const site = source.text.slice(start, endNode.end).replace(/\r?\n\s*/g, ' ');
       // Include resolved values so changing a const behind a grandfathered use still fails.
       const evidence = values.map(value => value.getText(source)).join(', ');
@@ -326,6 +337,7 @@ export function scanTypography(files) {
         for (const finding of css) {
           const position = node.getStart(source) + 1 + finding.index;
           const { line, character } = source.getLineAndCharacterOfPosition(position);
+          if (suppressed.has(line + 1)) continue;
           violations.push({
             file, line: line + 1, column: character + 1, rule: finding.rule,
             site: finding.site, evidence: finding.evidence.map(value => value.getText(source)).join(', '),

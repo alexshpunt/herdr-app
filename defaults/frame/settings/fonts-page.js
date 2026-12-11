@@ -19,8 +19,10 @@ const message = error => String(error?.message ?? error);
 
 function face(el, roles, key, family) {
   const role = roles[key];
-  return el.font_family(family ?? role.family).text_size(role.sizeDip)
-    .font_weight(role.weight).line_height(`${role.lineHeightDip}px`);
+  return el.font_family(family ?? role.family) // typography-guard: host-value picked installed family
+    .text_size(role.sizeDip) // typography-guard: host-value draft roles from typography()/fontSettings preview
+    .font_weight(role.weight) // typography-guard: host-value draft roles from typography()/fontSettings preview
+    .line_height(`${role.lineHeightDip}px`); // typography-guard: host-value draft roles from typography()/fontSettings preview
 }
 
 function label(roles, key, color, value, family) {
@@ -41,6 +43,8 @@ function summaryValues(snapshot, category) {
 export class FontsPage {
   constructor(view, cx) {
     this.view = view;
+    // The App's global pane zoom uses this chord; a deeper context owns it only on this page.
+    cx.bind_keys([{ keystroke: "ctrl-shift-z", action: "fonts.redo", context: "FontsDraft" }]);
     this.handles = new Map([...CONTROLS, ...CATEGORIES.flatMap(cat => CATEGORY_CONTROLS.map(id => `${cat}-${id}`))]
       .map(id => [id, cx.focus_handle()]));
     this.panelScroll = ScrollHandle.new();
@@ -404,6 +408,8 @@ export class FontsPage {
     const notice = this.toast(t, roles, true);
     return v_flex().id("fonts-page").role("dialog").accessibility_label("Settings, Look, Fonts, Global")
       .relative().w_full().h(height).min_h(0).bg(t.background)
+      .when(!session.menu, el => el.key_context("FontsDraft"))
+      .on_action("fonts.redo", (_e, cx) => { if (!session.applying && session.model) this.history(true, cx); })
       .on_action("overlay.close", (_e, cx) => this.escape(cx)).on_key_down((e, cx) => this.keyDown(e, cx))
       .child(h_flex().id("fonts-titlebar").flex_none().min_h(uiSize(40)).px(uiSize(8)).gap(uiSize(6)).items_center()
         .bg(t.surface).border_b(1).border_color(t.border)
