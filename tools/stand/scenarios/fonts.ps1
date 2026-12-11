@@ -186,6 +186,67 @@ function Check-BackdropAndDiscard([string]$stamp, [string]$hash) {
     }
 }
 
+function Get-ToastTree {
+    $nodes = (Invoke-AppDo 'ui.tree' @{}).nodes
+    $headers = @($nodes | Where-Object { $_.id -in @('fonts-interface-header','fonts-chat-header','fonts-activity-header','fonts-terminal-header','fonts-code-header') })
+    @{
+        toast=($nodes | Where-Object { $_.id -eq 'fonts-draft-toast' } | Select-Object -First 1)
+        undo=($nodes | Where-Object { $_.id -eq 'fonts-draft-undo' } | Select-Object -First 1)
+        panel=($nodes | Where-Object { $_.id -eq 'fonts-panel' } | Select-Object -First 1)
+        headers=$headers
+        selected=(($headers | Where-Object { $_.selected -eq $true } | ForEach-Object { $_.id } | Sort-Object) -join ',')
+    }
+}
+
+function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$hash) {
+    $window = Get-StandWindow
+    $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](720 * $renderScale)}
+    try {
+        Open-Fonts
+        Click-Font 'chat-more-line_height'
+        Wait-Apply $true
+        $null = Wait-Font 'draft-undo'
+        $tree = Get-ToastTree
+        if (!$tree.toast -or !$tree.undo -or !$tree.panel) { throw 'Toast hit-test controls are missing' }
+        $target = @($tree.headers | Where-Object { $_.selected -ne $true -and $_.center.y -ge $tree.undo.center.y } | Sort-Object { $_.center.y }) | Select-Object -First 1
+        if (!$target) { throw 'No font row below the toast for the hit-test' }
+        $null = Invoke-AppDo 'ui.pointer' @{
+            action='wheel'; unit='pixels'; x=$tree.panel.center.x; y=$tree.panel.center.y
+            dy=($tree.undo.center.y - $target.center.y); settle_ms=0
+        }
+        $tree = Get-ToastTree
+        $target = $tree.headers | Where-Object { $_.id -eq $target.id } | Select-Object -First 1
+        $y = $tree.undo.center.y
+        $emptyX = $tree.toast.bounds.x + 4 * $renderScale
+        $emptyInsideRow = $emptyX -gt $target.bounds.x -and $emptyX -lt ($target.bounds.x + $target.bounds.width)
+        $insideRow = $y -gt $target.bounds.y -and $y -lt ($target.bounds.y + $target.bounds.height) -and
+            $tree.undo.center.x -gt $target.bounds.x -and $tree.undo.center.x -lt ($target.bounds.x + $target.bounds.width)
+        if (!$insideRow -or !$emptyInsideRow -or $emptyX -ge $tree.undo.bounds.x) {
+            Save-Json "$stamp-toast-hit-geometry.json" @{tree=$tree; target=$target}
+            throw 'Cannot place toast hit-test points over a font row'
+        }
+        $script:Evidence["$stamp-toast-hit-geometry"] = @{toast=$tree.toast.bounds; undo=$tree.undo.bounds; row=$target.bounds}
+        $writeTime = (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks
+        $selected = $tree.selected
+        if (!$selected -or $selected -eq $target.id) { throw 'Toast hit-test requires a different selected row' }
+        $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=$emptyX; y=$y; settle_ms=0}
+        $afterEmpty = Get-ToastTree
+        Check "$stamp-toast-empty-no-row-selection" ($afterEmpty.selected -ceq $selected)
+        Check "$stamp-toast-empty-no-write" ((Get-SettingsHash) -ceq $hash -and (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks -eq $writeTime)
+        if (!$afterEmpty.undo) { throw 'Draft Undo disappeared after clicking empty toast area' }
+        $selectedBeforeUndo = $afterEmpty.selected
+        Click-Font 'draft-undo'
+        Wait-Apply $false
+        $afterUndo = Get-ToastTree
+        Check "$stamp-toast-undo-no-row-selection" ($afterUndo.selected -ceq $selectedBeforeUndo)
+        Check "$stamp-toast-undo-no-write" ((Get-SettingsHash) -ceq $hash -and (Get-Item -LiteralPath $settingsPath).LastWriteTimeUtc.Ticks -eq $writeTime)
+        Click-Font 'cancel'
+        Check-LookReturn "$stamp-toast-hit-close"
+    } finally {
+        $null = Invoke-AppDo 'window.resize' @{width=$window.client[0]; height=$window.client[1]}
+    }
+}
+
 function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash, $initialGrid) {
     Open-Fonts
     $null = Invoke-UiHover @{id='fonts-activity-header'}
@@ -352,6 +413,7 @@ function Invoke-Scenario {
             Click-Font 'cancel'
             Check-LookReturn "$stamp-clean-close"
             Check-BackdropAndDiscard $stamp $hash
+            Check-ToastHitTesting $stamp $scale $hash
             Check-DraftAndApply $stamp $scale $hash $initialGrid
             Check-RevertedField $stamp
             Check-PreviewScroll $stamp $scale
