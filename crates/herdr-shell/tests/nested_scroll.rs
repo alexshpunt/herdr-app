@@ -137,14 +137,126 @@ export default class extends View {
     visible.set(false);
     visual.update(|window, cx| {
         runtime.refresh(&root, cx).unwrap();
-        window.draw(cx).clear(cx);
+        // Production runs next-frame callbacks before drawing the dirty view.
         window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
     });
     visual.run_until_parked();
     assert_eq!(
         calls.get(),
         0,
         "unmounted element must not deliver the queued callback"
+    );
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn scroll_change_reports_latest_geometry_from_dirty_frame(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    cx.update(herdr_shell::init);
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+import { note, height } from "fixture";
+export default class extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  render() {
+    return div().id("area").flex().flex_col().w(40).h(120).overflow_y_scroll()
+      .track_scroll(this.scroll).on_scroll_change(position => note(position.content_size.height))
+      .child(div().h(height()).flex_none());
+  }
+}"#;
+    std::fs::write(dir.path().join("main.js"), source).unwrap();
+    let height = Rc::new(Cell::new(200.));
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let size = height.clone();
+    let calls = notes.clone();
+    herdr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(
+                HostModule::new("fixture")
+                    .function("height", move |_| Ok(HostValue::Number(size.get())))
+                    .function("note", move |args| {
+                        calls.borrow_mut().push(args.number(0)?);
+                        Ok(HostValue::Null)
+                    }),
+            )
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window =
+        cx.add_window(|window, cx| Mounted(runtime.try_load(dir.path(), window, cx).unwrap()));
+    let root = window.update(cx, |host, _, _| host.0.clone()).unwrap();
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    height.set(250.);
+    visual.update(|window, cx| {
+        runtime.refresh(&root, cx).unwrap();
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        &*notes.borrow(),
+        &[250.],
+        "only the newest geometry is delivered"
+    );
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn scroll_change_from_previous_application_is_cancelled_on_reload(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+import { note } from "fixture";
+export default class extends View {
+  init() { this.scroll = ScrollHandle.new(); }
+  render() {
+    return div().id("area").w(40).h(120).overflow_y_scroll().track_scroll(this.scroll)
+      .on_scroll_change(() => note(VERSION)).child(div().h(200));
+  }
+}"#;
+    std::fs::write(dir.path().join("main.js"), source.replace("VERSION", "1")).unwrap();
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    herdr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |args| {
+                calls.borrow_mut().push(args.number(0)?);
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window =
+        cx.add_window(|window, cx| Mounted(runtime.try_load(dir.path(), window, cx).unwrap()));
+    let root = window.update(cx, |host, _, _| host.0.clone()).unwrap();
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(notes.borrow().is_empty());
+    std::fs::write(dir.path().join("main.js"), source.replace("VERSION", "2")).unwrap();
+    visual.update(|window, cx| {
+        runtime.reload_now(&root, window, cx).unwrap();
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        &*notes.borrow(),
+        &[2.],
+        "only the new application may report"
     );
     visual.update(|window, _| window.remove_window());
     visual.run_until_parked();

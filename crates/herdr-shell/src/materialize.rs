@@ -2913,6 +2913,8 @@ struct ScrollChangeState {
     last: Option<(Option<u64>, [f64; 6])>,
     pending: Option<(Option<u64>, CallbackId, [f64; 6])>,
     scheduled: bool,
+    ready: bool,
+    delivery_queued: bool,
 }
 
 fn observe_scroll_change(
@@ -2977,30 +2979,46 @@ impl gpui::Element for ScrollChangeObserver {
         };
         let mut state = self.state.read(cx).borrow_mut();
         state.pending = Some((self.application, self.callback, values));
-        if state.scheduled || state.last == Some((self.application, values)) { return }
-        state.scheduled = true;
-        let state = self.state.downgrade();
-        let runtime = self.runtime.clone();
-        // Unlike an effect-cycle defer, this coalesces all prepaints until the
-        // platform's next frame and dispatches at most once in that frame.
-        window.on_next_frame(move |window, cx| {
-            let Some(state) = state.upgrade() else { return };
-            let event = {
-                let mut state = state.read(cx).borrow_mut();
-                state.scheduled = false;
-                let Some((application, callback, values)) = state.pending.take() else { return };
-                if state.last == Some((application, values)) { return }
-                state.last = Some((application, values));
-                (application, callback, values)
-            };
-            let delivered = runtime.upgrade().is_some_and(|runtime| {
-                runtime.dispatch_scroll_change(event.1, event.2, window, cx)
+        if state.ready {
+            if state.delivery_queued { return }
+            state.delivery_queued = true;
+            drop(state);
+            let state = self.state.downgrade();
+            let runtime = self.runtime.clone();
+            // Prepaint occurs inside draw. Defer until that draw finishes, so an
+            // element removed by the dirty frame cannot deliver its old event.
+            window.defer(cx, move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                let event = {
+                    let mut state = state.read(cx).borrow_mut();
+                    state.ready = false;
+                    state.delivery_queued = false;
+                    state.scheduled = false;
+                    let Some((application, callback, values)) = state.pending.take() else { return };
+                    if state.last == Some((application, values)) { return }
+                    state.last = Some((application, values));
+                    (application, callback, values)
+                };
+                let delivered = runtime.upgrade().is_some_and(|runtime| {
+                    runtime.dispatch_scroll_change(event.1, event.2, window, cx)
+                });
+                if !delivered {
+                    let mut state = state.read(cx).borrow_mut();
+                    if state.last == Some((event.0, event.2)) { state.last = None; }
+                }
             });
-            if !delivered {
-                let mut state = state.read(cx).borrow_mut();
-                if state.last == Some((event.0, event.2)) { state.last = None; }
-            }
-        });
+        } else if !state.scheduled && state.last != Some((self.application, values)) {
+            state.scheduled = true;
+            drop(state);
+            let state = self.state.downgrade();
+            // Next-frame callbacks run before the dirty frame is drawn. Arm a
+            // fresh prepaint instead of dispatching stale geometry here.
+            window.on_next_frame(move |window, cx| {
+                let Some(state) = state.upgrade() else { return };
+                state.read(cx).borrow_mut().ready = true;
+                window.refresh();
+            });
+        }
     }
 
     fn paint(
