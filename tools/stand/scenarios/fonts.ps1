@@ -200,11 +200,11 @@ function Get-ToastTree {
 
 function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$hash) {
     $window = Get-StandWindow
-    $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](400 * $renderScale)}
     try {
         Open-Fonts
         Click-Font 'chat-more-line_height'
         Wait-Apply $true
+        $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](400 * $renderScale)}
         $null = Wait-Font 'draft-undo'
         $tree = Get-ToastTree
         if (!$tree.toast -or !$tree.undo -or !$tree.panel) { throw 'Toast hit-test controls are missing' }
