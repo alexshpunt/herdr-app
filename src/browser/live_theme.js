@@ -37,6 +37,7 @@
   :where(b, strong) { font-weight: ${theme.strongWeight}; }
   /* Inline code must not contribute a second line box to the host paragraph. */
   :where(code, kbd, samp) { ${face(theme.inlineCode, mono)} line-height: 0; }
+  :where(strong, b) :where(code, kbd, samp) { font-weight: ${theme.strongWeight}; }
   :where(pre) { ${face(theme.blockCode, mono)} }
   :where(pre code, pre kbd, pre samp) { font: inherit; }
   :where(a:any-link) {

@@ -242,6 +242,132 @@ export default class RichText extends View {
 }
 
 #[gpui::test]
+fn text_view_scroll_handle_has_a_checked_script_lifecycle(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, TextViewScrollHandle, ScrollHandle } from "gpui-base";
+export default class RichText extends View {
+  init() {
+    this.scroll = TextViewScrollHandle.new();
+    if (this.scroll.scroll("end") !== false) throw new Error("unattached handle scrolled");
+    let invalid = false;
+    try { this.scroll.scroll("sideways"); } catch { invalid = true; }
+    if (!invalid) throw new Error("invalid command accepted");
+    const other = ScrollHandle.new();
+    invalid = false;
+    try { TextView.markdown("bad", "x").scroll_handle(other); } catch { invalid = true; }
+    if (!invalid) throw new Error("wrong handle accepted");
+    other.release();
+    const released = TextViewScrollHandle.new();
+    released.release();
+    invalid = false;
+    try { released.scroll("home"); } catch { invalid = true; }
+    if (!invalid) throw new Error("released handle accepted");
+  }
+  render() { return TextView.markdown("doc", "# Hello").scrollable(true).scroll_handle(this.scroll); }
+}
+"##;
+    let view_type = runtime.load_source("text-scroll.js", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
+    assert!(tree.contains("TextView markdown"), "{tree}");
+}
+
+#[gpui::test]
+fn text_view_scroll_handle_moves_a_rendered_document_from_script(cx: &mut TestAppContext) {
+    let source = r##"
+import { View, div } from "gpui-kit";
+import { TextView, TextViewScrollHandle, h_flex, v_flex } from "gpui-base";
+export default class ScrollDocument extends View {
+  init() {
+    this.handle = TextViewScrollHandle.new();
+    this.visible = true;
+    this.result = "initial";
+    this.markdown = "`top-marker-long`\n\n" + "middle paragraph\n\n".repeat(200) + "`end`";
+  }
+  run(command, cx) {
+    if (command === "detach") { this.visible = false; this.result = "detached"; }
+    else if (command === "attach") { this.visible = true; this.result = "attached"; }
+    else if (command === "release") {
+      this.handle.release();
+      this.visible = false;
+      try { this.handle.scroll("end"); this.result = "released-accepted"; }
+      catch { this.result = "released-rejected"; }
+    } else this.result = `${command}:${this.handle.scroll(command)}`;
+    cx.notify();
+  }
+  render() {
+    const commands = ["up", "down", "page_up", "page_down", "home", "end", "detach", "attach", "release"];
+    const controls = h_flex().h(24).children(commands.map(command =>
+      div().id(command).w(60).h(24).on_click((_, cx) => this.run(command, cx)).child(command)));
+    const root = v_flex().child(controls).child(div().h(24).child(this.result));
+    if (this.visible) root.child(div().w(500).h(120).child(
+      TextView.markdown("document", this.markdown).scrollable(true).focus_ring_color("#1876ff")
+        .inline_code_style("#234567", 0).scroll_handle(this.handle)));
+    return root;
+  }
+}
+"##;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    let press = |index: usize, context: &mut VisualTestContext| {
+        context.simulate_click(point(px(index as f32 * 60. + 10.), px(10.)), Modifiers::default());
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let result = |context: &mut VisualTestContext| {
+        context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree())
+    };
+    let marker = |context: &mut VisualTestContext| {
+        context.update(|window, _| {
+            let background: gpui::Background = gpui::rgb(0x234567).into();
+            window.painted_quads().iter().find(|quad| quad.background == background).map(|quad| quad.bounds)
+        })
+    };
+
+    context.simulate_click(point(px(20.), px(60.)), Modifiers::default());
+    context.simulate_keystrokes("down");
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.painted_quads().iter().any(|quad| quad.border_color == gpui::Hsla::from(gpui::rgb(0x1876ff))), "script color reaches the focus ring");
+    });
+    press(4, &mut context); // restore the top after testing keyboard focus
+    let top = marker(&mut context).expect("first marker is initially visible");
+    press(1, &mut context); // down
+    assert!(result(&mut context).contains("down:true"));
+    assert!(marker(&mut context).is_none_or(|bounds| bounds.origin.y < top.origin.y));
+    press(3, &mut context); // page_down
+    assert!(result(&mut context).contains("page_down:true"));
+    assert!(marker(&mut context).is_none(), "page down leaves the first marker");
+    press(5, &mut context); // end
+    assert!(result(&mut context).contains("end:true"));
+    let bottom = marker(&mut context).expect("last marker is visible at end");
+    assert!(bottom.size.width < top.size.width, "end shows the short last marker");
+    press(0, &mut context); // up
+    assert!(result(&mut context).contains("up:true"));
+    assert!(marker(&mut context).is_none_or(|bounds| bounds.origin.y > bottom.origin.y));
+    press(2, &mut context); // page_up
+    assert!(result(&mut context).contains("page_up:true"));
+    assert!(marker(&mut context).is_none(), "page up leaves the last marker");
+    press(4, &mut context); // home
+    assert!(result(&mut context).contains("home:true"));
+    let home = marker(&mut context).expect("first marker is visible at home");
+    assert_eq!(home.size.width, top.size.width);
+    press(6, &mut context); // detach
+    press(5, &mut context);
+    assert!(result(&mut context).contains("end:false"));
+    press(7, &mut context); // attach again
+    press(5, &mut context);
+    assert!(result(&mut context).contains("end:true"));
+    press(8, &mut context); // release
+    assert!(result(&mut context).contains("released-rejected"));
+}
+
+#[gpui::test]
 fn ansi_rows_bridge_inspects_rows_and_builds_a_native_element(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -463,6 +589,58 @@ export default class ExactCode extends View {
         assert!(exact > width(0x456789), "larger code font must widen the chip");
         assert!((exact - width(0x234567)).abs() <= 1., "code size followed the body");
         assert!((width(0x345678) - exact - 10.).abs() <= 1., "padding is not 0.25em per side");
+    });
+}
+
+#[gpui::test]
+fn text_view_max_lines_checks_script_arguments(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class ClampArguments extends View {
+  init() {
+    for (const invalid of [-1, 1.5, 1.00000001, Infinity, NaN, "3", null]) {
+      let rejected = false;
+      try { TextView.markdown("invalid", "text").max_lines(invalid); } catch { rejected = true; }
+      if (!rejected) throw new Error(`max_lines accepted ${invalid}`);
+    }
+  }
+  render() { return TextView.markdown("document", "text").max_lines(0); }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn text_view_max_lines_limits_scripted_markdown_height(cx: &mut TestAppContext) {
+    let source = r##"
+import { View } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Clamp extends View {
+  render() {
+    const markdown = "# Heading\n\n" + "Long paragraph with enough words to wrap naturally. ".repeat(12);
+    const block = (id, color, limit) => {
+      let text = TextView.markdown(id, markdown).text_size(16);
+      if (limit) text = text.max_lines(limit);
+      return v_flex().w(180).bg(color).child(text);
+    };
+    return h_flex().items_start()
+      .child(block("full", "#123456", 0))
+      .child(block("three-lines", "#234567", 3))
+      .child(block("one-line", "#345678", 1));
+  }
+}
+"##;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, _| {
+        let quads = window.painted_quads();
+        let height = |rgb| {
+            let bg: gpui::Background = gpui::rgb(rgb).into();
+            quads.iter().find(|quad| quad.background == bg).expect("container").bounds.size.height
+        };
+        assert!(height(0x234567) < height(0x123456), "three-line clamp did not reduce height");
+        assert!(height(0x345678) < height(0x234567), "one-line clamp did not reduce height further");
     });
 }
 
@@ -6519,6 +6697,63 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[gpui::test]
+fn hot_reload_retires_old_text_scroll_handle_and_uses_replacement(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-scroll-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("application directory");
+    let source = |replacement: bool| format!(r##"
+import {{ View, div }} from "gpui-kit";
+import {{ TextView, TextViewScrollHandle, v_flex }} from "gpui-base";
+export default class ScrollDocument extends View {{
+  init() {{
+    this.handle = TextViewScrollHandle.new();
+    this.result = "initial";
+    if (!{replacement}) globalThis.oldScroll = this.handle;
+  }}
+  render() {{
+    return v_flex().child(div().id("probe").w(100).h(24).on_click((_, cx) => {{
+      let old = "missing";
+      if (globalThis.oldScroll) {{
+        old = "accepted";
+        try {{ globalThis.oldScroll.scroll("end"); }} catch (_) {{ old = "retired"; }}
+      }}
+      this.result = `${{old}}:${{this.handle.scroll("end")}}`;
+      cx.notify();
+    }}).child(this.result)).child(div().w(400).h(150).child(
+      TextView.markdown("document", "paragraph\n\n".repeat(100)).scrollable(true).scroll_handle(this.handle)));
+  }}
+}}
+"##);
+    std::fs::write(directory.join("main.js"), source(false)).expect("initial source");
+    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window.root(&mut context).expect("root").read_with(&context, |root, _| root.0.clone());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let before = context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+    assert!(before.contains("accepted:true"), "{before}");
+    std::fs::write(directory.join("main.js"), source(true)).expect("replacement source");
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect("reload");
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+    assert!(tree.contains("retired:true"), "{tree}");
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// Replacement init runs before the root swaps its object, so nested creation
 /// must take provenance from the replacement object rather than the old root.
 /// Committing the reload retires the old child's snapshots and token alias.
@@ -6952,7 +7187,7 @@ import { View } from "gpui-kit";
 
 export default class Panel extends View {
   init(_props, cx) {
-    this.task = cx.spawn(async () => {});
+    this.task = cx.spawn(async () => { await new Promise(() => {}); });
   }
   render() {
     return "started";
@@ -6965,7 +7200,7 @@ export default class Panel extends View {
     let before = crate::engine::quickjs::task_count();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context.update(|window, cx| {
+    let view = context.update(|window, cx| {
         let policy = Rc::new(Policy::default());
         let (_scope, _) = crate::scope::enter_with_runtime(
             &runtime,
@@ -6986,6 +7221,7 @@ export default class Panel extends View {
         before + 1,
         "work started from init must reach the scheduler"
     );
+    drop(view);
 
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -12181,14 +12417,16 @@ export default class Sizes extends View {{
 
 #[gpui::test]
 fn item_sizes_accept_a_typed_array_far_past_the_general_bridge_limit(cx: &mut TestAppContext) {
-    // 200,000 rows of changing height: twenty times the general bridge limit,
-    // read from the buffer rather than element by element.
+    // 200,000 rows with varying heights: twenty times the general bridge limit,
+    // read from the buffer rather than element by element. Native fills avoid
+    // spending the render deadline on a JavaScript loop instead of the bridge.
     let tree = render_virtual_list_source(
         cx,
         "typed-sizes.js",
         r#"
     const sizes = new Float64Array(200000);
-    for (let index = 0; index < sizes.length; index++) sizes[index] = 20 + (index % 7);
+    sizes.fill(20);
+    sizes.fill(26, 100000);
     return v_virtual_list("rows", sizes.length, sizes, (index) => String(index), () => []);
 "#,
     )

@@ -233,7 +233,7 @@ export class PiProjectControls {
         .when(pi.editingProject && pi.fromFocusedPi, el => el.child(div().id("pi-focused-origin").px(uiSize(6)).text_size(uiText.body).text_color(t.muted).child("· from the focused Pi")))
         .when(Boolean(shortcut), el => el.child(this.button(t, SHORTCUT, shortcutLabel, [div().min_w(0).truncate().child(shortcutLabel)],
           (_e, kx) => this.useShortcut(shortcut, kx), { title: shortcutLabel, enabled: interactive, color: t.muted }).max_w(uiSize(Math.min(265, width - 112))))))
-      .child(this.button(t, CLOSE, "Close Settings", [icon("x", t.muted)], () => pi.view.close(), { enabled: !this.focus.modal, title: "Close Settings" }).flex_none());
+      .child(this.button(t, CLOSE, "Close Settings", [icon("x", t.muted)], (_e, cx) => pi.view.close(cx), { enabled: !this.focus.modal, title: "Close Settings" }).flex_none());
   }
 
   machineOption(machine) { return `st-machine-option-${machine ?? "local"}`; }

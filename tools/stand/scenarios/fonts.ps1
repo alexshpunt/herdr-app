@@ -13,6 +13,7 @@ function Check([string]$name, [bool]$ok) { $script:Checks[$name] = $ok }
 
 function Prepare-FontsHome {
     Prepare-Home 'fonts'
+    $script:settingsPath = Join-Path $appHome 'settings.json'
     $settings = Read-Json $settingsPath
     $settings | Add-Member -NotePropertyMembers @{
         theme=$(if ($appearance -eq 'light') { 'paper' } else { 'ink' })
@@ -20,7 +21,7 @@ function Prepare-FontsHome {
         font='Consolas'; font_size=9; terminal_line_height=1
         typography=@{activity=@{family=$script:LongFamily; size=11; line_height=1.65}}
     } -Force
-    Save-Json 'app/settings.json' $settings
+    Save-Json 'profile/home/app-fonts/settings.json' $settings
     # Noncanonical JSON spellings reveal accidental legacy preference rewrites.
     $raw = [IO.File]::ReadAllText($settingsPath)
     $raw = $raw -replace '("font_size"\s*:\s*)9(?=\s*[,}])', '${1}9e0'
@@ -323,9 +324,6 @@ function Check-PreviewScroll([string]$stamp, [double]$renderScale) {
 }
 
 function Invoke-Scenario {
-    $script:appHome = Join-Path $root 'app'
-    $envMap.HERDR_APP_HOME = $script:appHome
-    $script:settingsPath = Join-Path $appHome 'settings.json'
     $themeName = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Prepare-FontsHome
     try {

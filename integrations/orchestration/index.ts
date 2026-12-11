@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff } from './pane-handoff.mjs';
+import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff, waitForPaneHandoff } from './pane-handoff.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
@@ -540,23 +540,16 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           if ((event.kind === 'loss' || event.kind === 'moved') && event.newOwner === null && receiver.root !== 1) {
             return { state: 'refused', reason: 'The Pi receiver does not support independent agents; reload Pi' };
           }
-          const waking = event.kind === 'gain' || (event.kind === 'report' && event.report?.wake === true);
-          const status = typeof owner.status === 'object' ? owner.status : owner.report;
-          if (waking && (openPrompt || owner.status === 'blocked' || status?.state === 'blocked')) {
-            return { state: 'deferred', reason: 'The recipient Pi is waiting for the user' };
-          }
           return cancelled()
             ? { state: 'refused', reason: 'The ownership event expired before delivery' }
             : receiver.receive(event);
         };
       },
       validate: async () => {
-        const current = await currentClient.owner();
+        await currentClient.owner();
         if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
         if (startup !== 'started') throw new Error('The Pi agent has not completed startup');
-        const status = typeof current.status === 'object' ? current.status : current.report;
-        if (inspection?.timeline().pendingQuestion || current.status === 'blocked' || status?.state === 'blocked') throw new Error('The agent is waiting for the user; do not bypass its question');
       },
       inspect: async (params: Parameters<NonNullable<typeof inspection>['timeline']>[0]) => {
         await currentClient.owner(); currentSession();
@@ -588,7 +581,6 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       },
       submitFollowUp: managedRpc(ctx) ? (message: string) => {
         if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
-        if (openPrompt) throw new Error('Pi is waiting for an answer. Cancel or answer its dialog before sending.');
         pi.sendUserMessage(message, { deliverAs: 'followUp' });
       } : undefined,
       handoff: async (disconnected: () => boolean, attempt?: string) => {
@@ -611,7 +603,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           if (ctx.mode === 'tui' && owner.labels?.['herdr.rpc.error']) {
             await currentClient.labels({ 'herdr.rpc.error': '' }).catch(() => { /* Keep this attempt's own result. */ });
           }
-          check();
+          await waitForPaneHandoff(pi, check);
           fence = paneInputFence(ctx.ui);
           await fence.prepare();
           const { stereo, ...plan } = check();

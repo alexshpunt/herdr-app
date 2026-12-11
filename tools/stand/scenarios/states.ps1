@@ -28,15 +28,10 @@ function Seed-Fixture {
     New-SeedAgent 'replica' 'Replica run' 'Workbench' 'parent' 'replica'
     New-SeedAgent 'plain' 'Nightly check'
     New-SeedAgent 'notes' 'Notes review' 'Notes'
-    # This computer: a second machine section. Best effort: without it both views still have the fixture-wsl tree.
-    try {
-        New-SeedAgent 'desk' 'Desktop review' 'Desk' '' 'subagent' ''
-        New-SeedAgent 'deskhelper' 'Desktop helper' 'Desk' 'desk' 'subagent' ''
-        $script:localAgents = $true
-    } catch {
-        $script:localAgents = $false
-        Save-Json 'local-agents-error.json' @{error="$($_ | Out-String)"}
-    }
+    # This computer: the Windows Pi agents are required, not a best-effort fixture.
+    New-SeedAgent 'desk' 'Desktop review' 'Desk' '' 'subagent' ''
+    New-SeedAgent 'deskhelper' 'Desktop helper' 'Desk' 'desk' 'subagent' ''
+    $script:localAgents = $true
 }
 
 function Get-SelectedTab { $script:targets.plain.tab }
@@ -148,8 +143,6 @@ function Invoke-StatesMatrix([string]$stage) {
 
 function Invoke-Scenario {
     $stage = 'candidate'
-    $script:appHome = Join-Path $root "app-$stage"
-    $envMap.HERDR_APP_HOME = $script:appHome
     Prepare-Home $stage
     $window = Start-FixtureApp $stage
     Select-Fixture

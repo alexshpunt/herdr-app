@@ -12,6 +12,7 @@ const installer = source.match(/const INSTALLER: &str = r###"([\s\S]*?)"###;/)?.
 assert.ok(installer, 'The bundled installer must have a readable script');
 const files = [['package.json', '{"pi":{"extensions":["./index.ts"]}}'], ['index.ts', 'export default function extension() {}']];
 const marker = '.herdr-managed.json';
+const snapshot = (root, receipt) => path.join(root, 'herdr-orchestration-revisions', receipt.revision);
 const scriptFor = (runtime, features = { workflow: true, usage: true }) => installer.replace('__HERDR_FILES_BASE64__', Buffer.from(JSON.stringify(runtime)).toString('base64')).replace('__HERDR_FEATURES_JSON__', JSON.stringify(features));
 function run(root, runtime = files, features) {
   const script = scriptFor(runtime, features);
@@ -29,10 +30,10 @@ async function fixture(work) {
 test('installs every embedded runtime file with its exact source', () => fixture(async root => {
   // A file name starts with a letter; `"-e"` in front of another include_str! is a program argument.
   const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
-  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'rpc-owner.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
+  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'fallback-bash-env.sh', 'fallback-shell.sh', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'login-exec.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'rpc-owner.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
   const result = run(root, runtime);
   assert.equal(result.status, 0, result.stderr);
-  for (const [name, content] of runtime) assert.equal(await readFile(path.join(root, 'extensions', 'herdr-orchestration', name), 'utf8'), content);
+  for (const [name, content] of runtime) assert.equal(await readFile(path.join(snapshot(root, result.receipt), name), 'utf8'), content);
 }));
 test('every file the embedded runtime imports is embedded too', async () => {
   const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
@@ -67,7 +68,7 @@ test('installs bundled resources without modifying Pi settings or other extensio
   const result = run(root);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.receipt.state, 'ready');
-  for (const [name, content] of files) assert.equal(await readFile(path.join(root, 'extensions', 'herdr-orchestration', name), 'utf8'), content);
+  for (const [name, content] of files) assert.equal(await readFile(path.join(snapshot(root, result.receipt), name), 'utf8'), content);
   assert.equal(await readFile(path.join(root, 'settings.json'), 'utf8'), '{"model":"personal"}');
   assert.equal(await readFile(path.join(root, 'extensions', 'personal', 'index.ts'), 'utf8'), 'personal source');
 }));
@@ -83,18 +84,23 @@ test('reuses unchanged resources and repairs a changed managed file', () => fixt
   const repaired = run(root);
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.equal(repaired.receipt.changed, true);
-  assert.equal(await readFile(path.join(target, 'index.ts'), 'utf8'), files[1][1]);
+  assert.equal(await readFile(path.join(target, 'index.ts'), 'utf8'), `export { default } from "../../herdr-orchestration-revisions/${repaired.receipt.revision}/index.ts";\n`);
+  assert.equal(await readFile(path.join(snapshot(root, repaired.receipt), 'index.ts'), 'utf8'), files[1][1]);
 }));
-test('upgrades the complete managed directory and removes obsolete managed files', () => fixture(async root => {
-  assert.equal(run(root, [...files, ['obsolete.mjs', 'old']]).status, 0);
+test('switches to a complete new revision while preserving the previous revision', () => fixture(async root => {
+  const previous = run(root, [...files, ['obsolete.mjs', 'old']]);
+  assert.equal(previous.status, 0);
   const result = run(root, [['package.json', files[0][1]], ['index.ts', 'new source']]);
   assert.equal(result.status, 0, result.stderr);
   const target = path.join(root, 'extensions', 'herdr-orchestration');
-  assert.equal(await readFile(path.join(target, 'index.ts'), 'utf8'), 'new source');
-  await assert.rejects(lstat(path.join(target, 'obsolete.mjs')), { code: 'ENOENT' });
+  assert.notEqual(result.receipt.revision, previous.receipt.revision);
+  assert.equal(await readFile(path.join(target, 'index.ts'), 'utf8'), `export { default } from "../../herdr-orchestration-revisions/${result.receipt.revision}/index.ts";\n`);
+  assert.equal(await readFile(path.join(snapshot(root, result.receipt), 'index.ts'), 'utf8'), 'new source');
+  await assert.rejects(lstat(path.join(snapshot(root, result.receipt), 'obsolete.mjs')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(snapshot(root, previous.receipt), 'obsolete.mjs'), 'utf8'), 'old');
   const metadata = JSON.parse(await readFile(path.join(target, marker), 'utf8'));
   assert.equal(metadata.owner, 'herdr-app');
-  assert.deepEqual(metadata.files.sort(), ['index.ts', 'package.json']);
+  assert.deepEqual(metadata.files.sort(), ['index.ts']);
 }));
 test('refuses to replace an unrelated directory or discard personal files', () => fixture(async root => {
   const target = path.join(root, 'extensions', 'herdr-orchestration');
@@ -136,13 +142,14 @@ test('serializes concurrent installations into one complete managed copy', () =>
   });
   const results = await Promise.all([launch(), launch(), launch()]);
   for (const result of results) assert.equal(result.code, 0, result.stderr);
-  const target = path.join(root, 'extensions', 'herdr-orchestration');
-  for (const [name, content] of files) assert.equal(await readFile(path.join(target, name), 'utf8'), content);
+  const receipt = JSON.parse(results[0].stdout.split(/\r?\n/).find(line => line.startsWith('herdr-pi-install:')).slice('herdr-pi-install:'.length));
+  for (const [name, content] of files) assert.equal(await readFile(path.join(snapshot(root, receipt), name), 'utf8'), content);
   await assert.rejects(lstat(path.join(root, '.herdr-orchestration-install.lock')), { code: 'ENOENT' });
 }));
 
 test('refuses an expired installation lock without changing it or the installed extension', () => fixture(async root => {
-  assert.equal(run(root).status, 0);
+  const initial = run(root);
+  assert.equal(initial.status, 0);
   const target = path.join(root, 'extensions', 'herdr-orchestration');
   const metadata = await readFile(path.join(target, marker), 'utf8');
   const lock = path.join(root, '.herdr-orchestration-install.lock');
@@ -153,7 +160,7 @@ test('refuses an expired installation lock without changing it or the installed 
   assert.equal(result.receipt, undefined);
   assert.ok(result.stderr.includes(lock));
   assert.equal(await readFile(lock, 'utf8'), original);
-  for (const [name, content] of files) assert.equal(await readFile(path.join(target, name), 'utf8'), content);
+  for (const [name, content] of files) assert.equal(await readFile(path.join(snapshot(root, initial.receipt), name), 'utf8'), content);
   assert.equal(await readFile(path.join(target, marker), 'utf8'), metadata);
 }));
 

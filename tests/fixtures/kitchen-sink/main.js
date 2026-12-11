@@ -18,6 +18,7 @@ import {
   Switch,
   AnsiRows,
   TextView,
+  TextViewScrollHandle,
   Tabs,
   Tab,
   Progress,
@@ -60,6 +61,7 @@ import {
   h_virtual_list,
   ScrollHandle,
   VirtualListScrollHandle,
+  supports_nested_scroll_reveal,
   InputState,
   Input,
   NumberInput,
@@ -263,6 +265,7 @@ export default class KitchenSink extends View {
     // Retained scroll handles
     this.scrollHandle = ScrollHandle.new();
     this.vListHandle = VirtualListScrollHandle.new();
+    this.textViewHandle = TextViewScrollHandle.new();
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
     this.scrollHandle.scroll_to_item(0);
@@ -490,6 +493,14 @@ export default class KitchenSink extends View {
     void settings();
     const appliedType = typography();
     if (!appliedType.roles["chat.body"] || appliedType.revision == null) throw new Error("Missing applied typography");
+    let unknownRoleRejected = false;
+    try {
+        // @ts-expect-error Exercise the runtime boundary with an invalid role.
+        typography("not-a-role");
+    } catch (error) {
+        unknownRoleRejected = String(error).includes("Unknown typography role: not-a-role");
+    }
+    if (!unknownRoleRejected) throw new Error("Unknown typography role must be rejected");
     void modSettings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
@@ -500,6 +511,7 @@ export default class KitchenSink extends View {
     void shared("ks-key");
     void env("HOME");
     void frameStats();
+    if (supports_nested_scroll_reveal !== true) throw new Error("Nested scroll reveal capability missing");
     void folderPickerSupportsDirectory();
     void finishedHelpers();
     void helperRelationsRevision();
@@ -603,6 +615,7 @@ export default class KitchenSink extends View {
     this.calendar.release();
     this.scrollHandle.release();
     this.vListHandle.release();
+    this.textViewHandle.release();
     this.dock.release();
     this.keyFocus.release();
     this.altFocus.release();
@@ -992,7 +1005,10 @@ export default class KitchenSink extends View {
           .child(
             TextView.markdown("ks-md", "**bold** `inline` [link](https://example.com)")
               .selectable(true)
-              .scrollable(false)
+              .scrollable(true)
+              .focus_ring_color("#3569ff")
+              .w(200)
+              .scroll_handle(this.textViewHandle)
               .raw_html(false)
               .static_code(true, 12)
               .unified_typography(true)
@@ -1006,7 +1022,8 @@ export default class KitchenSink extends View {
               .on_link_click((_url, cx) => cx.notify())
               .on_selection_change((_sel, cx) => cx.notify()),
           )
-          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false))
+          .child(Button.new("ks-md-scroll").on_click(() => this.textViewHandle.scroll("end")).child("End"))
+          .child(TextView.html("ks-html", "<span>html</span>").scrollable(false).max_lines(2))
           .child(
             h_flex().gap(4).children([
               ["Caption", uiText.caption],

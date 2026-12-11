@@ -6,7 +6,7 @@ Structured input and read-back for isolated test Apps (LPT-2304), so native chec
 
 Start the App with `HERDR_TEST_INPUT=1` (only the value `1` counts; it is read once at start). Without it:
 
-- `herdr-app do ui.pointer ...` and the other test commands answer `error: ... is a test command: start this App with HERDR_TEST_INPUT=1 to use it`;
+- `herdr-app do ui.pointer --action click --x 0 --y 0` and the other test commands answer `error: ... is a test command: start this App with HERDR_TEST_INPUT=1 to use it`;
 - `herdr-app commands` and the command palette do not list them;
 - `herdr-app status` has none of the fields below.
 

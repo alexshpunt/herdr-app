@@ -2777,22 +2777,25 @@ impl CodeBlock {
             .lang()
             .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
             .map(|lang| {
-                let (family, size, line_height, top_padding) = if style.unified_typography() {
-                    let body = window.text_style();
-                    let line_height = body.line_height_in_pixels(window.rem_size());
-                    (
-                        body.font_family,
-                        body_font_size(node_cx, window),
-                        line_height,
-                        line_height + px(12.),
-                    )
+                let family = if style.unified_typography() {
+                    window.text_style().font_family
                 } else {
-                    (
-                        cx.theme().tokens.typography.sans,
-                        cx.theme().tokens.typography.xs.size,
-                        px(16.),
-                        px(28.),
-                    )
+                    cx.theme().tokens.typography.sans
+                };
+                let size = if style.unified_typography() {
+                    body_font_size(node_cx, window)
+                } else {
+                    cx.theme().tokens.typography.xs.size
+                };
+                let line_height = if style.unified_typography() {
+                    window.text_style().line_height_in_pixels(window.rem_size())
+                } else {
+                    px(crate::theme_tokens::LEGACY_CODE_LABEL_LINE_DIP)
+                };
+                let top_padding = if style.unified_typography() {
+                    line_height + px(12.)
+                } else {
+                    px(28.)
                 };
                 let label = div()
                     .absolute()
@@ -3621,14 +3624,11 @@ fn body_font_size(node_cx: &NodeContext, window: &Window) -> Pixels {
 /// Hierarchy comes from weight rather than size: every level is semibold and
 /// the sizes step down gently from the body.
 fn heading_metrics(level: u8) -> (f32, f32, f32) {
-    match level {
-        1 => (1.8, 1.25, 1.1),
-        2 => (4. / 3., 1.35, 1.6),
-        3 => (17. / 15., 1.35, 1.4),
-        4 => (1., 1.35, 1.4),
-        5 => (14. / 15., 1.35, 1.4),
-        _ => (13. / 15., 1.35, 1.4),
-    }
+    let index = match level {
+        1..=5 => usize::from(level - 1),
+        _ => 5,
+    };
+    crate::theme_tokens::LEGACY_HEADING_METRICS[index]
 }
 
 /// The gap below a heading, relative to the heading's size.
@@ -3640,12 +3640,11 @@ fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
     node_cx.style.heading(level).text.font_size.map_or_else(
         || {
             let ratio = if node_cx.style.unified_typography() {
-                match level {
-                    1 => 1.20,
-                    2 => 1.125,
-                    3 => 1.0625,
-                    _ => 1.,
-                }
+                let index = match level {
+                    1..=3 => usize::from(level - 1),
+                    _ => 3,
+                };
+                crate::theme_tokens::UNIFIED_HEADING_SCALES[index]
             } else {
                 heading_metrics(level).0
             };
@@ -4905,7 +4904,7 @@ impl BlockNode {
                 let text_size = if node_cx.style.unified_typography() {
                     body_size
                 } else {
-                    body_size * (14. / 15.)
+                    body_size * crate::theme_tokens::LEGACY_TABLE_TEXT_SCALE
                 };
                 window.with_text_style(
                     Some(TextStyleRefinement {

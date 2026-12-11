@@ -28,9 +28,13 @@ def clean():
         raise RuntimeError("Use a clean disposable checkout for fork synchronization")
 
 
-def remove_root_agent_guide():
-    """Keep the upstream contributor guide out of the fork's root."""
-    git("rm", "-f", "--ignore-unmatch", "--", ":(top,literal)AGENTS.md")
+def preserve_root_agent_guide():
+    """Keep the fork's guide, not the upstream contributor guide."""
+    path = ":(top,literal)AGENTS.md"
+    if git("cat-file", "-e", "HEAD:AGENTS.md", check=False).returncode == 0:
+        git("restore", "--source=HEAD", "--staged", "--worktree", "--", path)
+    else:
+        git("rm", "-f", "--ignore-unmatch", "--", path)
 
 
 def resolve_conflicts(command, unmerged):
@@ -57,13 +61,13 @@ def prepare(args):
     merged = git("merge", "--no-ff", "--no-commit", "--no-edit", upstream, check=False)
     if git("rev-parse", "--verify", "MERGE_HEAD", check=False).returncode:
         raise RuntimeError(merged.stderr.strip() or merged.stdout.strip())
-    remove_root_agent_guide()
+    preserve_root_agent_guide()
     unmerged = git("diff", "--name-only", "--diff-filter=U").stdout.split()
     if unmerged:
         if not args.resolver:
             raise RuntimeError(merged.stderr.strip() or merged.stdout.strip())
         resolve_conflicts(args.resolver, unmerged)
-        remove_root_agent_guide()
+        preserve_root_agent_guide()
     git("commit", "--no-edit")
     sha = git("rev-parse", "HEAD").stdout.strip()
     return {"changed": True, "branch": args.branch, "sha": sha}
@@ -90,7 +94,7 @@ def land(args):
         raise RuntimeError("The candidate changed after verification")
     base = "refs/remotes/origin/" + args.base
     if not ancestor(base, candidate):
-        raise RuntimeError("Master changed after preparation; prepare and verify a new candidate")
+        raise RuntimeError(f"{args.base} changed after preparation; prepare and verify a new candidate")
     git("switch", "--detach", base)
     git("merge", "--ff-only", candidate)
     git("push", "origin", "HEAD:refs/heads/" + args.base)

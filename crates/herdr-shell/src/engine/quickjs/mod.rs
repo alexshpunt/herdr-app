@@ -1315,7 +1315,9 @@ pub(crate) mod exports {
         "v_virtual_list",
         "h_virtual_list",
         "VirtualListScrollHandle",
+        "TextViewScrollHandle",
         "ScrollHandle",
+        "supports_nested_scroll_reveal",
         // Text editing.
         "Input",
         "InputState",
@@ -6033,6 +6035,8 @@ fn read_module_source(path: &Path) -> Result<String> {
     read().map_err(|error| CodeError {
         cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io),
         message: format!("{error:#}"),
+        interrupted: false,
+        deadline: None,
     }.into())
 }
 
@@ -6205,6 +6209,14 @@ globalThis.__gpui = (() => {
       );
     }
     __apply(this.__id, "track_scroll", [handle.__handle]);
+    return this;
+  };
+  methods.scroll_handle = function (handle) {
+    if (typeof handle?.__handle !== "number") {
+      throw new TypeError("scroll_handle(handle) expects a TextViewScrollHandle");
+    }
+    __text_view_scroll_validate(handle.__handle);
+    __apply(this.__id, "scroll_handle", [handle.__handle]);
     return this;
   };
   // The second handle a combobox root needs: the one the keyboard moves to when
@@ -7586,6 +7598,11 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    TextViewScrollHandle: { new: () => {
+      const handle = __text_view_scroll_new();
+      return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
+    } },
+    supports_nested_scroll_reveal: true,
     Scrollbar: {
       new: (id) => element(__scrollbar(String(id))),
       // `horizontal` and `vertical` are `new` plus the orientation the group
@@ -7794,6 +7811,8 @@ impl ShellRuntime {
                 "disabled",
                 "selectable",
                 "highlight_range",
+                "max_lines",
+                "focus_ring_color",
                 "scrollable",
                 "raw_html",
                 "static_code",
@@ -8853,6 +8872,8 @@ impl ShellRuntime {
             "disabled"
             | "selectable"
             | "highlight_range"
+            | "max_lines"
+            | "focus_ring_color"
             | "scrollable"
             | "raw_html"
             | "static_code"
@@ -8867,6 +8888,7 @@ impl ShellRuntime {
             | "aria_active_descendant"
             | "track_focus"
             | "track_scroll"
+            | "scroll_handle"
             | "with_item_to_measure_index"
             | "content_focus_handle"
             | "key_context"
@@ -8917,6 +8939,8 @@ impl ShellRuntime {
                     "disabled" => "disabled",
                     "selectable" => "selectable",
                     "highlight_range" => "highlight_range",
+                    "max_lines" => "max_lines",
+                    "focus_ring_color" => "focus_ring_color",
                     "scrollable" => "scrollable",
                     "raw_html" => "raw_html",
                     "static_code" => "static_code",
@@ -8930,6 +8954,7 @@ impl ShellRuntime {
                     "aria_active_descendant" => "aria_active_descendant",
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
+                    "scroll_handle" => "scroll_handle",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
@@ -9028,6 +9053,15 @@ impl ShellRuntime {
                     return Err(Exception::throw_type(
                         ctx,
                         "value(percent) expects a number between 0 and 100",
+                    ));
+                }
+                if name == "max_lines"
+                    && !matches!(bridged.as_slice(), [Bridged::Number(count)]
+                        if count.is_finite() && *count >= 0.0 && count.fract() == 0.0 && *count < usize::MAX as f64)
+                {
+                    return Err(Exception::throw_type(
+                        ctx,
+                        "max_lines(count) expects a finite nonnegative whole number",
                     ));
                 }
                 if name == "set_position" {
@@ -11258,6 +11292,8 @@ fn upgrade(runtime: &Weak<ShellRuntime>, ctx: &Ctx<'_>) -> JsResult<Rc<ShellRunt
 struct CodeError {
     message: String,
     cacheable: bool,
+    interrupted: bool,
+    deadline: Option<sandbox::DeadlineInfo>,
 }
 
 impl std::fmt::Display for CodeError {
@@ -11274,6 +11310,8 @@ impl CodeError {
             return Self {
                 cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
                 message: error.to_string(),
+                interrupted: false,
+                deadline: None,
             };
         }
         let value = ctx.catch();
@@ -11285,8 +11323,55 @@ impl CodeError {
                 && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
         });
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
-        Self { message: describe_exception(&value), cacheable }
+        Self {
+            message: describe_exception(&value),
+            cacheable,
+            interrupted,
+            deadline: if interrupted { sandbox::take_deadline() } else { None },
+        }
     }
+}
+
+/// Classifies an uncatchable engine error without guessing from its text.
+pub(crate) fn render_interruption(error: &anyhow::Error) -> (bool, bool) {
+    let code = error.downcast_ref::<CodeError>();
+    let interrupted = code.is_some_and(|code| code.interrupted);
+    let starved = code.and_then(|code| code.deadline).is_some_and(|info| {
+        info.reason == "wall_cap" && info.cpu_us.is_some_and(|cpu| cpu < info.budget_us)
+    });
+    (interrupted, starved)
+}
+
+/// Records a failure only after the script call has unwound.
+pub(crate) fn report_render_failure(
+    error: &anyhow::Error,
+    policy: &crate::policy::Policy,
+    view_id: u64,
+    retry_scheduled: bool,
+) {
+    let code = error.downcast_ref::<CodeError>();
+    let interrupted = code.is_some_and(|code| code.interrupted);
+    let deadline = code.and_then(|code| code.deadline);
+    let text = format!("{error:#}");
+    let (message, stack) = text.split_once('\n').map_or((text.as_str(), None), |(message, stack)| {
+        (message, Some(stack))
+    });
+    tracing::warn!(
+        target: crate::metrics::RENDER_FAILURE_TARGET,
+        mod_id = policy.diagnostic_name(),
+        view_id,
+        message_text = message,
+        stack,
+        interrupted,
+        banner_requested = false,
+        retry_scheduled,
+        budget_kind = deadline.map(|_| "render"),
+        reason = deadline.map(|info| info.reason),
+        budget_us = deadline.map(|info| info.budget_us),
+        cpu_us = deadline.and_then(|info| info.cpu_us),
+        wall_us = deadline.map(|info| info.wall_us),
+        "Script view render failed"
+    );
 }
 
 fn describe(ctx: &Ctx<'_>, error: JsError) -> String {

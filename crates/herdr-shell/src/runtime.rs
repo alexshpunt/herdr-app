@@ -28,9 +28,7 @@ use crate::{spec::CallbackId, view::ScriptView};
 
 #[path = "runtime/diagnostic_type.rs"]
 mod diagnostic_type;
-use diagnostic_type::{
-    BANNER, BANNER_DETAIL, COPY_LABEL, DETAIL, DiagnosticTypography, HEADING, system_monospace_font,
-};
+use diagnostic_type::{COPY_LABEL, DETAIL, DiagnosticTypography, HEADING, system_monospace_font};
 
 /// Where an application's data lives, given who it is.
 pub(crate) fn app_data_dir(id: &str) -> Result<PathBuf> {
@@ -503,81 +501,6 @@ pub fn exit_handler() -> Option<ExitHandler> {
 /// behind pointing at state it owned.
 pub fn clear_exit_handler() {
     EXIT_HANDLER.with(|installed| *installed.borrow_mut() = None);
-}
-
-/// A failure reported over an interface that still works.
-///
-/// A render that throws does not take the last valid description with it — the
-/// snapshot is only replaced after a build succeeds — so there is usually still
-/// a working interface to show. Blanking it would lose the reader's scroll
-/// position, their focus, and whatever they were reading, in exchange for a
-/// message that fits in a strip.
-///
-/// So the strip is what they get: it sits over the interface, says what broke
-/// and what to do, and hands over the detail for pasting elsewhere. The
-/// interface underneath is one render behind, which the banner says out loud
-/// rather than leaving the reader to discover.
-pub fn error_banner(message: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let defaults = ColorTokens::default();
-    let surface = token("surface", defaults.surface);
-    let foreground = token("foreground", defaults.foreground);
-    let muted = token("muted_foreground", defaults.muted_foreground);
-    let border = token("border", defaults.border);
-    let accent = token("destructive", defaults.destructive);
-
-    let copied =
-        window.use_keyed_state(SharedString::from("shell-banner-copied"), cx, |_, _| false);
-    let is_copied = copied.read(cx).to_owned();
-    let payload = format!("This view could not be re-rendered\n\n{message}");
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .flex()
-        .flex_col()
-        .bg(surface)
-        .border_b_1()
-        .border_color(border)
-        .child(div().h(px(2.)).w_full().bg(accent))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(rems(1.))
-                .px(rems(1.))
-                .py(rems(0.625))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rems(0.125))
-                        .child(div().pipe_diag(BANNER).text_color(foreground).child(
-                            SharedString::from(
-                                "This view could not be re-rendered; showing the last \
-                                     version that worked",
-                            ),
-                        ))
-                        .child(
-                            div()
-                                .pipe_diag(BANNER_DETAIL)
-                                .text_color(muted)
-                                .child(SharedString::from(first_line(message))),
-                        ),
-                )
-                .child(copy_button(
-                    copied, is_copied, payload, foreground, border, muted,
-                )),
-        )
-        .into_any_element()
-}
-
-/// A banner has one line for the detail, so it shows the first one and the copy
-/// action carries the rest. A stack trace truncated mid-frame reads as noise.
-fn first_line(message: &str) -> String {
-    relative_error_paths(message.lines().next().unwrap_or(message))
 }
 
 /// Shortens paths owned by the process working directory while leaving every

@@ -528,16 +528,423 @@ fn a_cloned_snapshot_retires_its_callback_generation_only_after_the_last_clone(
     assert!(!runtime.live_callback_ids().contains(&callback));
 }
 
+const INTERRUPTED_ONCE: &str = r#"
+import { div, View } from "gpui-kit";
+export default class InterruptedOnce extends View {
+  init() { this.first = true; }
+  render() {
+    if (this.first) {
+      this.first = false;
+      while (true) {}
+    }
+    return div().child("recovered");
+  }
+}
+"#;
+
+const ALWAYS_INTERRUPTED: &str = r#"
+import { View } from "gpui-kit";
+export default class AlwaysInterrupted extends View {
+  render() { while (true) {} }
+}
+"#;
+
 #[gpui::test]
-fn a_failed_render_still_draws_the_interface_under_it(cx: &mut TestAppContext) {
+fn an_interrupted_render_retries_once_and_recovers_without_external_activity(
+    cx: &mut TestAppContext,
+) {
+    let (runtime, mut context, view) = script_view(cx, INTERRUPTED_ONCE);
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notifications.clone();
+    let _subscription =
+        context.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    assert!(
+        view.read_with(&context, |view, _| view.is_dirty()),
+        "one retry must be scheduled"
+    );
+    notifications.set(0);
+    context.run_until_parked();
+    assert!(
+        notifications.get() > 0,
+        "the retry must notify the view to request a frame"
+    );
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert!(snapshot_text(&mut context, &view).contains("recovered"));
+    assert_eq!(runtime.metrics().read().script_renders(), 2);
+}
+
+#[gpui::test]
+fn a_persistently_interrupted_render_stays_visible_without_a_retry_loop(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, ALWAYS_INTERRUPTED);
+    render_once(&mut context, &view);
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    let attempts = runtime.metrics().read().script_renders();
+    assert_eq!(attempts, 2);
+    for _ in 0..8 {
+        render_once(&mut context, &view);
+    }
+    assert_eq!(runtime.metrics().read().script_renders(), attempts);
+}
+
+const STARVABLE: &str = r#"
+import { div, View } from "gpui-kit";
+export default class Starvable extends View {
+  render() {
+    let total = 0;
+    for (let i = 0; i < 20000; i++) total += i;
+    return div().child(`good: ${total}`);
+  }
+}
+"#;
+
+#[gpui::test]
+fn a_wall_cap_with_unused_cpu_retries_without_a_banner(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, STARVABLE);
+    render_once(&mut context, &view);
+    let before = snapshot_text(&mut context, &view);
+    view.update(&mut context, |view, _| view.invalidate());
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert!(view.read_with(&context, |view, _| view.is_dirty()));
+    assert_eq!(snapshot_text(&mut context, &view), before);
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    assert_eq!(runtime.metrics().read().script_renders(), 3);
+}
+
+#[gpui::test]
+fn two_consecutive_wall_cap_failures_show_the_error(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, STARVABLE);
+    render_once(&mut context, &view);
+    view.update(&mut context, |view, _| view.invalidate());
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    render_once(&mut context, &view);
+    assert!(!view.read_with(&context, |view, _| view.render_failed()));
+    crate::engine::quickjs::sandbox::starve_next_render_for_test();
+    context.run_until_parked();
+    render_once(&mut context, &view);
+    assert!(view.read_with(&context, |view, _| view.render_failed()));
+    let attempts = runtime.metrics().read().script_renders();
+    for _ in 0..8 {
+        render_once(&mut context, &view);
+    }
+    assert_eq!(runtime.metrics().read().script_renders(), attempts);
+}
+
+// Capture just render-failure events on this test's thread. A global subscriber
+// would make parallel GPUI tests interfere with one another.
+#[derive(Clone, Default)]
+struct RenderFailureCollector(
+    std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+);
+
+impl tracing::Subscriber for RenderFailureCollector {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == crate::metrics::RENDER_FAILURE_TARGET
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        #[derive(Default)]
+        struct Fields(std::collections::BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+#[gpui::test]
+fn failed_renders_are_logged_once_per_attempt_with_the_error_and_view(cx: &mut TestAppContext) {
+    let collector = RenderFailureCollector::default();
+    let events = collector.0.clone();
+    tracing::subscriber::with_default(collector, || {
+        // Keep more than one dispatch alive so callsite registration on a
+        // parallel test thread cannot cache its no-op subscriber's interest.
+        let _other_dispatch = tracing::Dispatch::new(RenderFailureCollector::default());
+        let (runtime, mut context, view) = script_view(cx, ALWAYS_FAILS);
+        render_once(&mut context, &view);
+        for _ in 0..4 {
+            render_once(&mut context, &view);
+        }
+        assert_eq!(runtime.metrics().read().script_renders(), 1);
+        {
+            let events = events.lock().unwrap();
+            assert_eq!(
+                events.len(),
+                1,
+                "repainting must not log the same failure again"
+            );
+            let event = &events[0];
+            assert!(event["message_text"].contains("first render failed on purpose"));
+            assert!(
+                event["stack"].contains("render"),
+                "stack: {:?}",
+                event["stack"]
+            );
+            assert!(!event["view_id"].is_empty());
+        }
+        view.update(&mut context, |view, _| view.invalidate());
+        render_once(&mut context, &view);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2, "a new failed attempt must be logged");
+        assert_eq!(events[0]["view_id"], events[1]["view_id"]);
+    });
+}
+
+#[gpui::test]
+fn a_failure_preserves_the_snapshot_until_a_later_success(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, FLAKY);
+    render_once(&mut context, &view);
+    let before = snapshot_text(&mut context, &view);
+    assert!(before.contains("good"));
+
+    set_flag(&mut context, &view, &runtime);
+    view.update(&mut context, |view, _| view.invalidate());
+    render_once(&mut context, &view);
+    assert_eq!(snapshot_text(&mut context, &view), before);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_some()));
+
+    let recovered = FLAKY.replace("child(\"good\")", "child(\"recovered\")");
+    let view_type = runtime
+        .load_source("flaky-recovered", &recovered)
+        .expect("load");
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    view.update(&mut context, |view, _| view.replace_object(object));
+    view.update(&mut context, |view, _| view.invalidate());
+    render_once(&mut context, &view);
+    assert!(snapshot_text(&mut context, &view).contains("recovered"));
+    assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+    assert_eq!(runtime.metrics().read().script_renders(), 3);
+}
+
+#[gpui::test]
+fn failed_renders_leave_the_window_unchanged_and_recovery_paints(cx: &mut TestAppContext) {
+    let (runtime, mut context, view) = script_view(cx, ALWAYS_FAILS);
+    install_shell_root(&mut context, &view);
+
+    let failed_first = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_some()));
+
+    replace_script(
+        &mut context,
+        &view,
+        &runtime,
+        "empty",
+        r#"
+import { div, View } from "gpui-kit";
+export default class Empty extends View { render() { return div(); } }
+"#,
+    );
+    let empty = painted_frame(&mut context);
+    assert_eq!(
+        failed_first, empty,
+        "a first failure must paint no error surface"
+    );
+
+    // The test platform uses NoopTextSystem, which emits no glyphs. Give the
+    // view a visible quad so the scene proves content is actually painted.
+    let painted_flaky = FLAKY.replace(
+        "v_flex().child(\"good\")",
+        "v_flex().w(80).h(40).bg(\"#123456\").child(\"good\")",
+    );
+    replace_script(&mut context, &view, &runtime, "good", &painted_flaky);
+    let good = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+    assert_ne!(
+        good, empty,
+        "the successful view must paint visible content"
+    );
+
+    set_flag(&mut context, &view, &runtime);
+    view.update(&mut context, |view, cx| view.refresh(cx));
+    let failed = painted_frame(&mut context);
+    assert!(view.read_with(&context, |view, _| view.build_error().is_some()));
+    assert_eq!(
+        failed, good,
+        "a failure must leave the painted interface unchanged"
+    );
+    assert_eq!(
+        painted_frame(&mut context),
+        good,
+        "later frames must remain unchanged"
+    );
+
+    let recovered = painted_flaky
+        .replace("#123456", "#abcdef")
+        .replace("child(\"good\")", "child(\"recovered\")");
+    replace_script(&mut context, &view, &runtime, "recovered", &recovered);
+    let recovered_frame = painted_frame(&mut context);
+    assert_ne!(
+        recovered_frame, good,
+        "a successful rebuild must replace the visible content"
+    );
+    assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+}
+
+const PAINTED_WALL_CAP: &str = r##"
+import { div, View } from "gpui-kit";
+export default class PaintedWallCap extends View {
+  init() { this.first = true; }
+  render() {
+    if (this.first) {
+      this.first = false;
+      return div().w(80).h(40).bg("#123456");
+    }
+    while (true) {}
+  }
+}
+"##;
+
+#[gpui::test]
+fn consecutive_wall_cap_failures_keep_painting_the_previous_interface(cx: &mut TestAppContext) {
+    let collector = RenderFailureCollector::default();
+    let events = collector.0.clone();
+    tracing::subscriber::with_default(collector, || {
+        let _other_dispatch = tracing::Dispatch::new(RenderFailureCollector::default());
+        let (runtime, mut context, view) = script_view(cx, PAINTED_WALL_CAP);
+        install_shell_root(&mut context, &view);
+        let good = painted_frame(&mut context);
+        assert!(view.read_with(&context, |view, _| view.build_error().is_none()));
+        context.update(|window, _| assert!(!window.rendered_scene().quads.is_empty()));
+        let attempts = runtime.metrics().read().script_renders();
+        assert_eq!(attempts, 1, "the initial frame must build successfully");
+
+        // Re-render the same instance: its first pass was fast and warmed the
+        // view; later passes loop until the injected wall-cap interrupts them.
+        let first = context.update(|window, cx| {
+            crate::engine::quickjs::sandbox::starve_next_render_for_test();
+            view.update(cx, |view, cx| view.refresh(cx));
+            window.draw(cx).clear(cx);
+            assert_eq!(runtime.metrics().read().script_renders(), attempts + 1);
+            assert!(
+                view.read(cx).is_dirty(),
+                "the first interruption schedules a retry"
+            );
+            assert!(
+                !view.read(cx).render_failed(),
+                "the first wall-only interruption must leave render health unchanged; error={:?}, events={:?}",
+                view.read(cx).build_error(),
+                *events.lock().unwrap(),
+            );
+            painted_scene(window.rendered_scene())
+        });
+        assert_eq!(
+            first, good,
+            "the first interruption must not change the frame"
+        );
+        {
+            let events = events.lock().unwrap();
+            let first_event = events.last().expect("the first failure was logged");
+            assert!(
+                first_event["reason"].contains("wall_cap"),
+                "{first_event:?}"
+            );
+            assert_eq!(first_event["retry_scheduled"], "true");
+            assert_eq!(first_event["banner_requested"], "false");
+        }
+
+        // The retry may render while the executor is drained, so arm the
+        // reading before allowing any pending work to run.
+        crate::engine::quickjs::sandbox::starve_next_render_for_test();
+        context.run_until_parked();
+        let second = context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(runtime.metrics().read().script_renders(), attempts + 2);
+            assert!(view.read(cx).render_failed());
+            assert!(view.read(cx).build_error().is_some());
+            painted_scene(window.rendered_scene())
+        });
+        assert_eq!(
+            second, good,
+            "the final failure must not paint an error surface"
+        );
+        let events = events.lock().unwrap();
+        let final_event = events.last().expect("the final failure was logged");
+        assert!(final_event["reason"].contains("wall_cap"));
+        assert_eq!(final_event["retry_scheduled"], "false");
+        assert_eq!(final_event["banner_requested"], "false");
+    });
+}
+
+fn install_shell_root(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
+    context.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            crate::root::ShellRoot::new(view.clone().into(), window, cx)
+        });
+    });
+}
+
+fn replace_script(
+    context: &mut VisualTestContext,
+    view: &Entity<ScriptView>,
+    runtime: &std::rc::Rc<ShellRuntime>,
+    name: &str,
+    source: &str,
+) {
+    let view_type = runtime.load_source(name, source).expect("load");
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    view.update(context, |view, cx| {
+        view.replace_object(object);
+        view.refresh(cx);
+    });
+}
+
+// Compare painted glyphs as well as geometry: an error banner can otherwise
+// escape detection when it only adds text to the retained content.
+fn painted_frame(context: &mut VisualTestContext) -> String {
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        painted_scene(window.rendered_scene())
+    })
+}
+
+fn painted_scene(scene: &gpui::Scene) -> String {
+    format!(
+        "quads={:?} mono={:?} subpixel={:?} color={:?} shadows={:?} paths={:?} underlines={:?} surfaces={:?} native={:?}",
+        scene.quads,
+        scene.monochrome_sprites,
+        scene.subpixel_sprites,
+        scene.polychrome_sprites,
+        scene.shadows,
+        scene.paths,
+        scene.underlines,
+        scene.surfaces,
+        scene.native_views,
+    )
+}
+
+#[gpui::test]
+fn a_failed_render_keeps_a_drawable_interface(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, FLAKY);
 
     render_once(&mut context, &view);
     set_flag(&mut context, &view, &runtime);
     view.update(&mut context, |view, _| view.invalidate());
 
-    // The banner composes over a materialized snapshot rather than replacing
-    // it, and both have to survive a real layout and paint pass together.
+    // The retained snapshot must survive a real layout and paint pass.
     render_once(&mut context, &view);
     render_once(&mut context, &view);
 

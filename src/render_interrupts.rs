@@ -1,13 +1,16 @@
-//! Persists script view deadline diagnostics without waiting on I/O in QuickJS.
+//! Persists script view failures after the script has unwound.
 //!
-//! Best effort: a full queue, unavailable writer, I/O failure, or process exit
-//! can lose records. Quit does not drain the queue. A Windows memory reading is
-//! taken by the writer; its timestamp is not the time of the interruption.
+//! Deadline samples from inside QuickJS remain best-effort and asynchronous.
+//! Actual render failures are appended synchronously to a separate rotating log;
+//! an I/O failure is reported once to stderr, without blocking successful renders.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +28,9 @@ const QUEUE_LIMIT: usize = 64;
 const CURRENT: &str = "render-interrupts.log";
 const PREVIOUS: &str = "render-interrupts.log.1";
 const LOCK: &str = "render-interrupts.lock";
+const FAILURE_TARGET: &str = herdr_shell::metrics::RENDER_FAILURE_TARGET;
+const FAILURE_CURRENT: &str = "render-errors.log";
+const FAILURE_PREVIOUS: &str = "render-errors.log.1";
 
 pub(crate) fn layer<S>(home: PathBuf, started: Instant) -> impl Layer<S>
 where
@@ -33,6 +39,128 @@ where
     start_writer(home)
         .ok()
         .map(|(sender, _)| interrupt_layer(sender, started))
+}
+
+pub(crate) fn failure_layer<S>(home: PathBuf, started: Instant) -> impl Layer<S>
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    FailureLayer {
+        home,
+        started,
+        reported_error: AtomicBool::new(false),
+    }
+    .with_filter(filter_fn(|metadata| metadata.target() == FAILURE_TARGET))
+}
+
+struct FailureLayer {
+    home: PathBuf,
+    started: Instant,
+    reported_error: AtomicBool,
+}
+
+impl<S: Subscriber> Layer<S> for FailureLayer {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = FailureFields::default();
+        event.record(&mut fields);
+        let mut record = FailureRecord {
+            fields,
+            unix_ms: unix_ms(),
+            app_uptime_ms: self.started.elapsed().as_millis() as u64,
+            pid: std::process::id(),
+            app_version: crate::update::VERSION,
+            truncated: false,
+        };
+        let result = (|| {
+            let mut line = serde_json::to_vec(&record)?;
+            while line.len() as u64 + 1 > MAX_LOG_BYTES {
+                // A single huge exception cannot defeat rotation. Preserve as
+                // much of the stack and message as fits, and mark truncation.
+                record.truncated = true;
+                if let Some(stack) = record.fields.stack.as_mut().filter(|s| !s.is_empty()) {
+                    truncate_half(stack);
+                } else if !record.fields.message_text.is_empty() {
+                    truncate_half(&mut record.fields.message_text);
+                } else {
+                    return Err(io::Error::other("render error record exceeds log size"));
+                }
+                line = serde_json::to_vec(&record)?;
+            }
+            line.push(b'\n');
+            append_to(&self.home, FAILURE_CURRENT, FAILURE_PREVIOUS, &line)
+        })();
+        if let Err(error) = result
+            && !self.reported_error.swap(true, Ordering::Relaxed)
+        {
+            eprintln!("Could not persist a script render failure: {error}");
+        }
+    }
+}
+
+fn truncate_half(text: &mut String) {
+    let mut end = text.len() / 2;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+#[derive(Default, Serialize)]
+struct FailureFields {
+    mod_id: Option<String>,
+    view_id: Option<u64>,
+    message_text: String,
+    stack: Option<String>,
+    interrupted: bool,
+    banner_requested: bool,
+    retry_scheduled: bool,
+    budget_kind: Option<String>,
+    reason: Option<String>,
+    budget_us: Option<u64>,
+    cpu_us: Option<u64>,
+    wall_us: Option<u64>,
+}
+
+impl Visit for FailureFields {
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        match field.name() {
+            "view_id" => self.view_id = Some(value),
+            "budget_us" => self.budget_us = Some(value),
+            "cpu_us" => self.cpu_us = Some(value),
+            "wall_us" => self.wall_us = Some(value),
+            _ => {}
+        }
+    }
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        match field.name() {
+            "interrupted" => self.interrupted = value,
+            "banner_requested" => self.banner_requested = value,
+            "retry_scheduled" => self.retry_scheduled = value,
+            _ => {}
+        }
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "mod_id" if value.len() <= 1024 => self.mod_id = Some(value.into()),
+            "message_text" => self.message_text = value.into(),
+            "stack" => self.stack = Some(value.into()),
+            "budget_kind" => self.budget_kind = Some(value.into()),
+            "reason" => self.reason = Some(value.into()),
+            _ => {}
+        }
+    }
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
+#[derive(Serialize)]
+struct FailureRecord {
+    #[serde(flatten)]
+    fields: FailureFields,
+    unix_ms: u64,
+    app_uptime_ms: u64,
+    pid: u32,
+    app_version: &'static str,
+    truncated: bool,
 }
 
 fn interrupt_layer<S>(sender: mpsc::SyncSender<Interrupt>, started: Instant) -> impl Layer<S>
@@ -48,7 +176,7 @@ where
 {
     // fmt writes synchronously. An env override must not allow QuickJS's
     // interrupt handler to block on a redirected console before it unwinds.
-    filter_fn(|metadata| !is_interrupt(metadata)).and(env)
+    filter_fn(|metadata| !is_interrupt(metadata) && metadata.target() != FAILURE_TARGET).and(env)
 }
 
 fn is_interrupt(metadata: &Metadata<'_>) -> bool {
@@ -211,6 +339,10 @@ fn home_lock(home: &Path) -> io::Result<File> {
 }
 
 fn append(home: &Path, line: &[u8]) -> io::Result<()> {
+    append_to(home, CURRENT, PREVIOUS, line)
+}
+
+fn append_to(home: &Path, current: &str, previous: &str, line: &[u8]) -> io::Result<()> {
     let size = line.len() as u64;
     if size > MAX_LOG_BYTES {
         return Err(io::Error::other(
@@ -218,22 +350,17 @@ fn append(home: &Path, line: &[u8]) -> io::Result<()> {
         ));
     }
     let _lock = home_lock(home)?;
-    let current = home.join(CURRENT);
+    let current = home.join(current);
     let len = match fs::metadata(&current) {
         Ok(metadata) if metadata.len() > MAX_LOG_BYTES - size => {
-            fs::rename(&current, home.join(PREVIOUS))?;
+            fs::rename(&current, home.join(previous))?;
             0
         }
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error),
     };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(current)?;
-    file.seek(SeekFrom::Start(len))?;
+    let mut file = OpenOptions::new().create(true).append(true).open(current)?;
     if let Err(error) = file.write_all(line) {
         // Best effort: do not leave a partial line after a failed append.
         let _ = file.set_len(len);

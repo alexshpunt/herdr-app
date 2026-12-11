@@ -1,12 +1,12 @@
 # Build and test every supported platform; release.yml handles packaging.
 #
-# Rust caches use one pinned toolchain and only master pushes save, so PR
+# Rust caches use one pinned toolchain and master and develop pushes save, so PR
 # caches can't evict the ones everybody restores. setup-zig caches separately.
 name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, develop]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
   workflow_call:
@@ -39,7 +39,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "1"
   # Incremental state only bloats a cache: CI builds each commit once.
   CARGO_INCREMENTAL: "0"
-  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  SAVE_CACHES: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop') }}
 
 jobs:
   dependencies:
@@ -63,15 +63,40 @@ jobs:
           manifest-path: target/gpui-base-test-ws/Cargo.toml
           rust-version: ${{ env.RUST_TOOLCHAIN }}
 
+  typography:
+    if: ${{ !inputs.windows_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install Bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4" || {
+            npm install --prefix ~/.bun-npm bun@1.4.4
+            mkdir -p ~/.bun/bin
+            ln -sf ~/.bun-npm/node_modules/.bin/bun ~/.bun/bin/bun
+          }
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Check App typography literals
+        run: |
+          bun install --frozen-lockfile
+          bun run lint:typography
+          bun test scripts/typography.test.mjs scripts/typography-rust-review.test.mjs
+
   platform-tests:
     strategy:
       fail-fast: false
       matrix:
-        # Match release's glibc floor and native platform runners. FORK: windows_only keeps the last.
+        # FORK LPT-2342: user decision 2026-12-10: no macOS CI. To restore it,
+        # add {"platform":"macos-aarch64","runner":"macos-15"} to the normal list.
+        # windows_only remains the upstream-sync gate.
         include: >-
           ${{ fromJSON(inputs.windows_only
             && '[{"platform":"windows-x86_64","runner":"windows-2022"}]'
-            || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"macos-aarch64","runner":"macos-15"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
+            || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"windows-x86_64","runner":"windows-2022"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -137,6 +162,19 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
           fi
+      # Run render recovery controls even if unrelated App tests fail later.
+      - name: Test render recovery
+        if: runner.os == 'Linux'
+        run: |
+          for test in \
+            an_interrupted_render_retries_once_and_recovers_without_external_activity \
+            a_persistently_interrupted_render_stays_visible_without_a_retry_loop \
+            a_wall_cap_with_unused_cpu_retries_without_a_banner \
+            two_consecutive_wall_cap_failures_show_the_error; do
+            cargo test --locked -p herdr-shell --lib "$test" \
+              --config 'profile.dev.package."*".opt-level=0' \
+              --config 'profile.dev.package.herdr-shell.opt-level=0'
+          done
       # Debug GPUI builds load shaders from the compiler's absolute source path.
       # The executable used outside the runner must embed its release shaders.
       - name: Build portable Windows browser executable
@@ -213,11 +251,6 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run test:scripts
-      - name: Check App typography literals
-        if: matrix.platform == 'linux-x86_64'
-        run: |
-          bun run lint:typography
-          bun test scripts/typography.test.mjs
       - name: Check browser targets
         if: matrix.platform == 'linux-x86_64'
         run: bun test tests/linear_target.test.mjs tests/github_target.test.mjs tests/vscode_uri.test.mjs tests/native_launch.test.mjs

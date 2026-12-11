@@ -46,30 +46,40 @@ function Prepare-TypographyHome {
 }
 
 function Install-ControlsFixture {
-    # The stand installs the checkout's shipped Settings modules. Only their
-    # status inputs are synthetic; no network, update or credential action runs.
-    $mod = Join-Path $appHome 'mods/typography-controls'
-    $null = [IO.Directory]::CreateDirectory($mod)
-    Copy-Item -LiteralPath (Join-Path $workspace 'typography-settings') -Destination (Join-Path $mod 'settings') -Recurse
-    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyControls.js') -Destination (Join-Path $mod 'main.js')
-    Save-Json 'app/mods/typography-controls/mod.json' @{place='none'; overlay=@{kind='dialog'; width=900}}
+    # App startup extracts its frame; use its real Settings identity and exports.
+    $frame = Join-Path $appHome 'frame/settings'
+    $main = Join-Path $frame 'main.js'
+    $shipped = Join-Path $workspace 'typography-settings/main.js'
+    # The Windows build checkout may use CRLF while the WSL fixture uses LF.
+    $actual = [IO.File]::ReadAllText($main).Replace("`r`n", "`n")
+    $expected = [IO.File]::ReadAllText($shipped).Replace("`r`n", "`n")
+    Save-Json 'settings-source.json' @{
+        extractedSha256=(Get-FileHash -LiteralPath $main).Hash.ToLowerInvariant()
+        fixtureSha256=(Get-FileHash -LiteralPath $shipped).Hash.ToLowerInvariant()
+        matchesAfterNewlineNormalization=($actual -ceq $expected)
+    }
+    if ($actual -cne $expected) { throw 'Extracted Settings does not match the candidate checkout after newline normalization' }
+    Copy-Item -LiteralPath $main -Destination (Join-Path $frame 'shipped-main.js')
+    Copy-Item -LiteralPath (Join-Path $workspace 'TypographyFrameControls.js') -Destination $main -Force
 }
 
 function Save-ControlsShot([string]$stamp) {
-    $null = Invoke-AppDo 'mod.open' @{name='typography-controls'}
+    $opened = $false
     try {
+        $null = Invoke-AppDo 'app.settings' @{}
+        $opened = $true
         $null = Wait-UiElement @{id='typography-controls-specimen'} 'stable' 4000
         $resetLabel = "Reset Test Extension to defaults $([char]0xB7) 2"
         $controls = @(Find-UiElements @{id='pi-reset-page'; label=$resetLabel})
         Check "$stamp-reset-wide-and-compact" ($controls.Count -eq 2)
         $null = Save-StandShot "$stamp-controls"
+        Check "$stamp-controls-rendered" $true
     } catch {
-        Save-Json "$stamp-controls-error.json" @{status=(Get-AppStatus); window=(Get-StandWindow)}
-        throw
+        Check "$stamp-controls-rendered" $false
+        Save-Json "$stamp-controls-error.json" @{error=$_.Exception.Message; status=(Get-AppStatus); window=(Get-StandWindow)}
     } finally {
-        if ((Get-AppStatus).overlays.id -contains 'mod-typography-controls') {
-            $null = Invoke-AppDo 'overlay.close' @{id='mod-typography-controls'}
-        }
+        # The real Settings overlay has a stable ID even if its mod fails to load.
+        if ($opened) { $null = Invoke-AppDo 'overlay.close' @{id='settings'} }
     }
 }
 
@@ -125,7 +135,6 @@ function Test-OriginalTypographyNeighbors([string]$text) {
 
 function Invoke-Scenario {
     Prepare-TypographyHome
-    Install-ControlsFixture
     $null = Start-FixtureApp 'typography'
     Check 'default-host-policy-starts' ($null -ne (Get-AppStatus))
     Select-Fixture
@@ -199,6 +208,7 @@ function Invoke-Scenario {
     $initial = $undo
     $namedAppearance = if ($appearance -eq 'light') { 'paper' } else { 'ink' }
     Check 'named-appearance' ($initial.legacy.theme -eq $namedAppearance)
+    Install-ControlsFixture
     $scales = [ordered]@{'100'=1.0; '125'=1.25; '150'=1.5; '175'=1.75}
     foreach ($scale in $scales.Keys) {
         $stamp = "$namedAppearance-$scale"
@@ -260,6 +270,8 @@ function Invoke-Scenario {
         }
     }
 
+    $frame = Join-Path $appHome 'frame/settings'
+    Copy-Item -LiteralPath (Join-Path $frame 'shipped-main.js') -Destination (Join-Path $frame 'main.js') -Force
     Set-StandScale 1.0
     $null = Invoke-AppDo 'app.zoom_in' @{}
     $zoom = Sample-Typography 'sample' 'zoom'
