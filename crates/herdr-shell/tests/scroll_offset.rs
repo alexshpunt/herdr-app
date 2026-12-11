@@ -129,12 +129,16 @@ import { View, div } from "gpui-kit";
 import { ScrollHandle } from "gpui-base";
 import { note } from "fixture";
 export default class extends View {
-  init(_, cx) { this.scroll = ScrollHandle.new(); this.focus = cx.focus_handle(); this.focus.focus(); }
-  render() { return div().w(100).h(100).overflow_x_scroll().track_scroll(this.scroll)
-    .track_focus(this.focus).on_key_down((e) => {
+  init(_, cx) { this.scroll = ScrollHandle.new(); this.focus = cx.focus_handle(); this.focus.focus(); this.enabled = true; }
+  render() {
+    const area = div().w(100).h(100);
+    if (this.enabled) area.overflow_x_scroll();
+    return area.track_scroll(this.scroll).track_focus(this.focus).on_key_down((e, cx) => {
+      if (e.key === "d") { this.enabled = false; cx.notify(); }
       if (e.key === "s") this.scroll.set_offset({ x: 25, y: 50 });
       if (e.key === "r") { const p = this.scroll.offset(); note(p.x, p.y); }
-    }).child(div().w(200).h(250).flex_none()); }
+    }).child(div().w(200).h(250).flex_none());
+  }
 }"#;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("main.js"), source).unwrap();
@@ -156,7 +160,12 @@ export default class extends View {
     visual.simulate_keystrokes("s");
     visual.update(|window, cx| window.draw(cx).clear(cx));
     visual.simulate_keystrokes("r");
-    assert_eq!(&*notes.borrow(), &[(25., 0.)]);
+    visual.simulate_keystrokes("d");
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.simulate_keystrokes("s");
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.simulate_keystrokes("r");
+    assert_eq!(&*notes.borrow(), &[(25., 0.), (0., 0.)]);
     visual.update(|window, _| window.remove_window());
     visual.run_until_parked();
 }
