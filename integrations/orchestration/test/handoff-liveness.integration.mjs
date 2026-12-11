@@ -6,7 +6,7 @@ import { requestAgentMessage } from '../ipc.mjs';
 
 // A real peer publishes its IPC endpoint and then monopolizes its event loop.
 // This models Pi rendering a large startup transcript after publishing its label.
-test('a CPU-busy Pi can confirm handoff after the old ten-second deadline', { skip: process.platform !== 'linux', timeout: 35_000 }, async t => {
+test('a CPU-busy Pi can confirm handoff after the old ten-second deadline', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness', timeout: 35_000 }, async t => {
   const ipcModule = new URL('../ipc.mjs', import.meta.url).href;
   const source = `
     import { startAgentIpc } from ${JSON.stringify(ipcModule)};

@@ -109,6 +109,13 @@ fn handoff_diagnostic(value: &Value) -> Option<String> {
     }
     let detail = match value["reasonCode"].as_str()? {
         "stalled" if value["seconds"] == 10 => "no Pi activity for 10 s",
+        "helper-silent" if value["seconds"] == 10 => match value["helperStage"].as_str()? {
+            "starting" => "helper silent for 10 s at stage starting",
+            "identity" => "helper silent for 10 s at stage identity",
+            "sampling" => "helper silent for 10 s at stage sampling",
+            "waiting" => "helper silent for 10 s at stage waiting",
+            _ => return None,
+        },
         "identity-lost" => "Pi process identity changed",
         "exited" => "Pi process exited",
         "unavailable" => "Pi process activity is unavailable",
@@ -124,6 +131,31 @@ fn handoff_diagnostic(value: &Value) -> Option<String> {
 mod diagnostic_tests {
     use super::handoff_diagnostic;
     use serde_json::json;
+
+    #[test]
+    fn silent_helper_diagnostic_accepts_only_known_stages_and_timeout() {
+        for stage in ["starting", "identity", "sampling", "waiting"] {
+            let response = json!({"outcome":"unknown", "stage":"startup", "reasonCode":"helper-silent",
+                                  "seconds":10, "helperStage":stage, "untrusted":"secret-fixture"});
+            let reason = handoff_diagnostic(&response).expect("known helper stage");
+            assert!(reason.contains(stage));
+            assert!(!reason.contains("secret-fixture"));
+        }
+        for stage in [json!("secret-fixture"), json!(null), json!(10)] {
+            assert!(
+                handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"helper-silent",
+                                              "seconds":10, "helperStage":stage}))
+                .is_none()
+            );
+        }
+        for seconds in [json!(9), json!(11), json!("10"), json!(null)] {
+            assert!(
+                handoff_diagnostic(&json!({"stage":"startup", "reasonCode":"helper-silent",
+                                              "seconds":seconds, "helperStage":"starting"}))
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn startup_diagnostics_accept_only_known_codes_without_echoing_untrusted_fields() {

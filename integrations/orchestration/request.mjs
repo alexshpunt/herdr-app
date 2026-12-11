@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // machine.exec helper: request.mjs <terminal-id> <pid> <session> <hc-path> [app-address].
 // Read requests from stdin; never interpolate user text into a shell/argv.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -9,6 +10,16 @@ import { pathToFileURL } from 'node:url';
 import { HandoffTransportError, MESSAGE_LIMIT, isOwnershipReply, matchesOwnershipRecipient, requestAgentMessage } from './ipc.mjs';
 import { rpcChildOf } from './rpc-owner.mjs';
 import { STARTUP_IDLE_MS } from './pi-watchdog.mjs';
+
+const execFileAsync = promisify(execFile);
+let heartbeatTimer;
+let heartbeatStage = 'starting';
+function startHeartbeat() {
+  const beat = () => process.stdout.write(`${JSON.stringify({ type: 'heartbeat', stage: heartbeatStage })}\n`);
+  beat();
+  heartbeatTimer = setInterval(beat, 1_500);
+  heartbeatTimer.unref();
+}
 
 export function reachable(record, pid, session) {
   let label;
@@ -63,6 +74,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   for await (const chunk of process.stdin) { input += chunk; if (Buffer.byteLength(input) > MESSAGE_LIMIT - 1024) throw new Error('The Pi follow-up message is too large'); }
   let envelope;
   try { envelope = JSON.parse(input); } catch { throw new Error('Invalid Pi follow-up message'); }
+  if (envelope.action === 'pane-rpc' && envelope.handoffStream === 1) startHeartbeat();
   const reading = envelope.action === 'inspect' || envelope.action === 'history';
   const renaming = envelope.action === 'rename';
   const handingOff = envelope.action === 'pane-rpc';
@@ -75,7 +87,8 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   // The target machine's clock governs the IPC deadline, including its identity checks.
   const localDeadline = Date.now() + 8_000;
   let record;
-  try { record = JSON.parse(execFileSync(hc, ['get', terminal, '--json'], { encoding: 'utf8', timeout: 5000, windowsHide: true })); }
+  heartbeatStage = 'identity';
+  try { record = JSON.parse((await execFileAsync(hc, ['get', terminal, '--json'], { encoding: 'utf8', timeout: 5000, windowsHide: true })).stdout); }
   catch {
     if (handingOff && envelope.resultVersion === 3) { sendUnknown(new HandoffTransportError('unavailable')); return; }
     if (ownership) throw new Error('Cannot verify the ownership recipient Pi');
@@ -120,6 +133,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   let result;
   try { result = await requestAgentMessage(route, request, {
     handoffLiveness: handingOff && envelope.handoffLiveness === 1 && route.handoffLiveness === 1,
+    onStage: stage => { heartbeatStage = stage; },
   }); }
   catch (error) {
     if (handingOff && envelope.resultVersion === 3) {
@@ -140,5 +154,6 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(process.argv.slice(2)).catch(error => { console.error(error instanceof Error ? error.message : 'Pi message delivery failed'); process.exitCode = 1; });
+  main(process.argv.slice(2)).catch(error => { console.error(error instanceof Error ? error.message : 'Pi message delivery failed'); process.exitCode = 1; })
+    .finally(() => clearInterval(heartbeatTimer));
 }

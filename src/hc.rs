@@ -375,16 +375,174 @@ fn refresh_restartable(t: &mut Value) {
     .into();
 }
 
+// Unknown channels can precede their opening reply. Bound that speculative window;
+// on overflow, report loss instead of silently delivering an incomplete stream.
+const SPECULATIVE_BYTES: usize = 1024 * 1024;
+const SPECULATIVE_FRAMES: usize = 1024;
+// A peer that never replies cannot be allowed to retain cancellation IDs forever.
+const CANCELLED_OPENINGS_LIMIT: usize = 128;
+
+fn stream_size(item: &Stream) -> usize {
+    match item {
+        Stream::Data(bytes) => bytes.len(),
+        Stream::InputRejected(message) => message.len(),
+        Stream::Closed(value) => value.to_string().len(),
+        Stream::Lost => 0,
+    }
+}
+
 #[derive(Default)]
 struct Routes {
     closed: bool,
+    writer: Option<mpsc::Sender<Vec<u8>>>,
+    cancelled_openings: HashSet<u64>,
     automatic_input: HashSet<u32>,
     replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
     streams: HashMap<u32, async_channel::Sender<Stream>>,
-    /// Frames for a channel whose attach reply hasn't been handled yet.
+    /// Opening calls and channels whose replies have arrived but are not installed yet.
+    opening: HashSet<u64>,
+    opening_baselines: HashMap<u64, u32>,
+    reservations: HashMap<u64, u32>,
     early: HashMap<u32, Vec<Stream>>,
+    speculative: HashMap<u32, Vec<Stream>>,
+    speculative_ambiguous: HashSet<u32>,
+    speculative_bytes: usize,
+    speculative_frames: usize,
+    speculative_lost: bool,
+    /// Core allocates channels monotonically on a connection. Older IDs are ambiguous
+    /// if reused: an unassigned frame could belong to the previous occupant.
+    highest_channel: u32,
     /// What the core has taken of the bytes written to an exec stream's stdin.
     credits: HashMap<u32, Arc<StdinCredit>>,
+}
+impl Routes {
+    fn clear_speculative_if_idle(&mut self) {
+        if self.opening.is_empty() {
+            self.speculative.clear();
+            self.speculative_ambiguous.clear();
+            self.speculative_bytes = 0;
+            self.speculative_frames = 0;
+            self.speculative_lost = false;
+        }
+    }
+
+    fn close_channel(&self, channel: u32) {
+        if !self.closed {
+            if let Some(writer) = &self.writer { let _ = writer.send(encode(channel, CLOSE, &[])); }
+        }
+    }
+
+    fn reply(&mut self, id: u64, result: Result<Value, Value>) {
+        let opening = self.opening.remove(&id);
+        let cancelled = self.cancelled_openings.remove(&id);
+        let baseline = self.opening_baselines.remove(&id).unwrap_or(0);
+        let channel = (opening || cancelled).then(|| result.as_ref().ok()?.get("channel")?.as_u64().and_then(|n| u32::try_from(n).ok())).flatten();
+        if cancelled {
+            if let Some(channel) = channel {
+                let items = self.speculative.remove(&channel).unwrap_or_default();
+                self.speculative_frames -= items.len();
+                self.speculative_bytes -= items.iter().map(stream_size).sum::<usize>();
+                self.speculative_ambiguous.remove(&channel);
+                self.highest_channel = self.highest_channel.max(channel);
+                if !matches!(items.last(), Some(Stream::Closed(_))) { self.close_channel(channel); }
+            }
+        } else if let Some(tx) = self.replies.remove(&id) {
+            if let Some(channel) = channel {
+                let items = self.speculative.remove(&channel).unwrap_or_default();
+                self.speculative_frames -= items.len();
+                self.speculative_bytes -= items.iter().map(stream_size).sum::<usize>();
+                let ambiguous = self.speculative_ambiguous.remove(&channel)
+                    || (!items.is_empty() && (channel <= baseline || !self.cancelled_openings.is_empty()));
+                self.highest_channel = self.highest_channel.max(channel);
+                let lost = ambiguous || self.speculative_lost;
+                if lost && !matches!(items.last(), Some(Stream::Closed(_))) { self.close_channel(channel); }
+                self.early.insert(channel, if lost { vec![Stream::Lost] } else { items });
+                self.reservations.insert(id, channel);
+            }
+            if tx.send(result).is_err() {
+                self.cancel_reservation(id);
+            }
+        }
+        self.clear_speculative_if_idle();
+    }
+
+    fn cancel_reservation(&mut self, id: u64) -> bool {
+        if self.opening.remove(&id) && !self.closed {
+            // Buffered frames may belong to this opening, even if its late reply
+            // arrives before the other opening's reply.
+            self.speculative_ambiguous.extend(self.speculative.keys().copied());
+            self.cancelled_openings.insert(id);
+        }
+        self.opening_baselines.remove(&id);
+        if let Some(channel) = self.reservations.remove(&id) {
+            if let Some(items) = self.early.remove(&channel) {
+                if !matches!(items.last(), Some(Stream::Closed(_) | Stream::Lost)) { self.close_channel(channel); }
+            }
+        }
+        self.clear_speculative_if_idle();
+        if !self.closed && self.cancelled_openings.len() >= CANCELLED_OPENINGS_LIMIT {
+            self.closed = true;
+            return true;
+        }
+        false
+    }
+
+    fn frame(&mut self, channel: u32, item: Stream) {
+        let closing = matches!(item, Stream::Closed(_));
+        if let Some(tx) = self.streams.get(&channel) {
+            let _ = tx.try_send(item);
+        } else if let Some(early) = self.early.get_mut(&channel) {
+            // Ignore anything after an end, even before the caller installs the stream.
+            if !matches!(early.last(), Some(Stream::Closed(_) | Stream::Lost)) {
+                let size = early.iter().map(stream_size).sum::<usize>();
+                if early.len() >= SPECULATIVE_FRAMES || stream_size(&item) > SPECULATIVE_BYTES.saturating_sub(size) {
+                    early.clear();
+                    early.push(Stream::Lost);
+                    if !closing { self.close_channel(channel); }
+                } else {
+                    early.push(item);
+                }
+            }
+        } else if !self.opening.is_empty() && !self.speculative_lost {
+            let size = stream_size(&item);
+            if self.speculative_frames == SPECULATIVE_FRAMES || size > SPECULATIVE_BYTES.saturating_sub(self.speculative_bytes) {
+                self.speculative.clear();
+                self.speculative_ambiguous.clear();
+                self.speculative_bytes = 0;
+                self.speculative_frames = 0;
+                self.speculative_lost = true;
+            } else {
+                if channel <= self.highest_channel || !self.cancelled_openings.is_empty() {
+                    self.speculative_ambiguous.insert(channel);
+                }
+                let items = self.speculative.entry(channel).or_default();
+                if !matches!(items.last(), Some(Stream::Closed(_) | Stream::Lost)) {
+                    items.push(item);
+                    self.speculative_bytes += size;
+                    self.speculative_frames += 1;
+                }
+            }
+        }
+        if closing {
+            self.automatic_input.remove(&channel);
+            self.streams.remove(&channel);
+            self.credits.remove(&channel);
+        }
+    }
+
+    /// Drain the reply-to-install race without resurrecting a stream that already closed.
+    fn install(&mut self, channel: u32, tx: async_channel::Sender<Stream>) -> bool {
+        let mut closed = self.closed;
+        let mut saw_end = false;
+        for item in self.early.remove(&channel).unwrap_or_default() {
+            saw_end |= matches!(item, Stream::Closed(_) | Stream::Lost);
+            closed |= matches!(item, Stream::Closed(_) | Stream::Lost);
+            let _ = tx.try_send(item);
+        }
+        if self.closed && !saw_end { let _ = tx.try_send(Stream::Lost); }
+        if !closed { self.streams.insert(channel, tx); }
+        closed
+    }
 }
 
 /// How many bytes may still be written to an exec stream's stdin: the core
@@ -696,7 +854,7 @@ impl Core {
             }
         })?;
 
-        let routes = Arc::new(Mutex::new(Routes::default()));
+        let routes = Arc::new(Mutex::new(Routes { writer: Some(writer.clone()), ..Routes::default() }));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
         let core = Arc::new(Core {
             hello: hello.get("result").cloned().unwrap_or(Value::Null),
@@ -710,15 +868,14 @@ impl Core {
             let _lost_tx = lost_tx;
             while let Some((channel, kind, payload)) = read_frame(&mut reader) {
                 let mut r = routes.lock().unwrap();
+                if r.closed { break; }
                 if channel == 0 {
                     let Ok(msg) = serde_json::from_slice::<Value>(&payload) else { continue };
                     let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
-                    if let Some(tx) = r.replies.remove(&id) {
-                        let _ = tx.send(match msg.get("error") {
-                            Some(e) => Err(e.clone()),
-                            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
-                        });
-                    }
+                    r.reply(id, match msg.get("error") {
+                        Some(e) => Err(e.clone()),
+                        None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                    });
                     continue;
                 }
                 if kind == CREDIT {
@@ -733,23 +890,21 @@ impl Core {
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
                     _ => continue,
                 };
-                let closing = matches!(item, Stream::Closed(_));
-                match r.streams.get(&channel) {
-                    Some(tx) => {
-                        let _ = tx.try_send(item);
-                    }
-                    None => r.early.entry(channel).or_default().push(item),
-                }
-                if closing {
-                    r.automatic_input.remove(&channel);
-                    r.streams.remove(&channel);
-                    r.credits.remove(&channel);
-                }
+                r.frame(channel, item);
             }
             // The core went away: tell every pane, and fail calls still waiting.
             let mut r = routes.lock().unwrap();
             r.closed = true;
             r.automatic_input.clear();
+            for early in r.early.values_mut() {
+                if !matches!(early.last(), Some(Stream::Closed(_) | Stream::Lost)) {
+                    early.push(Stream::Lost);
+                }
+            }
+            r.opening.clear();
+            r.cancelled_openings.clear();
+            r.opening_baselines.clear();
+            r.clear_speculative_if_idle();
             for (_, tx) in r.streams.drain() {
                 let _ = tx.try_send(Stream::Lost);
             }
@@ -815,20 +970,40 @@ impl Core {
     }
 
     pub fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.call_inner(method, params, timeout, false)
+    }
+
+    fn call_inner(&self, method: &str, params: Value, timeout: Duration, opening: bool) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
             let mut routes = self.routes.lock().unwrap();
             if routes.closed { bail!("{method}: lost the core"); }
             routes.replies.insert(id, tx);
+            if opening {
+                routes.opening.insert(id);
+                let baseline = routes.highest_channel;
+                routes.opening_baselines.insert(id, baseline);
+            }
         }
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         self.send(0, DATA, req.to_string().as_bytes());
         match rx.recv_timeout(timeout) {
-            Ok(Ok(v)) => Ok(v),
+            Ok(Ok(v)) => {
+                self.routes.lock().unwrap().reservations.remove(&id);
+                Ok(v)
+            },
             Ok(Err(e)) => Err(anyhow::Error::new(RpcError(e)).context(method.to_owned())),
             Err(_) => {
-                self.routes.lock().unwrap().replies.remove(&id);
+                let mut routes = self.routes.lock().unwrap();
+                routes.replies.remove(&id);
+                let shutdown = routes.cancel_reservation(id);
+                drop(routes);
+                if shutdown {
+                    // Closing the transport releases every remote channel, including
+                    // openings whose replies will never reach us.
+                    let _ = self.child.lock().unwrap().kill();
+                }
                 Err(anyhow!("{method}: no reply from core"))
             },
         }
@@ -885,30 +1060,27 @@ impl Core {
     /// One subscription includes local and forwarded remote events.
     /// The event stream, and its snapshot (`seq`, `terminals`) to apply it to.
     pub fn subscribe(&self) -> Result<(u32, async_channel::Receiver<Stream>, Value)> {
-        let result = self.call("events.subscribe", json!({}))?;
-        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("subscription returned no channel"))? as u32;
+        let result = self.call_inner("events.subscribe", json!({}), Duration::from_secs(10), true)?;
+        let channel = result["channel"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| anyhow!("subscription returned invalid channel"))?;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() { let _ = tx.try_send(item); }
-        r.streams.insert(channel, tx);
+        r.install(channel, tx);
         drop(r);
         self.credit(channel, 1024 * 1024);
         Ok((channel, rx, result))
     }
 
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
-        let result = self.call(
+        let result = self.call_inner(
             "terminal.attach",
             json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display, "input_rejections": true}),
+            Duration::from_secs(10), true,
         )?;
-        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
+        let channel = result["channel"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| anyhow!("attach returned invalid channel"))?;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() {
-            let _ = tx.try_send(item);
-        }
-        r.streams.insert(channel, tx);
-        if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
+        let closed = r.install(channel, tx);
+        if !closed && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
         Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
@@ -919,19 +1091,18 @@ impl Core {
     /// `Stream::Data` (give each chunk back with `credit`), its stdin is `send`t as DATA
     /// within `stdin`'s window.
     pub fn exec_stream(&self, argv: Vec<String>, cwd: Option<String>, on: Option<&str>) -> Result<ExecStream> {
-        let result = self.call_timeout("machine.exec_stream", json!({"argv": argv, "cwd": cwd, "on": on}), Duration::from_secs(30))?;
-        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("exec_stream returned no channel"))? as u32;
+        let result = self.call_inner("machine.exec_stream", json!({"argv": argv, "cwd": cwd, "on": on}), Duration::from_secs(30), true)?;
+        let channel = result["channel"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| anyhow!("exec_stream returned invalid channel"))?;
         let (tx, rx) = async_channel::unbounded();
         let stdin = StdinCredit::new(STDIN_WINDOW);
         let mut r = self.routes.lock().unwrap();
         if r.closed {
+            r.early.remove(&channel);
             bail!("machine.exec_stream: lost the core");
         }
-        for item in r.early.remove(&channel).unwrap_or_default() {
-            let _ = tx.try_send(item);
+        if !r.install(channel, tx) {
+            r.credits.insert(channel, stdin.clone());
         }
-        r.streams.insert(channel, tx);
-        r.credits.insert(channel, stdin.clone());
         Ok(ExecStream { channel, stream: rx, stdin })
     }
 
@@ -977,6 +1148,7 @@ impl Core {
     pub fn detach(&self, channel: u32) {
         let mut routes = self.routes.lock().unwrap();
         routes.streams.remove(&channel);
+        routes.early.remove(&channel);
         routes.automatic_input.remove(&channel);
         routes.credits.remove(&channel);
         drop(routes);
@@ -1074,9 +1246,7 @@ pub fn test_exec_stream(output: Vec<u8>) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>)
             if channel == 0 {
                 let request: Value = serde_json::from_slice(&payload).unwrap();
                 assert_eq!(request["method"], "machine.exec_stream");
-                if let Some(reply) = peer.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()) {
-                    let _ = reply.send(Ok(json!({"channel":9})));
-                }
+                peer.lock().unwrap().reply(request["id"].as_u64().unwrap(), Ok(json!({"channel":9})));
             } else if channel == 9 && kind == DATA && !payload.is_empty() {
                 input.extend(payload);
             } else if channel == 9 && kind == DATA {
@@ -1084,11 +1254,7 @@ pub fn test_exec_stream(output: Vec<u8>) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>)
                 let mut routes = peer.lock().unwrap();
                 let events = [Stream::Data(output.clone()), Stream::Closed(json!({"code":0}))];
                 for event in events {
-                    if let Some(tx) = routes.streams.get(&channel) {
-                        let _ = tx.try_send(event);
-                    } else {
-                        routes.early.entry(channel).or_default().push(event);
-                    }
+                    routes.frame(channel, event);
                 }
             }
         }
@@ -1100,6 +1266,322 @@ pub fn test_exec_stream(output: Vec<u8>) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_stream_calls_do_not_reserve_or_buffer_channels() {
+        for method in ["terminal.attach", "events.subscribe", "machine.exec_stream"] {
+            for timed in [false, true] {
+                let (core, frames) = fixture_core(Value::Null);
+                let routes = core.routes.clone();
+                let peer = std::thread::spawn(move || {
+                    let frame = frames.recv().unwrap();
+                    let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                    let mut routes = routes.lock().unwrap();
+                    routes.reply(request["id"].as_u64().unwrap(), Ok(json!({"channel":9})));
+                    routes.frame(9, Stream::Data(vec![1]));
+                });
+                let result = if timed {
+                    core.call_timeout(method, json!({}), Duration::from_secs(1))
+                } else {
+                    core.call(method, json!({}))
+                };
+                assert_eq!(result.unwrap()["channel"], 9);
+                peer.join().unwrap();
+                let routes = core.routes.lock().unwrap();
+                assert!(routes.opening.is_empty());
+                assert!(routes.reservations.is_empty());
+                assert!(routes.early.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn stream_wrappers_receive_frames_between_reply_and_install() {
+        for method in ["terminal.attach", "events.subscribe", "machine.exec_stream"] {
+            let (core, frames) = fixture_core(Value::Null);
+            let routes = core.routes.clone();
+            let peer = std::thread::spawn(move || {
+                let frame = frames.recv().unwrap();
+                let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                let mut routes = routes.lock().unwrap();
+                routes.reply(request["id"].as_u64().unwrap(), Ok(json!({"channel":9})));
+                routes.frame(9, Stream::Data(b"first".to_vec()));
+                routes.frame(9, Stream::Closed(json!({"code":0})));
+            });
+            let stream = match method {
+                "terminal.attach" => core.attach("t1", 80, 24, json!({})).unwrap().stream,
+                "events.subscribe" => core.subscribe().unwrap().1,
+                _ => core.exec_stream(vec!["true".into()], None, None).unwrap().stream,
+            };
+            peer.join().unwrap();
+            assert!(matches!(stream.try_recv(), Ok(Stream::Data(data)) if data == b"first"));
+            assert!(matches!(stream.try_recv(), Ok(Stream::Closed(_))));
+            let routes = core.routes.lock().unwrap();
+            assert!(routes.opening.is_empty() && routes.reservations.is_empty() && routes.early.is_empty());
+            assert!(!routes.streams.contains_key(&9));
+        }
+    }
+
+    #[test]
+    fn subscription_receives_events_before_its_reply_in_order() {
+        let (core, frames) = fixture_core(Value::Null);
+        let routes = core.routes.clone();
+        let peer = std::thread::spawn(move || {
+            let frame = frames.recv().unwrap();
+            let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+            let mut routes = routes.lock().unwrap();
+            routes.frame(9, Stream::Data(b"before".to_vec()));
+            routes.reply(request["id"].as_u64().unwrap(), Ok(json!({"channel":9, "seq":0, "terminals":[]})));
+            routes.frame(9, Stream::Data(b"after".to_vec()));
+        });
+        let (_, stream, _) = core.subscribe().unwrap();
+        peer.join().unwrap();
+        assert!(matches!(stream.try_recv(), Ok(Stream::Data(data)) if data == b"before"));
+        assert!(matches!(stream.try_recv(), Ok(Stream::Data(data)) if data == b"after"));
+        assert!(core.routes.lock().unwrap().speculative.is_empty());
+    }
+
+    #[test]
+    fn concurrent_openings_keep_their_own_events_when_replies_are_reversed() {
+        let mut routes = Routes::default();
+        let mut receivers = Vec::new();
+        for id in 1..=2 {
+            let (tx, rx) = mpsc::channel();
+            routes.replies.insert(id, tx);
+            routes.opening.insert(id);
+            routes.opening_baselines.insert(id, 0);
+            receivers.push(rx);
+        }
+        routes.frame(9, Stream::Data(vec![9]));
+        routes.frame(10, Stream::Data(vec![10]));
+        routes.reply(2, Ok(json!({"channel":10})));
+        routes.reply(1, Ok(json!({"channel":9})));
+        for rx in receivers { rx.recv().unwrap().unwrap(); }
+        for channel in [9, 10] {
+            let (tx, rx) = async_channel::unbounded();
+            assert!(!routes.install(channel, tx));
+            assert!(matches!(rx.try_recv(), Ok(Stream::Data(data)) if data == vec![channel as u8]));
+        }
+        assert!(routes.speculative.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_reused_channel_and_overflow_report_loss() {
+        for overflow in [false, true] {
+            let mut routes = Routes::default();
+            routes.highest_channel = if overflow { 0 } else { 9 };
+            let (reply_tx, reply_rx) = mpsc::channel();
+            routes.replies.insert(1, reply_tx);
+            routes.opening.insert(1);
+            let baseline = routes.highest_channel;
+            routes.opening_baselines.insert(1, baseline);
+            routes.frame(9, Stream::Data(vec![1; if overflow { SPECULATIVE_BYTES + 1 } else { 1 }]));
+            routes.reply(1, Ok(json!({"channel":9})));
+            reply_rx.recv().unwrap().unwrap();
+            let (tx, rx) = async_channel::unbounded();
+            assert!(routes.install(9, tx));
+            assert!(matches!(rx.try_recv(), Ok(Stream::Lost)));
+            assert!(routes.speculative.is_empty());
+        }
+    }
+
+    #[test]
+    fn cancelled_opening_discards_unknown_frames_and_taints_later_ambiguity() {
+        let mut routes = Routes::default();
+        routes.opening.insert(1);
+        routes.frame(9, Stream::Data(vec![1]));
+        routes.cancel_reservation(1);
+        assert!(routes.speculative.is_empty());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        routes.replies.insert(2, reply_tx);
+        routes.opening.insert(2);
+        routes.frame(9, Stream::Data(vec![2]));
+        routes.reply(2, Ok(json!({"channel":9})));
+        reply_rx.recv().unwrap().unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        assert!(routes.install(9, tx));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Lost)));
+    }
+
+    #[test]
+    fn resolved_cancelled_openings_stop_tainting_new_streams() {
+        let (writer, frames) = mpsc::channel();
+        let mut routes = Routes { writer: Some(writer), ..Routes::default() };
+        for id in 1..=2 {
+            routes.opening.insert(id);
+            assert!(!routes.cancel_reservation(id));
+        }
+        routes.reply(2, Err(json!({"message":"failed"})));
+        routes.reply(1, Ok(json!({"channel":9})));
+        assert_eq!(read_frame(&mut frames.recv().unwrap().as_slice()).unwrap().0, 9);
+        assert!(routes.cancelled_openings.is_empty());
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        routes.replies.insert(3, reply_tx);
+        routes.opening.insert(3);
+        let baseline = routes.highest_channel;
+        routes.opening_baselines.insert(3, baseline);
+        routes.frame(10, Stream::Data(vec![42]));
+        routes.reply(3, Ok(json!({"channel":10})));
+        reply_rx.recv().unwrap().unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        assert!(!routes.install(10, tx));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Data(data)) if data == vec![42]));
+    }
+
+    #[test]
+    fn cancellation_taints_existing_frames_even_if_its_reply_arrives_first() {
+        let mut routes = Routes::default();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        routes.opening.extend([1, 2]);
+        routes.replies.insert(2, reply_tx);
+        routes.frame(10, Stream::Data(vec![42]));
+        routes.cancel_reservation(1);
+        routes.reply(1, Ok(json!({"channel":9})));
+        routes.reply(2, Ok(json!({"channel":10})));
+        reply_rx.recv().unwrap().unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        assert!(routes.install(10, tx));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Lost)));
+    }
+
+    #[test]
+    fn unanswered_cancelled_openings_close_connection_at_the_limit() {
+        let (core, _frames) = fixture_core(Value::Null);
+        {
+            let mut routes = core.routes.lock().unwrap();
+            for id in 1..CANCELLED_OPENINGS_LIMIT as u64 {
+                routes.opening.insert(id);
+                assert!(!routes.cancel_reservation(id));
+            }
+        }
+        // The next actual timed-out call shuts down the connection, and calls
+        // that were already in flight cannot grow the set after shutdown.
+        core.next_id.store(CANCELLED_OPENINGS_LIMIT as u64, Ordering::Relaxed);
+        assert!(core.call_inner("events.subscribe", json!({}), Duration::ZERO, true).is_err());
+        let mut routes = core.routes.lock().unwrap();
+        assert!(routes.closed);
+        assert_eq!(routes.cancelled_openings.len(), CANCELLED_OPENINGS_LIMIT);
+        routes.opening.insert(1000);
+        assert!(!routes.cancel_reservation(1000));
+        assert_eq!(routes.cancelled_openings.len(), CANCELLED_OPENINGS_LIMIT);
+        drop(routes);
+        assert!(core.call_inner("events.subscribe", json!({}), Duration::ZERO, true).is_err());
+    }
+
+    #[test]
+    fn synthetic_loss_and_cancel_close_remote_channels_once() {
+        let (writer, frames) = mpsc::channel();
+        let mut routes = Routes { writer: Some(writer), ..Routes::default() };
+        let (tx, rx) = mpsc::channel();
+        routes.replies.insert(1, tx);
+        routes.opening.insert(1);
+        routes.frame(9, Stream::Data(vec![0; SPECULATIVE_BYTES + 1]));
+        routes.reply(1, Ok(json!({"channel":9})));
+        rx.recv().unwrap().unwrap();
+        let (channel, kind, _) = read_frame(&mut frames.recv().unwrap().as_slice()).unwrap();
+        assert_eq!((channel, kind), (9, CLOSE));
+        routes.cancel_reservation(1);
+        assert!(frames.try_recv().is_err());
+
+        let (tx, _rx) = mpsc::channel();
+        routes.replies.insert(2, tx);
+        routes.opening.insert(2);
+        routes.replies.remove(&2);
+        routes.cancel_reservation(2);
+        routes.reply(2, Ok(json!({"channel":10})));
+        let (channel, kind, _) = read_frame(&mut frames.recv().unwrap().as_slice()).unwrap();
+        assert_eq!((channel, kind), (10, CLOSE));
+        assert!(routes.cancelled_openings.is_empty());
+    }
+
+    #[test]
+    fn post_reply_buffer_is_bounded_and_closes_on_overflow() {
+        let (writer, frames) = mpsc::channel();
+        let mut routes = Routes { writer: Some(writer), ..Routes::default() };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        routes.replies.insert(1, reply_tx);
+        routes.opening.insert(1);
+        routes.reply(1, Ok(json!({"channel":9})));
+        reply_rx.recv().unwrap().unwrap();
+        for _ in 0..=SPECULATIVE_FRAMES { routes.frame(9, Stream::Data(vec![])); }
+        routes.frame(9, Stream::Data(vec![1]));
+        let (channel, kind, _) = read_frame(&mut frames.recv().unwrap().as_slice()).unwrap();
+        assert_eq!((channel, kind), (9, CLOSE));
+        assert!(frames.try_recv().is_err());
+        let (tx, rx) = async_channel::unbounded();
+        assert!(routes.install(9, tx));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Lost)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn speculative_budget_is_reclaimed_when_a_reply_arrives() {
+        let mut routes = Routes::default();
+        let mut receivers = Vec::new();
+        for id in 1..=2 {
+            let (tx, rx) = mpsc::channel();
+            routes.replies.insert(id, tx);
+            routes.opening.insert(id);
+            receivers.push(rx);
+        }
+        routes.frame(9, Stream::Data(vec![0; SPECULATIVE_BYTES]));
+        routes.reply(1, Ok(json!({"channel":9})));
+        assert_eq!((routes.speculative_bytes, routes.speculative_frames), (0, 0));
+        routes.frame(10, Stream::Data(vec![1]));
+        assert!(!routes.speculative_lost);
+        assert_eq!((routes.speculative_bytes, routes.speculative_frames), (1, 1));
+    }
+
+    #[test]
+    fn detached_frames_are_discarded_and_reused_channel_gets_only_new_frames() {
+        let mut routes = Routes::default();
+        let (old_tx, old_rx) = async_channel::unbounded();
+        routes.streams.insert(9, old_tx);
+        routes.frame(9, Stream::Data(b"old".to_vec()));
+        assert!(matches!(old_rx.try_recv(), Ok(Stream::Data(data)) if data == b"old"));
+        routes.streams.remove(&9); // detach
+        for _ in 0..1000 { routes.frame(9, Stream::Data(vec![0; 1024])); }
+        routes.frame(9, Stream::Closed(Value::Null));
+        assert!(routes.early.is_empty());
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        routes.replies.insert(1, reply_tx);
+        routes.opening.insert(1);
+        routes.reply(1, Ok(json!({"channel":9})));
+        reply_rx.recv().unwrap().unwrap();
+        routes.frame(9, Stream::Data(b"new".to_vec()));
+        routes.frame(9, Stream::Closed(json!({"code":0})));
+        routes.frame(9, Stream::Data(b"late".to_vec()));
+        let (tx, rx) = async_channel::unbounded();
+        assert!(routes.install(9, tx));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Data(data)) if data == b"new"));
+        assert!(matches!(rx.try_recv(), Ok(Stream::Closed(_))));
+        assert!(rx.try_recv().is_err());
+        assert!(!routes.streams.contains_key(&9));
+        assert!(routes.early.is_empty());
+    }
+
+    #[test]
+    fn abandoned_opening_cannot_leave_a_reservation() {
+        let mut routes = Routes::default();
+        let (tx, rx) = mpsc::channel();
+        routes.replies.insert(1, tx);
+        routes.opening.insert(1);
+        routes.reply(1, Ok(json!({"channel":9})));
+        routes.frame(9, Stream::Data(vec![1]));
+        routes.cancel_reservation(1); // receive timed out while the reply won the lock
+        assert!(routes.early.is_empty());
+        assert!(routes.reservations.is_empty());
+        drop(rx);
+        let (tx, rx) = mpsc::channel();
+        routes.replies.insert(2, tx);
+        routes.opening.insert(2);
+        drop(rx);
+        routes.reply(2, Ok(json!({"channel":10})));
+        assert!(routes.early.is_empty());
+        assert!(routes.reservations.is_empty());
+    }
 
     #[test]
     fn machine_catalog_includes_empty_and_disconnected_machines_and_rejects_bad_lists() {
@@ -1491,6 +1973,41 @@ mod tests {
         let (_lost_tx, lost) = async_channel::bounded(1);
         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         (Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(child), lost }, frames)
+    }
+
+    #[test]
+    fn stream_openings_reject_out_of_range_channels_without_replacing_routes() {
+        for method in ["events.subscribe", "terminal.attach", "machine.exec_stream"] {
+            for channel in [u32::MAX as u64, u32::MAX as u64 + 2] {
+                let (core, frames) = fixture_core(Value::Null);
+                let (existing_tx, existing_rx) = async_channel::unbounded();
+                core.routes.lock().unwrap().streams.insert(1, existing_tx);
+                let routes = core.routes.clone();
+                let peer = std::thread::spawn(move || {
+                    let frame = frames.recv().unwrap();
+                    let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                    assert_eq!(request["method"], method);
+                    routes.lock().unwrap().reply(request["id"].as_u64().unwrap(), Ok(json!({"channel":channel})));
+                });
+                let opened = match method {
+                    "events.subscribe" => core.subscribe().map(|(channel, stream, _)| (channel, stream)),
+                    "terminal.attach" => core.attach("t1", 80, 24, json!({})).map(|a| (a.channel, a.stream)),
+                    "machine.exec_stream" => core.exec_stream(vec!["true".into()], None, None).map(|s| (s.channel, s.stream)),
+                    _ => unreachable!(),
+                };
+                peer.join().unwrap();
+                if channel <= u32::MAX as u64 {
+                    let (opened_channel, stream) = opened.ok().expect("maximum channel is valid");
+                    assert_eq!(opened_channel, u32::MAX);
+                    core.routes.lock().unwrap().frame(opened_channel, Stream::Data(vec![42]));
+                    assert!(matches!(stream.try_recv(), Ok(Stream::Data(bytes)) if bytes == [42]));
+                } else {
+                    assert!(opened.is_err(), "{method} accepted an out-of-range channel");
+                }
+                core.routes.lock().unwrap().frame(1, Stream::Data(vec![7]));
+                assert!(matches!(existing_rx.try_recv(), Ok(Stream::Data(bytes)) if bytes == [7]), "{method} replaced an existing route");
+            }
+        }
     }
 
     /// Answers the expected launches and returns the params they carried.

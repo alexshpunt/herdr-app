@@ -69,7 +69,7 @@ function Save-SmokeSwitchSnapshot([string]$name) {
     Save-Json "$name.json" $snapshot
 }
 
-function Wait-SmokeView([string]$view, [int]$Seconds=45) {
+function Wait-SmokeView([string]$view, [int]$Seconds=180) {
     Wait-For "real Pi in $view on the saved session" {
         $record = Smoke-Record
         if ($record.state -cne 'live' -or !$record.keep -or $record.pid -ne $script:smokeOwner) {
@@ -100,7 +100,7 @@ function Wait-SmokeRendered([string]$name, [string]$marker) {
         $png = (Invoke-RealPiGuest @('/usr/bin/wslpath','-u',(Join-Path $root "$name.png"))).Trim()
         $text = Invoke-RealPiGuest @('/usr/bin/tesseract',$png,'stdout','--psm','11')
         ($text -replace '\s+',' ') -ilike "*$marker*"
-    } 30
+    } 180
 }
 
 function Invoke-SmokeVerifier([string]$expect) {
@@ -174,37 +174,24 @@ function Invoke-Scenario {
     Wait-SmokeRendered 'smoke-tui-restart' 'Saved history marker'
     Smoke-Assert 'tui-history-after-app-restart' $true
 
-    $timings = [ordered]@{}
     Save-SmokeSwitchSnapshot 'smoke-before-gui'
-    $leg = [Diagnostics.Stopwatch]::StartNew()
     try {
         $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
         $gui = Wait-SmokeView 'gui-v2'
-        $timings.tuiRestartGuiViewSeconds = $leg.Elapsed.TotalSeconds
         Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
-        $timings.tuiRestartGuiRenderedSeconds = $leg.Elapsed.TotalSeconds
     } catch {
         Save-SmokeSwitchSnapshot 'smoke-gui-failed'
         throw
-    } finally {
-        $leg.Stop()
-        Save-Json 'smoke-switch-timings.json' $timings
     }
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
 
-    $leg = [Diagnostics.Stopwatch]::StartNew()
     try {
         $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
         $null = Wait-SmokeView 'tui'
-        $timings.tuiRestartReturnViewSeconds = $leg.Elapsed.TotalSeconds
         Wait-SmokeRendered 'smoke-tui-after-first-gui' 'Saved history marker'
-        $timings.tuiRestartReturnRenderedSeconds = $leg.Elapsed.TotalSeconds
     } catch {
         Save-SmokeSwitchSnapshot 'smoke-first-return-failed'
         throw
-    } finally {
-        $leg.Stop()
-        Save-Json 'smoke-switch-timings.json' $timings
     }
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
@@ -215,30 +202,13 @@ function Invoke-Scenario {
     $null = Wait-SmokeView 'gui-v2'
     Wait-SmokeRendered 'smoke-gui-restart' 'Saved history marker'
     Smoke-Assert 'gui-history-after-app-restart' $true
-    # Retain the GUI-restart measurements alongside the TUI-restart legs.
-    $leg = [Diagnostics.Stopwatch]::StartNew()
-    try {
-        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
-        $null = Wait-SmokeView 'tui'
-        $timings.tuiViewSeconds = $leg.Elapsed.TotalSeconds
-        Wait-SmokeRendered 'smoke-tui-after-restart' 'Saved history marker'
-        $timings.tuiRenderedSeconds = $leg.Elapsed.TotalSeconds
-    } finally {
-        $leg.Stop()
-        Save-Json 'smoke-switch-timings.json' $timings
-    }
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+    $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-after-restart' 'Saved history marker'
     Save-SmokeSwitchSnapshot 'smoke-after-return-tui'
-    $leg = [Diagnostics.Stopwatch]::StartNew()
-    try {
-        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
-        $null = Wait-SmokeView 'gui-v2'
-        $timings.guiViewSeconds = $leg.Elapsed.TotalSeconds
-        Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
-        $timings.guiRenderedSeconds = $leg.Elapsed.TotalSeconds
-    } finally {
-        $leg.Stop()
-        Save-Json 'smoke-switch-timings.json' $timings
-    }
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-reswitch' 'Saved history marker'
     Smoke-Assert 'gui-history-after-reswitch' $true
     Send-SmokePrompt
     Wait-SmokeRendered 'smoke-gui-reply' 'reply confirmed'

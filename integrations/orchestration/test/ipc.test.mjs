@@ -20,7 +20,34 @@ test('helper preserves known startup causes without leaking arbitrary error deta
     { outcome: 'unknown', stage: 'startup', reasonCode: 'transport' });
   assert.equal(handoffUnknown(new HandoffTransportError('secret token')).reasonCode, 'transport');
 });
-test('helper enables long handoff only when both the App and the live Pi support it', { skip: process.platform !== 'linux' }, async t => {
+test('a hung initial sampler ends as an unknown unavailable startup', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async () => {
+  const stages = [];
+  await assert.rejects(requestAgentMessage({ socket: 'unused', token: 'unused' },
+    { action: 'pane-rpc', pid: 7, session: 'saved' },
+    { handoffLiveness: true, sample: () => new Promise(() => {}), baselineTimeout: 20, onStage: stage => stages.push(stage) }),
+  error => error instanceof HandoffTransportError && error.reasonCode === 'unavailable');
+  assert.deepEqual(stages, ['sampling', 'waiting']);
+});
+
+test('stream helper sends heartbeat while the identity lookup is pending', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-heartbeat-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await writeFile(path.join(cwd, 'get'), 'setTimeout(() => process.stdout.write("{}"), 3200);\n');
+  const cli = fileURLToPath(new URL('../request.mjs', import.meta.url));
+  const child = spawn(process.execPath, [cli, 't1', '7', 'saved', process.execPath], { cwd });
+  t.after(() => child.kill());
+  const closed = once(child, 'close');
+  let output = '', errors = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { errors += chunk; });
+  child.stdin.end(JSON.stringify({ action: 'pane-rpc', resultVersion: 3, handoffLiveness: 1, handoffStream: 1 }));
+  assert.equal((await closed)[0], 0, errors);
+  const frames = output.trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(frames.filter(frame => frame.type === 'heartbeat' && frame.stage === 'identity').length >= 2);
+  assert.deepEqual(frames.at(-1), { outcome: 'unknown', stage: 'startup', reasonCode: 'identity-lost' });
+});
+
+test('helper enables long handoff only when both the App and the live Pi support it', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-capability-'));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   const socket = path.join(cwd, 'socket');
@@ -80,7 +107,7 @@ test('helper reports a sanitized startup transport cause without claiming the sw
   assert.doesNotMatch(stdout + stderr, /fixture-secret-token|absent-secret-socket/u);
 });
 
-test('supervisor reports a target process exit, not a generic transport failure', { skip: process.platform !== 'linux' }, async t => {
+test('supervisor reports a target process exit, not a generic transport failure', { skip: process.platform !== 'linux' && 'Linux/WSL-only process liveness' }, async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'herdr-handoff-exit-'));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   const socket = path.join(cwd, 'socket');

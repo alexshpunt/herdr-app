@@ -470,8 +470,69 @@ fn screen_mode(args: &Value) -> Result<Option<bool>, String> {
 pub(crate) fn supports_handoff_liveness(record: &Value) -> bool {
     current_pi(record) && pi_label(record).is_some_and(|label| label["handoffLiveness"] == 1)
 }
-/// A handoff can take arbitrarily long while its own startup watchdog reports
-/// activity. Unlike machine.exec, this stream has no total process deadline.
+const HANDOFF_HELPER_SILENCE: std::time::Duration = std::time::Duration::from_secs(10);
+const HANDOFF_LINE_LIMIT: usize = 128 * 1024;
+
+// Only complete protocol lines extend the deadline; partial output cannot keep a
+// broken helper alive. A final reply is definitive without waiting for process exit.
+fn read_handoff_stream(
+    stream: &async_channel::Receiver<crate::hc::Stream>,
+    silence: std::time::Duration,
+    mut credit: impl FnMut(usize),
+) -> Result<Value, String> {
+    use std::time::{Duration, Instant};
+    let mut deadline = Instant::now() + silence;
+    let mut pending = Vec::new();
+    let mut stage = "starting";
+    loop {
+        match stream.try_recv() {
+            Ok(crate::hc::Stream::Data(bytes)) => {
+                credit(bytes.len());
+                pending.extend_from_slice(&bytes);
+                while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                    if end > HANDOFF_LINE_LIMIT { return Err("Pi handoff transport: helper reply exceeds its bound".into()); }
+                    let line: Value = serde_json::from_slice(&pending[..end])
+                        .map_err(|_| "Pi handoff transport: invalid helper reply")?;
+                    pending.drain(..=end);
+                    if line.get("error").is_some() {
+                        return Err("Pi handoff transport: helper returned an error".into());
+                    }
+                    if line["type"] == "heartbeat" {
+                        stage = match line["stage"].as_str() {
+                            Some("starting") => "starting", Some("identity") => "identity",
+                            Some("sampling") => "sampling", Some("waiting") => "waiting",
+                            _ => return Err("Pi handoff transport: invalid heartbeat".into()),
+                        };
+                        deadline = Instant::now() + silence;
+                    } else {
+                        let valid = match line["outcome"].as_str() {
+                            Some("switching" | "failed" | "unknown") => true,
+                            Some("refused") => line["code"].as_str().is_some_and(|code| !code.is_empty()),
+                            Some("legacy-refused") => line["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
+                            _ => false,
+                        };
+                        if !valid {
+                            return Err("Pi handoff transport: invalid helper result".into());
+                        }
+                        return Ok(line);
+                    }
+                }
+                if pending.len() > HANDOFF_LINE_LIMIT { return Err("Pi handoff transport: helper reply exceeds its bound".into()); }
+            }
+            Ok(crate::hc::Stream::Closed(_)) => return Err("Pi handoff transport: helper exited without a reply".into()),
+            Ok(crate::hc::Stream::Lost) | Err(async_channel::TryRecvError::Closed) => return Err("Pi handoff transport: connection lost".into()),
+            Ok(crate::hc::Stream::InputRejected(_)) => return Err("Pi handoff transport: helper input rejected".into()),
+            Err(async_channel::TryRecvError::Empty) => {
+                if Instant::now() >= deadline {
+                    return Ok(json!({"outcome":"unknown", "stage":"startup", "reasonCode":"helper-silent", "seconds":10, "helperStage":stage}));
+                }
+                std::thread::sleep(Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())));
+            }
+        }
+    }
+}
+
+/// A handoff has no total deadline, but a silent helper cannot leave it pending forever.
 fn handoff_stream(core: &Core, params: &Value) -> Result<Value, String> {
     let argv: Vec<String> = serde_json::from_value(params["argv"].clone())
         .map_err(|_| "Pi handoff transport: invalid helper arguments")?;
@@ -481,30 +542,9 @@ fn handoff_stream(core: &Core, params: &Value) -> Result<Value, String> {
     let started = core.exec_stream(argv, None, params["on"].as_str())
         .map_err(|_| "Pi handoff transport: unable to start helper")?;
     let channel = started.channel;
-    // exec_params bounds input below the stream's initial 256 KiB credit.
-    for chunk in input.chunks(64 * 1024) {
-        core.input(channel, chunk);
-    }
+    for chunk in input.chunks(64 * 1024) { core.input(channel, chunk); }
     core.close_input(channel);
-    let mut output = Vec::new();
-    let answer = loop {
-        match started.stream.recv_blocking() {
-            Ok(crate::hc::Stream::Data(bytes)) => {
-                core.credit(channel, bytes.len());
-                if output.len() + bytes.len() > 128 * 1024 {
-                    break Err("Pi handoff transport: helper reply exceeds its bound".into());
-                }
-                output.extend_from_slice(&bytes);
-            }
-            Ok(crate::hc::Stream::Closed(reason)) if reason["code"] == 0 => {
-                break serde_json::from_slice::<Value>(&output)
-                    .map_err(|_| "Pi handoff transport: invalid helper reply".into());
-            }
-            Ok(crate::hc::Stream::Closed(_)) => break Err("Pi handoff transport: helper exited without a reply".into()),
-            Ok(crate::hc::Stream::Lost) | Err(_) => break Err("Pi handoff transport: connection lost".into()),
-            Ok(crate::hc::Stream::InputRejected(_)) => break Err("Pi handoff transport: helper input rejected".into()),
-        }
-    };
+    let answer = read_handoff_stream(&started.stream, HANDOFF_HELPER_SILENCE, |n| core.credit(channel, n));
     core.detach(channel);
     answer
 }
@@ -542,6 +582,11 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelop
     } else {
         None
     };
+    if handoff_liveness && core.supports("exec_stream") {
+        envelope["handoffStream"] = json!(1);
+    } else if let Some(fields) = envelope.as_object_mut() {
+        fields.remove("handoffStream");
+    }
     let mut params = exec_params(address, record, envelope, current_helper.as_deref())?;
     if handoff_liveness && core.supports("exec_stream") {
         return handoff_stream(core, &params);
@@ -997,12 +1042,64 @@ mod tests {
     #[test]
     fn handoff_stream_sends_input_then_reads_the_correlated_helper_result() {
         let response = json!({"outcome":"unknown", "stage":"startup", "reasonCode":"stalled", "seconds":10});
-        let (core, received) = crate::hc::test_exec_stream(response.to_string().into_bytes());
+        let (core, received) = crate::hc::test_exec_stream(format!("{{\"type\":\"heartbeat\",\"stage\":\"waiting\"}}\n{response}\n").into_bytes());
         let input = br#"{"action":"pane-rpc","resultVersion":3}"#;
         let params = json!({"argv":["node", "request.mjs"],
                             "input":base64::engine::general_purpose::STANDARD.encode(input)});
         assert_eq!(handoff_stream(&core, &params).unwrap(), response);
         assert_eq!(received.recv().unwrap(), input);
+    }
+
+    #[test]
+    fn handoff_stream_validates_final_results() {
+        use std::time::Duration;
+        for response in [json!({"error":"fixture"}), json!({"outcome":"switching","error":"fixture"}), json!({}), json!({"outcome":"unsupported"}), json!({"outcome":"refused"}), json!({"outcome":"refused","code":""}), json!({"outcome":"legacy-refused"})] {
+            let (send, receive) = async_channel::unbounded();
+            send.send_blocking(crate::hc::Stream::Data(format!("{response}\n").into_bytes())).unwrap();
+            assert!(read_handoff_stream(&receive, Duration::from_secs(1), |_| {}).is_err(), "accepted {response}");
+        }
+        for response in [json!({"outcome":"switching"}), json!({"outcome":"refused","code":"unavailable"}), json!({"outcome":"failed"}), json!({"outcome":"unknown"}), json!({"outcome":"legacy-refused","reason":"fixture"})] {
+            let (send, receive) = async_channel::unbounded();
+            send.send_blocking(crate::hc::Stream::Data(format!("{response}\n").into_bytes())).unwrap();
+            assert_eq!(read_handoff_stream(&receive, Duration::from_secs(1), |_| {}).unwrap(), response);
+        }
+    }
+
+    #[test]
+    fn handoff_stream_reads_queued_final_even_after_deadline() {
+        use std::time::Duration;
+        let (send, receive) = async_channel::unbounded();
+        send.send_blocking(crate::hc::Stream::Data(b"{\"outcome\":".to_vec())).unwrap();
+        send.send_blocking(crate::hc::Stream::Data(b"\"switching\"}\n".to_vec())).unwrap();
+        assert_eq!(read_handoff_stream(&receive, Duration::ZERO, |_| {}).unwrap(), json!({"outcome":"switching"}));
+    }
+
+    #[test]
+    fn handoff_stream_times_out_before_first_heartbeat_and_after_a_stage() {
+        use std::time::Duration;
+        let (send, receive) = async_channel::unbounded();
+        let result = read_handoff_stream(&receive, Duration::from_millis(30), |_| {}).unwrap();
+        assert_eq!(result, json!({"outcome":"unknown","stage":"startup","reasonCode":"helper-silent","seconds":10,"helperStage":"starting"}));
+        send.send_blocking(crate::hc::Stream::Data(b"{\"type\":\"heartbeat\",\"stage\":\"sampling\"}\n".to_vec())).unwrap();
+        let result = read_handoff_stream(&receive, Duration::from_millis(30), |_| {}).unwrap();
+        assert_eq!(result["helperStage"], "sampling");
+    }
+
+    #[test]
+    fn handoff_stream_accepts_split_lines_and_many_heartbeats_without_total_deadline() {
+        use std::time::Duration;
+        let (send, receive) = async_channel::unbounded();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..5 {
+                send.send_blocking(crate::hc::Stream::Data(b"{\"type\":\"heartbeat\",\"stage\":".to_vec())).unwrap();
+                send.send_blocking(crate::hc::Stream::Data(b"\"waiting\"}\n".to_vec())).unwrap();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            send.send_blocking(crate::hc::Stream::Data(b"{\"outcome\":\"switching\"}\n".to_vec())).unwrap();
+        });
+        let result = read_handoff_stream(&receive, Duration::from_millis(50), |_| {}).unwrap();
+        worker.join().unwrap();
+        assert_eq!(result, json!({"outcome":"switching"}));
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { sampleLinuxProcess, supervisePiHandoff } from './pi-watchdog.mjs';
+import { STARTUP_IDLE_MS, sampleLinuxProcess, supervisePiHandoff } from './pi-watchdog.mjs';
 
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
@@ -204,11 +204,22 @@ export class HandoffTransportError extends Error {
 }
 
 const handoffReason = state => ({ idle: 'stalled', reused: 'identity-lost', exited: 'exited', unavailable: 'unavailable' }[state] ?? 'transport');
-export async function requestAgentMessage({ socket, token }, request, { handoffLiveness = false } = {}) {
+export async function requestAgentMessage({ socket, token }, request, { handoffLiveness = false, onStage = () => {}, sample = sampleLinuxProcess, baselineTimeout = STARTUP_IDLE_MS } = {}) {
   // Only opt-in Linux handoffs have a process identity we can supervise.
   // Older peers and Windows retain their existing idle timeout.
-  const baseline = handoffLiveness && request.action === 'pane-rpc' && process.platform === 'linux'
-    ? await sampleLinuxProcess(request.pid) : undefined;
+  let baseline;
+  if (handoffLiveness && request.action === 'pane-rpc' && process.platform === 'linux') {
+    onStage('sampling');
+    let timer;
+    try {
+      baseline = await Promise.race([
+        sample(request.pid),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ state: 'unavailable' }), baselineTimeout); }),
+      ]);
+    } catch { baseline = { state: 'unavailable' }; }
+    finally { clearTimeout(timer); }
+  }
+  onStage('waiting');
   if (baseline && baseline.state !== 'live') throw new HandoffTransportError(handoffReason(baseline.state));
   const monitored = baseline?.state === 'live';
   const { handoffLiveness: _ignored, ...withoutLiveness } = request;
@@ -220,7 +231,7 @@ export async function requestAgentMessage({ socket, token }, request, { handoffL
     client.setEncoding('utf8');
     if (monitored) {
       watchdog = supervisePiHandoff({ baseline, now: () => performance.now(),
-        sample: () => sampleLinuxProcess(request.pid), onTimeout: reason => client.destroy(new HandoffTransportError(handoffReason(reason))) });
+        sample: () => sample(request.pid), onTimeout: reason => client.destroy(new HandoffTransportError(handoffReason(reason))) });
     } else client.setTimeout(timeout, () => client.destroy(unconfirmed()));
     client.once('close', () => { watchdog?.stop(); reject(unconfirmed()); });
     client.on('error', reject);
