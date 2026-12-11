@@ -203,7 +203,7 @@ class ReleaseCheckTests(unittest.TestCase):
             return run
         def resolve_commit(repo, ref):
             if repo == release.PLUGINS:
-                return plugins
+                return '9' * 40  # main advanced after the checked partial release
             if ref == 'master':
                 return self.masters[repo]
             return self.pair['core' if repo == release.CORE else 'app']['sha']

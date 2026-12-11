@@ -296,6 +296,7 @@ def promote(pair, work, dry_run=False, reuse_receipt=False):
     released_core = False
     for name, repo in repos.items():
         if pair[name]['sha'] == pair[name]['master']:
+            print(f'Already released {repo} master at {pair[name]["sha"]}', flush=True)
             continue
         try:
             url = f'https://github.com/{repo}.git'
@@ -325,7 +326,7 @@ def validate_receipt(receipt, pair, plugins):
     if receipt.get('sources') != {name: pair[name]['source'] for name in ('app', 'core')}:
         raise RuntimeError('receipt sources do not match the selected pair')
     if receipt.get('plugins') != plugins:
-        raise RuntimeError('receipt plugins do not match current main')
+        raise RuntimeError('receipt plugins do not match the checked set')
     result = receipt.get('smoke')
     if not isinstance(result, dict) or result.get('code') != 0 or result.get('scenario') != 'smoke':
         raise RuntimeError('receipt does not contain a passing smoke')
@@ -360,7 +361,9 @@ def main():
         if args.receipt and not isinstance(receipt, dict):
             raise RuntimeError('missing or invalid passing receipt')
         pair = resolve_pair(args.app, args.core, receipt)
-        plugins = commit(PLUGINS, 'main')
+        plugins = receipt.get('plugins') if receipt is not None else commit(PLUGINS, 'main')
+        if not isinstance(plugins, str) or not SHA.fullmatch(plugins):
+            raise RuntimeError('receipt plugins SHA is invalid')
         source = run('git', '-C', ROOT, 'rev-parse', 'HEAD')
         with tempfile.TemporaryDirectory(prefix='herdr-release-check-') as tmp:
             work = Path(tmp)
