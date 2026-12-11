@@ -85,7 +85,7 @@ function Check-LookReturn([string]$stamp) {
     $null = Wait-Font 'page' 'absent'
     $look = (Wait-Font 'entry').element
     Check "$stamp-focus" ($look.focused -eq $true)
-    Check "$stamp-settings-remains" ((Get-AppStatus).overlays.id -contains 'settings')
+    Check "$stamp-settings-remains" ((Get-AppStatus).overlays -contains 'frame-settings')
 }
 
 function Check-MenuAndResets([string]$stamp, [string]$hash) {
@@ -200,7 +200,7 @@ function Get-ToastTree {
 
 function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$hash) {
     $window = Get-StandWindow
-    $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](720 * $renderScale)}
+    $null = Invoke-AppDo 'window.resize' @{width=[int](1200 * $renderScale); height=[int](400 * $renderScale)}
     try {
         Open-Fonts
         Click-Font 'chat-more-line_height'
@@ -209,7 +209,10 @@ function Check-ToastHitTesting([string]$stamp, [double]$renderScale, [string]$ha
         $tree = Get-ToastTree
         if (!$tree.toast -or !$tree.undo -or !$tree.panel) { throw 'Toast hit-test controls are missing' }
         $target = @($tree.headers | Where-Object { $_.selected -ne $true -and $_.center.y -ge $tree.undo.center.y } | Sort-Object { $_.center.y }) | Select-Object -First 1
-        if (!$target) { throw 'No font row below the toast for the hit-test' }
+        if (!$target) {
+            Save-Json "$stamp-toast-hit-geometry.json" @{tree=$tree; window=(Get-StandWindow)}
+            throw 'No font row below the toast for the hit-test'
+        }
         $null = Invoke-AppDo 'ui.pointer' @{
             action='wheel'; unit='pixels'; x=$tree.panel.center.x; y=$tree.panel.center.y
             dy=($tree.undo.center.y - $target.center.y); settle_ms=0
