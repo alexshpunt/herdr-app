@@ -450,6 +450,8 @@ fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
         return;
     }
     let (exec, calls) = std::sync::mpsc::channel();
+    let diagnostic_reply = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let helper_diagnostic = diagnostic_reply.clone();
     let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
         Some("machine.exec") if request["params"]["argv"][1] == "--input-type=commonjs" => {
             let receipt = json!({"state":"ready", "path":"/fixture/extension", "revision":"a".repeat(64),
@@ -458,7 +460,13 @@ fn pane_view_toggle_modes(cx: &mut gpui::TestAppContext) {
         }
         Some("machine.exec") => {
             let _ = exec.send(request["params"].clone());
-            Ok(json!({"code":0, "stdout":STANDARD.encode(r#"{"outcome":"switching"}"#)}))
+            let response = if helper_diagnostic.load(std::sync::atomic::Ordering::SeqCst) {
+                json!({"outcome":"unknown", "stage":"handoff", "reasonCode":"internal",
+                    "handoffStage":"fence-commit", "untrusted":"secret-fixture"})
+            } else {
+                json!({"outcome":"switching"})
+            };
+            Ok(json!({"code":0, "stdout":STANDARD.encode(response.to_string())}))
         }
         _ => Ok(json!({})),
     });
@@ -559,14 +567,150 @@ export default class Probe extends View {
         .as_ref().and_then(serde_json::Value::as_str)
         .is_some_and(|command| command.starts_with("rpc-return:tui:")));
 
+    let (legacy_reply, legacy_result) = std::sync::mpsc::channel();
     view.update_in(cx, |this, window, cx| {
-        pi["pid"] = json!(19);
+        pi["pid"] = json!(17);
         pi.as_object_mut().unwrap().remove("rpcOwner");
-        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":19,
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
             "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
         this.observe_view_attempts(window, cx);
         assert!(!this.pane_view_attempts.contains_key("pane"), "the TUI destination finishes the switch");
 
+        let gui_option = this.pane_view_options("pane", cx).into_iter()
+            .find(|option| option["id"] == "gui-v2").unwrap();
+        assert_eq!(gui_option["available"], true, "the GUI v2 control must remain selectable after a return: {gui_option}");
+        // A capability published just after the return must not cause a false reload refusal.
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+        assert_eq!(result["outcome"], "switching", "{result}");
+        this.reply_to_pane_view(result, legacy_reply);
+        assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"));
+        assert!(calls.try_recv().is_err(), "do not contact Pi until its capability is published");
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":18,"contract":1}"#);
+        this.observe_view_attempts(window, cx);
+        assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"));
+        assert!(calls.try_recv().is_err(), "a capability from another PID must not start a handoff");
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
+        this.observe_view_attempts(window, cx);
+    });
+    cx.run_until_parked();
+    calls.try_recv().expect("the matching capability starts the handoff");
+    cx.executor().advance_clock(super::pane_view_attempt::TIMEOUT - std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        assert_eq!(this.pending_pane_view("pane"), Some("gui-v2"), "legacy timeout starts at dispatch, not while waiting for capability");
+    });
+    assert!(legacy_result.try_recv().is_err(), "the reply remains pending before the full dispatch interval");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let result = legacy_result.try_recv().expect("legacy handoff expires after the full dispatch interval");
+    assert_eq!(result["outcome"], "unknown", "{result}");
+    view.update(cx, |this, _| {
+        assert_eq!(this.pending_pane_view("pane"), None);
+    });
+    let (timeout_reply, timeout_result) = std::sync::mpsc::channel();
+    view.update_in(cx, |this, window, cx| {
+        // A second confirmed return without a capability is bounded, not an indefinite wait.
+        let mut gui_pi = pi.clone();
+        gui_pi["pid"] = json!(18);
+        gui_pi["rpcOwner"] = json!(17);
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "labels":{"herdr.pi":gui_pi.to_string(), "herdr.rpc":json!({"version":1,"owner":17,"pid":18,
+                "session":"chat","socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string(), "herdr.view":"gui-v2"}}));
+        this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+            exact: false, followup_id: None, person: false,
+        }, window, cx).unwrap();
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+        this.observe_view_attempts(window, cx);
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+        assert_eq!(result["outcome"], "switching", "{result}");
+        this.reply_to_pane_view(result, timeout_reply);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(1999));
+    cx.run_until_parked();
+    assert!(timeout_result.try_recv().is_err(), "the request remains pending inside the window");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    let result = timeout_result.try_recv().expect("the request settles at the bound");
+    assert_eq!(result["outcome"], "refused", "{result}");
+    assert_eq!(result["code"], "capability-wait", "{result}");
+    assert_eq!(result["reason"], "Stereo View did not confirm it is ready after returning to TUI. Try again.");
+    assert!(calls.try_recv().is_err(), "a missing capability must never dispatch a handoff");
+
+    for change in ["process", "pane"] {
+        let (reply, result) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            let mut gui_pi = pi.clone();
+            gui_pi["pid"] = json!(18);
+            gui_pi["rpcOwner"] = json!(17);
+            this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+                "labels":{"herdr.pi":gui_pi.to_string(), "herdr.rpc":json!({"version":1,"owner":17,"pid":18,
+                    "session":"chat","socket":"/tmp/pi-rpc-preview-abc123/s"}).to_string(), "herdr.view":"gui-v2"}}));
+            this.begin_view_attempt("pane", "t1", "tui", super::pane_view_attempt::Correlation {
+                exact: false, followup_id: None, person: false,
+            }, window, cx).unwrap();
+            this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+                "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.view":"tui"}}));
+            this.observe_view_attempts(window, cx);
+            let pending = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+            assert_eq!(pending["outcome"], "switching", "{pending}");
+            this.reply_to_pane_view(pending, reply);
+            match change {
+                "process" => this.live.get_mut("t1").unwrap()["pid"] = json!(19),
+                "pane" => { this.swapped.insert("pane".into(), "t2".into()); }
+                _ => unreachable!(),
+            }
+            this.observe_view_attempts(window, cx);
+        });
+        let result = result.try_recv().expect("identity change settles the wait");
+        assert_eq!(result["outcome"], "refused", "{change}: {result}");
+        assert_eq!(result["code"], "capability-wait-identity", "{change}: {result}");
+        assert_eq!(result["reason"], "Pi’s process, session, connection or pane changed while waiting for Stereo View. Try again.", "{change}: {result}");
+        assert!(calls.try_recv().is_err(), "identity change must never dispatch a handoff");
+        view.update(cx, |this, _| { this.swapped.remove("pane"); });
+    }
+
+    // Exercise the helper's actual IPC reply through the command result and log.
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let output = captured.clone();
+    let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
+        .with_writer(move || LogWriter(output.clone())).finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    diagnostic_reply.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (reply, result) = std::sync::mpsc::channel();
+    view.update_in(cx, |this, window, cx| {
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(),
+                "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string(), "herdr.view":"tui"}}));
+        let pending = this.run_as("pane.view", json!({"pane":"pane", "view":"gui-v2"}), false, window, cx);
+        assert_eq!(pending["outcome"], "switching", "{pending}");
+        this.reply_to_pane_view(pending, reply);
+    });
+    cx.run_until_parked();
+    let result = result.try_recv().expect("helper diagnostic completes the command");
+    assert_eq!(result["outcome"], "unknown", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(reason.contains("fence-commit") && !reason.contains("secret-fixture"), "{result}");
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("fence-commit") && !log.contains("secret-fixture"), "{log}");
+    drop(guard);
+    diagnostic_reply.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    view.update_in(cx, |this, window, cx| {
         // A Pi without Stereo uses the per-pane legacy toggle, not the upgrade refusal.
         let default = this.person.default_pane_view;
         let without_stereo = json!({"version":1,"pid":19,"session":"chat"});
