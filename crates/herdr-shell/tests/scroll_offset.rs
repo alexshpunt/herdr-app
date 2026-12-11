@@ -3,6 +3,56 @@ use herdr_shell::{HostModule, HostValue, ShellRoot, ShellRuntime, policy::Policy
 use std::{cell::RefCell, ops::Deref, rc::Rc};
 
 struct Mounted(gpui::Entity<ShellRoot>);
+fn scroll_offset_is_painted_without_notify(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+import { note } from "fixture";
+export default class extends View {
+  init(_, cx) { this.scroll = ScrollHandle.new(); this.focus = cx.focus_handle(); this.focus.focus(); }
+  render() {
+    return div().w(100).h(100).overflow_x_scroll().overflow_y_scroll().track_scroll(this.scroll)
+      .track_focus(this.focus).on_key_down((e) => {
+        if (e.key === "s") this.scroll.set_offset({ x: 35, y: 45 });
+      }).on_scroll_change((e) => note(e.offset.x, e.offset.y))
+      .child(div().w(200).h(250).flex_none());
+  }
+}"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.js"), source).unwrap();
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    herdr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |args| {
+                calls.borrow_mut().push((args.number(0)?, args.number(1)?));
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window =
+        cx.add_window(|window, cx| Mounted(runtime.try_load(dir.path(), window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    for _ in 0..4 {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.simulate_keystrokes("n");
+    }
+    assert_eq!(&*notes.borrow(), &[(0., 0.)]);
+    visual.simulate_keystrokes("s");
+    for _ in 0..4 {
+        visual.simulate_keystrokes("n");
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert_eq!(
+        &*notes.borrow(),
+        &[(0., 0.), (35., 45.)],
+        "scroll change must reach the painted frame without cx.notify"
+    );
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
 impl Render for Mounted {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         self.0.clone()
@@ -17,6 +67,7 @@ fn plain_scroll_position_obeys_layout_and_scale(cx: &mut TestAppContext) {
     }
     herdr_shell::set_pixel_scale(1.0);
     disabled_axis(cx);
+    scroll_offset_is_painted_without_notify(cx);
 }
 
 fn set_and_clamp_position(cx: &mut TestAppContext) {
@@ -87,17 +138,7 @@ export default class extends View {
         visual.run_until_parked();
     };
     frame(&mut visual);
-    let state = visual.cx.read(|cx| cx.debug_state());
-    assert_eq!(
-        state["windows"][0]["frame"]["dirty"], false,
-        "window should be idle before set_offset"
-    );
     visual.simulate_keystrokes("1");
-    let state = visual.cx.read(|cx| cx.debug_state());
-    assert_eq!(
-        state["windows"][0]["frame"]["dirty"], true,
-        "set_offset must request a redraw without cx.notify"
-    );
     frame(&mut visual);
     visual.simulate_keystrokes("r");
     visual.simulate_keystrokes("4");
