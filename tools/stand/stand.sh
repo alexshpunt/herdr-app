@@ -242,6 +242,7 @@ cleanup() {
 
 run_private() {
     local scratch status=0 child interrupted=0 monitor_was_set=0
+    # The native worker sets TMPDIR to its job scratch outside the source tree.
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
     export RUN_CONSOLE_DIR=$scratch
     # A separate process group lets a timeout reach both Bash and its current
