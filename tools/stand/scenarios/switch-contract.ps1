@@ -141,9 +141,18 @@ function Capture-NoticeMatrix {
 function Invoke-Scenario {
     if (!$Id.EndsWith('-old')) {
         & $script:RunSwitchSmoke
-        $record = Get-Content -Raw (Join-Path $root 'smoke-pi-record.json') | ConvertFrom-Json
-        $capability = $record.labels.'herdr.stereo.switch' | ConvertFrom-Json
-        Smoke-Assert 'current-pi-published-switch-contract' ($capability.pid -eq $record.pid -and $capability.contract -eq 1)
+        # The startup record is diagnostic evidence, not a live view: the label may arrive later.
+        $null = Wait-For 'current Pi switch contract' {
+            $record = Smoke-Record
+            if ($record.state -cne 'live' -or $record.pid -ne $script:smokeOwner) {
+                throw 'The original Pi terminal changed or stopped'
+            }
+            $label = $record.labels.'herdr.stereo.switch'
+            if (!$label) { return }
+            $capability = $label | ConvertFrom-Json
+            if ($capability.pid -eq $record.pid -and $capability.contract -eq 1) { return $true }
+        } 15
+        Smoke-Assert 'current-pi-published-switch-contract' $true
         return
     }
 
