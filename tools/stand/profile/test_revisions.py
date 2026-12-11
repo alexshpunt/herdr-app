@@ -43,7 +43,6 @@ class ScenarioDiscoveryContract(unittest.TestCase):
             root = Path(directory)
             _ = shutil.copyfile(source / 'stand.sh', root / 'stand.sh')
             (root / 'profile').mkdir()
-            _ = shutil.copyfile(source / 'profile' / 'redact.py', root / 'profile' / 'redact.py')
             scenarios = root / 'scenarios'
             scenarios.mkdir()
             (scenarios / 'custom-example.ps1').write_text('', encoding='ascii')

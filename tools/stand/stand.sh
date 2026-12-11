@@ -217,7 +217,7 @@ cleanup() {
     python3 "$src/profile/result.py" "$RUN_RESULTS/$run.result.json" \
         "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
     if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
-        local stage="$wslhome/runs/run-$run/text-evidence" output="$PI_NATIVE_RESULT_DIR/stand" f
+        local stage="$PI_NATIVE_RESULT_DIR/stand" f
         local state_wsl="$wslhome/runs/run-$run/home/.local/state/herdr-core/$run"
         local state_win="$RUN_RESULTS/run-$run/profile/localappdata/herdr-core/$run"
         mkdir -p -- "$stage"
@@ -231,18 +231,10 @@ cleanup() {
             "$wslhome/runs/run-$run/provider.log"; do
             [[ ! -f $f ]] || cp -- "$f" "$stage/"
         done
-        # The runner also records this script's streams. Capture them privately
-        # and sanitize them together with the other artifacts, not after export.
         cp -- "$RUN_CONSOLE_DIR/stdout.log" "$stage/stand.stdout.log"
         cp -- "$RUN_CONSOLE_DIR/stderr.log" "$stage/stand.stderr.log"
         cp -- "$RUN_RESULTS/$run.result.json" "$stage/result.json"
-        # Never put raw text in the result archive, including when redaction fails.
-        if python3 "$src/profile/redact.py" "$stage" "$output" --secrets "$RUN_RESULTS/run-$run/.stand-routing-secrets"; then
-            for f in "$RUN_RESULTS/run-$run"/*.png; do [[ ! -f $f ]] || cp -- "$f" "$output/"; done
-        else
-            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
-            status=98
-        fi
+        for f in "$RUN_RESULTS/run-$run"/*.png; do [[ ! -f $f ]] || cp -- "$f" "$stage/"; done
     fi
     printf 'stand run %s cleared (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"
     exit "$status"
@@ -250,6 +242,7 @@ cleanup() {
 
 run_private() {
     local scratch status=0 child interrupted=0 monitor_was_set=0
+    # The native worker sets TMPDIR to its job scratch outside the source tree.
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
     export RUN_CONSOLE_DIR=$scratch
     # A separate process group lets a timeout reach both Bash and its current
@@ -269,20 +262,14 @@ run_private() {
     trap - TERM INT
     (( monitor_was_set )) || set +m
 
-    # Before cmd_run has installed its cleanup trap, there is no evidence stage.
-    # Sanitize the captured streams separately and publish only on success.
+    # Before cmd_run installs its cleanup trap, retain its streams here.
     if [[ ! -f $scratch/cleanup-started ]]; then
-        if python3 "$src/profile/redact.py" "$scratch" "$scratch/sanitized"; then
-            if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
-                mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
-                cp -- "$scratch/sanitized/stdout.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stdout.log"
-                cp -- "$scratch/sanitized/stderr.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stderr.log"
-            fi
-            cat -- "$scratch/sanitized/stderr.log" >&2
-        else
-            echo 'stand: could not sanitize diagnostics; no raw text exported' >&2
-            status=98
+        if [[ -n ${PI_NATIVE_RESULT_DIR:-} ]]; then
+            mkdir -p -- "$PI_NATIVE_RESULT_DIR/stand"
+            cp -- "$scratch/stdout.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stdout.log"
+            cp -- "$scratch/stderr.log" "$PI_NATIVE_RESULT_DIR/stand/stand.stderr.log"
         fi
+        cat -- "$scratch/stderr.log" >&2
     fi
     rm -rf -- "$scratch"
     printf 'stand run finished with exit %s\n' "$status"
