@@ -23,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
 RUNNER = Path(os.environ.get('HERDR_NATIVE_RUNNER', HOME / 'dev/native-runner/scripts'))
 SHA = re.compile(r'^[0-9a-f]{40}$')
+DEFECT = re.compile(r'^LPT-[0-9]+$')
+# Machine-wide, outside any worktree: every agent on this laptop shares one ledger.
+LEDGER = HOME / '.local/state/herdr-release-check/runs.jsonl'
+CHECK = 'smoke'
 
 
 def run(*command, cwd=None):
@@ -196,7 +200,7 @@ def artifact_args(directory, destination):
     return args
 
 
-def smoke(pair, plugins_sha, source_revision, evidence, work, pierdr, packages):
+def smoke(pair, plugins_sha, source_revision, evidence, work, pierdr, packages, defect=None):
     if 'STAND_STEREO_REVISION' in os.environ:
         raise RuntimeError('STAND_STEREO_REVISION must not be set for release smoke')
     scratch = work / 'fetch-builds'
@@ -225,6 +229,9 @@ def smoke(pair, plugins_sha, source_revision, evidence, work, pierdr, packages):
             'node', str(RUNNER / 'native-check.mjs'), '--owner', 'release-check', '--task', 'release-check',
             '--source', str(ROOT), '--revision', source_revision,
             '--path', 'tools/stand', '--path', 'defaults/frame/settings', '--results', str(evidence)]
+    if defect:
+        # native-check has the same gate and takes the same flag.
+        args += ['--defect', defect]
     for source, dest in zip(builds, ['build/app', 'build/core-windows', 'build/core-linux']):
         args += artifact_args(source, dest)
     args += artifact_args(bundles, 'build/bundles')
@@ -329,6 +336,54 @@ def promote(pair, work, dry_run=False, reuse_receipt=False):
         print(f'Promoted {repo} master to {pair[name]["sha"]}', flush=True)
 
 
+def run_identity(pair, plugins):
+    """What a run checked: a SHA per side, or the release tag and archive hashes for a published release."""
+    def side(entry):
+        source = entry['source']
+        if source['kind'] == 'release':
+            return {'tag': source['tag'], 'hashes': source['hashes']}
+        return entry['sha']
+    return {'app': side(pair['app']), 'core': side(pair['core']), 'plugins': plugins}
+
+
+def read_ledger():
+    try:
+        lines = LEDGER.read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue  # a torn line must not disable the gate
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def refuse_repeat_failure(identity, defect):
+    """A failed check is diagnosed from its evidence, not rerun; only a named infrastructure defect repeats it."""
+    failed = [r for r in read_ledger()
+              if r.get('check') == CHECK and r.get('identity') == identity and r.get('result') == 'fail']
+    if failed and not defect:
+        last = failed[-1]
+        raise RuntimeError(
+            f'the same {CHECK} check on the same App, Core and plugins already failed ({last.get("time")}); '
+            f'its evidence: {last.get("evidence")}\n'
+            'Diagnose that evidence instead of rerunning. A code fix gives a new SHA and runs without a flag. '
+            'If the cause is infrastructure, file an issue and rerun with --defect LPT-<number>.')
+
+
+def record_run(identity, result, evidence, defect):
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    record = {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'check': CHECK, 'identity': identity,
+              'result': result, 'exit_code': 0 if result == 'pass' else 1, 'evidence': str(evidence),
+              'defect': defect}
+    with LEDGER.open('a', encoding='utf-8') as ledger:
+        ledger.write(json.dumps(record) + '\n')
+
+
 def validate_receipt(receipt, pair, plugins):
     if not isinstance(receipt, dict):
         raise RuntimeError('missing or invalid passing receipt')
@@ -357,6 +412,8 @@ def main():
     p.add_argument('--results', type=Path, help='new evidence directory outside a Git repository')
     p.add_argument('--receipt', type=Path, help='reuse an existing passing release-result.json with --promote')
     p.add_argument('--dry-run', action='store_true', help='check promotion eligibility without pushing (requires --promote)')
+    p.add_argument('--defect', metavar='LPT-N', help='run although the same check on the same App, Core and plugins failed before: '
+                   'the cause was found in its evidence and is an infrastructure defect tracked by this issue')
     p.add_argument('--pierdr', type=Path, default=HOME / 'dev/pierdr')
     p.add_argument('--packages', type=Path, default=HOME / 'dev/pi')
     args = p.parse_args()
@@ -368,6 +425,10 @@ def main():
         p.error('--receipt requires --promote')
     if not args.receipt and not args.results:
         p.error('--results is required when running the smoke')
+    if args.defect is not None and not DEFECT.fullmatch(args.defect):
+        p.error('--defect must be an issue ID of the form LPT-<number>')
+    if args.defect and args.receipt:
+        p.error('--defect applies to a smoke run, not to --receipt')
     try:
         receipt = json.loads(args.receipt.read_text(encoding='utf-8')) if args.receipt else None
         if args.receipt and not isinstance(receipt, dict):
@@ -376,13 +437,24 @@ def main():
         plugins = receipt.get('plugins') if receipt is not None else commit(PLUGINS, 'main')
         if not isinstance(plugins, str) or not SHA.fullmatch(plugins):
             raise RuntimeError('receipt plugins SHA is invalid')
+        identity = run_identity(pair, plugins)
+        if not args.receipt:
+            refuse_repeat_failure(identity, args.defect)  # before any fetch or ZinPC job
         source = run('git', '-C', ROOT, 'rev-parse', 'HEAD')
         with tempfile.TemporaryDirectory(prefix='herdr-release-check-') as tmp:
             work = Path(tmp)
             if not args.receipt:
                 evidence = args.results.resolve()
                 evidence.parent.mkdir(parents=True, exist_ok=True)
-                result = smoke(pair, plugins, source, evidence, work, args.pierdr, args.packages)
+                try:
+                    result = smoke(pair, plugins, source, evidence, work, args.pierdr, args.packages, args.defect)
+                except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+                    try:
+                        record_run(identity, 'fail', evidence, args.defect)
+                    except OSError as exc:
+                        print(f'release-check: could not record the failed run: {exc}', file=sys.stderr)
+                    raise
+                record_run(identity, 'pass', evidence, args.defect)
                 receipt = {'app': pair['app']['sha'], 'core': pair['core']['sha'], 'plugins': plugins,
                            'standSource': source, 'sources': {k: v['source'] for k, v in pair.items()},
                            'smoke': result, 'timestamp': int(time.time())}
