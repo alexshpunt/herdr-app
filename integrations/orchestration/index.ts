@@ -47,7 +47,9 @@ export function installHeadlessGate(pi: ExtensionAPI, headless: () => boolean): 
     if (kept.length !== active.length) pi.setActiveTools(kept);
   };
   // Other extensions activate their tools at session start, and tool_search can add more later.
-  for (const event of ['session_start', 'before_agent_start', 'turn_start'] as const) pi.on(event, strip);
+  pi.on('session_start', strip);
+  pi.on('before_agent_start', strip);
+  pi.on('turn_start', strip);
   pi.on('tool_call', event => {
     if (headless() && reachesUser(event.toolName)) {
       return { block: true, reason: `${event.toolName} is not available: this agent is headless and cannot reach the user. Report to the agent that started you instead.` };
