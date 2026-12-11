@@ -50,6 +50,9 @@ function Initialize-Fixture {
     $envMap.PI_OFFLINE = '1'
     $envMap.HERDR_CORE_DIRS = Split-Path -Parent $core
     $envMap.HC_BIN = $core
+    # A published App checks GitHub releases and replaces the staged Core with the latest release. A release server
+    # that refuses connections turns that check off without changing the App: the checked pair stays the pair that runs.
+    $envMap.HERDR_RELEASES_URL = 'http://127.0.0.1:9'
     $envMap.PI_CODING_AGENT_DIR = Join-Path $root 'profile/agent'
     $envMap.HERDR_USAGE_SOURCE = 'windows'
     if ($AppLog) { $envMap.HERDR_APP_LOG = $AppLog }

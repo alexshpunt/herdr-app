@@ -2,7 +2,7 @@
 
 `release-check.py` checks an App/Core pair on the stand. At least one of `--app` and `--core` must specify a full, lowercase commit SHA. An explicit SHA is a candidate: it must be on `develop`, fast-forward from `master`, and have successful exact-SHA push CI; the smoke uses verified `fetch-build` CI artifacts. An omitted option means the latest published GitHub release, not `master` or its CI artifact. The release manifest supplies archive hashes, which are verified before staging. Core needs both Windows and Linux release archives; App needs Windows. The receipt records the release tag, version, commit and hashes, and the stand receives normalized scratch manifests with release identity rather than a fictitious CI run.
 
-The smoke uses plugins `main`. The stand implementation comes from the current checkout's committed `HEAD`; orchestration sources come from the selected App commit. The controller needs `gh`, the native runner, the pinned Pi/package checkouts, and the clanker credential helper. No credentials are sent to the worker.
+The smoke uses plugins `main`. The stand's App cannot update itself or replace the staged Core: its release server is unreachable. After the run, the Windows and Linux Core files left in place must match the staged candidate's SHA-256, or the check fails. The stand implementation comes from the current checkout's committed `HEAD`; orchestration sources come from the selected App commit. The controller needs `gh`, the native runner, the pinned Pi/package checkouts, and the clanker credential helper. No credentials are sent to the worker.
 
 Run a check (results must be a new directory outside a Git checkout):
 

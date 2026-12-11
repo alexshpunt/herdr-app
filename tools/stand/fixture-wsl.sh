@@ -28,7 +28,8 @@ case $mode in
         ;;
     identity)
         version=$("$core" --version)
-        jq --arg version "$version" '{commit, run_id, release, version:$version}' "$root/core/manifest.json"
+        sha256=$(sha256sum -- "$core" | cut -d ' ' -f 1)
+        jq --arg version "$version" --arg sha256 "$sha256" '{commit, run_id, release, version:$version, sha256:$sha256}' "$root/core/manifest.json"
         ;;
     connect) exec "$core" connect ;;
     set-state)
