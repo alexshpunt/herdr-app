@@ -5,30 +5,10 @@
 
 $utf8 = New-Object Text.UTF8Encoding($false)
 
-$script:standSecrets = @{}
-$script:standSecretPattern = '(?i)(\\*"(?:[a-z0-9_.-]*token|password|secret|credential|api[_-]?key)\\*"\s*:\s*\\*")([^"\\]*)(?=\\*")'
-
 function Read-Json([string]$path) { [IO.File]::ReadAllText($path) | ConvertFrom-Json }
-
-# Keep the routing secrets separately in per-run scratch so their bare values can
-# also be removed from captured process output at export. Never export this file.
-function Remember-StandSecrets([string]$text) {
-    foreach ($match in [regex]::Matches($text, $script:standSecretPattern)) {
-        $secret = $match.Groups[2].Value
-        if ($secret.Length -lt 8 -or $secret -eq '[redacted]' -or $script:standSecrets.ContainsKey($secret)) { continue }
-        $script:standSecrets[$secret] = $true
-        [IO.File]::AppendAllText((Join-Path $root '.stand-routing-secrets'), $secret + "`n", $utf8)
-    }
-}
 
 function Save-Json([string]$path, $value) {
     $text = $value | ConvertTo-Json -Depth 50
-    # Subdirectories are live fixture inputs; only top-level files are evidence.
-    if ($path -notmatch '[/\\]') {
-        Remember-StandSecrets $text
-        foreach ($secret in $script:standSecrets.Keys) { $text = $text.Replace($secret, '[redacted]') }
-        $text = [regex]::Replace($text, $script:standSecretPattern, '${1}[redacted]')
-    }
     [IO.File]::WriteAllText((Join-Path $root $path), $text, $utf8)
 }
 
