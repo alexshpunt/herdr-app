@@ -30,7 +30,7 @@ async function fixture(work) {
 test('installs every embedded runtime file with its exact source', () => fixture(async root => {
   // A file name starts with a letter; `"-e"` in front of another include_str! is a program argument.
   const runtime = await Promise.all([...source.matchAll(/"([A-Za-z][\w.-]*)",\s*include_str!\("([^"\n]+)"\)/g)].map(async ([, name, relative]) => [name, await readFile(path.resolve(here, '../src', relative), 'utf8')]));
-  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'fallback-bash-env.sh', 'fallback-shell.sh', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'login-exec.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'rpc-owner.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
+  assert.deepEqual(runtime.map(([name]) => name).sort(), ['client.mjs', 'fallback-bash-env.sh', 'fallback-shell.sh', 'index.ts', 'inspect.mjs', 'interrupted-turn.mjs', 'ipc.mjs', 'launch-shell.sh', 'login-exec.sh', 'orchestration.mjs', 'ownership.mjs', 'package.json', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'pending.mjs', 'pi-watchdog.mjs', 'recovery-record.mjs', 'recovery.mjs', 'request.mjs', 'resume.mjs', 'rpc-owner.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs']);
   const result = run(root, runtime);
   assert.equal(result.status, 0, result.stderr);
   for (const [name, content] of runtime) assert.equal(await readFile(path.join(snapshot(root, result.receipt), name), 'utf8'), content);

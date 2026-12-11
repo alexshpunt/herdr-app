@@ -404,7 +404,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       const available = ctx.scopedModels.length ? ctx.scopedModels.map(item => item.model) : ctx.modelRegistry.getAvailable();
       const models = [...new Map(available.map(model => [`${model.provider}/${model.id}`, { id: `${model.provider}/${model.id}`, name: model.name }])).values()];
       const hc = client.hc;
-      const route = ipc ? { inspect: 1, deadline: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
+      const route = ipc ? { inspect: 1, deadline: 1, handoffLiveness: 1, socket: ipc.socket, token: ipc.token, node: process.execPath, request: fileURLToPath(new URL('./request.mjs', import.meta.url)), hc } : {};
       const receiver = ipc && ownershipReceiver();
       const ownership = receiver ? { ownershipEvents: 1, ...(receiver.root === 1 ? { ownershipRoot: 1 } : {}) } : {};
       const naming = ipc && typeof pi.setSessionName === 'function'
@@ -583,7 +583,8 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         if (switchingPane()) throw new Error('Pi is switching view modes; inspect it again before sending.');
         pi.sendUserMessage(message, { deliverAs: 'followUp' });
       } : undefined,
-      handoff: async (disconnected: () => boolean, attempt?: string) => {
+      handoff: async (disconnected: () => boolean, attempt: string | undefined, setStage: (stage: string) => void) => {
+        setStage('owner');
         const owner = await currentClient.owner();
         currentSession();
         if (owner.pid !== process.pid) throw new PaneHandoffRefusal('unavailable');
@@ -603,22 +604,33 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
           if (ctx.mode === 'tui' && owner.labels?.['herdr.rpc.error']) {
             await currentClient.labels({ 'herdr.rpc.error': '' }).catch(() => { /* Keep this attempt's own result. */ });
           }
+          setStage('readiness');
           await waitForPaneHandoff(pi, check);
+          setStage('fence-prepare');
           fence = paneInputFence(ctx.ui);
           await fence.prepare();
+          setStage('readiness');
           const { stereo, ...plan } = check();
+          setStage('stereo-stage');
           const staged = stereo({ ...plan, ...(attempt && { attempt }) }, getAgentDir(), currentClient.hc, before, fence.nonce);
+          setStage('fence-commit');
           await fence.commit(staged.recover);
+          setStage('readiness');
           check();
+          setStage('shutdown');
           process.once('exit', code => { if (code === 0) staged.start(); });
           ctx.shutdown();
         } catch (error) {
           try { await fence?.cancel(); }
-          catch { throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error }); }
+          catch {
+            setStage('cleanup');
+            throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error });
+          }
           finally { handoffReserved = false; }
           throw error;
         } finally {
-          fence?.close();
+          try { fence?.close(); }
+          catch (error) { setStage('cleanup'); throw error; }
         }
       },
       report: (value: unknown) => report(ctx, value),

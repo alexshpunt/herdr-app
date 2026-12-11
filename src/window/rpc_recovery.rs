@@ -3,6 +3,7 @@
 use super::*;
 
 const HANDOFF_WAIT: Duration = Duration::from_secs(8);
+const RETURN_CONFIRMATION_WAIT: Duration = Duration::from_secs(30);
 const RETURN_WAIT: Duration = Duration::from_secs(16);
 mod ui;
 
@@ -580,6 +581,7 @@ impl AppWindow {
         mode: &'static str,
         recover: bool,
         id: Option<String>,
+        person: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -652,6 +654,7 @@ impl AppWindow {
             pane_view_attempt::Correlation {
                 exact: version == Some(3),
                 followup_id: id,
+                person,
             },
             window,
             cx,
@@ -693,11 +696,9 @@ impl AppWindow {
                 self.close_rpc_overlay(true, window, cx);
             }
         }
-        let deadline = match (mode, version) {
-            (_, Some(3)) => pane_view_attempt::TIMEOUT,
-            ("tui", Some(2)) => HANDOFF_WAIT,
-            _ => return,
-        };
+        if version != Some(3) && !(mode == "tui" && version == Some(2)) {
+            return;
+        }
         self.rpc_recovery.insert(
             pane.clone(),
             Recovery {
@@ -709,7 +710,14 @@ impl AppWindow {
                 },
             },
         );
-        self.watch_rpc_handoff(pane, target, id, deadline, version == Some(2), window, cx);
+        // Returning to the kept TUI does not transfer history, so it has a
+        // bounded renderer-confirmation stage even for arbitrarily large sessions.
+        let timeout = if version == Some(2) {
+            HANDOFF_WAIT
+        } else {
+            RETURN_CONFIRMATION_WAIT
+        };
+        self.watch_rpc_handoff(pane, target, id, timeout, version == Some(2), window, cx);
     }
 
     pub(super) fn clear_failed_rpc_handoff(&mut self, pane: &str, id: &str) {
@@ -745,7 +753,22 @@ impl AppWindow {
                     return;
                 }
                 let attempt = attempt.clone();
-                this.finish_view_attempt(&pane, &attempt, "unknown", None, window, cx);
+                tracing::warn!(
+                    stage = "renderer-return",
+                    "Renderer did not confirm the return from GUI v2 before the stage deadline"
+                );
+                this.finish_view_attempt(
+                    &pane,
+                    &attempt,
+                    "unknown",
+                    Some(if legacy {
+                        "renderer-return-timeout-legacy"
+                    } else {
+                        "renderer-return-timeout"
+                    }),
+                    window,
+                    cx,
+                );
                 if let Some(entry) = this.rpc_recovery.get_mut(&pane) {
                     entry.stage = if legacy {
                         Stage::Available(NO_REPLY)

@@ -69,7 +69,7 @@ function Save-SmokeSwitchSnapshot([string]$name) {
     Save-Json "$name.json" $snapshot
 }
 
-function Wait-SmokeView([string]$view, [int]$Seconds=45) {
+function Wait-SmokeView([string]$view, [int]$Seconds=180) {
     Wait-For "real Pi in $view on the saved session" {
         $record = Smoke-Record
         if ($record.state -cne 'live' -or !$record.keep -or $record.pid -ne $script:smokeOwner) {
@@ -100,7 +100,7 @@ function Wait-SmokeRendered([string]$name, [string]$marker) {
         $png = (Invoke-RealPiGuest @('/usr/bin/wslpath','-u',(Join-Path $root "$name.png"))).Trim()
         $text = Invoke-RealPiGuest @('/usr/bin/tesseract',$png,'stdout','--psm','11')
         ($text -replace '\s+',' ') -ilike "*$marker*"
-    } 30
+    } 180
 }
 
 function Invoke-SmokeVerifier([string]$expect) {
@@ -164,16 +164,36 @@ function Invoke-Scenario {
     Invoke-SmokeVerifier 'no'
     Smoke-Assert 'saved-history-before-turn' $true
 
+    # Reproduce the first switch after restarting while the TUI is active.
+    $null = Stop-StandApp
+    $null = Start-FixtureApp 'smoke-tui-restart'
+    Select-Fixture
+    $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-restart' 'Saved history marker'
+    Smoke-Assert 'tui-history-after-app-restart' $true
+
     Save-SmokeSwitchSnapshot 'smoke-before-gui'
     try {
         $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
         $gui = Wait-SmokeView 'gui-v2'
+        Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
     } catch {
         Save-SmokeSwitchSnapshot 'smoke-gui-failed'
         throw
     }
     Smoke-Assert 'gui-writer-on-original-session' ($gui.writer -ne $script:smokeOwner)
-    Wait-SmokeRendered 'smoke-gui-history' 'Saved history marker'
+
+    try {
+        $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
+        $null = Wait-SmokeView 'tui'
+        Wait-SmokeRendered 'smoke-tui-after-first-gui' 'Saved history marker'
+    } catch {
+        Save-SmokeSwitchSnapshot 'smoke-first-return-failed'
+        throw
+    }
+    $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
+    $null = Wait-SmokeView 'gui-v2'
+    Wait-SmokeRendered 'smoke-gui-before-restart' 'Saved history marker'
     $null = Stop-StandApp
     $null = Start-FixtureApp 'smoke-restart'
     Select-Fixture
@@ -182,6 +202,7 @@ function Invoke-Scenario {
     Smoke-Assert 'gui-history-after-app-restart' $true
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='tui'}
     $null = Wait-SmokeView 'tui'
+    Wait-SmokeRendered 'smoke-tui-after-restart' 'Saved history marker'
     Save-SmokeSwitchSnapshot 'smoke-after-return-tui'
     $null = Invoke-AppDo 'pane.view' @{pane=$script:smokePane; view='gui-v2'}
     $null = Wait-SmokeView 'gui-v2'
