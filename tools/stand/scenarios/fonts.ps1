@@ -192,6 +192,21 @@ function Check-BackdropAndDiscard([string]$stamp, [string]$hash) {
     }
 }
 
+function Check-PreviewAlignment([string]$stamp, [double]$renderScale) {
+    $app = (Wait-Font 'preview-app').element.bounds
+    $title = (Wait-Font 'preview-titlebar').element.bounds
+    $sidebar = (Wait-Font 'preview-sidebar').element.bounds
+    $chat = (Wait-Font 'preview-chat').element.bounds
+    $composer = (Wait-Font 'preview-composer').element.bounds
+    $activity = (Wait-Font 'preview-activity').element.bounds
+    $tolerance = 2 * $renderScale
+    $script:Evidence["$stamp-preview-alignment"] = @{app=$app; title=$title; sidebar=$sidebar; chat=$chat; composer=$composer; activity=$activity}
+    Check "$stamp-sidebar-top" ([Math]::Abs($sidebar.y - ($title.y + $title.height)) -le $tolerance)
+    Check "$stamp-sidebar-bottom" ([Math]::Abs(($sidebar.y + $sidebar.height) - ($app.y + $app.height)) -le $tolerance)
+    Check "$stamp-activity-top" ([Math]::Abs($activity.y - $chat.y) -le $tolerance)
+    Check "$stamp-activity-bottom" ([Math]::Abs(($activity.y + $activity.height) - ($composer.y + $composer.height)) -le $tolerance)
+}
+
 function Get-ToastTree {
     $nodes = (Invoke-AppDo 'ui.tree' @{}).nodes
     $headers = @($nodes | Where-Object { $_.id -in @('fonts-interface-header','fonts-chat-header','fonts-activity-header','fonts-terminal-header','fonts-code-header') })
@@ -291,6 +306,12 @@ function Check-DraftAndApply([string]$stamp, [double]$renderScale, [string]$hash
     Click-Font 'fit'
     Check "$stamp-fit-selected" (Wait-PreviewX { param($x) [Math]::Abs($x - $fitX) -le 1 })
     $null = Save-StandShot "$stamp-dirty"
+    $toastBounds = (Wait-Font 'draft-toast').element.bounds
+    $panelBounds = (Wait-Font 'panel').element.bounds
+    $footerBounds = (Wait-Font 'panel-footer').element.bounds
+    $script:Evidence["$stamp-toast-bounds"] = @{toast=$toastBounds; panel=$panelBounds; footer=$footerBounds}
+    Check "$stamp-toast-above-footer" (($toastBounds.y + $toastBounds.height) -le $footerBounds.y + 1)
+    Check "$stamp-toast-inside-panel-right" (($toastBounds.x + $toastBounds.width) -le ($panelBounds.x + $panelBounds.width) + 1)
     $null = Invoke-UiHover @{id='fonts-apply'}
     $null = Save-StandShot "$stamp-apply-hover"
     $null = Invoke-UiHover @{id='fonts-preview-terminal'}
@@ -426,6 +447,7 @@ function Invoke-Scenario {
             $activity = (Wait-Font 'activity-header').element
             Check "$stamp-long-family-summary" ($activity.label -clike "*$script:LongFamily*11 pt*1.65*")
             $null = Save-StandShot "$stamp-clean"
+            Check-PreviewAlignment $stamp $scale
             $null = Invoke-UiHover @{id='fonts-chat-family'}
             $null = Save-StandShot "$stamp-family-control-hover"
             Check-MenuAndResets $stamp $hash
