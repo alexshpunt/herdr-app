@@ -10,6 +10,7 @@ import { STARTUP_IDLE_MS, sampleLinuxProcess, supervisePiHandoff } from './pi-wa
 
 export const MESSAGE_LIMIT = 256 * 1024;
 const timeout = 10000;
+const handoffStages = new Set(['owner', 'readiness', 'fence-prepare', 'stereo-stage', 'fence-commit', 'cleanup', 'shutdown']);
 
 const localTerminal = address => typeof address === 'string' && /^(?:[^/\s]+\/)?t[A-Za-z0-9]+$/u.test(address)
   ? address.slice(address.lastIndexOf('/') + 1) : undefined;
@@ -105,14 +106,17 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
           send(request.resultVersion === 3 ? { outcome: 'refused', code: 'unavailable' } : { error: 'Pi handoff is unavailable; reload Pi' });
           return;
         }
+        let handoffStage;
         try {
           const attempt = typeof request.attemptId === 'string' && /^[a-z0-9-]{1,64}$/.test(request.attemptId) ? request.attemptId : undefined;
-          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt);
+          await handoff(() => stopped || client.destroyed || client.readableEnded, attempt, stage => {
+            handoffStage = handoffStages.has(stage) ? stage : undefined;
+          });
           send({ outcome: 'switching' });
         } catch (error) {
           if (request.resultVersion === 3) {
             const code = handoffRefusalCode(error);
-            send(code ? { outcome: 'refused', code } : { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
+            send(code ? { outcome: 'refused', code } : { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal', ...(handoffStage && { handoffStage }) });
           } else {
             send({ error: error instanceof Error ? error.message : String(error) });
           }

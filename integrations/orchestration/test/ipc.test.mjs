@@ -139,6 +139,27 @@ test('Pi handoff unexpected errors have a fixed, sanitized unknown result', asyn
   assert.deepEqual(reply, { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
 });
 
+test('Pi handoff reports only a whitelisted failure phase without leaking errors or changing refusals', async t => {
+  let phase, refused = false;
+  const ipc = await startAgentIpc({
+    pid: 7, session: 'saved',
+    handoff: async (_disconnected, _attempt, setStage) => {
+      setStage(phase);
+      throw new Error('secret token socket');
+    },
+    handoffRefusalCode: () => refused ? 'dialog' : undefined,
+  });
+  t.after(() => ipc.stop());
+  const request = () => requestAgentMessage(ipc, { action: 'pane-rpc', pid: 7, session: 'saved', resultVersion: 3 });
+  for (phase of ['owner', 'readiness', 'fence-prepare', 'stereo-stage', 'fence-commit', 'cleanup', 'shutdown']) {
+    assert.deepEqual(await request(), { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal', handoffStage: phase });
+  }
+  phase = 'secret token socket';
+  assert.deepEqual(await request(), { outcome: 'unknown', stage: 'handoff', reasonCode: 'internal' });
+  phase = 'readiness'; refused = true;
+  assert.deepEqual(await request(), { outcome: 'refused', code: 'dialog' });
+});
+
 test('opt-in handoff connection has no absolute duration limit', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let entered, finish;
