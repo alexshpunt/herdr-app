@@ -28,6 +28,13 @@ class ReleaseCheckTests(unittest.TestCase):
                      'app': {'sha': 'a' * 40, 'master': 'b' * 40, 'source': {'kind': 'ci', 'run': {'id': 2}}}}
         self.masters = {release.CORE: 'd' * 40, release.APP: 'b' * 40}
         self.pushes = []
+        # No test may touch the real machine-wide ledger.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ledger = Path(tmp.name) / 'state/runs.jsonl'
+        patcher = patch.object(release, 'LEDGER', self.ledger)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def commit(self, repo, ref):
         return self.masters[repo] if ref == 'master' else 'e' * 40
@@ -243,6 +250,149 @@ class ReleaseCheckTests(unittest.TestCase):
                     release.check_served_core(changed, windows, linux)
             with self.assertRaisesRegex(RuntimeError, 'windows Core that served'):
                 release.check_served_core({}, windows, linux)
+
+    def records(self):
+        return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+    def run_main(self, *extra, app='a' * 40, smoke_error=None):
+        """One smoke run of main with everything but the gate and the ledger stubbed; returns (exit code, smoke mock)."""
+        pair = {**self.pair, 'app': {**self.pair['app'], 'sha': app}}
+        result = {'code': 0, 'scenario': 'smoke', 'app': {'commit': app}, 'core': {'commit': pair['core']['sha']}}
+        def fake_smoke(pair, plugins, source, evidence, *rest):
+            if smoke_error:
+                raise smoke_error
+            evidence.mkdir()
+            return result
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ['release-check', '--app', app, '--results', str(Path(tmp) / 'evidence'), *extra]
+            with patch.object(sys, 'argv', argv), patch.object(release, 'resolve_pair', return_value=pair), \
+                 patch.object(release, 'commit', return_value='f' * 40), \
+                 patch.object(release, 'run', return_value='e' * 40), \
+                 patch.object(release, 'smoke', side_effect=fake_smoke) as smoke:
+                return release.main(), smoke
+
+    def test_every_run_appends_one_record(self):
+        code, _ = self.run_main()
+        self.assertEqual(code, 0)
+        code, _ = self.run_main(app='9' * 40, smoke_error=RuntimeError('boom'))
+        self.assertEqual(code, 1)
+        first, second = self.records()
+        self.assertEqual(first['check'], 'smoke')
+        self.assertEqual(first['identity'], {'app': 'a' * 40, 'core': 'c' * 40, 'plugins': 'f' * 40})
+        self.assertEqual((first['result'], first['exit_code'], first['defect']), ('pass', 0, None))
+        self.assertTrue(first['evidence'].endswith('/evidence'))
+        self.assertRegex(first['time'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertEqual((second['result'], second['exit_code'], second['identity']['app']), ('fail', 1, '9' * 40))
+
+    def test_release_baseline_identity_is_tag_and_hashes(self):
+        self.pair['core']['source'] = {'kind': 'release', 'tag': 'fork-42-1', 'hashes': {'windows-x86_64': '1' * 64}}
+        self.assertEqual(release.run_identity(self.pair, 'f' * 40),
+                         {'app': 'a' * 40, 'core': {'tag': 'fork-42-1', 'hashes': {'windows-x86_64': '1' * 64}},
+                          'plugins': 'f' * 40})
+
+    def test_repeat_of_a_failed_run_is_refused_before_it_starts(self):
+        code, _ = self.run_main(smoke_error=RuntimeError('boom'))
+        self.assertEqual(code, 1)
+        evidence = self.records()[0]['evidence']
+        with patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+            code, smoke = self.run_main()
+        self.assertEqual(code, 1)
+        smoke.assert_not_called()
+        self.assertIn(evidence, stderr.getvalue())
+        self.assertIn('--defect LPT-', stderr.getvalue())
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_pass_does_not_block_a_repeat(self):
+        self.assertEqual(self.run_main()[0], 0)
+        code, smoke = self.run_main()
+        self.assertEqual(code, 0)
+        smoke.assert_called_once()
+
+    def test_defect_flag_lets_a_repeat_start_and_is_recorded(self):
+        self.run_main(smoke_error=RuntimeError('boom'))
+        code, smoke = self.run_main('--defect', 'LPT-2643')
+        self.assertEqual(code, 0)
+        smoke.assert_called_once()
+        self.assertEqual(smoke.call_args.args[-1], 'LPT-2643')
+        self.assertEqual([r['defect'] for r in self.records()], [None, 'LPT-2643'])
+
+    def test_defect_must_be_an_issue_id(self):
+        for bad in ['', 'lpt-1', 'LPT-', 'LPT-1x', 'ABC-3', 'LPT-1 ', '1']:
+            with self.subTest(defect=bad), patch.object(sys, 'stderr', new_callable=io.StringIO), \
+                 self.assertRaises(SystemExit) as exc:
+                self.run_main('--defect', bad)
+            self.assertEqual(exc.exception.code, 2)
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_different_sha_of_any_side_starts_without_the_flag(self):
+        self.run_main(smoke_error=RuntimeError('boom'))
+        self.assertEqual(self.run_main(app='9' * 40)[0], 0)  # App fix
+        identity = release.run_identity(self.pair, 'f' * 40)
+        for side, value in [('core', '9' * 40), ('plugins', '9' * 40)]:
+            with self.subTest(side=side):
+                release.refuse_repeat_failure({**identity, side: value}, None)
+        release.refuse_repeat_failure({**identity, 'core': {'tag': 't', 'hashes': {}}}, None)
+        with self.assertRaises(RuntimeError):
+            release.refuse_repeat_failure(identity, None)
+
+    def test_torn_ledger_line_does_not_disable_the_gate(self):
+        self.run_main(smoke_error=RuntimeError('boom'))
+        with self.ledger.open('a') as ledger:
+            ledger.write('{"check": "smo\n')
+        with self.assertRaisesRegex(RuntimeError, 'already failed'):
+            release.refuse_repeat_failure(release.run_identity(self.pair, 'f' * 40), None)
+
+    def test_promote_is_unaffected_by_a_failed_run(self):
+        plugins = 'f' * 40
+        identity = release.run_identity(self.pair, plugins)
+        release.LEDGER.parent.mkdir(parents=True)
+        release.record_run(identity, 'fail', '/evidence', None)
+        smoke = {'code': 0, 'scenario': 'smoke', 'app': {'commit': 'a' * 40}, 'core': {'commit': 'c' * 40}}
+        receipt = {'app': 'a' * 40, 'core': 'c' * 40, 'plugins': plugins, 'standSource': 'e' * 40,
+                   'sources': {k: v['source'] for k, v in self.pair.items()}, 'smoke': smoke}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'receipt.json'
+            path.write_text(json.dumps(receipt))
+            argv = ['release-check', '--app', 'a' * 40, '--core', 'c' * 40, '--promote', '--receipt', str(path)]
+            with patch.object(sys, 'argv', argv), patch.object(release, 'resolve_pair', return_value=self.pair), \
+                 patch.object(release, 'run', return_value='e' * 40), patch.object(release, 'promote') as promote:
+                self.assertEqual(release.main(), 0)
+            promote.assert_called_once()
+            # With a receipt the gate is not consulted, and --defect has nothing to apply to.
+            with patch.object(sys, 'argv', [*argv, '--defect', 'LPT-1']), \
+                 patch.object(sys, 'stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+                release.main()
+
+    def test_smoke_passes_the_defect_on_to_native_check(self):
+        for defect in ('LPT-7', None):
+            commands = []
+            def fake_run(*command, cwd=None):
+                commands.append([str(x) for x in command])
+                if any(x.endswith('native-check.mjs') for x in map(str, command)):
+                    (evidence / 'stand').mkdir(parents=True)
+                    (evidence / 'stand/result.json').write_text(json.dumps(
+                        {'code': 0, 'scenario': 'smoke', 'app': {'commit': 'a' * 40}, 'core': {'commit': 'c' * 40,
+                         'windows': {'sha256': hashlib.sha256(b'w').hexdigest()},
+                         'linux': {'sha256': hashlib.sha256(b'l').hexdigest()}}}))
+                return ''
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                evidence = tmp / 'evidence'
+                build = tmp / 'build'
+                build.mkdir()
+                (build / 'herdr-core.exe').write_bytes(b'w')
+                (build / 'herdr-core').write_bytes(b'l')
+                (build / 'herdr-app.exe').write_bytes(b'a')
+                (tmp / 'work').mkdir()
+                with patch.object(release, 'run', side_effect=fake_run), \
+                     patch.object(release, 'staged_build', return_value=build), \
+                     patch.object(release, 'artifact_args', return_value=[]):
+                    release.smoke(self.pair, 'f' * 40, 'e' * 40, evidence, tmp / 'work', tmp, tmp, defect)
+                native = next(c for c in commands if any(x.endswith('native-check.mjs') for x in c))
+                if defect:
+                    self.assertEqual(native[native.index('--defect') + 1], defect)
+                else:
+                    self.assertNotIn('--defect', native)
 
     def test_wrong_ci_or_pair_is_refused(self):
         runs = {'workflow_runs': [{'id': 5, 'head_sha': 'a' * 40, 'event': 'push',
