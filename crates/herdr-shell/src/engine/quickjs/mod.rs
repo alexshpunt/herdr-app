@@ -4522,6 +4522,44 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// Deliver an after-layout position only while its application and view live.
+    /// A false return leaves the observer free to report the value to a newer callback.
+    pub(crate) fn dispatch_scroll_change(
+        self: &Rc<Self>, id: CallbackId, values: [f64; 6], window: &mut Window, cx: &mut App,
+    ) -> bool {
+        let Some(entry) = self.callbacks.borrow().get(id) else { return false };
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
+            return false;
+        }
+        let Some(view) = entry.live_view() else { return false };
+        let policy = view.as_ref().map(|view| view.read(cx).policy())
+            .unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(
+            self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
+        );
+        let result = self.with_js(|ctx| {
+            let handler = entry.value.clone().restore(ctx)?;
+            let payload = Object::new(ctx.clone())?;
+            let offset = Object::new(ctx.clone())?;
+            offset.set("x", values[0])?;
+            offset.set("y", values[1])?;
+            let content = Object::new(ctx.clone())?;
+            content.set("width", values[2])?;
+            content.set("height", values[3])?;
+            let viewport = Object::new(ctx.clone())?;
+            viewport.set("width", values[4])?;
+            viewport.set("height", values[5])?;
+            payload.set("offset", offset)?;
+            payload.set("content_size", content)?;
+            payload.set("viewport_size", viewport)?;
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
+        });
+        if let Err(error) = result {
+            tracing::error!("error in scroll change handler: {error}");
+        }
+        scheduler::drain_runtime_jobs(self, window, cx);
+        true
+    }
     pub(crate) fn dispatch_mouse_move(
         self: &Rc<Self>,
         id: CallbackId,
@@ -7840,6 +7878,7 @@ impl ShellRuntime {
                 "controls_right",
                 "on_resize",
                 "on_size_change",
+                "on_scroll_change",
                 "set_position",
                 "pressed",
                 "start",
@@ -8821,6 +8860,7 @@ impl ShellRuntime {
             | "on_selection_change"
             | "on_resize"
             | "on_size_change"
+            | "on_scroll_change"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -11157,6 +11197,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_item_secondary_click" => "on_item_secondary_click",
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
+        "on_scroll_change" => "on_scroll_change",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

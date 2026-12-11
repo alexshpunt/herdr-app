@@ -1424,6 +1424,22 @@ mod tests {
     }
 
     #[test]
+    fn terminal_size_default_and_explicit_preferences() {
+        let default: Person = serde_json::from_str("{}").unwrap();
+        let look = crate::layout::Look::default();
+        let expected = if cfg!(windows) { 9.0 } else { 12.0 };
+        assert_eq!(Settings::default().font_size, expected);
+        assert_eq!(Settings::compose(&default, &look, true).font_size, expected);
+        assert!(serde_json::to_value(&default).unwrap().get("font_size").is_none());
+
+        let explicit: Person = serde_json::from_str(r#"{"font_size":14}"#).unwrap();
+        assert_eq!(Settings::compose(&explicit, &look, true).font_size, 14.0);
+        assert_eq!(serde_json::to_value(&explicit).unwrap()["font_size"], 14.0);
+        let layout = crate::layout::Look { font_size: Some(18.0), ..Default::default() };
+        assert_eq!(Settings::compose(&explicit, &layout, true).font_size, 18.0);
+    }
+
+    #[test]
     fn font_weight_defaults_to_medium_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 500);
@@ -1495,7 +1511,7 @@ mod tests {
         let person = Person { fonts: FontPreferences { font_size: Some(19.0), ..Default::default() }, theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
-        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
+        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, if cfg!(windows) { 9.0 } else { 12.0 });
         assert_eq!(main.look.terminal_padding, Some(crate::layout::TerminalPadding::Xy([6.0, 18.0])));
         let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);

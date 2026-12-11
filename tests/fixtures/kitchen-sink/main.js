@@ -824,6 +824,10 @@ export default class KitchenSink extends View {
           .h(40)
           .overflow_y_scroll()
           .track_scroll(this.scrollHandle)
+          .on_scroll_change((position, cx) => {
+            this.events.push(`position:${position.offset.y}/${position.content_size.height}/${position.viewport_size.height}`);
+            cx.notify();
+          })
           .on_scroll_wheel((ev, cx) => {
             this.events.push(`scroll:${ev.delta.y}`);
             cx.notify();

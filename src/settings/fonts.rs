@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, io, path::Path};
 pub(crate) const INTERFACE_FAMILY: &str = "Geist";
 pub(crate) const INTERFACE_SIZE: f32 = 9.75;
 pub(crate) const INTERFACE_LINE: f32 = 1.40;
-pub(crate) const TERMINAL_SIZE: f32 = 14.0;
+// Terminal sizes are points on Windows and DIPs elsewhere; both defaults are 12 DIP.
+pub(crate) const TERMINAL_SIZE: f32 = if cfg!(windows) { 9.0 } else { 12.0 };
 /// Win98 Small Fonts writes this legacy size in the Terminal setting's own unit.
 pub(crate) const WIN98_GRID_SIZE: f32 = 16.0;
 pub(crate) const TERMINAL_WEIGHT: u16 = 500;
