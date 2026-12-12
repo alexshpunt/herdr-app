@@ -368,7 +368,7 @@ static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLo
 static RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
 // Headless broker launches are direct roots too, but are not Pi CLI commands.
 static HEADLESS_RUNTIMES: OnceLock<Mutex<Vec<(Option<String>, Vec<String>)>>> = OnceLock::new();
-static LOGIN_LAUNCHES: OnceLock<Mutex<Vec<LoginExec>>> = OnceLock::new();
+static LOGIN_LAUNCHES: OnceLock<Mutex<Vec<(Option<String>, LoginExec)>>> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 struct LoginExec {
@@ -381,23 +381,27 @@ impl LoginExec {
     fn prefix(&self) -> [&str; 3] { ["/bin/sh", &self.launcher, &self.shell] }
 }
 
-/// A direct launch needs the capabilities of the connection that will start it.
-/// An SSH peer can reconnect between discovery and launch, so keep its shell-hosted path.
+/// A direct launch needs the target Core's fallback and recovery capabilities.
 pub fn launch_interactive(core: &Core, on: Option<&str>, args: Vec<String>) -> Result<Vec<String>, String> {
     let receipt = ensure(core, on)?;
-    interactive_argv(&receipt, on, args, core.supports_login_exit_fallback())
+    let supported = match on {
+        Some(name) => crate::hc::peer_supports_login_exit_fallback(core, name),
+        None => core.supports_login_exit_fallback(),
+    };
+    interactive_argv(&receipt, on, args, supported)
 }
 
-fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, local_supports_fallback: bool) -> Result<Vec<String>, String> {
+fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, supports_fallback: bool) -> Result<Vec<String>, String> {
     let mut argv = runtime_argv(receipt)?;
     argv.extend(args);
-    if on.is_none() && local_supports_fallback
+    if supports_fallback
         && let Ok(launch) = serde_json::from_value::<LoginExec>(receipt["interactive"].clone())
     {
         let command = launch.prefix().into_iter().map(str::to_owned).chain(argv).collect();
         let mut launches = LOGIN_LAUNCHES.get_or_init(Mutex::default)
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !launches.contains(&launch) { launches.push(launch); }
+        let entry = (on.map(str::to_owned), launch);
+        if !launches.contains(&entry) { launches.push(entry); }
         return Ok(command);
     }
     if argv[0].starts_with('/') {
@@ -407,13 +411,12 @@ fn interactive_argv(receipt: &Value, on: Option<&str>, args: Vec<String>, local_
     Ok(argv)
 }
 
-/// Recognize only a verified local launcher. SSH peers never get this fallback.
+/// Recognize only a launcher verified on this target.
 pub fn login_exit_shell(argv: &[String], on: Option<&str>) -> Option<Vec<String>> {
-    if on.is_some() { return None; }
     let launches = LOGIN_LAUNCHES.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (prefix, command) = argv.split_at_checked(3)?;
-    launches.iter().find(|launch| prefix == launch.prefix() && is_direct_pi(command))
-        .map(|launch| vec!["/bin/sh".into(), launch.fallback.clone(), launch.shell.clone()])
+    launches.iter().find(|(target, launch)| target.as_deref() == on && prefix == launch.prefix() && is_direct_pi(command))
+        .map(|(_, launch)| vec!["/bin/sh".into(), launch.fallback.clone(), launch.shell.clone()])
 }
 pub(crate) fn remember_runtime(receipt: &Value) {
     if let Ok(argv) = runtime_argv(receipt) {
@@ -879,29 +882,27 @@ mod tests {
     }
 
     #[test]
-    fn interactive_launch_preserves_legacy_shells_and_uses_only_the_local_launcher() {
+    fn interactive_launch_uses_the_verified_target_and_preserves_legacy_shells() {
         let unix = json!({
             "launch":["/opt/node","/opt/pi.js"],
             "interactive":{"launcher":"/target/revision/login-exec.sh","fallback":"/target/revision/fallback-shell.sh","shell":"/bin/zsh"}
         });
         let windows = json!({"launch":[r"C:\Tools\node.exe",r"C:\Pi\pi.js"]});
-        let peer = Some("fixture-ssh");
         remember_runtime(&unix);
         for args in [vec![], vec!["--session".into(), "/sessions/saved chat.jsonl".into()]] {
-            // Complete capabilities on the local connection never authorize an SSH launch.
-            for (on, local_supports_fallback) in [(None, false), (peer, true)] {
-                let legacy = interactive_argv(&unix, on, args.clone(), local_supports_fallback).unwrap();
+            for on in [None, Some("fixture-peer")] {
+                let legacy = interactive_argv(&unix, on, args.clone(), false).unwrap();
                 let inner = crate::remote_shell::launched_command(&legacy).unwrap();
                 assert_eq!(inner, ["/opt/node".to_owned(), "/opt/pi.js".to_owned()]
                     .into_iter().chain(args.clone()).chain(["--herdr-shell-hosted".into()]).collect::<Vec<_>>());
                 assert_eq!(login_exit_shell(&legacy, on), None);
-            }
 
-            let direct = interactive_argv(&unix, None, args.clone(), true).unwrap();
-            assert_eq!(direct, ["/bin/sh", "/target/revision/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"]
-                .map(str::to_owned).into_iter().chain(args.clone()).collect::<Vec<_>>());
-            assert_eq!(login_exit_shell(&direct, None), Some(vec!["/bin/sh".into(), "/target/revision/fallback-shell.sh".into(), "/bin/zsh".into()]));
-            assert_eq!(login_exit_shell(&direct, peer), None);
+                let direct = interactive_argv(&unix, on, args.clone(), true).unwrap();
+                assert_eq!(direct, ["/bin/sh", "/target/revision/login-exec.sh", "/bin/zsh", "/opt/node", "/opt/pi.js"]
+                    .map(str::to_owned).into_iter().chain(args.clone()).collect::<Vec<_>>());
+                assert_eq!(login_exit_shell(&direct, on), Some(vec!["/bin/sh".into(), "/target/revision/fallback-shell.sh".into(), "/bin/zsh".into()]));
+                assert_eq!(login_exit_shell(&direct, Some("different-peer")), None);
+            }
 
             let native = interactive_argv(&windows, None, args.clone(), true).unwrap();
             assert_eq!(native, [r"C:\Tools\node.exe",r"C:\Pi\pi.js"].map(str::to_owned)
