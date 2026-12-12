@@ -788,6 +788,20 @@ fn peer_headless_from(listing: &Value, name: &str) -> bool {
     ))
 }
 
+/// Recheck the target immediately before arming a direct chat's fallback.
+pub fn peer_supports_login_exit_fallback(core: &Core, name: &str) -> bool {
+    core.call_timeout("machine.list", json!({}), Duration::from_secs(10)).ok()
+        .is_some_and(|listing| peer_login_exit_fallback_from(&listing, name))
+}
+
+fn peer_login_exit_fallback_from(listing: &Value, name: &str) -> bool {
+    listing["machines"].as_array().is_some_and(|machines| machines.iter().any(|machine|
+        machine["name"] == name && machine["state"] == "connected"
+            && LOGIN_EXIT_FALLBACK_FEATURES.iter().all(|feature|
+                machine["features"].as_array().is_some_and(|features| features.iter().any(|f| f.as_str() == Some(feature))))
+    ))
+}
+
 /// Read the initiating core's configured machines, independent of live terminals.
 pub fn machine_catalog(core: &Core) -> Result<Value, String> {
     let listing = core.call("machine.list", json!({})).map_err(|e| format!("{e:#}"))?;
@@ -1101,9 +1115,13 @@ impl Core {
         if relaunch.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         if let Some(shell) = &relaunch.exit_shell {
-            // Launch preparation can outlive an App reconnect. Revalidate on
-            // this exact connection before sending the prepared command.
-            if on.is_some() || !self.supports_login_exit_fallback() {
+            // Launch preparation can outlive a reconnect. Revalidate immediately
+            // before sending; only Core can fence a peer reconnect during forwarding.
+            let supported = match on {
+                Some(name) => peer_supports_login_exit_fallback(self, name),
+                None => self.supports_login_exit_fallback(),
+            };
+            if !supported {
                 bail!("This Core connection cannot start a direct Pi chat. Try opening the chat again.");
             }
             params["exit_fallback"] = json!({"argv":shell, "env_policy":"login"});
@@ -2281,15 +2299,51 @@ mod tests {
     #[test]
     fn prepared_login_launch_cannot_cross_to_an_unsupported_connection() {
         let relaunch = Relaunch { exit_shell: Some(vec!["/bin/bash".into(), "-li".into()]), ..Relaunch::default() };
-        for (on, features) in [
-            (None, json!(["exit_fallback", "exit_fallback_ready"])),
-            (Some("ssh-peer"), json!(["exit_fallback", "exit_fallback_ready", "exit_fallback_fenced_recovery"])),
-        ] {
-            let (core, frames) = fixture_core(json!({"features":features}));
-            let error = core.run_agent(vec!["pi".into()], None, json!({}), on, None, json!({}), &relaunch).unwrap_err();
-            assert!(error.to_string().contains("cannot start a direct Pi chat"));
-            assert!(matches!(frames.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let (core, frames) = fixture_core(json!({"features":["exit_fallback", "exit_fallback_ready"]}));
+        let error = core.run_agent(vec!["pi".into()], None, json!({}), None, None, json!({}), &relaunch).unwrap_err();
+        assert!(error.to_string().contains("cannot start a direct Pi chat"));
+        assert!(matches!(frames.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn peer_direct_launch_checks_target_capabilities_before_running() {
+        for supported in [false, true] {
+            let (core, frames) = fixture_core(json!({"features":["recovery_record"]}));
+            let routes = core.routes.clone();
+            let peer = std::thread::spawn(move || {
+                let frame = frames.recv().unwrap();
+                let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                assert_eq!(request["method"], "machine.list");
+                let features = if supported { json!(["exit_fallback", "exit_fallback_ready", "exit_fallback_fenced_recovery"]) } else { json!(["exit_fallback", "exit_fallback_ready"]) };
+                routes.lock().unwrap().reply(request["id"].as_u64().unwrap(), Ok(json!({"machines":[{"name":"peer","state":"connected","features":features}]})));
+                if supported {
+                    let frame = frames.recv().unwrap();
+                    let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                    assert_eq!(request["method"], "terminal.run");
+                    assert_eq!(request["params"]["on"], "peer");
+                    assert_eq!(request["params"]["exit_fallback"]["env_policy"], "login");
+                    routes.lock().unwrap().reply(request["id"].as_u64().unwrap(), Ok(json!({"address":"peer/t1"})));
+                } else {
+                    assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
+                }
+            });
+            let relaunch = Relaunch { exit_shell: Some(vec!["/bin/bash".into(), "-li".into()]), ..Relaunch::default() };
+            let result = core.run_agent(vec!["pi".into()], None, json!({}), Some("peer"), None, json!({}), &relaunch);
+            assert_eq!(result.is_ok(), supported);
+            peer.join().unwrap();
         }
+    }
+
+    #[test]
+    fn peer_fallback_requires_the_named_connected_target_and_all_features() {
+        let mut listing = json!({"machines":[{"name":"peer","state":"connected","features":["exit_fallback","exit_fallback_ready","exit_fallback_fenced_recovery"]}]});
+        assert!(super::peer_login_exit_fallback_from(&listing, "peer"));
+        assert!(!super::peer_login_exit_fallback_from(&listing, "other"));
+        listing["machines"][0]["state"] = json!("disconnected");
+        assert!(!super::peer_login_exit_fallback_from(&listing, "peer"));
+        listing["machines"][0]["state"] = json!("connected");
+        listing["machines"][0]["features"] = json!(["exit_fallback","exit_fallback_ready"]);
+        assert!(!super::peer_login_exit_fallback_from(&listing, "peer"));
     }
 
     #[test]

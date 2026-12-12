@@ -3721,6 +3721,10 @@ impl AppWindow {
         labels
     }
 
+    fn mark_direct_chat(labels: &mut Value, direct: bool) {
+        if direct { labels["herdr.launch-target"] = json!("local"); }
+    }
+
     /// Select only the transport; the headless mark remains on TUI fallbacks.
     fn headless_launch(marked: bool, enabled: bool, remote: bool, linux_target: bool, core_supported: bool) -> HeadlessLaunch {
         if !marked || !enabled { HeadlessLaunch::Tui(None) }
@@ -3769,6 +3773,7 @@ impl AppWindow {
         let mut argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
+        Self::mark_direct_chat(&mut labels, relaunch.exit_shell.is_some());
         let mut marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
         marked.restore_env = crate::hc::restore_env(owner.and_then(|owner| owner.get("restoreEnv")))?;
         if let Some(prefix) = owner.and_then(|owner| owner["rpcLaunch"].as_array()) {
@@ -9287,6 +9292,12 @@ mod tests {
         for (target, expected) in [(None, "local"), (Some("peer"), "ssh")] {
             let labels = super::AppWindow::launch_labels("sp1", "tb1", target, None, None);
             assert_eq!(labels["herdr.launch-target"], expected);
+            let mut direct = labels.clone();
+            super::AppWindow::mark_direct_chat(&mut direct, true);
+            assert_eq!(direct["herdr.launch-target"], "local");
+            let mut hosted = labels;
+            super::AppWindow::mark_direct_chat(&mut hosted, false);
+            assert_eq!(hosted["herdr.launch-target"], expected);
         }
     }
     include!("window/pane_view_tests.rs");
