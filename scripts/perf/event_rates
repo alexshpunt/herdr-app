@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Counts the WSL Core's fact events per second, next to a recording of `scripts/perf/recorder`.
+
+    scripts/perf/event_rates OUT.jsonl [SECONDS]
+
+Follows `hc events --json` (read only) and writes one JSON line per second:
+events by type, and how many label values changed, by label key. A label value
+is compared by hash with the last one seen for that terminal and key; neither
+values nor titles nor document names are kept. Stops after SECONDS (default: until
+interrupted).
+"""
+
+import collections
+import hashlib
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+
+HC_ENV = ("HC_SOCKET", "HC_SESSION", "HC_SCOPE", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET")
+
+
+def main():
+    out_path = sys.argv[1]
+    limit = float(sys.argv[2]) if len(sys.argv) > 2 else None
+    env = {k: v for k, v in os.environ.items() if k not in HC_ENV}
+    proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    stop = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.append(1))
+    last = {}  # (terminal, label key) -> hash of the last value
+    types, changes = collections.Counter(), collections.Counter()
+    started = time.time()
+    nxt = int(started) + 1
+    buf = b""
+    with open(out_path, "a") as out:
+        while not stop:
+            if select.select([proc.stdout], [], [], 0.2)[0]:
+                chunk = os.read(proc.stdout.fileno(), 1 << 20)
+                if not chunk:
+                    break
+                buf += chunk
+                *lines, buf = buf.split(b"\n")
+                for line in lines:
+                    try:
+                        p = json.loads(line).get("params") or {}
+                    except ValueError:
+                        continue
+                    kind = p.get("type")
+                    if not kind:
+                        continue
+                    types[kind] += 1
+                    if kind == "labels":
+                        for key, value in ((p.get("data") or {}).get("labels") or {}).items():
+                            h = hashlib.sha1(json.dumps(value, sort_keys=True).encode()).hexdigest()
+                            if last.get((p.get("terminal"), key)) not in (None, h):
+                                changes[key] += 1
+                            last[(p.get("terminal"), key)] = h
+            now = time.time()
+            if now >= nxt:
+                out.write(json.dumps({"t": nxt, "events": sum(types.values()), "by_type": dict(types),
+                                      "label_changes": sum(changes.values()), "label_changes_by_key": dict(changes)}) + "\n")
+                out.flush()
+                types, changes = collections.Counter(), collections.Counter()
+                nxt += 1
+                if limit and now - started >= limit:
+                    break
+    proc.terminate()
+
+
+if __name__ == "__main__":
+    main()
