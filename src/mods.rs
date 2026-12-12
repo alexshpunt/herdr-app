@@ -1138,6 +1138,10 @@ pub fn publish_terminals(mut v: Value) -> bool {
         let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
             .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
         for terminal in v.as_array_mut().into_iter().flatten() {
+            // This label is the App's internal request mailbox, not mod state.
+            if let Some(labels) = terminal.get_mut("labels").and_then(Value::as_object_mut) {
+                labels.remove("herdr.app.request");
+            }
             terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
         }
         (std::mem::replace(&mut s.terminals, v.clone()), v)
@@ -2972,6 +2976,28 @@ mod tests {
         list.record("focused", &revisions);
         revisions.insert("focused", 1);
         assert!(list.changed(&revisions));
+    }
+
+    #[test]
+    fn request_mailbox_is_excluded_only_from_the_mod_snapshot() {
+        std::thread::spawn(|| {
+            let input = json!([{"address":"t1", "labels":{"herdr.app.request":"request-1", "custom":"a"}}]);
+            assert!(publish_terminals(input.clone()));
+            assert_eq!(input[0]["labels"]["herdr.app.request"], "request-1");
+            let (tx, rx) = async_channel::bounded(1);
+            SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| watchers.push(SnapshotWatcher {
+                copy: 9091, keys: vec!["terminals".into()], sender: tx,
+            }));
+            SNAPSHOT.with_borrow(|s| {
+                assert!(s.terminals[0]["labels"].get("herdr.app.request").is_none());
+                assert_eq!(s.terminals[0]["labels"]["custom"], "a");
+            });
+            assert!(!publish_terminals(json!([{"address":"t1", "labels":{"herdr.app.request":"request-2", "custom":"a"}}])));
+            assert!(!publish_terminals(json!([{"address":"t1", "labels":{"custom":"a"}}])));
+            assert!(rx.try_recv().is_err());
+            assert!(publish_terminals(json!([{"address":"t1", "labels":{"custom":"b"}}])));
+            assert!(rx.try_recv().is_ok());
+        }).join().unwrap();
     }
 
     #[test]
