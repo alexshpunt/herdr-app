@@ -3455,7 +3455,7 @@ impl ShellRuntime {
         let callbacks = self.callbacks.borrow_mut().begin();
 
         let first_render = !object.jit_warm.get();
-        let render = || {
+        let mut render = || {
             self.metrics.time_script_render(policy.diagnostic_name(), || {
                 let (_guard, generation) = scope::enter_with_application(
                     self,
