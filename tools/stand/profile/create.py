@@ -42,9 +42,27 @@ def archive(checkout: Path, revision: str, destination: Path, env: dict[str, str
             tar.extractall(destination, filter='data')
 
 
+CORE_COMMANDS = ('hc', 'hc.exe', 'hc.cmd', 'hc.bat', 'herdr-core', 'herdr-core.exe')
+
+
+def without_core_folders(path: str) -> str:
+    """Drop PATH folders that hold an installed Core command, such as the user's hc."""
+    kept = []
+    for folder in path.split(os.pathsep):
+        if folder and any(os.path.lexists(os.path.join(folder, name)) for name in CORE_COMMANDS):
+            continue
+        kept.append(folder)
+    return os.pathsep.join(kept)
+
+
 def clean_environment(root: Path) -> dict[str, str]:
     # No inherited credentials, profile, npm configuration, or Node options.
-    env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT') if key in os.environ}
+    env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT') if key in os.environ}
+    # Nothing the installer runs may reach or start the user's Core: Pierdr's installer calls `hc ls` through
+    # HC_BIN or PATH, and an implicit start would put a Core on the default pipe. It gets this run's session
+    # and an HC_BIN that is not a program, so the call fails and the installer carries on.
+    env['PATH'] = without_core_folders(os.environ.get('PATH', ''))
+    env.update(HC_SESSION=root.parent.name, HC_BIN=str(root / 'no-core' / 'hc'))
     env.update(HOME=str(root / 'home'), USERPROFILE=str(root / 'home'),
                APPDATA=str(root / 'appdata'), LOCALAPPDATA=str(root / 'localappdata'),
                TMPDIR=str(root / 'tmp'), TEMP=str(root / 'tmp'), TMP=str(root / 'tmp'),
