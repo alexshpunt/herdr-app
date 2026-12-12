@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod agents;
+mod alert;
 mod app_mailbox;
 mod descendants;
 mod helper_relations;
@@ -193,15 +194,16 @@ fn main() {
         .init();
 
     update::leave_install_folder();
+    // A first start sizes the app to the screen and the system's text size.
+    let fresh = !settings::path().exists();
+    let person = settings::load_person();
+    update::set_mode(settings::updates_setting(&person).unwrap_or_default());
     if update::apply_on_startup() {
         return;
     }
 
     telemetry::clock();
-    // A first start sizes the app to the screen and the system's text size.
-    let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
-    let person = settings::load_person();
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
     let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
@@ -239,6 +241,7 @@ fn main() {
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
+            cx.set_app_identity("dev.herdr.app", "Herdr");
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
@@ -266,12 +269,13 @@ fn main() {
                 }
                 mods::finish_shared();
                 telemetry::quit();
-                let _ = update::apply();
+                let _ = update::apply(update::Apply::Automatic);
                 async {}
             })
             .detach();
             #[cfg(target_os = "macos")]
             macos::init(cx);
+            window::follow_notification_clicks(cx);
             if fresh {
                 let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
                 let zoom = settings::first_zoom(width);

@@ -833,7 +833,19 @@ Open Settings. Sections are look, machines, integrations, workflow, alerts, upda
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Herdr and herdr-core now, even when automatic checks are off.
+
+No arguments.
+
+## `app.download_update`
+
+Download an available Herdr update and stage it for restart.
+
+No arguments.
+
+## `app.test_notification`
+
+Send a test system notification now (macOS asks for permission the first time).
 
 No arguments.
 

@@ -33,7 +33,7 @@ use herdr_shell::action::ShellAction;
 use herdr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -556,6 +556,56 @@ struct Watched {
     programs: Option<SystemTime>,
 }
 
+/// A system notification click brings Herdr forward and runs its action or
+/// reaches the mod that posted it. Install this before opening a window so
+/// a click that started Herdr can still reach the mod.
+pub fn follow_notification_clicks(cx: &mut App) {
+    cx.on_system_notification_response(|response, cx| {
+        cx.activate(true);
+        if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<AppWindow>()) {
+            let _ = main.update(cx, |this, window, cx| {
+                window.activate_window();
+                if let Some(id) = response.tag.strip_prefix(&this.notification_prefix)
+                    && let Some(action) = this.take_notification_action(id)
+                {
+                    cx.dismiss_system_notification(&response.tag).detach();
+                    if let Some(name) = action["name"].as_str() {
+                        this.run(name, action["args"].clone(), window, cx);
+                    }
+                }
+            });
+        }
+        crate::alert::clicked(&response.tag);
+    });
+}
+
+enum LaunchTarget {
+    Space { name: String, tab_name: String },
+    Tab { name: String },
+    Split { target: String, axis: Axis },
+}
+
+struct TerminalLaunch {
+    target: LaunchTarget,
+    machine: Option<String>,
+    space: String,
+    tab: String,
+    pane: String,
+    focus: bool,
+    argv: Option<Vec<String>>,
+    cwd: String,
+    follow: bool,
+    size: Option<(u16, u16)>,
+}
+
+#[derive(Default, PartialEq)]
+struct LaunchView {
+    space: Option<String>,
+    tab: Option<String>,
+    pane: Option<String>,
+    block: Option<String>,
+}
+
 pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
@@ -640,9 +690,10 @@ pub struct AppWindow {
     /// missing): a broken one is never written over.
     layout_file_ok: bool,
     written_view: String,
-    /// settings.json: zoom and sounds.
     person: settings::Person,
     font_editor: settings::fonts::FontEditor,
+    notification_prefix: String,
+    notification_actions: VecDeque<(String, Value)>,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
@@ -672,6 +723,10 @@ pub struct AppWindow {
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
+    /// Launch labels keep a terminal list event from placing a pane before its run reply.
+    pending_launches: HashSet<String>,
+    launch_view: LaunchView,
+    navigation_revision: u64,
     checking_closed: bool,
     kept_pi_exits: HashMap<String, KeptPiExit>,
     checking_adoptions: HashSet<String>,
@@ -810,6 +865,8 @@ impl AppWindow {
             written_view: String::new(),
             person: settings::Person::default(),
             font_editor: settings::fonts::FontEditor::default(),
+            notification_prefix: format!("herdr-app/{:x}/", SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()),
+            notification_actions: VecDeque::new(),
             reply: None,
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
@@ -826,6 +883,9 @@ impl AppWindow {
             folders_checked: HashMap::new(),
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
+            pending_launches: HashSet::new(),
+            launch_view: LaunchView::default(),
+            navigation_revision: 0,
             checking_closed: false,
             kept_pi_exits: HashMap::new(),
             checking_adoptions: HashSet::new(),
@@ -1256,6 +1316,9 @@ impl AppWindow {
         if settings_changed {
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
+            if let Some(mode) = settings::updates_setting(&loaded) {
+                crate::update::set_mode(mode);
+            }
             match loaded {
                 Ok(p) => {
                     if crate::pi_install::configure(&p) {
@@ -2057,7 +2120,13 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
-            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx));
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                if !displayed.contains(&id) {
+                    view.blur();
+                }
+                view
+            });
             self.tell_term(&view, &address, cx);
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
@@ -2692,6 +2761,9 @@ impl AppWindow {
     }
 
     fn publish_model(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_launches.is_empty() {
+            self.track_launch_view();
+        }
         self.sync_terminal_padding(cx);
         let apps = self.apps_snapshot();
         let m = &self.model;
@@ -3090,10 +3162,10 @@ impl AppWindow {
         self.link_tasks.insert(id, task);
     }
 
-    /// What a terminal view takes from the core's facts: its folder, where right-clicks go.
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
-        let to_program = self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
+        let record = self.live.get(addr);
+        let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
         view.update(cx, |v, cx| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
@@ -3197,9 +3269,8 @@ impl AppWindow {
         }
     }
 
-    /// Tells the person an agent needs them or finished: Herdr's sounds, and a
-    /// toast (drawn by the `toast` mod; click it to go there) unless they're
-    /// looking at that agent.
+    /// Plays the attention sound and, unless the person is looking at that agent,
+    /// posts a notification they can click to go there.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
         if settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
@@ -3260,6 +3331,7 @@ impl AppWindow {
             let machine = addr.split_once('/').map(|(m, _)| m);
             let key = machine.unwrap_or("");
             if self.checking_adoptions.contains(key)
+                || self.launch_pending(record)
                 || !self.documents.get(key).is_some_and(|s| s.available)
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
@@ -3313,7 +3385,7 @@ impl AppWindow {
                 if generation != this.core_generation || this.draining || this.require_document(on).is_err() { return; }
                 let verified = checked.into_iter().filter_map(|((addr, space, tab), ready)| {
                     (ready && this.model.pane_of(&addr).is_none()
-                        && this.live.get(&addr).is_some_and(|r| adoptable(r, &space, tab.as_deref(), on)))
+                        && this.live.get(&addr).is_some_and(|r| !this.launch_pending(r) && adoptable(r, &space, tab.as_deref(), on)))
                         .then_some((addr, space, tab))
                 }).collect::<Vec<_>>();
                 if !verified.is_empty() {
@@ -3731,6 +3803,151 @@ impl AppWindow {
         Ok((addr, cwd))
     }
 
+    fn track_launch_view(&mut self) {
+        let view = LaunchView {
+            space: self.model.active.clone(),
+            tab: self.model.active_tab().map(|tab| tab.id.clone()),
+            pane: self.focused_pane.clone(),
+            block: self.focused_block.clone(),
+        };
+        if view != self.launch_view {
+            self.launch_view = view;
+            self.navigation_revision += 1;
+        }
+    }
+
+    fn launch_pending(&self, record: &Value) -> bool {
+        record.pointer("/labels/herdr.launch").and_then(Value::as_str)
+            .is_some_and(|id| self.pending_launches.contains(id))
+    }
+
+    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.track_launch_view();
+        if launch.focus {
+            self.navigation_revision += 1;
+        }
+        let revision = self.navigation_revision;
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        let display = crate::terminal::initial_display(window);
+        let name = name.to_owned();
+        self.pending_launches.insert(launch.pane.clone());
+        let job = cx.background_executor().spawn(async move {
+            let on = launch.machine.as_deref();
+            let argv = launch.argv.as_deref().unwrap_or_default();
+            let labels = json!({
+                "herdr.space": crate::mirror::local(&launch.space, on),
+                "herdr.tab": crate::mirror::local(&launch.tab, on),
+                "herdr.seen": "0",
+                "herdr.launch": launch.pane,
+            });
+            let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
+                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                match run(argv.to_vec(), cwd.clone()) {
+                    // A machine without sh may have PowerShell instead.
+                    Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
+                        && crate::hc::error_kind(&e) == Some("spawn_failed")
+                        && format!("{e:#}").contains("not found") =>
+                    {
+                        run(Self::powershell_argv(argv), cwd)
+                    }
+                    result => result,
+                }
+            }).map_err(|e| format!("cannot start a terminal: {e:#}"));
+            (launch, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (launch, result) = job.await;
+            let result = this.update_in(cx, |this, window, cx| {
+                this.pending_launches.remove(&launch.pane);
+                let result = result.and_then(|(address, cwd)| {
+                    let committed = if generation != this.core_generation || this.draining {
+                        Err("the core connection changed during launch".into())
+                    } else {
+                        this.track_launch_view();
+                        this.commit_launch(launch, &address, cwd, revision == this.navigation_revision)
+                    };
+                    match committed {
+                        Ok(value) => {
+                            this.sync(window, cx);
+                            this.flush_documents(false, window, cx);
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            if this.model.pane_of(&address).is_none() {
+                                this.kill(vec![address], cx);
+                            }
+                            Err(error)
+                        }
+                    }
+                });
+                if let Err(error) = &result {
+                    tracing::warn!("{name} failed: {error}");
+                    if reply.is_none() && !this.draining {
+                        this.command_error(&name, error, window, cx);
+                    }
+                }
+                result
+            }).unwrap_or_else(|_| Err("the window closed during launch".into()));
+            if let Some(reply) = reply {
+                let _ = reply.send(result.unwrap_or_else(|error| json!({ "error": error })));
+            }
+        }).detach();
+    }
+
+    fn commit_launch(&mut self, launch: TerminalLaunch, address: &str, cwd: String, same_view: bool) -> Result<Value, String> {
+        let TerminalLaunch { target, machine, space, tab, pane, focus, .. } = launch;
+        self.require_document(machine.as_deref())?;
+        if self.model.pane_of(address).is_some() {
+            return Err("the terminal was already placed during launch".into());
+        }
+        let focus = focus && same_view;
+        let result = match target {
+            LaunchTarget::Space { name, tab_name } => {
+                let first_tab = Tab::new(&tab, &tab_name, &pane, address);
+                if focus { self.model.add_space(&space, &name, &cwd, first_tab) }
+                else { self.model.add_space_unshown(&space, &name, &cwd, first_tab) }
+                if let Some(new_space) = self.model.space_mut(&space) {
+                    new_space.machine = machine;
+                }
+                json!({ "space": space, "tab": tab, "terminal": address })
+            }
+            LaunchTarget::Tab { name } => {
+                if !self.model.space(&space).is_some_and(|s| s.machine == machine) {
+                    return Err("the target space changed during launch".into());
+                }
+                self.add_new_tab(&space, Tab::new(&tab, &name, &pane, address), focus);
+                json!({ "space": space, "tab": tab, "terminal": address })
+            }
+            LaunchTarget::Split { target, axis } => {
+                let Some(target_space) = self.model.space_of(&target).filter(|s| s.id == space) else {
+                    return Err("the target pane changed during launch".into());
+                };
+                self.require_document(target_space.machine.as_deref())?;
+                if !self.model.tab_of(&target).is_some_and(|t| t.id == tab)
+                    || self.split_machine(self.model.address_of(&target).as_deref(), &space) != machine
+                {
+                    return Err("the target pane changed during launch".into());
+                }
+                let split = if focus {
+                    self.model.split(&target, axis, &pane, address)
+                } else {
+                    self.model.split_terminal_unfocused(&target, axis, &pane, address)
+                };
+                if !split {
+                    return Err("the target pane changed during launch".into());
+                }
+                json!({ "pane": pane, "terminal": address })
+            }
+        };
+        self.born.borrow_mut().insert(address.to_owned(), Instant::now());
+        // Follow the launch folder until the first live folder report arrives.
+        if !cwd.is_empty() {
+            self.cwds.insert(address.to_owned(), cwd);
+        }
+        Ok(result)
+    }
+
     /// The PowerShell form of a remote agent start (`agent_argv`): the program,
     /// then a shell that stays.
     fn powershell_argv(sh: &[String]) -> Vec<String> {
@@ -3786,7 +4003,44 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
+    fn prepare_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, window: &Window) -> TerminalLaunch {
+        let follow = folder.is_none();
+        let on = machine.as_deref();
+        // The focused pane's folder only means something on its own machine.
+        let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
+            .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
+            .and_then(|a| self.cwds.get(&a).cloned());
+        let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+        let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
+        let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
+        TerminalLaunch {
+            target: LaunchTarget::Space {
+                name: name.trim().to_owned(),
+                tab_name: ctx_name.unwrap_or_default().trim().to_owned(),
+            },
+            argv: Self::agent_argv(argv, task, on),
+            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+        }
+    }
+
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
+    fn prepare_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<TerminalLaunch, String> {
+        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
+        if self.model.space(&space).is_none() {
+            return Err(format!("no space {space:?}"));
+        }
+        let follow = folder.is_none();
+        let folder = folder.unwrap_or_else(|| self.folder_for(&space));
+        let on = self.machine_of(&space);
+        let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
+        let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
+        Ok(TerminalLaunch {
+            target: LaunchTarget::Tab { name: name.trim().to_owned() },
+            argv: Self::agent_argv(argv, task, on.as_deref()),
+            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+        })
+    }
+
     fn new_tab(&mut self, space: Option<String>, group: Option<&str>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, owner: Option<&Value>, window: &Window) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
@@ -3830,6 +4084,10 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
+    fn split_machine(&self, address: Option<&str>, space: &str) -> Option<String> {
+        address.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(space))
+    }
+
     fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
@@ -3849,6 +4107,26 @@ impl AppWindow {
         let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.model.split_as_group(&target, split_edge(axis), Tab::new(&ctx, "", &new, &addr));
         Ok(json!({ "pane": new, "tab": ctx, "terminal": addr }))
+    }
+
+    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
+        let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
+        let target_addr = self.model.address_of(&target);
+        let follow = folder.is_none();
+        let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
+        // A split stays on the machine of the pane it splits (else its space's).
+        let on = self.split_machine(target_addr.as_deref(), &space);
+        let new = self.model.fresh_id_on("p", on.as_deref());
+        let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
+        root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
+        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
+            .and_then(|_| self.initial_size(&root, &new, window));
+        Ok(TerminalLaunch {
+            target: LaunchTarget::Split { target, axis },
+            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+        })
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -4388,7 +4666,11 @@ impl AppWindow {
         self.run_as_owned(name, args, person, None, window, cx)
     }
 
-    fn run_as_owned(&mut self, name: &str, mut args: Value, person: bool, owner: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    fn run_as_owned(&mut self, name: &str, args: Value, person: bool, owner: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        self.run_command(name, args, person, owner, &mut None, window, cx)
+    }
+
+    fn run_command(&mut self, name: &str, mut args: Value, person: bool, owner: Option<&Value>, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -4407,7 +4689,7 @@ impl AppWindow {
                 s.extend(extra.clone());
             }
             args = short;
-            return self.run_as_owned(n, args, person, owner, window, cx);
+            return self.run_command(n, args, person, owner, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
             // Test commands run only from the control socket, and only with the gate open.
@@ -4462,10 +4744,83 @@ impl AppWindow {
             && let Some(space) = Self::arg(&args, "id").and_then(|id| self.model.space_of(id))
             && let Err(error) = self.require_document(space.machine.as_deref())
         { return json!({"error":error}); }
+        // Agent launches keep the fork's owner, relaunch and group handling in
+        // `new_space`/`new_tab`; plain launches use the terminal-launch path.
+        let agent_launch = owner.is_some() || args.get("group").is_some() || args.get("profile").is_some();
+        if !agent_launch {
+            match self.prepare_launch(name, &args, person, window) {
+                Ok(Some(launch)) => {
+                    if let Err(error) = self.require_document(launch.machine.as_deref()) {
+                        return json!({"error": error});
+                    }
+                    self.start_launch(launch, name, reply.take(), window, cx);
+                    return json!({"ok": true});
+                }
+                Ok(None) => {}
+                Err(error) => return json!({"error": error}),
+            }
+        }
         self.reply = None;
         self.dispatch_owned(name, &args, person, owner, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
+    }
+
+    fn split_axis(args: &Value) -> Result<Axis, String> {
+        match Self::arg(args, "direction") {
+            Some("right") => Ok(Axis::Row),
+            Some("down") => Ok(Axis::Column),
+            other => Err(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
+        }
+    }
+
+    fn prepare_launch(&mut self, name: &str, args: &Value, person: bool, window: &Window) -> Result<Option<TerminalLaunch>, String> {
+        let tab_args = || (
+            Self::arg(args, "name").unwrap_or_default(),
+            Self::owned(args, "folder"),
+            Self::argv(args),
+            Self::arg(args, "task"),
+        );
+        let launch = match name {
+            "space.new" => {
+                if !args["profile"].is_null() {
+                    return Err("space.new profile needs a saved role id and a bare Pi command (argv: [\"pi\"])".into());
+                }
+                let (title, folder, argv, task) = tab_args();
+                let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
+                let machine = Self::owned(args, "machine").filter(|m| !m.is_empty());
+                self.prepare_space(title, folder, Self::arg(args, "tab"), argv, task, machine, focus, window)
+            }
+            "tab.new" if Self::arg(args, "mod").is_none() => {
+                let (title, folder, argv, task) = tab_args();
+                let focus = Self::focus(args).ok_or("tab.new focus is true or false")?;
+                // A person's new tab with no space open starts one.
+                if person && args.get("space").is_none() && self.model.active_space().is_none() {
+                    self.prepare_space("", folder, Some(title), argv, task, None, focus, window)
+                } else {
+                    self.prepare_tab(Self::owned(args, "space"), title, folder, argv, task, focus, window)?
+                }
+            }
+            "pane.split" if Self::arg(args, "mod").is_none() => {
+                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), None, window)?
+            }
+            "terminal.open" => {
+                let folder = Self::owned(args, "folder");
+                let argv = Self::argv(args);
+                match Self::arg(args, "place").unwrap_or("tab") {
+                    "right" => self.prepare_split(None, Axis::Row, argv, folder, window)?,
+                    "down" => self.prepare_split(None, Axis::Column, argv, folder, window)?,
+                    _ => {
+                        let title = Self::arg(args, "name")
+                            .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
+                            .unwrap_or("shell").to_owned();
+                        self.prepare_tab(None, &title, folder, argv, None, true, window)?
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(launch))
     }
 
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
@@ -4811,20 +5166,6 @@ impl AppWindow {
                 }
             }
             // ---- terminals
-            "terminal.open" => {
-                let argv = Self::argv(a);
-                let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), window),
-                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), window),
-                    _ => {
-                        let name = Self::owned(a, "name")
-                            .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
-                            .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, None, &name, Self::owned(a, "folder"), argv, None, true, None, window)
-                    }
-                };
-                self.answer(r);
-            }
             "terminal.keep" => {
                 let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), Self::arg(a, "place").unwrap_or("tab"), window, cx);
                 self.answer(r);
@@ -5236,8 +5577,20 @@ impl AppWindow {
                 }
                 return;
             }
-            "app.check_updates" => crate::update::check_now(),
+            "app.check_updates" | "app.download_update" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
+                let result = if name == "app.check_updates" { crate::update::check_now() } else { crate::update::download() };
+                if let Err(error) = result {
+                    return self.fail(error);
+                }
+            }
+            "app.test_notification" => cx.show_system_notification(crate::alert::test_notification()),
             "app.update_core" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
                 if crate::update::core().ready.is_none() && crate::update::core().error.is_none() {
                     return self.fail("herdr-core is up to date");
                 }
@@ -5278,17 +5631,23 @@ impl AppWindow {
                 self.write_person(|p| p.zoom = zoom, window, cx);
             }
             "app.quit" => cx.quit(),
-            "app.update" => {
-                self.drain_documents(window, cx);
-                match crate::update::apply_and_relaunch() {
-                    Ok(true) => self.reply = Some(json!({ "ok": true, "status": "relaunch scheduled" })),
-                    Ok(false) => return self.fail("no update is ready yet"),
-                    Err(error) => return self.fail(format!("Couldn't update Herdr: {error}")),
+            "app.update" | "app.restart" => {
+                let updating = name == "app.update";
+                if updating {
+                    if crate::update::disabled_by_env() {
+                        return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                    }
+                    match crate::update::apply(crate::update::Apply::Explicit) {
+                        Ok(true) => {}
+                        Ok(false) => return self.fail("no update is ready yet"),
+                        Err(error) => {
+                            let reason = format!("Couldn't replace Herdr's files: {error}.");
+                            return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
+                        }
+                    }
+                    self.drain_documents(window, cx);
                 }
-                cx.quit();
-            }
-            "app.restart" => {
-                if !crate::update::relaunch() {
+                if !crate::update::relaunch() && !updating {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
                 }
                 cx.quit();
@@ -5513,6 +5872,25 @@ impl AppWindow {
         if kind.modal_keys() && self.rpc_modal_focus().is_some() {
             return self.fail("Finish or close the Pi recovery dialog before opening another dialog or menu.");
         }
+        if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
+            let note = &spec["notification"];
+            let tag = format!("{}{id}", self.notification_prefix);
+            self.take_notification_action(&id);
+            // The platform only reports clicks. Bound the history of alerts that can still run an action.
+            if self.notification_actions.len() == 256
+                && let Some((old_id, _)) = self.notification_actions.pop_front()
+            {
+                cx.dismiss_system_notification(&format!("{}{old_id}", self.notification_prefix)).detach();
+            }
+            self.notification_actions.push_back((id, note["action"].clone()));
+            cx.show_system_notification(gpui::SystemNotification {
+                tag: tag.into(),
+                title: note["title"].as_str().unwrap_or_default().to_owned().into(),
+                body: note["body"].as_str().unwrap_or_default().to_owned().into(),
+                actions: Vec::new(),
+            });
+            return;
+        }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
@@ -5567,7 +5945,7 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() {
+        if kind.modal_keys() || id == "settings" {
             focus.focus(window, cx);
         }
         if layout.is_none() {
@@ -5744,8 +6122,17 @@ impl AppWindow {
             .is_some_and(|copy| mods::queue_command_to(copy.id, command))
     }
 
+    fn take_notification_action(&mut self, id: &str) -> Option<Value> {
+        let index = self.notification_actions.iter().position(|(key, _)| key == id)?;
+        self.notification_actions.remove(index).map(|(_, action)| action)
+    }
+
     /// Closes an overlay; a kept window stays closed on the next start too.
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_notification_action(id).is_some() {
+            cx.dismiss_system_notification(&format!("{}{id}", self.notification_prefix)).detach();
+            return;
+        }
         if id == "core-update-error" {
             self.core_update_error_dismissed = crate::update::core().error;
             cx.notify();
@@ -6405,8 +6792,23 @@ impl AppWindow {
             }
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
+            Request::SystemNotify(notification) => cx.show_system_notification(notification),
+            Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
             Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
+            Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::Control { cmd, reply } => {
+                let mut reply = Some(reply);
+                let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
+                    let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+                    self.run_command(name, args, false, None, &mut reply, window, cx)
+                } else {
+                    self.control(cmd, window, cx)
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(value);
+                }
+            }
             Request::FontSettings { action: settings::fonts::FontSettingsRequest::Families, reply, .. } => {
                 let text_system = cx.text_system().clone();
                 cx.background_executor().spawn(async move {
@@ -6512,10 +6914,6 @@ impl AppWindow {
     }
 
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
-        if let Some(name) = cmd.get("do").and_then(Value::as_str) {
-            let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-            return self.run_as(name, args, false, window, cx);
-        }
         if cmd.get("commands").is_some() {
             return crate::commands::listing();
         }
@@ -7931,11 +8329,15 @@ impl AppWindow {
     fn update_label() -> Option<String> {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
-        match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Herdr {a} is ready")),
-            (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
-            (None, None) => None,
+        let ready = crate::update::ready();
+        let available = crate::update::available_for_notification();
+        match (ready, available, core) {
+            (Some(a), _, Some(c)) => Some(format!("Herdr {a} is ready · herdr-core {c} is available")),
+            (Some(a), _, None) => Some(format!("Herdr {a} is ready")),
+            (None, Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are available")),
+            (None, Some(a), None) => Some(format!("Herdr {a} is available")),
+            (None, None, Some(c)) => Some(format!("herdr-core {c} is available")),
+            (None, None, None) => None,
         }
     }
 
@@ -12120,6 +12522,91 @@ export default class Stereo extends View {
     }
 
     #[test]
+    fn mods_post_system_notifications() {
+        in_own_process("system_notifications");
+    }
+
+    /// A mod posts and withdraws its own notifications; the same tag replaces.
+    /// A click comes back to the mod that posted it, also one from before the
+    /// mod loaded (a click that started Herdr), and never to another mod.
+    #[gpui::test]
+    fn system_notifications(cx: &mut gpui::TestAppContext) {
+        use gpui::SystemNotificationResponse;
+        use serde_json::json;
+        if !running_alone("system_notifications") {
+            return;
+        }
+        let click = |tag: &str| SystemNotificationResponse { tag: tag.to_owned().into(), action_id: None };
+        let main_js = r#"
+import { View, div } from "gpui-kit";
+import { systemNotify, withdrawSystemNotification, nextSystemNotificationClick, props, shared, setShared } from "herdr";
+export default class extends View {
+  init(_props, cx) {
+    if (!props()?.listens) return;
+    systemNotify({ tag: "t1", title: "Claude finished" });
+    systemNotify({ tag: "t1", title: "Claude needs you", body: "approve Bash: make" });
+    systemNotify({ tag: "t2", title: "Codex finished" });
+    withdrawSystemNotification("t2");
+    cx.spawn(async () => {
+      for (;;) {
+        const { tag } = await nextSystemNotificationClick();
+        setShared("clicks", [...(shared("clicks") ?? []), tag]);
+      }
+    });
+  }
+  render() { return div(); }
+}
+"#;
+        cx.update(|cx| {
+            cx.set_app_identity("dev.herdr.test", "Herdr");
+            super::follow_notification_clicks(cx);
+        });
+        // Clicked in Notification Center while Herdr wasn't running.
+        cx.simulate_system_notification_response(click("herdr-mod/notes/t0"));
+        cx.simulate_system_notification_response(click("herdr-mod/other/x"));
+        let (view, cx) = open_window(cx, "notes", main_js, json!({ "id": "notes", "type": "block", "content": { "mod": "notes" } }));
+        cx.run_until_parked();
+        let clicks = || crate::mods::shared("clicks").unwrap_or(json!([]));
+        assert_eq!(clicks(), json!([]));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.open_overlay("listener".into(), json!({"kind": "window", "mod": "notes", "props": {"listens": true}}), window, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0"]), "only the listening copy takes the held click");
+
+        let delivered: Vec<(String, String, String)> = cx.delivered_system_notifications().iter().map(|n| (n.tag.to_string(), n.title.to_string(), n.body.to_string())).collect();
+        assert_eq!(delivered, [("herdr-mod/notes/t1".to_owned(), "Claude needs you".to_owned(), "approve Bash: make".to_owned())], "the same tag replaces, a withdrawn one goes");
+        assert!(cx.dismissed_system_notifications().iter().any(|t| t.as_ref() == "herdr-mod/notes/t2"));
+
+        cx.simulate_system_notification_response(click("herdr-mod/notes/t1"));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0", "t1"]));
+
+        // Settings' test button posts with its own tag; a click on it reaches no mod.
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.test_notification", serde_json::Value::Null, window, cx)));
+        assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.to_string()), Some("herdr-test".into()));
+        cx.simulate_system_notification_response(click("herdr-test"));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0", "t1"]));
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let note = json!({"kind": "toast", "notification": {
+                "title": "Saved", "action": {"name": "app.settings", "args": {"section": "alerts"}},
+            }});
+            this.open_overlay("in-app".into(), note.clone(), window, cx);
+            assert!(this.overlays.iter().any(|o| o.id == "in-app"));
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.open_overlay("system".into(), note, window, cx);
+            assert!(!this.overlays.iter().any(|o| o.id == "system"));
+        }));
+        let sent = cx.shown_system_notifications().last().unwrap().clone();
+        assert_eq!(sent.title.as_ref(), "Saved");
+        cx.simulate_system_notification_response(click(&sent.tag));
+        assert!(cx.dismissed_system_notifications().contains(&sent.tag));
+        cx.update(|_, cx| assert!(view.read(cx).overlays.iter().any(|o| o.id == "settings")));
+    }
+
+    #[test]
     fn showing_the_tab_again_gives_its_pane_the_keyboard() {
         in_own_process("tab_shown_again");
     }
@@ -12678,6 +13165,87 @@ export default class Stereo extends View {
             assert_eq!(model.address_of("pb").as_deref(), Some("t2"));
             assert_eq!(model.address_of("pd").as_deref(), Some("t4"));
             assert_eq!(model.address_of("pa").as_deref(), Some("t1"));
+        });
+    }
+
+    #[test]
+    fn terminal_launch_completes_without_holding_up_the_window() {
+        in_own_process("delayed_terminal_launch");
+    }
+
+    #[gpui::test]
+    fn delayed_terminal_launch(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("delayed_terminal_launch") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"test","type":"row","children":[]}));
+        let core = crate::hc::with_test_rpc(|request| {
+            if request["method"] != "terminal.run" { return Some(Ok(json!({}))); }
+            match request.pointer("/params/argv/0").and_then(serde_json::Value::as_str) {
+                Some("split") => Some(Ok(json!({"address":"t-split"}))),
+                Some("stale") => Some(Ok(json!({"address":"t-stale"}))),
+                Some("timeout") => Some(Err(json!({"kind":"unavailable","message":"no reply from core"}))),
+                _ => Some(Err(json!({"kind":"spawn_failed","message":"program refused to start"}))),
+            }
+        });
+        let launch = |this: &mut super::AppWindow, name: &str, args, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            let (reply, result) = std::sync::mpsc::channel();
+            this.handle(super::Request::Control { cmd: json!({"do":name,"args":args}), reply }, window, cx);
+            assert!(matches!(result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            result
+        };
+        let split = view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "ta"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "", "pb", "tb"));
+            this.run_as("space.select", json!({"id":"s1"}), false, window, cx);
+            let result = launch(this, "pane.split", json!({"direction":"right","argv":["split"]}), window, cx);
+            let pending = this.pending_launches.iter().next().unwrap();
+            this.live.insert("t-split".into(), json!({
+                "state":"live", "labels":{"herdr.space":"s1","herdr.tab":"a","herdr.launch":pending}
+            }));
+            this.reconcile(window, cx);
+            assert!(!this.checking_adoptions.contains(""), "the new terminal is owned by its pending launch");
+            // Away and back still counts as newer navigation.
+            for id in ["s2", "s1"] {
+                assert_eq!(this.run_as("space.select", json!({"id":id}), false, window, cx), json!({"ok":true}));
+            }
+            result
+        });
+        cx.run_until_parked();
+        let split = split.try_recv().unwrap();
+        assert_eq!(split["terminal"], "t-split");
+        let stale = view.update_in(cx, |this, window, cx| {
+            this.reconcile(window, cx);
+            assert_eq!(this.model.tab("a").unwrap().root.panes().len(), 2);
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert!(this.pending_launches.is_empty());
+            let result = launch(this, "pane.split", json!({"pane":"pa","direction":"down","argv":["stale"]}), window, cx);
+            this.model.remove_pane("pa");
+            result
+        });
+        cx.run_until_parked();
+        assert_eq!(stale.try_recv().unwrap()["error"], "the target pane changed during launch");
+
+        for (program, error) in [("error", "program refused to start"), ("timeout", "no reply from core")] {
+            let reply = view.update_in(cx, |this, window, cx| {
+                launch(this, "pane.split", json!({"direction":"right","argv":[program]}), window, cx)
+            });
+            cx.run_until_parked();
+            let reply = reply.try_recv().unwrap();
+            assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+            view.update_in(cx, |this, _, _| {
+                assert!(this.pending_launches.is_empty());
+                assert_eq!(this.model.spaces.len(), 2);
+                assert!(this.model.pane_of("t-stale").is_none());
+            });
+        }
+        view.update_in(cx, |this, window, cx| {
+            this.run("terminal.open", json!({"argv":["error"]}), window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| {
+            assert!(this.overlays.iter().any(|overlay| overlay.kind == super::OverlayKind::Toast));
         });
     }
 
