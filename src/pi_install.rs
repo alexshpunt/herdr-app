@@ -366,6 +366,8 @@ static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLo
 // Keep verified prefixes while a later disk refresh is in flight; otherwise a
 // queued UI launch could accidentally regain a shell wrapper during refresh.
 static RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
+// Headless broker launches are direct roots too, but are not Pi CLI commands.
+static HEADLESS_RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
 static LOGIN_LAUNCHES: OnceLock<Mutex<Vec<LoginExec>>> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -565,6 +567,52 @@ pub(crate) fn ensure(core: &Core, on: Option<&str>) -> Result<Value, String> {
 /// argv keeps task text intact and makes Pi, not its shell, the terminal owner.
 pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
     runtime_argv(&ensure(core, on)?)
+}
+
+/// Resolve the current managed Stereo pin for a headless launch. This calls
+/// the target's Node and may wait for installation; call it off the UI thread.
+/// `args` are Pi arguments without the executable. `cwd` is the actual launch
+/// folder, needed if Pi's agent directory is relative. Append `args` to the
+/// returned prefix without a shell.
+pub fn headless_launch(core: &Core, args: &[String], cwd: Option<&str>) -> Result<Vec<String>, String> {
+    let receipt = ensure(core, None)?;
+    let node = receipt["node"].as_str().filter(|s| !s.is_empty())
+        .ok_or("The Pi installer did not identify Node on this machine")?;
+    let agent_dir = args.iter().enumerate().filter_map(|(i, part)| {
+        (part == "--agent-dir").then(|| args.get(i + 1)).flatten()
+    }).last().map(String::as_str).unwrap_or_default();
+    let input = base64::engine::general_purpose::STANDARD.encode(include_str!("../scripts/pi-headless-discovery.cjs"));
+    let result = core.call_timeout("machine.exec", json!({
+        "argv": [node, "--input-type=commonjs", "-", agent_dir, if cwd.is_some() { "1" } else { "0" }],
+        "cwd": cwd, "input": input, "timeout": 15,
+    }), Duration::from_secs(20)).map_err(|error| format!("Cannot discover the headless Pi runtime: {error:#}"))?;
+    let argv = headless_receipt(node, &result)?;
+    let mut runtimes = HEADLESS_RUNTIMES.get_or_init(Mutex::default)
+        .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !runtimes.contains(&argv) { runtimes.push(argv.clone()); }
+    Ok(argv)
+}
+
+fn headless_receipt(node: &str, result: &Value) -> Result<Vec<String>, String> {
+    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
+        return Err("The installed Stereo View pin or Node cannot start a headless Pi; check the managed Stereo package and Node 24".into());
+    }
+    let output = base64::engine::general_purpose::STANDARD.decode(result["stdout"].as_str().unwrap_or_default())
+        .ok().and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or("Invalid headless Pi runtime confirmation")?;
+    let path = output.lines().rev().find_map(|line| line.strip_prefix("herdr-headless-runtime:"))
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|value| value["runtime"].as_str().filter(|path| !path.is_empty()).map(str::to_owned))
+        .ok_or("The headless Pi runtime did not confirm its installed path")?;
+    Ok(vec![node.to_owned(), path, "launch".into()])
+}
+
+/// True only for a headless prefix verified on this App process. Unlike
+/// `is_direct_pi`, this is not a Pi CLI and cannot be parsed as one.
+pub fn is_direct_headless(argv: &[String]) -> bool {
+    HEADLESS_RUNTIMES.get().is_some_and(|runtimes| runtimes.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter().any(|runtime| argv.starts_with(runtime)))
 }
 /// Store literal bytes on the target. An immutable, private file can be
 /// reopened after a crash, unlike a launch-scoped temporary file.
@@ -867,6 +915,24 @@ mod tests {
         assert!(runtime_argv(&json!({"launchError":"unavailable"})).is_err());
         assert!(runtime_argv(&json!({"launch":["node"]})).is_err());
     }
+    #[test]
+    fn headless_launch_only_accepts_a_verified_broker_prefix() {
+        let output = "herdr-headless-runtime:{\"runtime\":\"/fixture/headless/rpc-pane-runtime.ts\"}\n";
+        let argv = headless_receipt("/fixture/headless/node", &result(0, output)).unwrap();
+        assert_eq!(argv, ["/fixture/headless/node", "/fixture/headless/rpc-pane-runtime.ts", "launch"]);
+        assert!(!is_direct_headless(&argv));
+        HEADLESS_RUNTIMES.get_or_init(Mutex::default).lock().unwrap().push(argv.clone());
+        let mut with_args = argv.clone();
+        with_args.extend(["--model".into(), "provider/model".into()]);
+        assert!(is_direct_headless(&with_args));
+        assert!(!is_direct_pi(&with_args));
+        with_args[2] = "recover".into();
+        assert!(!is_direct_headless(&with_args));
+        assert!(headless_receipt("node", &result(1, output)).is_err());
+        assert!(headless_receipt("node", &result(0, "")).is_err());
+        assert!(headless_receipt("node", &result(0, "herdr-headless-runtime:{}")).is_err());
+    }
+
     /// The quoted names of `export const <name> = Object.freeze([ ... ]);` in the JavaScript module.
     fn js_list(name: &str) -> Vec<String> {
         let source = include_str!("../integrations/orchestration/recovery-record.mjs");

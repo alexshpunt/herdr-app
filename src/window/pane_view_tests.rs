@@ -471,6 +471,49 @@ export default class Probe extends View {
 }
 
 #[test]
+fn headless_rpc_refuses_a_terminal_or_legacy_view() {
+    in_own_process("headless_rpc_view_refusal");
+}
+
+#[gpui::test]
+fn headless_rpc_view_refusal(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("headless_rpc_view_refusal") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "pane-probe", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        let record = json!({"address":"t1", "state":"live", "keep":true, "pid":17, "labels":{
+            "herdr.headless":"true", "herdr.rpc.headless":"true", "herdr.view":"gui-v2",
+            "herdr.pi":json!({"version":1,"pid":18,"session":"chat","rpcOwner":17}).to_string(),
+            "herdr.rpc":json!({"version":1,"pid":18,"owner":17,"session":"chat",
+                "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string()
+        }});
+        this.live.insert("t1".into(), record);
+        for (requested, expected) in [("tui", "tui"), ("gui", "gui"), ("toggle", "tui")] {
+            let result = this.run_as("pane.view", json!({"pane":"pane", "view":requested}), false, window, cx);
+            assert_eq!(result["outcome"], "refused", "{result}");
+            assert_eq!(result["code"], "headless-rpc", "{result}");
+            assert_eq!(result["view"], expected, "{result}");
+            assert!(!this.pane_view_attempts.contains_key("pane"));
+        }
+        // A missing route during start or recovery must not let a switch through either.
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.rpc"] = json!("");
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui", "recover":true}), false, window, cx);
+        assert_eq!(result["code"], "headless-rpc", "{result}");
+        assert!(!this.rpc_recovery.contains_key("pane"));
+
+        // The headless tool restriction alone also marks legacy TUI fallbacks.
+        this.live.get_mut("t1").unwrap()["labels"].as_object_mut().unwrap().remove("herdr.rpc.headless");
+        let result = this.run_as("pane.view", json!({"pane":"pane", "view":"tui"}), false, window, cx);
+        assert_ne!(result["code"], "headless-rpc", "{result}");
+    });
+}
+
+#[test]
 fn targeted_legacy_views_leave_other_panes_and_settings_unchanged() {
     in_own_process("targeted_pane_settings");
 }

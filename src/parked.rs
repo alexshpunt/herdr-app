@@ -493,6 +493,192 @@ fn exists(
     Ok((value["file"] == true, value["folder"] == true))
 }
 
+/// Read only the private recovery plan referenced by this kept headless pane.
+/// The result is data, never a command to execute: a fresh verified Pi runtime
+/// is prepended after the plan and the saved session header agree with Core.
+const HEADLESS_PLAN: &str = r#"
+const fs = require('node:fs');
+const path = require('node:path');
+const [file, terminal, session, folder] = process.argv.slice(1);
+try {
+  if (!path.isAbsolute(file) || !path.isAbsolute(folder)) throw Error();
+  const planFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let plan;
+  try {
+    const stat = fs.fstatSync(planFd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 1024 * 1024) throw Error();
+    plan = JSON.parse(fs.readFileSync(planFd, 'utf8'));
+  } finally { fs.closeSync(planFd); }
+  if (plan.version !== 2 || plan.headless !== true || plan.terminal !== terminal || plan.sessionId !== session ||
+      plan.cwd !== folder || typeof plan.sessionFile !== 'string' || !path.isAbsolute(plan.sessionFile) ||
+      !plan.sessionFile.endsWith('.jsonl') || !Array.isArray(plan.resumeArgs) || plan.resumeArgs.length > 256 ||
+      !plan.resumeArgs.every(arg => typeof arg === 'string' && !arg.includes('\0') && arg.length <= 65536)) throw Error();
+  const args = plan.resumeArgs;
+  const sessions = args.flatMap((arg, index) => arg === '--session' ? [index] : []);
+  if (sessions.length !== 1 || args[sessions[0] + 1] !== plan.sessionFile) throw Error();
+  if (fs.realpathSync(plan.sessionFile) !== plan.sessionFile) throw Error();
+  const fd = fs.openSync(plan.sessionFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let first;
+  try { if (!fs.fstatSync(fd).isFile()) throw Error(); const buf = Buffer.alloc(65536); const n = fs.readSync(fd, buf, 0, buf.length, 0); first = buf.subarray(0, n).toString('utf8').split('\n')[0]; }
+  finally { fs.closeSync(fd); }
+  const header = JSON.parse(first);
+  if (header.type !== 'session' || header.id !== session || typeof header.cwd !== 'string' ||
+      fs.realpathSync(header.cwd) !== fs.realpathSync(folder)) throw Error();
+  process.stdout.write(JSON.stringify({ args }));
+} catch { process.exitCode = 1; }
+"#;
+
+fn headless_recovery_command(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    session: &str,
+    runtime: &[String],
+) -> Result<(Vec<String>, Value), String> {
+    if address.contains('/')
+        || runtime.len() != 2
+        || record["labels"]["herdr.rpc.headless"] != "true"
+    {
+        return Err("the headless recovery target is not local".into());
+    }
+    if record["state"] == "live" && agents::rpc_pane(record).is_none() {
+        return Err("the broker and Pi session are not connected".into());
+    }
+    let command = record["recovery"]["command"]
+        .as_array()
+        .ok_or("no recovery command")?;
+    if command.len() != 6
+        || command[2] != "recover"
+        || command[4] != "headless"
+        || command[5] != ""
+        || command[1].as_str().is_none_or(|value| {
+            !value.starts_with('/') || !value.ends_with("/src/rpc-pane-runtime.ts")
+        })
+    {
+        return Err("the recorded command is not a headless pane recovery".into());
+    }
+    let file = command[3]
+        .as_str()
+        .ok_or("invalid headless recovery plan")?;
+    let folder = record["recovery"]["folder"]
+        .as_str()
+        .ok_or("no recovery folder")?;
+    // The route and effective profile are published together after each recovery.
+    // Sleeping panes retain the last route, bound to the same Pi identity.
+    let pi = agents::pi_label(record).ok_or("Pi identity unavailable")?;
+    let route: Value = serde_json::from_str(
+        record["labels"]["herdr.rpc"]
+            .as_str()
+            .ok_or("the headless route is missing")?,
+    )
+    .map_err(|_| "the headless route is invalid")?;
+    let profile = route["agentDir"]
+        .as_str()
+        .filter(|value| value.starts_with('/') && !value.contains('\0'))
+        .ok_or("the headless Pi profile is unavailable; wake the agent and try again")?;
+    if route["version"] != 1
+        || route["session"] != session
+        || route["session"] != pi["session"]
+        || !route["owner"].is_u64()
+        || route["owner"] != pi["rpcOwner"]
+        || route["pid"] != pi["pid"]
+    {
+        return Err("the headless route identity does not match the Pi session".into());
+    }
+    let profile = json!(profile);
+    let result = core.call_timeout("machine.exec", json!({
+        "argv": [runtime[0], "-e", HEADLESS_PLAN, file, address, session, folder], "timeout": 12,
+    }), Duration::from_secs(15)).map_err(|error| rpc_error(&error))?;
+    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
+        return Err(
+            "the private headless recovery plan or saved session could not be verified".into(),
+        );
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(result["stdout"].as_str().unwrap_or_default())
+        .map_err(|_| "invalid headless recovery response")?;
+    if bytes.len() > 128 * 1024 {
+        return Err("headless recovery response exceeds its transport bound".into());
+    }
+    let plan: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid headless recovery response")?;
+    let args = plan["args"]
+        .as_array()
+        .ok_or("invalid headless recovery arguments")?;
+    let mut command = runtime.to_vec();
+    for arg in args {
+        command.push(
+            arg.as_str()
+                .ok_or("invalid headless recovery argument")?
+                .to_owned(),
+        );
+    }
+    if !command.iter().any(|arg| arg == "--herdr-workflow-recovery") {
+        command.push("--herdr-workflow-recovery".into());
+    }
+    Ok((command, profile))
+}
+
+/// Compare on the target Core, not in the App process: only the Core's
+/// environment is inherited by a new direct terminal. Return no profile paths.
+const MATCH_AGENT_DIR: &str = r#"
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { expected, override } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const configured = override ?? process.env.PI_CODING_AGENT_DIR;
+const actual = configured ? path.resolve(configured === '~' ? os.homedir() : configured.startsWith('~/') || configured.startsWith('~\\') ? path.join(os.homedir(), configured.slice(2)) : configured) : path.join(os.homedir(), '.pi', 'agent');
+process.stdout.write(JSON.stringify({matches: expected === actual}));
+"#;
+
+/// Mirror Pi's argument scan: the last flag before `--` overrides the environment.
+fn agent_dir_argument(command: &[String]) -> Result<Option<&String>, String> {
+    let mut args = command.iter();
+    let mut selected = None;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--agent-dir" {
+            selected = Some(
+                args.next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or("The parked agent's --agent-dir is missing its value")?,
+            );
+        }
+    }
+    Ok(selected)
+}
+
+fn matches_agent_dir(
+    core: &Core,
+    node: &str,
+    machine: Option<&str>,
+    folder: &str,
+    expected: &Value,
+    saved_override: Option<&String>,
+) -> Result<bool, String> {
+    if !expected.as_str().is_some_and(|s| s.starts_with('/')) {
+        return Err("the recorded Pi profile is invalid".into());
+    }
+    let input = base64::engine::general_purpose::STANDARD
+        .encode(json!({"expected": expected, "override": saved_override}).to_string());
+    let cwd = (!folder.is_empty()).then_some(folder);
+    let result = core.call_timeout("machine.exec", json!({
+        "on": machine, "cwd": cwd, "argv": [node, "-e", MATCH_AGENT_DIR], "input": input, "timeout": 12,
+    }), Duration::from_secs(15)).map_err(|error| rpc_error(&error))?;
+    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
+        return Err("the target Core did not confirm its Pi profile".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(result["stdout"].as_str().unwrap_or_default())
+        .map_err(|_| "invalid Pi profile response")?;
+    let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid Pi profile response")?;
+    reply["matches"]
+        .as_bool()
+        .ok_or_else(|| "invalid Pi profile response".into())
+}
+
 /// The Node/Pi runtime of a machine, resolved the way a launch does.
 pub type Runtime<'a> = &'a dyn Fn(Option<&str>) -> Result<Vec<String>, String>;
 
@@ -839,7 +1025,7 @@ fn check_descendants(ctx: &Context, address: &str, fresh: bool) -> Res<()> {
         }
         // Core lists peers on a best-effort basis. A previously observed live Pi
         // missing from the list still needs verification, not silent omission.
-        for (terminal, record) in ctx
+        for (terminal, _) in ctx
             .live
             .iter()
             .filter(|(_, record)| alive(record) && crate::descendants::candidate(record))
@@ -1007,13 +1193,16 @@ fn park_impl(
                 .collect()
         })
         .unwrap_or_default();
-    (ctx.runtime)(machine)
+    let runtime = (ctx.runtime)(machine)
         .map_err(|e| not_reopenable(format!("the Pi runtime could not be verified: {e}")))?;
-    if !crate::pi_install::is_direct_pi(&command) {
-        return Err(not_reopenable(
-            "the recorded command is not a direct Pi launch".into(),
-        ));
-    }
+    let (command, headless_profile) = if crate::pi_install::is_direct_pi(&command) {
+        (command, None)
+    } else {
+        let (command, profile) =
+            headless_recovery_command(ctx.core, address, &record, session, &runtime)
+                .map_err(not_reopenable)?;
+        (command, Some(profile))
+    };
     let parsed = parse_command(&command);
     let file = parsed
         .session_file
@@ -1068,7 +1257,7 @@ fn park_impl(
             ));
         }
         let new = new_id(doc);
-        let item = json!({
+        let mut item = json!({
             "id": new, "name": unique_name(doc, &agent_name), "state": "closing", "relation": relation, "parkedAt": now,
             "headless": crate::helper_relations::is_headless(&record),
             "parkedBy": if authority.is_user() { json!({"user":true}) } else { json!({"terminal":owner_terminal,"session":owner_session}) },
@@ -1079,6 +1268,9 @@ fn park_impl(
             "recover": {"command": command, "folder": recovery.get("folder"), "env": recordable(recovery.get("env").unwrap_or(&Value::Null))},
             "task": task, "lastStatus": status, "terminal": address,
         });
+        if let Some(profile) = &headless_profile {
+            item["headlessProfile"] = json!(profile);
+        }
         *id.borrow_mut() = new.clone();
         doc["items"][&new] = item;
         Ok(())
@@ -1127,6 +1319,32 @@ fn park_impl(
                     "HERDR_PARK_SPLIT_TAB",
                     "The agent's tab changed; try again.",
                     Value::Null,
+                ));
+            }
+        }
+        // The extracted plan belongs to this exact recovery record. An agent's
+        // caller, like a user selection, must not park a replacement process.
+        if record["labels"]["herdr.rpc.headless"] == "true" {
+            let current = ctx
+                .core
+                .call("terminal.get", json!({"terminal": address}))
+                .map_err(|error| {
+                    stale_identity(format!(
+                        "Cannot recheck the selected target: {}",
+                        rpc_error(&error)
+                    ))
+                })?;
+            if current["state"] == "asleep" {
+                agents::validate_sleeping_identity(&current, &identity).map(|_| ())
+            } else {
+                agents::validate_identity(&current, &identity)
+            }
+            .map_err(stale_identity)?;
+            if current["recovery"] != record["recovery"]
+                || current["labels"]["herdr.rpc"] != record["labels"]["herdr.rpc"]
+            {
+                return Err(stale_identity(
+                    "The selected target's recovery record changed.",
                 ));
             }
         }
@@ -1532,6 +1750,8 @@ pub struct Prepared {
     pub folder: String,
     pub machine: Option<String>,
     pub command: Vec<String>,
+    /// Launch variables captured with a verified headless recovery plan.
+    pub recovery_env: Option<std::collections::BTreeMap<String, String>>,
     /// The first task, already tagged with its sender.
     pub message: Option<String>,
     /// The caller's terminal and session when an agent restores; None when the user does.
@@ -1677,6 +1897,19 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
             ));
         }
     }
+    // Only the verified headless bookmark format captures an environment we
+    // can restore; older and TUI bookmarks retain their existing behavior.
+    let recovery_env = if item.get("headlessProfile").is_some() {
+        let env = item["recover"].get("env").ok_or_else(|| {
+            unavailable(
+                "environment",
+                "the saved launch environment is missing".into(),
+            )
+        })?;
+        hc::restore_env(Some(env)).map_err(|error| unavailable("environment", error))?
+    } else {
+        None
+    };
     let mut command: Vec<String> = item["recover"]["command"]
         .as_array()
         .into_iter()
@@ -1718,6 +1951,39 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
                 ));
             }
             Err(e) => return Err(unavailable("machine", e)),
+        }
+    }
+    // Only a new headless bookmark with a profile recorded in its verified
+    // plan can prove this value. Older records did not capture inherited env.
+    if started.is_none()
+        && let Some(profile) = item.get("headlessProfile")
+    {
+        let folder = text(&item["child"], "folder");
+        // Resolve the effective profile on the target, with the saved override
+        // that terminal.run will apply, rather than the Core environment alone.
+        let saved_override = agent_dir_argument(&command)
+            .map_err(|error| unavailable("headless-profile", error))?
+            .or_else(|| {
+                recovery_env
+                    .as_ref()
+                    .and_then(|env| env.get("PI_CODING_AGENT_DIR"))
+            });
+        match matches_agent_dir(
+            ctx.core,
+            &command[0],
+            machine.as_deref(),
+            folder,
+            profile,
+            saved_override,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(unavailable(
+                    "profile",
+                    "the target Core's Pi profile differs from this bookmark".into(),
+                ));
+            }
+            Err(error) => return Err(unavailable("profile", error)),
         }
     }
     let now = now_ms();
@@ -1780,6 +2046,7 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
         machine,
         command,
         message: tagged,
+        recovery_env,
         owner: caller.map(|caller| (caller.terminal.to_owned(), caller.session.to_owned())),
         started,
         previous_launch: item["restore"].clone(),
@@ -1800,15 +2067,21 @@ pub fn launch_args(prepared: &Prepared) -> Value {
 }
 
 /// The owner a launch binds: the verified caller and the bookmark's relation, with the original
-/// assignment kept as the launch label. None for a restore by the user.
+/// assignment kept as the launch label. A user's headless restore carries only its launch metadata.
 pub fn launch_owner(prepared: &Prepared) -> Option<Value> {
-    let Some((terminal, session)) = prepared.owner.as_ref() else {
+    let mut owner = match prepared.owner.as_ref() {
+        Some((terminal, session)) => {
+            json!({"terminal": terminal, "session": session, "relation": prepared.relation, "assignment": prepared.task})
+        }
         // The user's restore of a headless agent has a mark but no owner.
-        return prepared.headless.then(|| json!({"headless": true}));
+        None if prepared.headless => json!({}),
+        None => return None,
     };
-    let mut owner = json!({"terminal": terminal, "session": session, "relation": prepared.relation, "assignment": prepared.task});
     if prepared.headless {
         owner["headless"] = json!(true);
+    }
+    if let Some(env) = &prepared.recovery_env {
+        owner["restoreEnv"] = json!(env);
     }
     Some(owner)
 }

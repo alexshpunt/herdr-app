@@ -397,6 +397,9 @@ pub struct Person {
     /// Anonymous usage data (telemetry.rs). On unless set to false.
     #[serde(skip_serializing_if = "is_true")]
     pub telemetry: bool,
+    /// Launch preferences for newly created agents.
+    #[serde(skip_serializing_if = "AgentSettings::is_default")]
+    pub agents: AgentSettings,
     /// Workflow tools, prompt context, and panel across connected machines.
     #[serde(skip_serializing_if = "is_true")]
     pub workflow_enabled: bool,
@@ -429,6 +432,22 @@ pub struct Person {
     pub colors: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub layouts: serde_json::Value,
+}
+
+/// Launch preferences for new helpers; changes do not affect running agents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    #[serde(skip_serializing_if = "is_true")]
+    pub headless: bool,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self { Self { headless: true } }
+}
+
+impl AgentSettings {
+    fn is_default(&self) -> bool { *self == Self::default() }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -493,6 +512,7 @@ impl Default for Person {
             terminal_rtl: false,
             terminal_scroll_speed: 1.0,
             telemetry: true,
+            agents: AgentSettings::default(),
             workflow_enabled: true,
             usage_enabled: true,
             clipboard_write: true,
@@ -514,6 +534,7 @@ impl Default for Person {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub agents: AgentSettings,
     pub workflow_enabled: bool,
     pub usage_enabled: bool,
     pub font_family: String,
@@ -587,6 +608,7 @@ impl Default for Sounds {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            agents: AgentSettings::default(),
             workflow_enabled: true,
             usage_enabled: true,
             font_family: DEFAULT_FONT.into(),
@@ -638,6 +660,7 @@ impl Settings {
             None => (DEFAULT_LIGHT.to_owned(), DEFAULT_DARK.to_owned()),
         };
         Settings {
+            agents: person.agents.clone(),
             workflow_enabled: person.workflow_enabled,
             usage_enabled: person.usage_enabled,
             // The layout's own, else the person's, else Herdr's.
@@ -1536,6 +1559,20 @@ mod tests {
     }
 
     #[test]
+    fn headless_agent_setting_defaults_on_and_round_trips() {
+        let compose = |person: &Person| Settings::compose(person, &crate::layout::Look::default(), true);
+        for input in ["{}", r#"{"agents":{}}"#, r#"{"agents":{"headless":true}}"#] {
+            let person: Person = serde_json::from_str(input).unwrap();
+            assert!(compose(&person).agents.headless);
+        }
+        let person: Person = serde_json::from_str(r#"{"agents":{"headless":false}}"#).unwrap();
+        let saved = serde_json::to_value(&person).unwrap();
+        assert_eq!(saved["agents"]["headless"], false);
+        let restored: Person = serde_json::from_value(saved).unwrap();
+        assert!(!compose(&restored).agents.headless);
+    }
+
+    #[test]
     fn integration_switches_default_on_and_round_trip_independently() {
         let defaults: Person = serde_json::from_str("{}").unwrap();
         assert!(defaults.workflow_enabled && defaults.usage_enabled);
@@ -1554,7 +1591,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), fonts: serde_json::from_value(serde_json::json!({"font":"", "font_size":14, "font_weight":400, "font_weight_bold":700, "ui_font":"", "ui_font_size":13, "terminal_line_height":1, "terminal_cell_width":1, "typography":{"chat":{"size":12}}})).unwrap(), telemetry: false, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), fonts: serde_json::from_value(serde_json::json!({"font":"", "font_size":14, "font_weight":400, "font_weight_bold":700, "ui_font":"", "ui_font_size":13, "terminal_line_height":1, "terminal_cell_width":1, "typography":{"chat":{"size":12}}})).unwrap(), telemetry: false, agents: AgentSettings { headless: false }, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
