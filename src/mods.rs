@@ -1138,6 +1138,10 @@ pub fn publish_terminals(mut v: Value) -> bool {
         let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
             .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
         for terminal in v.as_array_mut().into_iter().flatten() {
+            // This label is the App's internal request mailbox, not mod state.
+            if let Some(labels) = terminal.get_mut("labels").and_then(Value::as_object_mut) {
+                labels.remove("herdr.app.request");
+            }
             terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
         }
         (std::mem::replace(&mut s.terminals, v.clone()), v)
