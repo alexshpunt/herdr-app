@@ -29,6 +29,8 @@ on:
       - LICENSE
       - THIRD-PARTY-NOTICES
       - scripts/fork-package
+      - scripts/verify-release-pdb*
+      - scripts/profile-windows/pdbdump/**
       - scripts/ci-sources
       - distribution/fork-install.ps1
       - .github/workflows/fork-release.yml
@@ -99,6 +101,13 @@ jobs:
         env:
           HERDR_FORK_VERSION: ${{ steps.version.outputs.version }}
         run: scripts/fork-package
+      - name: Verify the packaged executable and PDB
+        run: |
+          python scripts/verify-release-pdb-test.py
+          mkdir -p "$RUNNER_TEMP/pdb-check"
+          tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C "$RUNNER_TEMP/pdb-check" --strip-components=1 herdr-app/herdr-app.exe
+          tar -xzf dist/herdr-app-windows-x86_64-pdb.tar.gz -C "$RUNNER_TEMP/pdb-check"
+          python scripts/verify-release-pdb.py "$RUNNER_TEMP/pdb-check/herdr-app.exe" "$RUNNER_TEMP/pdb-check/herdr_app.pdb"
       - name: Note the sources the cache was built from
         run: scripts/ci-sources record
       - name: Save build cache
@@ -112,10 +121,13 @@ jobs:
           path: |
             dist/herdr-app-windows-x86_64.tar.gz
             dist/herdr-app-windows-x86_64.tar.gz.sha256
+            dist/herdr-app-windows-x86_64-pdb.tar.gz
           if-no-files-found: error
           retention-days: 7
 
   publish:
+    # A branch dispatch exercises the release build without publishing it.
+    if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,6 +165,6 @@ jobs:
           \`\`\`
           NOTES
           gh release create "$tag" \
-            dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.tar.gz.sha256 dist/install.ps1 dist/manifest.json \
+            dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.tar.gz.sha256 dist/herdr-app-windows-x86_64-pdb.tar.gz dist/install.ps1 dist/manifest.json \
             --target "$GITHUB_SHA" --title "Herdr App ${VERSION}" \
             --notes-file notes.md --generate-notes --latest

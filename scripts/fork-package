@@ -19,6 +19,8 @@ for notice in LICENSE THIRD-PARTY-NOTICES; do
   [[ -s $notice ]] || { echo "fork-package: $notice is missing or empty" >&2; exit 1; }
 done
 
+# The release keeps the PDB from this exact link, not a later rebuild.
+export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 cargo build --release --locked
 [[ $(target/release/herdr-app.exe --version) == "herdr-app $HERDR_FORK_VERSION" ]] ||
   { echo "fork-package: the build does not report $HERDR_FORK_VERSION" >&2; exit 1; }
@@ -30,6 +32,8 @@ cp target/release/herdr-app.exe "$work/herdr-app/"
 cp assets/icons/herdr-ui-icon-clean.svg "$work/herdr-app/herdr-app.svg"
 cp LICENSE THIRD-PARTY-NOTICES "$work/herdr-app/"
 tar -czf "$archive" -C "$work" herdr-app
+# Keep symbols separate from the install archive, but in the same release.
+tar -czf "dist/herdr-app-$target-pdb.tar.gz" -C target/release herdr_app.pdb
 tar -xOf "$archive" herdr-app/THIRD-PARTY-NOTICES | cmp - THIRD-PARTY-NOTICES
 tar -xOf "$archive" herdr-app/LICENSE | cmp - LICENSE
 (cd dist && sha256sum "herdr-app-$target.tar.gz" > "herdr-app-$target.tar.gz.sha256")

@@ -42,8 +42,10 @@ back the first push.
 ## Install a release
 
 Every master push that changes the app builds a Windows x64 release on GitHub
-(`.github/workflows/fork-release.yml`); nothing is signed. Install or update
-from PowerShell, without building:
+(`.github/workflows/fork-release.yml`); nothing is signed. Each release includes
+`herdr-app-windows-x86_64-pdb.tar.gz`, containing the PDB from the same build as
+its executable. Retrieve it from that release's assets, not from a rebuild of
+the same source revision. Install or update from PowerShell, without building:
 
 ```powershell
 powershell -c "irm https://github.com/alexshpunt/herdr-app/releases/latest/download/install.ps1 | iex"
