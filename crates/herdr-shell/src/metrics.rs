@@ -39,7 +39,7 @@
 //! Rust, and `script_render_time` is no longer all of the script's cost. Both
 //! remain the right number for the question each asks.
 
-use std::{cell::Cell, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::BTreeMap, time::{Duration, Instant}};
 
 /// Tracing target for a script interrupted by its render, layout, or event deadline.
 pub const RENDER_INTERRUPT_TARGET: &str = "gpui_shell::script::render_interrupt";
@@ -225,6 +225,14 @@ fn mean(total: Duration, count: u64) -> Duration {
     }
 }
 
+/// Cumulative render count and time for one named script application.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptMetrics {
+    /// Number of script renders, including failed renders.
+    pub renders: u64,
+    /// Wall time spent in those renders, including calls to host functions.
+    pub time: Duration,
+}
 /// The live counters, owned by the runtime.
 ///
 /// `Cell` rather than an atomic because the VM and GPUI's `App` are both
@@ -241,11 +249,21 @@ pub(crate) struct Metrics {
     materialize_nanos: Cell<u64>,
     structure_repeats: Cell<u64>,
     structure_changes: Cell<u64>,
+    // Never borrowed while executing script, which can re-enter the runtime.
+    per_script_enabled: Cell<bool>,
+    per_script: RefCell<BTreeMap<String, ScriptMetrics>>,
 }
 
 impl Metrics {
+    pub fn enable_per_script(&self) {
+        self.per_script_enabled.set(true);
+    }
+
+    pub fn read_per_script(&self) -> BTreeMap<String, ScriptMetrics> {
+        self.per_script.borrow().clone()
+    }
     /// Times `build`, which is one entry into script `render`.
-    pub fn time_script_render<R>(&self, build: impl FnOnce() -> R) -> R {
+    pub fn time_script_render<R>(&self, name: Option<&str>, build: impl FnOnce() -> R) -> R {
         let started = Instant::now();
         let result = build();
         let elapsed = elapsed_nanos(started);
@@ -255,6 +273,14 @@ impl Metrics {
             .set(self.script_render_nanos.get() + elapsed);
         self.slowest_script_render_nanos
             .set(self.slowest_script_render_nanos.get().max(elapsed));
+        if self.per_script_enabled.get() {
+            if let Some(name) = name {
+                let mut scripts = self.per_script.borrow_mut();
+                let metrics = scripts.entry(name.to_owned()).or_default();
+                metrics.renders += 1;
+                metrics.time += Duration::from_nanos(elapsed);
+            }
+        }
         result
     }
 
@@ -335,4 +361,30 @@ impl Metrics {
 
 fn elapsed_nanos(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_render_counters_are_opt_in_and_include_failed_and_nested_renders() {
+        let metrics = Metrics::default();
+        metrics.time_script_render(Some("alpha"), || ());
+        assert!(metrics.read_per_script().is_empty());
+        metrics.enable_per_script();
+        let _: Result<(), ()> = metrics.time_script_render(Some("alpha"), || {
+            metrics.time_script_render(Some("beta"), || ());
+            Err(())
+        });
+        metrics.time_script_render(Some("alpha"), || ());
+        metrics.time_script_render(None, || ());
+        let named = metrics.read_per_script();
+        assert_eq!(named["alpha"].renders, 2);
+        assert_eq!(named["beta"].renders, 1);
+        assert_eq!(metrics.read().script_renders(), 5);
+        assert!(named.values().map(|m| m.time).sum::<Duration>() <= metrics.read().script_render_time());
+        let before = metrics.read_per_script();
+        metrics.enable_per_script();
+        assert_eq!(metrics.read_per_script(), before);
+    }
 }

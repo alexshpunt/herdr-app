@@ -2371,6 +2371,16 @@ impl ShellRuntime {
     pub fn read_metrics(&self) -> crate::metrics::RuntimeMetrics {
         self.metrics.read()
     }
+    /// Enables cumulative per-diagnostic-name render counters for this runtime.
+    /// Unnamed scripts remain in the total counters but not in this breakdown.
+    pub fn enable_per_script_metrics(&self) {
+        self.metrics.enable_per_script();
+    }
+
+    /// Reads the cumulative per-name counters enabled by `enable_per_script_metrics`.
+    pub fn read_per_script_metrics(&self) -> std::collections::BTreeMap<String, crate::metrics::ScriptMetrics> {
+        self.metrics.read_per_script()
+    }
 
     /// This runtime's retained state.
     ///
@@ -3446,7 +3456,7 @@ impl ShellRuntime {
 
         let first_render = !object.jit_warm.get();
         let render = || {
-            self.metrics.time_script_render(|| {
+            self.metrics.time_script_render(policy.diagnostic_name(), || {
                 let (_guard, generation) = scope::enter_with_application(
                     self,
                     window,
@@ -3456,7 +3466,7 @@ impl ShellRuntime {
                     policy.clone(),
                     object.application_generation(),
                 );
-                (self.call_render(object, generation), policy)
+                (self.call_render(object, generation), policy.clone())
             })
         };
         let (root, policy) = if first_render {
