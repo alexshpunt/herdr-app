@@ -1,8 +1,10 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 from typing import cast
 import unittest
+from unittest import mock
 
 from tools.stand.profile import create as profile
 
@@ -47,6 +49,28 @@ class ProfileContract(unittest.TestCase):
             self.assertNotIn('NODE_OPTIONS', env)
             self.assertEqual(env['PI_OFFLINE'], '1')
             self.assertEqual(env['PI_CODING_AGENT_DIR'], str(Path(directory) / 'agent'))
+
+    def test_installer_cannot_reach_or_start_an_installed_core(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            core_dir = base / 'installed' / 'herdr-core'
+            plain_dir = base / 'tools'
+            for folder in (core_dir, plain_dir):
+                folder.mkdir(parents=True)
+            (core_dir / 'hc').write_text('')
+            (core_dir / 'hc.exe').write_text('')
+            (plain_dir / 'git').write_text('')
+            root = base / 'run-abcdef' / 'profile'
+            path = os.pathsep.join([str(core_dir), str(plain_dir), str(base / 'missing')])
+            with mock.patch.dict(os.environ, {'PATH': path, 'HC_SESSION': 'user', 'HC_BIN': str(core_dir / 'hc'),
+                                              'HC_SOCKET': '/user/core.sock', 'HERDR_CORE_DIRS': str(core_dir)}):
+                env = profile.clean_environment(root)
+            self.assertEqual(env['PATH'].split(os.pathsep), [str(plain_dir), str(base / 'missing')])
+            self.assertEqual(env['HC_SESSION'], 'run-abcdef')
+            self.assertEqual(Path(env['HC_BIN']).parent, root / 'no-core')
+            self.assertFalse(Path(env['HC_BIN']).exists())
+            self.assertNotIn('HC_SOCKET', env)
+            self.assertNotIn('HERDR_CORE_DIRS', env)
 
 
 if __name__ == '__main__':
