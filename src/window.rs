@@ -2372,7 +2372,7 @@ impl AppWindow {
         }
         let label = crate::agents::pi_label(record);
         let renderer = self.rpc_probe_ready(cx);
-        gui_v2_start_unavailable(address, record, label.as_ref(), renderer)
+        gui_v2_start_unavailable(record, label.as_ref(), renderer)
             .map(|(code, reason)| (code, reason.to_owned()))
     }
 
@@ -8802,11 +8802,7 @@ fn gui_v2_transition(record: &Value) -> Option<&str> {
     record["labels"]["herdr.rpc.transition"].as_str().filter(|s| !s.is_empty())
 }
 
-fn gui_v2_start_unavailable<'a>(address: &str, record: &Value, pi: Option<&'a Value>, renderer: bool) -> Option<(&'static str, &'a str)> {
-    // Older panes lack the launch target label, but the App still knows their peer address.
-    if address.contains('/') || record["labels"]["herdr.launch-target"] == "ssh" {
-        return Some(("unavailable", "SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
-    }
+fn gui_v2_start_unavailable<'a>(record: &Value, pi: Option<&'a Value>, renderer: bool) -> Option<(&'static str, &'a str)> {
     if matches!(record["state"].as_str(), Some("asleep" | "waking")) {
         return Some(("unavailable", "Wake Pi before switching to GUI v2."));
     }
@@ -9628,7 +9624,7 @@ mod tests {
         let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle", "labels":{"herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string()}});
         let mut pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":false});
         fn reason<'a>(record: &serde_json::Value, pi: &'a serde_json::Value, renderer: bool) -> Option<&'a str> {
-            super::gui_v2_start_unavailable("t1", record, Some(pi), renderer).map(|(_, reason)| reason)
+            super::gui_v2_start_unavailable(record, Some(pi), renderer).map(|(_, reason)| reason)
         }
         assert!(reason(&record, &pi, false).unwrap().contains("Stereo View"));
         assert!(reason(&record, &pi, true).unwrap().contains("save the session"));
@@ -9650,9 +9646,6 @@ mod tests {
         pi["pid"] = json!(17);
         pi["rpcRefusal"] = json!("GUI v2 needs a Linux Pi host. Use GUI v1 or TUI on this machine.");
         assert_eq!(reason(&record, &pi, true), pi["rpcRefusal"].as_str());
-        record["labels"] = json!({"herdr.launch-target": "ssh"});
-        assert_eq!(reason(&record, &pi, true),
-            Some("SSH chats still run inside a shell and cannot use GUI v2. Use TUI."));
     }
 
     #[test]
@@ -9662,10 +9655,10 @@ mod tests {
             "foreground":{"pid":17}, "labels":{"herdr.launch-target":"ssh",
             "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string()}});
         let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
-        assert_eq!(super::gui_v2_start_unavailable("peer/t1", &record, Some(&pi), true), None);
+        assert_eq!(super::gui_v2_start_unavailable(&record, Some(&pi), true), None);
 
         record["pid"] = json!(16);
-        let refusal = super::gui_v2_start_unavailable("peer/t1", &record, Some(&pi), true);
+        let refusal = super::gui_v2_start_unavailable(&record, Some(&pi), true);
         assert!(refusal.is_some());
         assert!(refusal.unwrap().1.contains("shell"));
     }
@@ -9677,11 +9670,11 @@ mod tests {
         let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle"});
         for label in [None, Some("invalid"), Some(r#"{"pid":18,"contract":1}"#), Some(r#"{"pid":17,"contract":2}"#)] {
             record["labels"]["herdr.stereo.switch"] = json!(label);
-            let result = super::gui_v2_start_unavailable("t1", &record, Some(&pi), true);
+            let result = super::gui_v2_start_unavailable(&record, Some(&pi), true);
             assert_eq!(result, Some(("stereo-reload", "Reload Pi to update GUI v2: run /reload in the terminal.")));
         }
         record["labels"]["herdr.stereo.switch"] = json!(r#"{"pid":17,"contract":1}"#);
-        assert_eq!(super::gui_v2_start_unavailable("t1", &record, Some(&pi), true), None);
+        assert_eq!(super::gui_v2_start_unavailable(&record, Some(&pi), true), None);
     }
 
     #[test]
@@ -9689,7 +9682,7 @@ mod tests {
         use serde_json::json;
         let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
         let mut record = json!({"pid":18,"foreground":{"pid":17},"state":"waking","keep":true,"reported":false,"status":"idle"});
-        let reason = |record: &serde_json::Value| super::gui_v2_start_unavailable("t1", record, Some(&pi), true).unwrap().1;
+        let reason = |record: &serde_json::Value| super::gui_v2_start_unavailable(record, Some(&pi), true).unwrap().1;
         assert!(reason(&record).contains("Wake Pi"));
         record["state"] = json!("live");
         assert!(reason(&record).contains("Wait for Pi to start"));
