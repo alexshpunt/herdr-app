@@ -57,12 +57,14 @@ struct Update {
     resync: bool,
     machines: Option<Value>,
     removed: HashSet<String>,
+    retry_only: bool,
 }
 
 /// The sender never waits for a Core RPC. Each Core generation owns its worker.
 pub struct Handle {
     send: mpsc::Sender<Update>,
     alive: Arc<AtomicBool>,
+    retry_queued: Arc<AtomicBool>,
 }
 
 impl Drop for Handle {
@@ -86,26 +88,50 @@ impl Handle {
             resync,
             machines,
             removed,
+            retry_only: false,
         });
+    }
+
+    // At most one unrelated-event hint can wait behind a slow Core RPC.
+    pub fn retry(&self) {
+        if !self.retry_queued.swap(true, Ordering::AcqRel) {
+            let _ = self.send.send(Update {
+                terminals: None,
+                docs: HashSet::new(),
+                resync: false,
+                machines: None,
+                removed: HashSet::new(),
+                retry_only: true,
+            });
+        }
     }
 }
 
 pub fn start(core: Arc<Core>) -> Handle {
-    let (send, receive) = mpsc::channel();
+    let (send, receive) = mpsc::channel::<Update>();
     let alive = Arc::new(AtomicBool::new(true));
     let active = alive.clone();
+    let retry_queued = Arc::new(AtomicBool::new(false));
+    let pending_retry = retry_queued.clone();
     std::thread::spawn(move || {
         let mut worker = Worker::default();
         while let Ok(update) = receive.recv() {
             if !active.load(Ordering::Acquire) {
                 break;
             }
+            if update.retry_only {
+                pending_retry.store(false, Ordering::Release);
+            }
             worker.update(update, &mut |method, params| {
                 core.call_timeout(method, params, CALL_TIMEOUT)
             });
         }
     });
-    Handle { send, alive }
+    Handle {
+        send,
+        alive,
+        retry_queued,
+    }
 }
 
 #[derive(Default)]
@@ -121,9 +147,19 @@ struct Worker {
     terminals: Option<HashMap<String, Value>>,
     machines: Option<Value>,
     entries: HashMap<Key, Entry>,
+    pending_discovery: HashSet<String>,
+    pending_reads: HashSet<Key>,
 }
 
 type Call<'a> = dyn FnMut(&str, Value) -> anyhow::Result<Value> + 'a;
+
+// A single immediate retry handles brief failures without a timer or busy loop.
+fn call_with_retry(call: &mut Call<'_>, method: &str, params: Value) -> anyhow::Result<Value> {
+    match call(method, params.clone()) {
+        Err(error) if hc::error_kind(&error) != Some("conflict") => call(method, params),
+        result => result,
+    }
+}
 
 /// Only fields affecting an agent's observed status are considered. In
 /// particular, mailbox and other labels, sizes and ordinary output do not
@@ -201,8 +237,10 @@ impl Worker {
             .filter_map(|(machine, name)| Key::new(&machine, &name))
             .collect();
         if update.resync || machines_changed {
-            keys.extend(self.discover(call));
+            self.queue_discovery();
         }
+        keys.extend(self.discover(call));
+        keys.extend(std::mem::take(&mut self.pending_reads));
         for key in keys {
             self.read_registration(&key, call);
         }
@@ -252,9 +290,9 @@ impl Worker {
         }
     }
 
-    fn discover(&self, call: &mut Call<'_>) -> HashSet<Key> {
-        let mut machines = vec![String::new()];
-        machines.extend(
+    fn queue_discovery(&mut self) {
+        self.pending_discovery.insert(String::new());
+        self.pending_discovery.extend(
             self.machines
                 .as_ref()
                 .into_iter()
@@ -262,10 +300,13 @@ impl Worker {
                 .filter(|m| m["state"] == "connected")
                 .filter_map(|m| m["name"].as_str().map(str::to_owned)),
         );
+    }
+
+    fn discover(&mut self, call: &mut Call<'_>) -> HashSet<Key> {
         let mut result = HashSet::new();
-        for machine in machines {
+        for machine in std::mem::take(&mut self.pending_discovery) {
             let on = (!machine.is_empty()).then_some(machine.as_str());
-            match call("doc.list", json!({"prefix": PREFIX, "on":on})) {
+            match call_with_retry(call, "doc.list", json!({"prefix": PREFIX, "on":on})) {
                 Ok(list) => {
                     result.extend(
                         list["docs"]
@@ -275,14 +316,17 @@ impl Worker {
                             .filter_map(|doc| Key::new(&machine, doc["name"].as_str()?)),
                     );
                 }
-                Err(error) => tracing::warn!(%machine, %error, "cannot discover remote watches"),
+                Err(error) => {
+                    tracing::warn!(%machine, %error, "cannot discover remote watches");
+                    self.pending_discovery.insert(machine);
+                }
             }
         }
         result
     }
 
     fn read_registration(&mut self, key: &Key, call: &mut Call<'_>) {
-        match call("doc.get", json!({"name":key.name, "on":key.on()})) {
+        match call_with_retry(call, "doc.get", json!({"name":key.name, "on":key.on()})) {
             Ok(doc) => {
                 let Some(watches) = watches(&doc["value"], key) else {
                     self.entries.remove(key);
@@ -295,7 +339,8 @@ impl Worker {
                 entry.watches = watches;
             }
             Err(error) => {
-                tracing::warn!(machine = %key.machine, name = %key.name, %error, "cannot read remote watch")
+                tracing::warn!(machine = %key.machine, name = %key.name, %error, "cannot read remote watch");
+                self.pending_reads.insert(key.clone());
             }
         }
     }
@@ -329,7 +374,9 @@ impl Worker {
 
     fn notify(&mut self, key: &Key, call: &mut Call<'_>) {
         for _ in 0..MAX_CAS_ATTEMPTS {
-            let Ok(current) = call("doc.get", json!({"name":key.name, "on":key.on()})) else {
+            let Ok(current) =
+                call_with_retry(call, "doc.get", json!({"name":key.name, "on":key.on()}))
+            else {
                 return;
             };
             let Some(version) = current["version"].as_u64().filter(|version| *version > 0) else {
@@ -350,7 +397,8 @@ impl Worker {
             }
             let mut value = current["value"].clone();
             value["event"] = json!(format!("app:{version}"));
-            match call(
+            match call_with_retry(
+                call,
                 "doc.set",
                 json!({"name":key.name, "on":key.on(), "version":version, "value":value}),
             ) {
@@ -386,6 +434,7 @@ mod tests {
         connected: bool,
         deleted: bool,
         parent_present: bool,
+        failures: HashMap<&'static str, usize>,
     }
 
     impl FakeCore {
@@ -397,10 +446,19 @@ mod tests {
                 connected: true,
                 deleted: false,
                 parent_present: true,
+                failures: HashMap::new(),
             }
         }
 
         fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
+            if params["on"] == "origin" {
+                if let Some(remaining) = self.failures.get_mut(method) {
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        anyhow::bail!("injected transient failure");
+                    }
+                }
+            }
             if params["on"] == "origin" && !self.connected {
                 anyhow::bail!("peer disconnected");
             }
@@ -453,6 +511,7 @@ mod tests {
             resync,
             machines: None,
             removed: HashSet::new(),
+            retry_only: false,
         }
     }
 
@@ -509,6 +568,60 @@ mod tests {
             .retain(|t| t["address"] != "peer/t2");
         apply(&mut worker, &mut core, update(Some(gone), false));
         assert_eq!(core.writes.len(), 4, "disappearance is a change");
+    }
+
+    #[test]
+    fn unrelated_event_hints_are_coalesced_while_worker_is_busy() {
+        let (send, receive) = mpsc::channel();
+        let queued = Arc::new(AtomicBool::new(false));
+        let handle = Handle {
+            send,
+            alive: Arc::new(AtomicBool::new(true)),
+            retry_queued: queued.clone(),
+        };
+        handle.retry();
+        handle.retry();
+        assert!(receive.try_recv().unwrap().retry_only);
+        assert!(receive.try_recv().is_err());
+        queued.store(false, Ordering::Release);
+        handle.retry();
+        assert!(receive.try_recv().unwrap().retry_only);
+    }
+
+    #[test]
+    fn failed_wakeup_retries_immediately_and_on_unrelated_event() {
+        let mut core = FakeCore::new();
+        let mut worker = Worker::default();
+        let mut first = update(Some(snapshot("working")), true);
+        first.machines = Some(json!({"machines":[{"name":"origin","state":"connected"}]}));
+        apply(&mut worker, &mut core, first);
+        assert_eq!(core.writes.len(), 1);
+
+        core.failures.insert("doc.set", 2);
+        apply(
+            &mut worker,
+            &mut core,
+            update(Some(snapshot("idle")), false),
+        );
+        assert_eq!(core.writes.len(), 1);
+        assert_eq!(core.failures["doc.set"], 0, "one immediate retry");
+        apply(&mut worker, &mut core, update(None, false));
+        assert_eq!(core.writes.len(), 2, "unrelated event retries dirty wakeup");
+    }
+
+    #[test]
+    fn failed_discovery_and_registration_retry_on_unrelated_event() {
+        for method in ["doc.list", "doc.get"] {
+            let mut core = FakeCore::new();
+            core.failures.insert(method, 2);
+            let mut worker = Worker::default();
+            let mut first = update(Some(snapshot("working")), true);
+            first.machines = Some(json!({"machines":[{"name":"origin","state":"connected"}]}));
+            apply(&mut worker, &mut core, first);
+            assert_eq!(core.writes.len(), 0, "{method}");
+            apply(&mut worker, &mut core, update(None, false));
+            assert_eq!(core.writes.len(), 1, "{method}");
+        }
     }
 
     #[test]

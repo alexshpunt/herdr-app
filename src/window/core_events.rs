@@ -192,6 +192,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut ownership_peers_changed = false;
             let mut parked_docs = false;
             let mut listed = None;
+            let mut received_event = false;
 
             match wake {
                 Wake::Maintenance => {
@@ -234,6 +235,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     }
                 }
                 Wake::Event(first) => {
+                    received_event = true;
                     let stream = subscription
                         .take()
                         .expect("only woke on an active subscription");
@@ -291,6 +293,8 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     ownership_peers_changed.then(|| known_machines.as_ref().clone()),
                     removed_terminals,
                 );
+            } else if received_event {
+                remote_watch.retry();
             }
 
             match this.update_in(cx, |this, window, cx| {
