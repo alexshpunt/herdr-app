@@ -1088,6 +1088,39 @@ mod tests {
         assert!(!cleaned_up, "an interrupt must not run `finally`");
     }
 
+    #[gpui::test]
+    fn render_interrupt_errors_include_the_budget_and_measurements(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, app| {
+            for (wall_ms, cpu_ms, reason, cpu_text) in [
+                (70, Some(60), "thread CPU", "60000"),
+                (501, Some(2), "wall backstop", "2000"),
+                (51, None, "wall fallback", "unavailable"),
+            ] {
+                let _scope = scope::enter(window, app, ScopePhase::Render, None);
+                let (wall, cpu, clocks) = fake_clocks();
+                let mut interrupt = deadline_with(fifty_millisecond_budgets(), clocks);
+                assert!(!interrupt());
+                wall.set(millis(wall_ms));
+                cpu.set(cpu_ms.map(millis));
+                let runtime = JsRuntime::new().unwrap();
+                runtime.set_interrupt_handler(Some(Box::new(interrupt)));
+                let context = JsContext::full(&runtime).unwrap();
+                let error = context.with(|ctx| {
+                    let error = ctx.eval::<Value, _>("while (true) {}").unwrap_err();
+                    super::super::CodeError::capture(&ctx, error)
+                });
+                // `unwrap()` in the render tests prints anyhow's Debug output.
+                let message = format!("{:?}", anyhow::Error::new(error));
+                assert!(message.contains(reason), "{message}");
+                assert!(message.contains(cpu_text), "{message}");
+                assert!(message.contains("50000"), "{message}");
+                assert!(message.contains(&(wall_ms * 1000).to_string()), "{message}");
+            }
+        });
+    }
+
     fn fake_clocks() -> (Rc<Cell<Duration>>, Rc<Cell<Option<Duration>>>, Clocks) {
         let wall = Rc::new(Cell::new(Duration::ZERO));
         let cpu = Rc::new(Cell::new(Some(Duration::ZERO)));
