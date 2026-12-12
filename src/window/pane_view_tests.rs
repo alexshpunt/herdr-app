@@ -631,7 +631,7 @@ export default class Noop extends View { render() { return div(); } }
 
         this.live.insert("peer/t1".into(), record("peer/t1", &pi));
         let peer = refused(this, "peer-pane", "unavailable", window, cx);
-        assert!(peer.contains("TUI") && !peer.contains("Previous sessions"), "{peer}");
+        assert!(peer.contains("Stereo View"), "{peer}");
 
         pi["pid"] = json!(18);
         // This is the exact shell-hosted report from released App 383f91f5.
@@ -643,11 +643,12 @@ export default class Noop extends View { render() { return div(); } }
 
         pi["rpcRefusal"] = json!(migration);
         this.live.insert("peer/t1".into(), record("peer/t1", &pi));
-        assert_eq!(refused(this, "peer-pane", "unavailable", window, cx), peer);
+        assert_eq!(refused(this, "peer-pane", "unavailable", window, cx), migration);
 
         pi["pid"] = json!(17);
         pi.as_object_mut().unwrap().remove("rpcRefusal");
         this.live.insert("t1".into(), record("t1", &pi));
+        this.live.insert("peer/t1".into(), record("peer/t1", &pi));
     });
 
     let folder = crate::mods::app_dir().join("mods/stereo-view");
@@ -669,8 +670,10 @@ export default class Probe extends View {
     reload(cx, acknowledge);
     let probe_slot = super::rpc_recovery::PROBE_SLOT;
     let (copy, generation) = view.update(cx, |this, cx| {
-        assert!(this.pane_view_options("local-pane", cx).into_iter()
-            .any(|option| option["id"] == "gui-v2" && option["available"] == true));
+        for pane in ["local-pane", "peer-pane"] {
+            assert!(this.pane_view_options(pane, cx).into_iter()
+                .any(|option| option["id"] == "gui-v2" && option["available"] == true));
+        }
         let probe = &this.copies[probe_slot];
         assert!(!this.visible().1.iter().any(|(slot, _)| slot == probe_slot));
         let script = probe.root.as_ref().unwrap().read(cx).script_view().unwrap();
