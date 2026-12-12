@@ -164,6 +164,40 @@ class ReleaseCheckTests(unittest.TestCase):
             release.promote(self.pair, Path(tmp), dry_run=True)
             self.assertEqual(self.pushes, [])
 
+    def test_promotion_rechecks_exact_ci_before_any_push(self):
+        for name, run_id in [('core', 1), ('app', 2)]:
+            self.pair[name]['source']['run']['url'] = f'https://example.test/{run_id}'
+
+        for reuse in (False, True):
+            for failing_repo in ('core', 'app'):
+                for status, conclusion in [('completed', 'failure'), ('in_progress', None), ('completed', 'success')]:
+                    def api(endpoint):
+                        name = 'core' if release.CORE in endpoint else 'app'
+                        entry = self.pair[name]
+                        run_id = entry['source']['run']['id']
+                        run = {'id': run_id, 'head_sha': entry['sha'], 'event': 'push', 'workflow_id': 12,
+                               'status': status if name == failing_repo else 'completed',
+                               'conclusion': conclusion if name == failing_repo else 'success',
+                               'html_url': entry['source']['run']['url']}
+                        if '/actions/workflows/ci.yml/runs?' in endpoint:
+                            return {'workflow_runs': [run]}
+                        if endpoint.endswith('/actions/workflows/ci.yml'):
+                            return {'id': 12}
+                        return run
+
+                    with self.subTest(reuse=reuse, repo=failing_repo, status=status, conclusion=conclusion), \
+                         tempfile.TemporaryDirectory() as tmp, patch.object(release, 'gh', side_effect=api), \
+                         patch.object(release, 'commit', side_effect=self.commit), \
+                         patch.object(release, 'ancestor', return_value=True), \
+                         patch.object(release, 'run', side_effect=self.run_command):
+                        self.pushes.clear()
+                        if conclusion == 'success':
+                            release.promote(self.pair, Path(tmp), dry_run=True, reuse_receipt=reuse)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                release.promote(self.pair, Path(tmp), reuse_receipt=reuse)
+                        self.assertEqual(self.pushes, [])
+
     def test_receipt_reuses_exact_ci_run_despite_new_push(self):
         sha = 'a' * 40
         old = {'id': 5, 'head_sha': sha, 'event': 'push', 'workflow_id': 12,
