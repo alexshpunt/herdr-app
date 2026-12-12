@@ -29,6 +29,8 @@ on:
       - LICENSE
       - THIRD-PARTY-NOTICES
       - scripts/fork-package
+      - scripts/verify-release-pdb*
+      - scripts/profile-windows/pdbdump/**
       - scripts/ci-sources
       - distribution/fork-install.ps1
       - .github/workflows/fork-release.yml
@@ -106,16 +108,26 @@ jobs:
         with:
           path: *cache-paths
           key: fork-v1-windows-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+      - name: Verify the packaged executable and PDB
+        run: |
+          python scripts/verify-release-pdb-test.py
+          mkdir -p pdb-check
+          tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C pdb-check --strip-components=1 herdr-app/herdr-app.exe
+          tar -xzf dist/herdr-app-windows-x86_64-pdb.tar.gz -C pdb-check
+          python scripts/verify-release-pdb.py pdb-check/herdr-app.exe pdb-check/herdr_app.pdb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: herdr-app-windows-x86_64
           path: |
             dist/herdr-app-windows-x86_64.tar.gz
             dist/herdr-app-windows-x86_64.tar.gz.sha256
+            dist/herdr-app-windows-x86_64-pdb.tar.gz
           if-no-files-found: error
           retention-days: 7
 
   publish:
+    # A branch dispatch exercises the release build without publishing it.
+    if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,6 +165,6 @@ jobs:
           \`\`\`
           NOTES
           gh release create "$tag" \
-            dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.tar.gz.sha256 dist/install.ps1 dist/manifest.json \
+            dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.tar.gz.sha256 dist/herdr-app-windows-x86_64-pdb.tar.gz dist/install.ps1 dist/manifest.json \
             --target "$GITHUB_SHA" --title "Herdr App ${VERSION}" \
             --notes-file notes.md --generate-notes --latest
