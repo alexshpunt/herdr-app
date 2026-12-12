@@ -34,6 +34,33 @@ test('new Pi sessions exclude disabled Workflow from the real tool_search catalo
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('headless Pi hides the user-owned agent from discovery and refuses a direct call', { timeout: 60000 }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'herdr-headless-agent-'));
+  try {
+    for (const headless of [true, false]) {
+      const run = await new PiIntegrationTest({
+        testName: `herdr-headless-agent-${headless}`, cwd: root,
+        artifactsDir: path.resolve(here, '../.tmp/test-runs'), isolateUserResources: true,
+        extensions: [path.resolve(here, '../index.ts'), 'builtin:tool-search', 'builtin:codemode', path.join(here, 'fixtures/features-probe.ts')],
+        tools: ['tool_search', 'codemode', 'feature_probe'],
+        environment: { HERDR_HEADLESS: headless ? '1' : '', HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '' },
+        conversation: [
+          assistantMessage([toolCall({ id: 'code', name: 'codemode', arguments: { code: 'text(JSON.stringify({ found: (await searchTools("agent")).some(t => t.name === "agent"), callable: "agent" in tools }))' } })], { stopReason: 'toolUse' }),
+          assistantMessage([toolCall({ id: 'search', name: 'tool_search', arguments: { query: 'agent' } })], { stopReason: 'toolUse' }),
+          assistantMessage([toolCall({ id: 'probe', name: 'feature_probe', arguments: {} })], { stopReason: 'toolUse' }),
+          ...(headless ? [assistantMessage([toolCall({ id: 'direct', name: 'agent', arguments: createInput })], { stopReason: 'toolUse' })] : []),
+          assistantMessage([text('Done.')]),
+        ],
+      }).run('Search for a user-owned agent.');
+      const code = getToolExecution(run, 'code');
+      assert.equal(code.isError, false);
+      assert.ok(code.result.content.some(part => part.type === 'text' && part.text.includes(JSON.stringify({ found: !headless, callable: !headless }))));
+      assert.deepEqual(getToolExecutionDetails(getToolExecution(run, 'search')).loaded, headless ? [] : ['agent']);
+      if (headless) assert.equal(getToolExecution(run, 'direct').isError, true);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 const createInput = { requestId:'context-probe', name:'Context probe', message:'Fixture task', folder:path.resolve(here), profile:'feature' };
 test('real Pi exposes a deferred catalog and refuses inherited or missing context safely', {timeout:60000}, async () => {
   const root = await mkdtemp(path.join(tmpdir(),'herdr-deferred-pi-'));

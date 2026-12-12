@@ -6007,12 +6007,19 @@ impl AppWindow {
                                             let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
                                         }
                                     }
-                                    Ok(None) if wire["do"] == "agent.remove" => this.agent_request(
-                                        "agent.remove".into(), wire["args"].clone(), Some(reply),
-                                        Some((address.clone(), claim.session().to_owned())),
-                                        None, window, cx,
-                                    ),
-                                    Ok(None) => this.handle(Request::Control { cmd: wire, reply }, window, cx),
+                                    Ok(None) => {
+                                        if let Some(refusal) = this.mailbox_agent_refusal(&address, &wire) {
+                                            let _ = reply.send(refusal);
+                                        } else if wire["do"] == "agent.remove" {
+                                            this.agent_request(
+                                                "agent.remove".into(), wire["args"].clone(), Some(reply),
+                                                Some((address.clone(), claim.session().to_owned())),
+                                                None, window, cx,
+                                            );
+                                        } else {
+                                            this.handle(Request::Control { cmd: wire, reply }, window, cx);
+                                        }
+                                    }
                                     Err(error) => { let _ = reply.send(json!({"error":error.to_string()})); }
                                 }
                             }).is_ok();
@@ -6326,6 +6333,20 @@ impl AppWindow {
                 }
             }
         }).detach();
+    }
+
+    // Called after helper claims have been classified: only independent Pi launches
+    // reach this check, and the caller's Core label, not request data, is authoritative.
+    fn mailbox_agent_refusal(&self, caller: &str, wire: &Value) -> Option<Value> {
+        let name = wire["do"].as_str()?;
+        if matches!(name, "space.new" | "tab.new")
+            && self.live.get(caller).is_some_and(crate::helper_relations::is_headless)
+            && self.pi_launch(name, &wire["args"], false).is_some()
+        {
+            Some(json!({"error":"A headless agent cannot launch a user-owned agent.", "code":"HERDR_HEADLESS_AGENT_REFUSED", "effect":"not-applied"}))
+        } else {
+            None
+        }
     }
 
     /// Pin the target before waiting for installation, so a selection change
@@ -12047,6 +12068,36 @@ export default class Stereo extends View {
         assert_eq!(popup(&view, cx), (true, true), "on the new VM the popup shows its mod again");
         assert!(view.update(cx, |this, _| !this.overlays.iter().any(|o| o.id == "note")), "a toast is not shown twice");
         assert_eq!(view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()), 2, "the block and the popup");
+    }
+
+    #[test]
+    fn headless_callers_cannot_launch_user_owned_agents() {
+        in_own_process("headless_agent_launch");
+    }
+
+    #[gpui::test]
+    fn headless_agent_launch(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("headless_agent_launch") { return; }
+        let (view, cx) = open_window(cx, "probe", "", json!({
+            "id": "root", "type": "block", "titlebar": "none", "content": {"tab": "active"}
+        }));
+        view.update(cx, |this, _| {
+            this.model.add_space("space", "", "", crate::model::Tab::new("tab", "", "pane", "t1"));
+            this.live.insert("t1".into(), json!({"labels":{"herdr.headless":"true"}}));
+            this.live.insert("t2".into(), json!({"labels":{}}));
+            for wire in [
+                json!({"do":"space.new", "args":{"argv":["pi"], "name":"agent"}}),
+                json!({"do":"tab.new", "args":{"argv":["pi"], "space":"space", "name":"agent"}}),
+            ] {
+                let refusal = this.mailbox_agent_refusal("t1", &wire).expect("headless launch refused");
+                assert_eq!(refusal["code"], "HERDR_HEADLESS_AGENT_REFUSED");
+                assert_eq!(refusal["effect"], "not-applied");
+                assert!(this.mailbox_agent_refusal("t2", &wire).is_none(), "visible caller is allowed");
+            }
+            let other = json!({"do":"space.new", "args":{"argv":["sh"], "name":"shell"}});
+            assert!(this.mailbox_agent_refusal("t1", &other).is_none(), "non-Pi commands are unchanged");
+        });
     }
 
     #[test]
