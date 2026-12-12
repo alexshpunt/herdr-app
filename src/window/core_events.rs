@@ -158,6 +158,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
     while let Ok((core, generation)) =
         this.update(cx, |this, _| (this.core.clone(), this.core_generation))
     {
+        let remote_watch = crate::remote_watch::start(core.clone());
         let mut subscription: Option<Subscription> = None;
         let mut opening = Some(Box::pin(open(&executor, core.clone(), true)));
         let mut machines = None;
@@ -181,6 +182,8 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
             let mut refresh_documents = false;
             let mut layout_versions = Default::default();
             let mut ownership_docs = Default::default();
+            let mut remote_watch_docs = Default::default();
+            let mut removed_terminals = Default::default();
             let mut ownership_peers_changed = false;
             let mut parked_docs = false;
             let mut listed = None;
@@ -255,11 +258,29 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     refresh_documents = pushed.docs;
                     layout_versions = pushed.layout_versions;
                     ownership_docs = pushed.ownership_docs;
+                    remote_watch_docs = pushed.remote_watch_docs;
+                    removed_terminals = pushed.removed_terminals;
                     parked_docs = pushed.parked_docs;
                     if pushed.woke && opening.is_none() {
                         opening = Some(Box::pin(open(&executor, core.clone(), false)));
                     }
                 }
+            }
+
+            if listed.is_some()
+                || !remote_watch_docs.is_empty()
+                || !removed_terminals.is_empty()
+                || refresh_documents
+                || watching == Some(true)
+                || ownership_peers_changed
+            {
+                remote_watch.update(
+                    listed.as_ref().map(|(live, _)| live.clone()),
+                    remote_watch_docs,
+                    refresh_documents || watching == Some(true),
+                    ownership_peers_changed.then(|| known_machines.as_ref().clone()),
+                    removed_terminals,
+                );
             }
 
             match this.update_in(cx, |this, window, cx| {

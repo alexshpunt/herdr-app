@@ -40,6 +40,7 @@ mod mod_stream;
 mod process_cwd;
 mod programs;
 mod remote_shell;
+mod remote_watch;
 mod render_interrupts;
 mod settings;
 mod setup;

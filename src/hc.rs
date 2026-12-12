@@ -73,6 +73,10 @@ pub struct Pushed {
     pub parked_docs: bool,
     /// A mailbox or ownership document changed; the relation cache filters by key.
     pub ownership_docs: std::collections::HashSet<(String, String)>,
+    /// Remote-wait registration documents changed on these machines.
+    pub remote_watch_docs: std::collections::HashSet<(String, String)>,
+    /// Terminal records explicitly removed from the event stream.
+    pub removed_terminals: std::collections::HashSet<String>,
     pub terminals: bool,
     /// Older cores omit the replacement PID on wake; refresh their snapshot.
     pub woke: bool,
@@ -85,6 +89,8 @@ impl Pushed {
         self.terminals |= other.terminals;
         self.woke |= other.woke;
         self.ownership_docs.extend(other.ownership_docs);
+        self.remote_watch_docs.extend(other.remote_watch_docs);
+        self.removed_terminals.extend(other.removed_terminals);
         for (machine, version) in other.layout_versions {
             self.layout_versions.insert(machine, version);
         }
@@ -222,6 +228,10 @@ impl EventLines {
                                 && p["machine"].as_str().unwrap_or_default().is_empty() => {
                                 pushed.parked_docs = true;
                             }
+                            Some(name) if name.starts_with("rw.") => {
+                                let machine = p["machine"].as_str().unwrap_or_default();
+                                pushed.remote_watch_docs.insert((machine.to_owned(), name.to_owned()));
+                            }
                             Some(name) if name.starts_with("ho.") => {
                                 let machine = p["machine"].as_str().unwrap_or_default();
                                 pushed.ownership_docs.insert((machine.to_owned(), name.to_owned()));
@@ -230,6 +240,9 @@ impl EventLines {
                             Some(_) => {}
                         }
                     } else {
+                        if p["type"] == "removed" && let Some(address) = p["terminal"].as_str() {
+                            pushed.removed_terminals.insert(address.to_owned());
+                        }
                         pushed.terminals |= self.apply(p);
                         pushed.woke |= p["type"] == "woke" && p["data"]["pid"].as_u64().is_none();
                     }
@@ -1983,6 +1996,35 @@ mod tests {
         assert!(pushed.parked_docs);
         assert!(pushed.layout_versions.is_empty() && pushed.ownership_docs.is_empty());
         assert!(!pushed.docs && !pushed.terminals);
+    }
+
+    #[test]
+    fn remote_watch_document_events_keep_their_machine_and_coalesce() {
+        let mut lines = EventLines::default();
+        let event = |name: &str, machine: &str, seq| format!("{}\n", json!({
+            "method":"event", "params":{"seq":seq, "type":"doc", "machine":machine,
+                "data":{"name":name, "version":seq}}
+        }));
+        let mut pushed = lines.push(event("rw.t1", "parent", 1).as_bytes());
+        pushed.merge(lines.push(event("rw.t1", "parent", 2).as_bytes()));
+        pushed.merge(lines.push(event("rw.t1", "", 3).as_bytes()));
+        pushed.merge(lines.push(event("other", "parent", 4).as_bytes()));
+        assert_eq!(pushed.remote_watch_docs, std::collections::HashSet::from([
+            ("parent".into(), "rw.t1".into()), (String::new(), "rw.t1".into())
+        ]));
+        assert!(!pushed.docs && !pushed.terminals);
+    }
+
+    #[test]
+    fn explicit_removed_event_is_preserved_for_document_cleanup() {
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":[
+            {"address":"parent/t1","state":"live"}
+        ]}));
+        let pushed = lines.push(format!("{}\n", json!({"method":"event","params":{
+            "seq":2,"type":"removed","terminal":"parent/t1","data":{}
+        }})).as_bytes());
+        assert_eq!(pushed.removed_terminals, std::collections::HashSet::from(["parent/t1".into()]));
+        assert!(pushed.terminals);
     }
 
     #[test]
