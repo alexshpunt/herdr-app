@@ -6007,6 +6007,11 @@ impl AppWindow {
                                             let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
                                         }
                                     }
+                                    Ok(None) if matches!(wire["do"].as_str(), Some("space.new" | "tab.new"))
+                                        && this.live.get(&address).is_some_and(crate::helper_relations::is_headless)
+                                        && this.pi_launch(wire["do"].as_str().unwrap_or_default(), &wire["args"], false).is_some() => {
+                                        let _ = reply.send(json!({"error":"A headless agent cannot launch a user-owned agent.", "code":"HERDR_HEADLESS_AGENT_REFUSED", "effect":"not-applied"}));
+                                    }
                                     Ok(None) if wire["do"] == "agent.remove" => this.agent_request(
                                         "agent.remove".into(), wire["args"].clone(), Some(reply),
                                         Some((address.clone(), claim.session().to_owned())),

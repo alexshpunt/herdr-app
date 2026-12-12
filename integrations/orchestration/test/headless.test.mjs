@@ -9,7 +9,7 @@ import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManag
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FILES = ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'pi-watchdog.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs'];
 const REACHING = ['ask_user', 'wait_for_answers', 'show_to_user', 'show_diff_to_user', 'plannotator', 'plannotator_inbox', 'plannotator_submit_plan', 'mcp__plannotator-inbox__send_message'];
-const KEPT = ['herdr_write', 'read'];
+const KEPT = ['herdr_write', 'subagent', 'replicate', 'read'];
 
 // The user's tools that reach the user, as the installed extensions register them: direct tools, one
 // model-only, and the Inbox, which is registered inactive and activated at session start.
@@ -17,7 +17,7 @@ const fixtureExtension = `export default function (pi) {
   const tool = (name, extra = {}) => pi.registerTool({ name, label: name, description: name, parameters: { type: 'object', properties: {} },
     async execute() { return { content: [{ type: 'text', text: 'ran ' + name }], details: {} }; }, ...extra });
   for (const name of ${JSON.stringify(REACHING)}) tool(name, name === 'wait_for_answers' ? { exposure: 'model-only' } : name === 'plannotator_inbox' ? { defaultActive: false } : {});
-  tool('herdr_write');
+  for (const name of ['herdr_write', 'subagent', 'replicate']) tool(name);
   pi.on('session_start', () => pi.setActiveTools([...pi.getActiveTools(), 'plannotator_inbox']));
 }
 `;
@@ -75,6 +75,9 @@ async function assertGateOff(session) {
 
 async function assertGateOn(session) {
   const active = session.getActiveToolNames(), callable = session.getCallableToolNames();
+  assert.ok(!active.includes('agent') && !callable.includes('agent'));
+  assert.equal(session.getAllTools().find(tool => tool.name === 'agent')?.exposure, 'hidden');
+  assert.equal((await refused(session, 'agent'))?.block, true);
   for (const name of REACHING) {
     assert.ok(!active.includes(name), `${name} is not declared`);
     assert.ok(!callable.includes(name), `${name} is not callable from codemode`);
@@ -82,8 +85,10 @@ async function assertGateOn(session) {
   }
   // Only the listed tools go: the rest of the active set, `write` to herdr: addresses included, stays.
   for (const name of KEPT.filter(name => name !== 'herdr_write')) assert.ok(active.includes(name), `${name} stays declared`);
-  assert.ok(active.includes('herdr_write') && callable.includes('herdr_write'));
-  assert.equal(await refused(session, 'herdr_write'), undefined);
+  for (const name of ['herdr_write', 'subagent', 'replicate']) {
+    assert.ok(active.includes(name) && callable.includes(name));
+    assert.equal(await refused(session, name), undefined);
+  }
   // Nothing searchable reaches the user: tool_search finds only codemode and deferred tools.
   assert.deepEqual(session.getAllTools().filter(tool => ['codemode', 'deferred'].includes(tool.exposure) && REACHING.includes(tool.name)), []);
 }
