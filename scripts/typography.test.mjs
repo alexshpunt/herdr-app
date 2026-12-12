@@ -208,3 +208,6 @@ test('dynamic font samples, typography tokens and unrelated layout dimensions ar
 test('production owners have no local typography literals or grandfathered debt', () => {
   expect(checkTypography()).toEqual([]);
 }, 15_000);
+
+// Deliberate failure for the CI gate verification branch; never merge.
+test('CI gate verification deliberately fails', () => { expect(false).toBe(true); });
