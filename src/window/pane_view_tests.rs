@@ -631,7 +631,7 @@ export default class Noop extends View { render() { return div(); } }
 
         this.live.insert("peer/t1".into(), record("peer/t1", &pi));
         let peer = refused(this, "peer-pane", "unavailable", window, cx);
-        assert!(peer.contains("Stereo View"), "{peer}");
+        assert_eq!(peer, marked_noop);
 
         pi["pid"] = json!(18);
         // This is the exact shell-hosted report from released App 383f91f5.

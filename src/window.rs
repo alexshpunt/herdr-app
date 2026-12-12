@@ -9659,8 +9659,7 @@ mod tests {
 
         record["pid"] = json!(16);
         let refusal = super::gui_v2_start_unavailable(&record, Some(&pi), true);
-        assert!(refusal.is_some());
-        assert!(refusal.unwrap().1.contains("shell"));
+        assert_eq!(refusal.map(|(code, _)| code), Some("unavailable"));
     }
 
     #[test]
