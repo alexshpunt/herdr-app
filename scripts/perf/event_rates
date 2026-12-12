@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Counts the WSL Core's fact events per second, next to a recording of `scripts/perf/recorder`.
 
-    scripts/perf/event_rates OUT.jsonl [SECONDS]
+    scripts/perf/event_rates [--socket PATH] OUT.jsonl [SECONDS]
 
 Follows `hc events --json` (read only) and writes one JSON line per second:
 events by type, and how many label values changed, by label key. A label value
 is compared by hash with the last one seen for that terminal and key; neither
 values nor titles nor document names are kept. Stops after SECONDS (default: until
-interrupted).
+interrupted). By default it measures the default Core, ignoring inherited HC
+routing variables. Use --socket ROOT/runtime/core.sock for a private instance.
 """
 
+import argparse
 import collections
 import hashlib
 import json
@@ -17,16 +19,21 @@ import os
 import select
 import signal
 import subprocess
-import sys
 import time
 
 HC_ENV = ("HC_SOCKET", "HC_SESSION", "HC_SCOPE", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET")
 
 
 def main():
-    out_path = sys.argv[1]
-    limit = float(sys.argv[2]) if len(sys.argv) > 2 else None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--socket", help="Core socket path (default: default Core)")
+    parser.add_argument("out_path")
+    parser.add_argument("seconds", nargs="?", type=float)
+    args = parser.parse_args()
+    out_path, limit = args.out_path, args.seconds
     env = {k: v for k, v in os.environ.items() if k not in HC_ENV}
+    if args.socket is not None:
+        env["HC_SOCKET"] = args.socket
     proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
     stop = []
     for sig in (signal.SIGTERM, signal.SIGINT):
