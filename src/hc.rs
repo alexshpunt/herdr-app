@@ -748,6 +748,19 @@ pub struct Core {
     lost: async_channel::Receiver<()>,
 }
 
+/// Check the live target Core, not the viewer's Core, before a peer headless launch.
+pub fn peer_supports_headless(core: &Core, name: &str) -> bool {
+    core.call_timeout("machine.list", json!({}), Duration::from_secs(10)).ok()
+        .is_some_and(|listing| peer_headless_from(&listing, name))
+}
+
+fn peer_headless_from(listing: &Value, name: &str) -> bool {
+    listing["machines"].as_array().is_some_and(|machines| machines.iter().any(|machine|
+        machine["name"] == name && machine["state"] == "connected"
+            && supports_headless_version(&machine["version"])
+    ))
+}
+
 /// Read the initiating core's configured machines, independent of live terminals.
 pub fn machine_catalog(core: &Core) -> Result<Value, String> {
     let listing = core.call("machine.list", json!({})).map_err(|e| format!("{e:#}"))?;
@@ -2146,6 +2159,19 @@ mod tests {
         assert!(restore_env(Some(&json!({"PI_OFFLINE":7}))).is_err());
         assert!(restore_env(Some(&json!({"PI_OFFLINE":"1\u{0000}"}))).is_err());
         assert!(restore_env(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn peer_headless_requires_a_live_compatible_target() {
+        // machine.list does not expose a peer's hello features.
+        let mut listing = json!({"machines":[{"name":"peer","state":"connected","version":"0.1.23-fork.43.1"}]});
+        assert!(super::peer_headless_from(&listing, "peer"));
+        assert!(!super::peer_headless_from(&listing, "other"));
+        listing["machines"][0]["state"] = json!("unreachable");
+        assert!(!super::peer_headless_from(&listing, "peer"));
+        listing["machines"][0]["state"] = json!("connected");
+        listing["machines"][0]["version"] = json!("0.1.23-fork.43.0");
+        assert!(!super::peer_headless_from(&listing, "peer"));
     }
 
     #[test]

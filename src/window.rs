@@ -3724,10 +3724,34 @@ impl AppWindow {
     /// Select only the transport; the headless mark remains on TUI fallbacks.
     fn headless_launch(marked: bool, enabled: bool, remote: bool, linux_target: bool, core_supported: bool) -> HeadlessLaunch {
         if !marked || !enabled { HeadlessLaunch::Tui(None) }
-        else if remote { HeadlessLaunch::Tui(Some("Headless RPC is not available on SSH peers; this agent uses a terminal.")) }
-        else if !linux_target { HeadlessLaunch::Tui(Some("Headless RPC is only available on Linux; this agent uses a terminal.")) }
+        else if !remote && !linux_target { HeadlessLaunch::Tui(Some("Headless RPC is only available on Linux; this agent uses a terminal.")) }
+        else if !core_supported && remote { HeadlessLaunch::Tui(Some("The peer is unavailable or its Herdr Core does not support headless RPC; this agent uses a terminal.")) }
         else if !core_supported { HeadlessLaunch::Tui(Some("This Herdr Core is too old for headless RPC; this agent uses a terminal.")) }
         else { HeadlessLaunch::Rpc }
+    }
+
+    // Discovery runs on the target and is deliberately off the UI thread.
+    fn prepare_headless(core: &crate::hc::Core, on: Option<&str>, marked: bool, enabled: bool, args: &[String], cwd: Option<&str>, agent_dir: Option<&str>) -> Result<(HeadlessLaunch, Option<Vec<String>>), String> {
+        let supported = match on {
+            Some(machine) if marked && enabled => crate::hc::peer_supports_headless(core, machine),
+            Some(_) => false,
+            None => core.supports_headless_rpc(),
+        };
+        let decision = Self::headless_launch(marked, enabled, on.is_some(), Self::headless_linux_target(), supported);
+        if decision != HeadlessLaunch::Rpc { return Ok((decision, None)); }
+        match crate::pi_install::headless_launch(core, on, args, cwd, agent_dir) {
+            Ok(prefix) => {
+                // The peer can reconnect before terminal.run; only a Core-side
+                // capability requirement can bind this check to that connection.
+                if on.is_some_and(|machine| !crate::hc::peer_supports_headless(core, machine)) {
+                    return Err("The peer connection or headless support changed; try starting the helper again.".into());
+                }
+                Ok((decision, Some(prefix)))
+            },
+            // Local behavior is unchanged; unsupported peers retain a terminal and a reason.
+            Err(_) if on.is_some() => Ok((HeadlessLaunch::Tui(Some("The peer cannot start headless RPC; this agent uses a terminal.")), None)),
+            Err(error) => Err(error),
+        }
     }
 
     fn headless_linux_target() -> bool {
@@ -3748,11 +3772,11 @@ impl AppWindow {
         let mut marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
         marked.restore_env = crate::hc::restore_env(owner.and_then(|owner| owner.get("restoreEnv")))?;
         if let Some(prefix) = owner.and_then(|owner| owner["rpcLaunch"].as_array()) {
-            if on.is_some() || !self.core.supports_headless_rpc() || !crate::pi_install::is_direct_pi(&argv) {
+            if (on.is_none() && !self.core.supports_headless_rpc()) || !crate::pi_install::is_direct_pi(&argv) {
                 return Err("The Core connection or Pi launch changed; try starting the helper again.".into());
             }
             let mut command: Vec<String> = prefix.iter().filter_map(Value::as_str).map(str::to_owned).collect();
-            if command.len() != prefix.len() || !crate::pi_install::is_direct_headless(&command) {
+            if command.len() != prefix.len() || !crate::pi_install::is_direct_headless(&command, on) {
                 return Err("The headless Pi runtime was not verified for this launch.".into());
             }
             command.extend(argv.drain(2..));
@@ -6272,26 +6296,29 @@ impl AppWindow {
                             return;
                         }
                     };
-                    let decision = Self::headless_launch(prepared.headless, settings::get().agents.headless,
-                        prepared.machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
+                    let mut decision = HeadlessLaunch::Tui(None);
                     let launched = if prepared.started.is_some() {
                         // An earlier call of this request already started it.
                         json!({})
                     } else {
                         let launch_args = parked::launch_args(&prepared);
                         let mut owner = parked::launch_owner(&prepared);
-                        let discovery = if decision == HeadlessLaunch::Rpc {
+                        let discovery = {
                             let core = core.clone();
                             let cli = prepared.command.iter().skip(2).cloned().collect::<Vec<_>>();
                             let folder = prepared.folder.clone();
+                            let machine = prepared.machine.clone();
+                            let marked = prepared.headless;
+                            let enabled = settings::get().agents.headless;
                             let agent_dir = prepared.recovery_env.as_ref().and_then(|env| env.get("PI_CODING_AGENT_DIR")).cloned();
                             cx.background_executor().spawn(async move {
-                                crate::pi_install::headless_launch(&core, &cli, Some(&folder), agent_dir.as_deref())
-                            }).await.map(Some)
-                        } else { Ok(None) };
+                                Self::prepare_headless(&core, machine.as_deref(), marked, enabled, &cli, Some(&folder), agent_dir.as_deref())
+                            }).await
+                        };
                         match discovery {
                             Err(error) => json!({"error":error}),
-                            Ok(prefix) => {
+                            Ok((selected, prefix)) => {
+                                decision = selected;
                                 if let Some(owner) = owner.as_mut() {
                                     if let Some(prefix) = prefix { owner["rpcLaunch"] = json!(prefix); }
                                     if let HeadlessLaunch::Tui(Some(reason)) = decision { owner["headlessFallback"] = json!(reason); }
@@ -6472,8 +6499,8 @@ impl AppWindow {
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
-        let decision = Self::headless_launch(owner.as_ref().is_some_and(|owner| owner["headless"] == true),
-            settings::get().agents.headless, machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
+        let marked = owner.as_ref().is_some_and(|owner| owner["headless"] == true);
+        let enabled = settings::get().agents.headless;
         let cwd = Self::owned(&args, "folder");
         let initial_task = Self::owned(&args, "task").filter(|task| !task.trim().is_empty());
         let launch_deadline = owner.as_ref().and_then(|owner| owner["launchDeadline"].as_u64());
@@ -6484,24 +6511,23 @@ impl AppWindow {
             let result = cx.background_executor().spawn(async move {
                 let target = machine.as_deref();
                 if interactive_chat {
-                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect()).map(|runtime| (runtime, None));
+                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect()).map(|runtime| (runtime, HeadlessLaunch::Tui(None), None));
                 }
                 let mut runtime = crate::pi_install::launch(&core, target)?;
                 if let Some(profile) = profile {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
                 }
                 runtime.extend(cli_args.into_iter().skip(1));
-                let prefix = if decision == HeadlessLaunch::Rpc {
-                    Some(crate::pi_install::headless_launch(&core, &runtime[2..], cwd.as_deref(), None)?)
-                } else { None };
-                Ok((runtime, prefix))
+                let (decision, prefix) = Self::prepare_headless(&core, target, marked, enabled, &runtime[2..], cwd.as_deref(), None)?;
+                Ok((runtime, decision, prefix))
             }).await;
+            let decision = result.as_ref().map(|(_, decision, _)| *decision).unwrap_or(HeadlessLaunch::Tui(None));
             let response = this.update_in(cx, |this, window, cx| {
                 if !Arc::ptr_eq(&delivery_core, &this.core) {
                     return json!({"error":"The Core connection changed before the agent started; try again."});
                 }
                 match result {
-                    Ok((runtime, prefix)) => {
+                    Ok((runtime, _, prefix)) => {
                         let mut args = args;
                         let mut owner = owner;
                         if let Some(fields) = args.as_object_mut() { fields.remove("profile"); }
@@ -9164,7 +9190,8 @@ mod tests {
     fn headless_launch_respects_setting_and_target() {
         use super::{AppWindow, HeadlessLaunch};
         assert_eq!(AppWindow::headless_launch(true, true, false, true, true), HeadlessLaunch::Rpc);
-        assert!(matches!(AppWindow::headless_launch(true, true, true, true, true), HeadlessLaunch::Tui(Some(_))));
+        assert_eq!(AppWindow::headless_launch(true, true, true, false, true), HeadlessLaunch::Rpc);
+        assert!(matches!(AppWindow::headless_launch(true, true, true, true, false), HeadlessLaunch::Tui(Some(_))));
         // Both native Windows and macOS lack the Linux-only runtime.
         assert!(matches!(AppWindow::headless_launch(true, true, false, false, true), HeadlessLaunch::Tui(Some(_))));
         assert!(matches!(AppWindow::headless_launch(true, true, false, true, false), HeadlessLaunch::Tui(Some(_))));

@@ -94,6 +94,7 @@ struct Fake {
     /// (session file exists, folder exists)
     files: (bool, bool),
     headless_plan: Option<Value>,
+    headless_requests: Vec<Value>,
     core_agent_dir: Option<String>,
     fail_park_commit: bool,
     new_descendant_after_write: Option<Value>,
@@ -186,6 +187,7 @@ fn core(state: &Shared) -> Arc<Core> {
                 "machine.exec" => {
                     let argv = p["argv"].as_array().unwrap();
                     let out = if argv[1] == "-e" && argv[2] == HEADLESS_PLAN {
+                        fake.headless_requests.push(p.clone());
                         match fake.headless_plan.clone() {
                             Some(plan) => plan,
                             None => return Ok(json!({"code":1,"timed_out":false,"stderr":""})),
@@ -847,6 +849,32 @@ fn sleeping_headless_agent_uses_the_last_verified_route_profile() {
     });
     world.park(json!({"terminal":"t5","pid":8,"session":"child-s","revision":0})).unwrap();
     assert_eq!(world.items("owner-s")[0]["headlessProfile"], "/home/test/.pi/agent");
+}
+
+#[test]
+fn headless_recovery_reads_the_plan_on_the_terminal_machine() {
+    let world = world();
+    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl"]}));
+    let mut record = child();
+    let mut pi: Value = serde_json::from_str(record["labels"]["herdr.pi"].as_str().unwrap()).unwrap();
+    pi["pid"] = json!(8);
+    pi["rpcOwner"] = json!(7);
+    record["labels"]["herdr.pi"] = json!(pi.to_string());
+    record["labels"]["herdr.rpc.headless"] = json!("true");
+    record["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":7,"pid":8,"session":"child-s","socket":"/tmp/pi-rpc-preview-Abc123/s","agentDir":"/agent"}).to_string());
+    record["recovery"]["command"] = json!(["/node", "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts", "recover", "/private/plan.json", "headless", ""]);
+    let runtime = vec!["node".to_owned(), "/p/pi.js".to_owned()];
+    for (address, machine) in [("t5", Value::Null), ("peer/t5", json!("peer"))] {
+        let (command, profile) = headless_recovery_command(&world.core, address, &record, "child-s", &runtime).unwrap();
+        assert_eq!(command, ["node", "/p/pi.js", "--session", "/s/a.jsonl", "--herdr-workflow-recovery"]);
+        assert_eq!(profile, "/agent");
+        let request = world.state.lock().unwrap().headless_requests.last().unwrap().clone();
+        assert_eq!(request["on"], machine);
+        assert_eq!(request["argv"][4], "t5");
+    }
+    let count = world.state.lock().unwrap().headless_requests.len();
+    assert!(headless_recovery_command(&world.core, "peer/t5", &record, "other-session", &runtime).is_err());
+    assert_eq!(world.state.lock().unwrap().headless_requests.len(), count);
 }
 
 #[test]
