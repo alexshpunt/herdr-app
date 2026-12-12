@@ -65,6 +65,7 @@ test('real Pi reload refreshes module code and never reopens the startup fallbac
   await assert.rejects(bridge().command('agent.subagent', { requestId: 'sub-1', name: 'research', folder: root, profile: 'missing', task: 'Look it up.' }),
     /^Error: agent\.subagent refused: Unknown workflow profile missing\./);
   await assert.rejects(bridge().command('agent.subagent', { name: 'research' }), /agent\.subagent needs a non-empty requestId/);
+  await assert.rejects(bridge().command('agent.subagent', { requestId: 'sub-1', name: 'research', folder: root, profile: 'fixture', task: 'Look it up.', askUser: 'no' }), /agent\.subagent needs askUser to be true or false/);
   for (const name of ['agent.stop', 'space.new', 'tab.new']) assert.throws(() => bridge().command(name, {}));
   // Local refusals happen before a tracked request is recorded, so they keep their reason instead of an unknown outcome.
   assert.throws(() => bridge().commandTracked('tab.new', {}, { toolCallId: 'tool-2' }), error => error.message === 'Unsupported Herdr bridge command' && error.code === undefined);

@@ -22,6 +22,41 @@ export function formatOrigin(origin: { terminal: string; space: string }): strin
   return `Your Herdr terminal is ${origin.terminal}, in space ${origin.space}.`;
 }
 
+/** The mark of a headless agent (LPT-2654): env in its Pi, label on its Core terminal. The App sets both. */
+export const HEADLESS_ENV = 'HERDR_HEADLESS';
+export const HEADLESS_LABEL = 'herdr.headless';
+
+/** Tools that reach the user: questions, Plannotator (browser reviews, the Inbox) and showing a file or diff. */
+export function reachesUser(name: string): boolean {
+  return ['ask_user', 'wait_for_answers', 'show_to_user', 'show_diff_to_user'].includes(name)
+    || name.startsWith('plannotator')
+    || (name.startsWith('mcp__') && name.includes('plannotator'));
+}
+
+/**
+ * A headless Pi has no tool that reaches the user. The tools stay registered by their own extensions, so
+ * the gate leaves them out of the active set (not declared to the model, not callable from codemode,
+ * not found by `tool_search`) each time something could have added them, and refuses a direct call.
+ * Nothing else is touched: `write` to `herdr:` addresses stays.
+ */
+export function installHeadlessGate(pi: ExtensionAPI, headless: () => boolean): void {
+  const strip = () => {
+    if (!headless()) return;
+    const active = pi.getActiveTools();
+    const kept = active.filter(name => !reachesUser(name));
+    if (kept.length !== active.length) pi.setActiveTools(kept);
+  };
+  // Other extensions activate their tools at session start, and tool_search can add more later.
+  pi.on('session_start', strip);
+  pi.on('before_agent_start', strip);
+  pi.on('turn_start', strip);
+  pi.on('tool_call', event => {
+    if (headless() && reachesUser(event.toolName)) {
+      return { block: true, reason: `${event.toolName} is not available: this agent is headless and cannot reach the user. Report to the agent that started you instead.` };
+    }
+  });
+}
+
 /** Present only the launch outcome and the next safe action to the calling agent. */
 export function formatAgentOutcome(value: unknown): string {
   const data = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -55,9 +90,10 @@ export async function startSubagent(service: Service | undefined, args: Record<s
   for (const key of ['model', 'thinking'])
     if (args[key] !== undefined && (typeof args[key] !== 'string' || !(args[key] as string).trim())) throw new Error(`agent.subagent needs a non-empty ${key}`);
   if (args.machine !== undefined && typeof args.machine !== 'string') throw new Error('agent.subagent needs a string machine');
+  if (args.askUser !== undefined && typeof args.askUser !== 'boolean') throw new Error('agent.subagent needs askUser to be true or false');
   if (args.fallbackModel !== undefined && args.fallbackModel !== null && (typeof args.fallbackModel !== 'string' || !args.fallbackModel.trim())) throw new Error('agent.subagent needs a non-empty fallbackModel or null');
   if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(args.thinking as string)) throw new Error('agent.subagent got an unknown thinking level');
-  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string, ...(args.machine !== undefined ? { machine: args.machine as string } : {}), ...(args.model !== undefined ? { model: args.model as string } : {}), ...(args.thinking !== undefined ? { thinking: args.thinking as string } : {}), ...(args.fallbackModel !== undefined ? { fallbackModel: args.fallbackModel as string | null } : {}) };
+  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string, ...(args.machine !== undefined ? { machine: args.machine as string } : {}), ...(args.askUser !== undefined ? { askUser: args.askUser as boolean } : {}), ...(args.model !== undefined ? { model: args.model as string } : {}), ...(args.thinking !== undefined ? { thinking: args.thinking as string } : {}), ...(args.fallbackModel !== undefined ? { fallbackModel: args.fallbackModel as string | null } : {}) };
   try { return await service.create(input, undefined, undefined, { depth }); }
   catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -84,6 +120,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.registerFlag('herdr-depth', { type: 'string', description: 'Nesting depth of a Herdr replica or sub-agent; set by the launch' });
   pi.registerFlag('herdr-shell-hosted', { type: 'boolean', description: 'Herdr launched Pi in a shell that stays open after Pi exits' });
   pi.registerFlag(PROMPT_FLAG, { type: 'string', description: 'Opaque Herdr workflow system prompt snapshot' });
+  // The env is set by the launch; the Core label is the fallback for a Pi restarted without it.
+  let headlessLabel = false;
+  installHeadlessGate(pi, () => process.env[HEADLESS_ENV] === '1' || headlessLabel);
   let promptReference: string | undefined;
   let rolePrompt: ReturnType<typeof readWorkflowPrompt> | undefined;
   pi.on('session_start', (event, ctx) => {
@@ -484,6 +523,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     // the terminal it inherited. It stays inactive instead of warning on every publication.
     if (!ownsTerminal(owner, process.pid, rpc)) { candidate.close(); return; }
     client = candidate;
+    headlessLabel = owner.labels?.[HEADLESS_LABEL] === 'true';
     handoffSupport = undefined;
     handoffRefusal = undefined;
     if (ctx.mode === 'tui' && pi.getFlag('herdr-shell-hosted') === true) {

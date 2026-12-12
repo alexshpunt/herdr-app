@@ -600,6 +600,7 @@ const RECOVERY_ENV: &[&str] = &[
     "HERDR_APP_BIN",
     "HERDR_WINDOWS_POWERSHELL",
     "HERDR_PLANNOTATOR_MODE",
+    "HERDR_HEADLESS",
 ];
 /// Per-process and secret values that never go into a record, whatever else matches.
 const NEVER_RECORDED_ENV: &[&str] = &[

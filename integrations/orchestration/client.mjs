@@ -574,7 +574,9 @@ export class AppClient {
   async launch(input) {
     const depth = input.depth ? ['--herdr-depth', String(input.depth)] : [];
     const prompt = input.promptRef === undefined ? [] : [`--${PROMPT_FLAG}`, input.promptRef];
-    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt], task: input.message, focus: false, ...(input.depth ? { helper: 'subagent' } : {}) };
+    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt], task: input.message, focus: false,
+      // `askUser: false` asks for a headless helper. The App also marks a helper of a headless caller, whatever this says.
+      ...(input.depth ? { helper: 'subagent', ...(typeof input.askUser === 'boolean' ? { askUser: input.askUser } : {}) } : {}) };
     if (input.space) {
       const result = await this.command('tab.new', { ...common, space: input.space, name: input.name });
       return { ...result, space: result.space || input.space };

@@ -20,6 +20,27 @@ pub(crate) fn label(record: &Value, key: &str) -> Result<Option<Value>, String> 
         _ => Err(format!("invalid {key} label")),
     }
 }
+/// Core label that marks a headless agent: its Pi has no tool that reaches the user.
+pub(crate) const HEADLESS_LABEL: &str = "herdr.headless";
+/// Environment variable the mark sets in the headless agent's Pi.
+pub(crate) const HEADLESS_ENV: &str = "HERDR_HEADLESS";
+
+/// Whether a terminal record carries the headless mark.
+pub(crate) fn is_headless(record: &Value) -> bool {
+    record.pointer(&format!("/labels/{HEADLESS_LABEL}")).and_then(Value::as_str) == Some("true")
+}
+
+/// Settle a helper launch's mark from its owner binding (the caller's `askUser`, which is spent here)
+/// and the launching terminal's record. The App decides at launch: the caller said `askUser: false`,
+/// or the launching terminal is itself headless, whatever the caller said. A missing `askUser` and
+/// `askUser: true` leave a visible caller's helper visible.
+pub(crate) fn bind_headless(owner: &mut Value, caller: Option<&Value>) {
+    let headless = owner["askUser"] == false || owner["headless"] == true || caller.is_some_and(is_headless);
+    if let Some(fields) = owner.as_object_mut() {
+        fields.remove("askUser");
+        if headless { fields.insert("headless".into(), json!(true)); }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Identity {

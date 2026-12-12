@@ -37,6 +37,8 @@ export const LAUNCH_ENV = Object.freeze([
   'HERDR_APP_BIN',
   'HERDR_WINDOWS_POWERSHELL',
   'HERDR_PLANNOTATOR_MODE',
+  // The headless mark (LPT-2654): a recovered Pi must keep its tool gate.
+  'HERDR_HEADLESS',
 ]);
 
 /**

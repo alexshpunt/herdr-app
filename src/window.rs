@@ -3687,19 +3687,23 @@ impl AppWindow {
                 if !cmd.iter().any(|part| part == "--herdr-workflow-recovery") { cmd.push("--herdr-workflow-recovery".into()); }
                 cmd
             });
-        crate::hc::Relaunch { name, command, exit_shell }
+        crate::hc::Relaunch { name, command, exit_shell, ..Default::default() }
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
         let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
         labels["herdr.launch-target"] = json!(if on.is_some() { "ssh" } else { "local" });
         if let Some(owner) = owner {
-            // `assignment` only carries a restored agent's original task to the launch label.
+            // `assignment` only carries a restored agent's original task to the launch label; `headless` is its own label.
             let mut bound = owner.clone();
-            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); }
-            labels["herdr.helper-owner"] = json!(bound.to_string());
-            if let Some(relation) = owner["relation"].as_str() { labels["herdr.relation"] = json!(relation); }
-            if let Some(name) = helper_name.map(str::trim).filter(|name| !name.is_empty()) { labels["herdr.helper-name"] = json!(name); }
+            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); fields.remove("headless"); }
+            // A user's restore of a headless agent has a mark but no owner.
+            if owner["terminal"].is_string() {
+                labels["herdr.helper-owner"] = json!(bound.to_string());
+                if let Some(relation) = owner["relation"].as_str() { labels["herdr.relation"] = json!(relation); }
+                if let Some(name) = helper_name.map(str::trim).filter(|name| !name.is_empty()) { labels["herdr.helper-name"] = json!(name); }
+            }
+            if owner["headless"] == true { labels[crate::helper_relations::HEADLESS_LABEL] = json!("true"); }
         }
         labels
     }
@@ -3708,6 +3712,9 @@ impl AppWindow {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
+        // The mark also goes into the Pi's environment, and into its recovery record.
+        let marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
+        let relaunch = &marked;
         // A restored agent keeps the assignment it was first given, not the message it is restored with.
         let assignment = owner.and_then(|owner| owner["assignment"].as_str()).filter(|task| !task.trim().is_empty()).or(task);
         if let Some(task) = assignment.map(str::trim).filter(|task| !task.is_empty()) {
@@ -3717,7 +3724,7 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), ..Default::default() };
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, ..Default::default() };
                 self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
@@ -5939,7 +5946,9 @@ impl AppWindow {
                                     return;
                                 }
                                 match helper {
-                                    Ok(Some((wire, owner))) => {
+                                    Ok(Some((wire, mut owner))) => {
+                                        // Headless is decided here, from the launching terminal's own label, not by the caller.
+                                        crate::helper_relations::bind_headless(&mut owner, this.live.get(&address));
                                         let name = wire["do"].as_str().unwrap_or_default();
                                         let args = &wire["args"];
                                         if let Some((name, args, machine)) = this.pi_launch(name, args, false) {
@@ -9034,6 +9043,51 @@ mod tests {
             let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner), None);
             assert_eq!(labels["herdr.relation"], relation);
         }
+    }
+    #[test]
+    fn a_headless_launch_is_labelled_and_the_mark_stays_out_of_the_owner_label() {
+        let owner = serde_json::json!({"terminal":"workstation/t1","session":"s1","relation":"subagent","headless":true});
+        let labels = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner), Some("helper"));
+        assert_eq!(labels["herdr.headless"], "true");
+        let bound: serde_json::Value = serde_json::from_str(labels["herdr.helper-owner"].as_str().unwrap()).unwrap();
+        assert_eq!(bound, serde_json::json!({"terminal":"workstation/t1","session":"s1","relation":"subagent"}));
+        // A user's restore of a headless agent has the mark and no owner.
+        let user = super::AppWindow::launch_labels("sp1", "tb1", None, Some(&serde_json::json!({"headless":true})), Some("helper"));
+        assert_eq!(user["herdr.headless"], "true");
+        assert!(user.get("herdr.helper-owner").is_none() && user.get("herdr.relation").is_none());
+        // Visible launches carry no mark.
+        for owner in [None, Some(serde_json::json!({"terminal":"workstation/t1","session":"s1"}))] {
+            assert!(super::AppWindow::launch_labels("sp1", "tb1", None, owner.as_ref(), None).get("herdr.headless").is_none());
+        }
+    }
+    #[test]
+    fn headless_follows_the_launching_terminal_down_a_chain_of_helpers() {
+        use crate::helper_relations::bind_headless;
+        use serde_json::{Value, json};
+        // What the App does for one helper launch: the claim's owner binding, settled against the caller's record.
+        let launch = |caller: Option<&Value>, relation: &str, ask: Option<bool>| -> Value {
+            let mut owner = json!({"terminal":"workstation/t1","session":"s1","relation":relation});
+            if let Some(ask) = ask { owner["askUser"] = json!(ask); }
+            bind_headless(&mut owner, caller);
+            assert!(owner.get("askUser").is_none(), "the request field is spent at launch");
+            json!({"labels": super::AppWindow::launch_labels("sp1", "tb1", None, Some(&owner), None)})
+        };
+        let marked = |record: &Value| record["labels"].get("herdr.headless").is_some();
+        let manager = json!({"labels": {}});
+        // A visible caller: missing and true leave the helper visible, false marks it.
+        assert!(!marked(&launch(Some(&manager), "subagent", None)));
+        assert!(!marked(&launch(Some(&manager), "subagent", Some(true))));
+        assert!(!marked(&launch(None, "replica", None)));
+        let headless = launch(Some(&manager), "subagent", Some(false));
+        assert!(marked(&headless));
+        // subagent (headless) -> replica -> subagent: every helper of a headless terminal is headless, whatever it asks.
+        let replica = launch(Some(&headless), "replica", None);
+        assert!(marked(&replica));
+        for ask in [None, Some(true), Some(false)] {
+            assert!(marked(&launch(Some(&replica), "subagent", ask)), "askUser {ask:?} cannot lift the mark");
+        }
+        // A visible replica of a visible agent stays visible.
+        assert!(!marked(&launch(Some(&manager), "replica", Some(true))));
     }
     #[test]
     fn chat_launch_labels_tell_pi_whether_it_was_opened_over_ssh() {

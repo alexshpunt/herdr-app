@@ -610,6 +610,8 @@ pub struct Relaunch {
     pub command: Option<Vec<String>>,
     /// The target's own interactive shell, armed before the first Pi starts.
     pub exit_shell: Option<Vec<String>>,
+    /// A headless agent: its Pi gets `HERDR_HEADLESS=1`, also from a recovery record.
+    pub headless: bool,
 }
 
 impl Relaunch {
@@ -619,11 +621,12 @@ impl Relaunch {
         let command = self.command.as_ref().filter(|command| !command.is_empty())?;
         // The target's login launcher reconstructs its own environment, even
         // when this App calls a WSL Core its local machine.
-        let env = if self.exit_shell.is_some() {
+        let mut env = if self.exit_shell.is_some() {
             json!({})
         } else {
             crate::pi_install::recovery_env(on, std::env::vars())
         };
+        if self.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
         let mut record = json!({"command": command, "env": env});
         if let Some(folder) = folder.as_deref().filter(|folder| !folder.is_empty()) { record["folder"] = json!(folder); }
         Some(record)
@@ -1019,7 +1022,8 @@ impl Core {
     /// durable recovery record, the record that relaunches the agent if its program is lost
     /// before the Pi inside has set its own.
     pub fn run_agent(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, relaunch: &Relaunch) -> Result<String> {
-        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        if relaunch.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         if let Some(shell) = &relaunch.exit_shell {
             // Launch preparation can outlive an App reconnect. Revalidate on
@@ -2043,6 +2047,27 @@ mod tests {
     }
 
     #[test]
+    fn a_headless_agent_start_sets_the_variable_in_its_environment_and_in_its_recovery_record() {
+        let relaunch = Relaunch { command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]), headless: true, ..Relaunch::default() };
+        for (on, exit_shell) in [(None, None), (Some("peer"), None), (None, Some(vec!["/bin/zsh".into(), "-li".into()]))] {
+            let relaunch = Relaunch { exit_shell: exit_shell.clone(), ..relaunch.clone() };
+            let features = if exit_shell.is_some() { json!(["recovery_record", "exit_fallback", "exit_fallback_ready", "exit_fallback_fenced_recovery"]) } else { json!(["recovery_record"]) };
+            let (core, frames) = fixture_core(json!({"features": features}));
+            let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+            core.run_agent(vec!["pi".into()], Some("/work".into()), json!({}), on, None, json!({}), &relaunch).unwrap();
+            let params = &peer.join().unwrap()[0];
+            assert_eq!(params["env"]["HERDR_HEADLESS"], "1", "{on:?} {exit_shell:?}");
+            assert_eq!(params["recover"]["env"]["HERDR_HEADLESS"], "1", "a recovered Pi keeps the mark: {on:?} {exit_shell:?}");
+        }
+        // A visible agent gets neither.
+        let (core, frames) = fixture_core(json!({"features": ["recovery_record"]}));
+        let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+        core.run_agent(vec!["pi".into()], None, json!({}), None, None, json!({}), &Relaunch { headless: false, ..relaunch }).unwrap();
+        let params = &peer.join().unwrap()[0];
+        assert!(params["env"].get("HERDR_HEADLESS").is_none() && params["recover"]["env"].get("HERDR_HEADLESS").is_none());
+    }
+
+    #[test]
     fn local_recovery_readiness_alone_does_not_enable_login_exit_fallback() {
         let (core, _frames) = fixture_core(json!({"features":["exit_fallback","exit_fallback_ready"]}));
         assert!(!core.supports_login_exit_fallback());
@@ -2072,6 +2097,7 @@ mod tests {
             name: None,
             command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
             exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
+            headless: false,
         };
         let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
         assert_eq!(address, "t3");

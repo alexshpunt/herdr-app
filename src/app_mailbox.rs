@@ -377,6 +377,11 @@ impl Claim {
         let session = self.accepted["session"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Missing caller session"))?;
         let mut owner = json!({"terminal":address,"session":session});
         if let Some(relation) = flag.as_str() { owner["relation"] = json!(relation); }
+        // `askUser` only asks for a headless helper; the App decides at launch (`helper_relations::bind_headless`).
+        if let Some(ask) = wire["args"].as_object_mut().and_then(|args| args.remove("askUser")) {
+            anyhow::ensure!(ask.is_boolean(), "askUser must be true or false");
+            owner["askUser"] = ask;
+        }
         Ok(Some((wire, owner)))
     }
 }
@@ -728,6 +733,33 @@ mod tests {
         invalid["requests"]["request-1"]["wire"] = json!({"do":"agent.send","args":{"helper":true}});
         let (claims, _) = claim_document(&mut invalid, &route, &record(), 1000).unwrap();
         assert!(claims[0].helper_launch("workstation/t1").is_err());
+    }
+    #[test]
+    fn ask_user_rides_a_helper_launch_and_is_not_a_launch_argument() {
+        let route = new_route();
+        for ask in [true, false] {
+            let mut value = document(&route);
+            value["requests"]["request-1"]["wire"] = json!({"do":"tab.new","args":{"helper":"subagent","askUser":ask,"name":"worker","argv":["pi"]}});
+            let (claims, _) = claim_document(&mut value, &route, &record(), 1000).unwrap();
+            let (wire, owner) = claims[0].helper_launch("workstation/t1").unwrap().unwrap();
+            assert_eq!(wire, json!({"do":"tab.new","args":{"name":"worker","argv":["pi"]}}), "the launch arguments carry no mark");
+            assert_eq!(owner, json!({"terminal":"workstation/t1","session":"s1","relation":"subagent","askUser":ask}));
+        }
+        // Without the field a helper keeps the old owner binding: visible.
+        let mut plain = document(&route);
+        plain["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":"subagent"}});
+        let (claims, _) = claim_document(&mut plain, &route, &record(), 1000).unwrap();
+        assert_eq!(claims[0].helper_launch("workstation/t1").unwrap().unwrap().1, json!({"terminal":"workstation/t1","session":"s1","relation":"subagent"}));
+        // Only a boolean, and only on a helper launch: an ordinary launch cannot claim the mark.
+        let mut bad = document(&route);
+        bad["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"helper":"subagent","askUser":"no"}});
+        let (claims, _) = claim_document(&mut bad, &route, &record(), 1000).unwrap();
+        assert!(claims[0].helper_launch("workstation/t1").is_err());
+        let mut ordinary = document(&route);
+        ordinary["requests"]["request-1"]["wire"] = json!({"do":"space.new","args":{"askUser":false}});
+        let (claims, _) = claim_document(&mut ordinary, &route, &record(), 1000).unwrap();
+        assert!(claims[0].helper_launch("workstation/t1").unwrap().is_none());
+        assert!(crate::commands::validate_args(crate::commands::find("space.new").unwrap(), &json!({"askUser":false})).is_err());
     }
     #[test]
     fn parked_commands_are_allowed_and_never_take_an_owner_from_the_request() {
