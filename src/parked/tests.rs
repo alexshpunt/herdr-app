@@ -1,6 +1,86 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+#[test]
+fn private_headless_plan_is_bound_to_the_same_session_and_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let root = crate::test_tmp().join(format!("park-plan-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let folder = root.canonicalize().unwrap();
+    let session_file = folder.join("session.jsonl");
+    std::fs::write(&session_file, format!("{}\n", json!({"type":"session", "id":"session-a", "cwd":folder}))).unwrap();
+    let plan_file = folder.join("plan.json");
+    let mut plan = json!({"version":2,"headless":true,"terminal":"t5","sessionId":"session-a", "cwd":folder,
+        "sessionFile":session_file, "resumeArgs":["--session",session_file,"--herdr-depth","1"], "env":{"PI_CODING_AGENT_DIR":"/agent"}});
+    let write = |plan: &Value| {
+        std::fs::write(&plan_file, plan.to_string()).unwrap();
+        std::fs::set_permissions(&plan_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let probe = |session: &str| Command::new("node").args(["-e", HEADLESS_PLAN]).arg(&plan_file)
+        .args(["t5", session]).arg(&folder).output().unwrap();
+    write(&plan);
+    let ok = probe("session-a");
+    assert!(ok.status.success());
+    let result: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(result["args"], plan["resumeArgs"]);
+    assert!(!probe("other-session").status.success());
+    std::fs::write(&session_file, format!("{}\n", json!({"type":"session", "id":"session-b", "cwd":folder}))).unwrap();
+    assert!(!probe("session-a").status.success());
+    std::fs::write(&session_file, format!("{}\n", json!({"type":"session", "id":"session-a", "cwd":folder}))).unwrap();
+    plan["terminal"] = json!("t6");
+    write(&plan);
+    assert!(!probe("session-a").status.success());
+    plan["terminal"] = json!("t5");
+    plan["resumeArgs"][1] = json!("/other.jsonl");
+    write(&plan);
+    assert!(!probe("session-a").status.success());
+    plan["resumeArgs"][1] = json!(session_file);
+    write(&plan);
+    std::fs::set_permissions(&plan_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!probe("session-a").status.success());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn agent_dir_flags_follow_pi_rules_and_are_checked_on_restore() {
+    let command = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let args = command(&["node", "pi.js", "--agent-dir", "/old", "--agent-dir", "~/new", "--", "--agent-dir", "/ignored"]);
+    assert_eq!(agent_dir_argument(&args).unwrap().map(String::as_str), Some("~/new"));
+    assert!(agent_dir_argument(&command(&["node", "--agent-dir"])).is_err());
+    assert!(agent_dir_argument(&command(&["node", "--", "--agent-dir", "/ignored"])).unwrap().is_none());
+
+    let (world, id) = parked_world();
+    {
+        let mut fake = world.state.lock().unwrap();
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&id]["headlessProfile"] = json!("/agent");
+        doc["items"][&id]["recover"]["command"].as_array_mut().unwrap().extend([json!("--agent-dir"), json!("/other")]);
+    }
+    let failure = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap_err();
+    assert_eq!(failure.code, "HERDR_PARK_UNAVAILABLE");
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_match_resolves_relative_and_tilde_in_target_environment() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let run = |home: &str, expected: &str, value: &str| {
+        let mut child = Command::new("node").args(["-e", MATCH_AGENT_DIR]).current_dir("/tmp")
+            .env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(json!({"expected":expected,"override":value}).to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["matches"] == true
+    };
+    assert!(run("/home/first", "/home/first/profile", "~/profile"));
+    assert!(!run("/home/second", "/home/first/profile", "~/profile"));
+    assert!(run("/home/first", "/tmp/profile", "profile"));
+    assert!(!run("/home/first", "/other/profile", "profile"));
+}
 
 /// A core that holds documents and terminals in memory and answers the calls the module makes.
 #[derive(Default)]
@@ -13,6 +93,8 @@ struct Fake {
     snapshot: Option<Value>,
     /// (session file exists, folder exists)
     files: (bool, bool),
+    headless_plan: Option<Value>,
+    core_agent_dir: Option<String>,
     fail_park_commit: bool,
     new_descendant_after_write: Option<Value>,
     close_labels: Vec<Value>,
@@ -103,7 +185,17 @@ fn core(state: &Shared) -> Arc<Core> {
                 "machine.list" => Ok(fake.machines.clone()),
                 "machine.exec" => {
                     let argv = p["argv"].as_array().unwrap();
-                    let out = if argv[1] == "-e" {
+                    let out = if argv[1] == "-e" && argv[2] == HEADLESS_PLAN {
+                        match fake.headless_plan.clone() {
+                            Some(plan) => plan,
+                            None => return Ok(json!({"code":1,"timed_out":false,"stderr":""})),
+                        }
+                    } else if argv[1] == "-e" && argv[2] == MATCH_AGENT_DIR {
+                        let expected = base64::engine::general_purpose::STANDARD.decode(p["input"].as_str().unwrap()).unwrap();
+                        let input: Value = serde_json::from_slice(&expected).unwrap();
+                        let actual = input["override"].as_str().map(str::to_owned).or_else(|| fake.core_agent_dir.clone()).unwrap_or_else(|| "/home/test/.pi/agent".into());
+                        json!({"matches": input["expected"] == actual})
+                    } else if argv[1] == "-e" {
                         json!({"file": fake.files.0, "folder": fake.files.1})
                     } else {
                         match fake.snapshot.clone() {
@@ -158,6 +250,7 @@ fn world() -> World {
     crate::pi_install::remember_runtime(&json!({"launch": ["node", "/p/pi.js"]}));
     let state: Shared = Arc::new(Mutex::new(Fake {
         files: (true, true),
+        core_agent_dir: Some("/agent".into()),
         snapshot: Some(json!({"busy": false, "pending": [], "pendingOmitted": 0, "events": []})),
         machines: json!({"machines": []}),
         ..Default::default()
@@ -677,6 +770,130 @@ fn restore(world: &World, caller: Option<&Caller>, args: Value) -> Res<Prepared>
 
 fn restoring(id: &str, request: &str) -> Value {
     json!({"id": id, "requestId": request})
+}
+
+#[test]
+fn restore_checks_only_a_profile_proven_by_a_new_headless_bookmark() {
+    let (legacy, old_id) = parked_world();
+    legacy.state.lock().unwrap().core_agent_dir = Some("/other-profile".into());
+    assert!(restore(&legacy, Some(&OWNER), json!({"id":old_id,"requestId":"r1"})).is_ok());
+
+    let (world, id) = parked_world();
+    {
+        let mut fake = world.state.lock().unwrap();
+        fake.core_agent_dir = Some("/other-profile".into());
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&id]["headlessProfile"] = json!("/agent");
+        doc["items"][&id]["recover"]["env"] = json!({});
+    }
+    let failure = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap_err();
+    assert_eq!(failure.code, "HERDR_PARK_UNAVAILABLE");
+    assert_eq!(world.items("owner-s")[0]["state"], "parked");
+    world.state.lock().unwrap().core_agent_dir = Some("/agent".into());
+    assert!(restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r2"})).is_ok());
+    let (default_world, default_id) = parked_world();
+    {
+        let mut fake = default_world.state.lock().unwrap();
+        fake.core_agent_dir = None;
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&default_id]["headlessProfile"] = json!("/home/test/.pi/agent");
+        doc["items"][&default_id]["recover"]["env"] = json!({});
+    }
+    assert!(restore(&default_world, Some(&OWNER), json!({"id":default_id,"requestId":"r3"})).is_ok());
+}
+
+#[test]
+fn restored_profile_uses_saved_override_instead_of_changed_core_environment() {
+    let (world, id) = parked_world();
+    {
+        let mut fake = world.state.lock().unwrap();
+        fake.core_agent_dir = Some("/changed".into());
+        let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+        doc["items"][&id]["headlessProfile"] = json!("/agent");
+        doc["items"][&id]["recover"]["env"] = json!({"PI_CODING_AGENT_DIR":"/agent"});
+    }
+    let prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap();
+    assert_eq!(prepared.recovery_env.unwrap()["PI_CODING_AGENT_DIR"], "/agent");
+}
+
+#[test]
+fn sleeping_headless_agent_with_unknown_profile_is_not_parked() {
+    let world = world();
+    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl"]}));
+    world.edit("t5", |child| {
+        child["state"] = json!("asleep");
+        child["labels"]["herdr.headless"] = json!("true");
+        child["labels"]["herdr.rpc.headless"] = json!("true");
+        child["recovery"]["command"] = json!(["/node", "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts", "recover", "/private/plan.json", "headless", ""]);
+    });
+    assert_eq!(code(world.park(args())), "HERDR_PARK_NOT_REOPENABLE");
+    assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn sleeping_headless_agent_uses_the_last_verified_route_profile() {
+    let world = world();
+    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl"]}));
+    world.edit("t5", |child| {
+        let mut pi: Value = serde_json::from_str(child["labels"]["herdr.pi"].as_str().unwrap()).unwrap();
+        pi["pid"] = json!(8);
+        pi["rpcOwner"] = json!(7);
+        child["labels"]["herdr.pi"] = json!(pi.to_string());
+        child["state"] = json!("asleep");
+        child["labels"]["herdr.headless"] = json!("true");
+        child["labels"]["herdr.rpc.headless"] = json!("true");
+        child["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":7,"pid":8,"session":"child-s","socket":"/tmp/pi-rpc-preview-Abc123/s","agentDir":"/home/test/.pi/agent"}).to_string());
+        child["recovery"]["command"] = json!(["/node", "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts", "recover", "/private/plan.json", "headless", ""]);
+    });
+    world.park(json!({"terminal":"t5","pid":8,"session":"child-s","revision":0})).unwrap();
+    assert_eq!(world.items("owner-s")[0]["headlessProfile"], "/home/test/.pi/agent");
+}
+
+#[test]
+fn a_headless_broker_parks_and_restores_the_verified_pi_session() {
+    let world = world();
+    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl","--herdr-depth","1"], "profile":{"value":"/agent"}}));
+    world.edit("t5", |child| {
+        let mut pi: Value = serde_json::from_str(child["labels"]["herdr.pi"].as_str().unwrap()).unwrap();
+        pi["pid"] = json!(8);
+        pi["rpcOwner"] = json!(7);
+        child["labels"]["herdr.pi"] = json!(pi.to_string());
+        child["labels"]["herdr.headless"] = json!("true");
+        child["labels"]["herdr.rpc.headless"] = json!("true");
+        child["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":7,"pid":8,"session":"child-s","socket":"/tmp/pi-rpc-preview-Abc123/s","agentDir":"/agent"}).to_string());
+        child["recovery"]["command"] = json!(["/node", "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts", "recover", "/private/plan.json", "headless", ""]);
+        child["recovery"]["env"] = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent", "API_TOKEN":"never persist"});
+    });
+    let id = world.park(json!({"terminal":"t5","pid":8,"session":"child-s","revision":0})).unwrap()["bookmark"].as_str().unwrap().to_owned();
+    let item = &world.items("owner-s")[0];
+    assert_eq!(item["headless"], true);
+    assert_eq!(item["headlessProfile"], "/agent");
+    assert_eq!(item["recover"]["env"], json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"}));
+    assert_eq!(item["recover"]["command"], json!(["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-workflow-recovery"]));
+    world.state.lock().unwrap().terminals.remove("t5");
+    let mut prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap();
+    assert_eq!(prepared.command, ["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-workflow-recovery"]);
+    assert!(prepared.headless);
+    let saved = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"});
+    assert_eq!(launch_owner(&prepared).unwrap()["restoreEnv"], saved);
+    prepared.owner = None;
+    assert_eq!(launch_owner(&prepared).unwrap()["restoreEnv"], saved);
+}
+
+#[test]
+fn restore_rejects_a_tampered_headless_environment_before_reserving_the_bookmark() {
+    for invalid in [json!({"PI_OFFLINE":7}), json!({"PI_OFFLINE":"1", "LD_PRELOAD":"/untrusted"}), Value::Null] {
+        let (world, id) = parked_world();
+        {
+            let mut fake = world.state.lock().unwrap();
+            let doc = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0;
+            doc["items"][&id]["headlessProfile"] = json!("/agent");
+            doc["items"][&id]["recover"]["env"] = invalid;
+        }
+        let failure = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap_err();
+        assert_eq!(failure.code, "HERDR_PARK_UNAVAILABLE");
+        assert_eq!(world.items("owner-s")[0]["state"], "parked");
+    }
 }
 
 #[test]

@@ -556,6 +556,9 @@ struct Watched {
     programs: Option<SystemTime>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadlessLaunch { Rpc, Tui(Option<&'static str>) }
+
 pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
@@ -2310,7 +2313,10 @@ impl AppWindow {
     }
 
     fn pane_view_options(&self, pane: &str, cx: &App) -> Vec<Value> {
-        let mut views = vec![json!({"id": "tui", "label": "TUI", "available": true, "reason": null})];
+        let headless = self.pane_view_address(pane).and_then(|address| self.live.get(&address))
+            .is_some_and(|record| record["labels"]["herdr.rpc.headless"] == "true");
+        let reason = headless.then_some("A headless RPC agent cannot switch to the terminal or GUI v1.");
+        let mut views = vec![json!({"id": "tui", "label": "TUI", "available": !headless, "reason": reason})];
         views.extend(self.pane_views_for(pane).into_iter().map(|(view, matches)| {
             let failed = view.id() == "gui" && self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
             let labels = self.pane_view_address(pane).and_then(|address| self.live.get(&address)).and_then(|r| r.get("labels"));
@@ -2319,7 +2325,8 @@ impl AppWindow {
                 _ => None,
             });
             let hold = if view.id() == "gui" { self.pane_view_hold(pane) } else { None };
-            let reason = if failed { Some("The pane view failed to load".to_owned()) }
+            let reason = if headless && view.id() == "gui" { reason.map(str::to_owned) }
+                else if failed { Some("The pane view failed to load".to_owned()) }
                 else if hold.is_some() { hold }
                 else if !matches { Some(missing_label.map(|label| format!("Requires terminal label {label}"))
                     .unwrap_or_else(|| "Pane view requirements are not met".to_owned())) }
@@ -2379,6 +2386,7 @@ impl AppWindow {
         let label = |key| record.and_then(|r| r["labels"][key].as_str().filter(|s| !s.is_empty()));
         let opening = self.opening_gui_notice(pane, cx);
         label("herdr.rpc.error")
+            .or_else(|| label("herdr.headless.fallback"))
             .or_else(|| opening.filter(|_| self.pending_pane_view(pane) == Some("tui")))
             .or_else(|| label("herdr.rpc.transition"))
             .or(opening)
@@ -3696,7 +3704,7 @@ impl AppWindow {
         if let Some(owner) = owner {
             // `assignment` only carries a restored agent's original task to the launch label; `headless` is its own label.
             let mut bound = owner.clone();
-            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); fields.remove("headless"); }
+            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); fields.remove("headless"); fields.remove("rpcLaunch"); fields.remove("headlessFallback"); fields.remove("launchDeadline"); fields.remove("restoreEnv"); }
             // A user's restore of a headless agent has a mark but no owner.
             if owner["terminal"].is_string() {
                 labels["herdr.helper-owner"] = json!(bound.to_string());
@@ -3708,12 +3716,51 @@ impl AppWindow {
         labels
     }
 
+    /// Select only the transport; the headless mark remains on TUI fallbacks.
+    fn headless_launch(marked: bool, enabled: bool, remote: bool, linux_target: bool, core_supported: bool) -> HeadlessLaunch {
+        if !marked || !enabled { HeadlessLaunch::Tui(None) }
+        else if remote { HeadlessLaunch::Tui(Some("Headless RPC is not available on SSH peers; this agent uses a terminal.")) }
+        else if !linux_target { HeadlessLaunch::Tui(Some("Headless RPC is only available on Linux; this agent uses a terminal.")) }
+        else if !core_supported { HeadlessLaunch::Tui(Some("This Herdr Core is too old for headless RPC; this agent uses a terminal.")) }
+        else { HeadlessLaunch::Rpc }
+    }
+
+    fn headless_linux_target() -> bool {
+        cfg!(target_os = "linux") || (cfg!(windows) && crate::wsl::active().is_some())
+    }
+
+    fn report_initial_delivery_failure(response: &mut Value, address: &str, error: &str) {
+        let prior = response["error"].as_str().map(|message| format!(" Restore status: {message}")).unwrap_or_default();
+        response["terminal"] = json!(address);
+        response["error"] = json!(format!("Helper {address} was created, but its initial task could not be confirmed: {error}. Inspect this helper before taking further action; do not retry the launch.{prior}"));
+        response["effect"] = json!("unknown");
+    }
+
     fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, relaunch: &crate::hc::Relaunch, window: &Window) -> Result<(String, String), String> {
-        let argv = argv.unwrap_or_default();
+        let mut argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let mut labels = Self::launch_labels(space, ctx, on, owner, helper_name);
+        let mut marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
+        marked.restore_env = crate::hc::restore_env(owner.and_then(|owner| owner.get("restoreEnv")))?;
+        if let Some(prefix) = owner.and_then(|owner| owner["rpcLaunch"].as_array()) {
+            if on.is_some() || !self.core.supports_headless_rpc() || !crate::pi_install::is_direct_pi(&argv) {
+                return Err("The Core connection or Pi launch changed; try starting the helper again.".into());
+            }
+            let mut command: Vec<String> = prefix.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            if command.len() != prefix.len() || !crate::pi_install::is_direct_headless(&command) {
+                return Err("The headless Pi runtime was not verified for this launch.".into());
+            }
+            command.extend(argv.drain(2..));
+            marked.command = Some(command.clone());
+            marked.exit_shell = None;
+            argv = command;
+            labels["herdr.rpc.headless"] = json!("true");
+            if task.is_some_and(|task| !task.trim().is_empty()) { labels["herdr.rpc.initial"] = json!("true"); }
+        }
+        if let Some(reason) = owner.and_then(|owner| owner["headlessFallback"].as_str()) {
+            labels["herdr.headless.fallback"] = json!(reason);
+        }
         // The mark also goes into the Pi's environment, and into its recovery record.
-        let marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
         let relaunch = &marked;
         // A restored agent keeps the assignment it was first given, not the message it is restored with.
         let assignment = owner.and_then(|owner| owner["assignment"].as_str()).filter(|task| !task.trim().is_empty()).or(task);
@@ -3783,7 +3830,8 @@ impl AppWindow {
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let agent_name = ctx_name.filter(|s| !s.trim().is_empty()).or(Some(name));
         let relaunch = Self::relaunch(argv.as_ref(), on, agent_name);
-        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, agent_name, task, &relaunch, window)?;
+        let cli_task = if owner.is_some_and(|owner| owner["rpcLaunch"].is_array()) { None } else { task };
+        let (addr, folder) = self.spawn_owned(Self::agent_argv(argv.clone(), cli_task, on).or(argv), folder, follow, &space, &ctx, on, size, owner, agent_name, task, &relaunch, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3805,7 +3853,8 @@ impl AppWindow {
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let relaunch = Self::relaunch(argv.as_ref(), on.as_deref(), Some(name));
-        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), task, &relaunch, window)?;
+        let cli_task = if owner.is_some_and(|owner| owner["rpcLaunch"].is_array()) { None } else { task };
+        let (addr, _) = self.spawn_owned(Self::agent_argv(argv.clone(), cli_task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, owner, Some(name), task, &relaunch, window)?;
         self.add_new_tab_in_group(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus, group);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -5949,6 +5998,7 @@ impl AppWindow {
                                     Ok(Some((wire, mut owner))) => {
                                         // Headless is decided here, from the launching terminal's own label, not by the caller.
                                         crate::helper_relations::bind_headless(&mut owner, this.live.get(&address));
+                                        owner["launchDeadline"] = json!(claim.deadline());
                                         let name = wire["do"].as_str().unwrap_or_default();
                                         let args = &wire["args"];
                                         if let Some((name, args, machine)) = this.pi_launch(name, args, false) {
@@ -6210,18 +6260,56 @@ impl AppWindow {
                             return;
                         }
                     };
+                    let decision = Self::headless_launch(prepared.headless, settings::get().agents.headless,
+                        prepared.machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
                     let launched = if prepared.started.is_some() {
                         // An earlier call of this request already started it.
                         json!({})
                     } else {
                         let launch_args = parked::launch_args(&prepared);
-                        let owner = parked::launch_owner(&prepared);
-                        this.update_in(cx, |this, window, cx| this.run_as_owned("space.new", launch_args, false, owner.as_ref(), window, cx))
-                            .unwrap_or_else(|_| json!({"error":"The window closed before the agent started."}))
+                        let mut owner = parked::launch_owner(&prepared);
+                        let discovery = if decision == HeadlessLaunch::Rpc {
+                            let core = core.clone();
+                            let cli = prepared.command.iter().skip(2).cloned().collect::<Vec<_>>();
+                            let folder = prepared.folder.clone();
+                            let agent_dir = prepared.recovery_env.as_ref().and_then(|env| env.get("PI_CODING_AGENT_DIR")).cloned();
+                            cx.background_executor().spawn(async move {
+                                crate::pi_install::headless_launch(&core, &cli, Some(&folder), agent_dir.as_deref())
+                            }).await.map(Some)
+                        } else { Ok(None) };
+                        match discovery {
+                            Err(error) => json!({"error":error}),
+                            Ok(prefix) => {
+                                if let Some(owner) = owner.as_mut() {
+                                    if let Some(prefix) = prefix { owner["rpcLaunch"] = json!(prefix); }
+                                    if let HeadlessLaunch::Tui(Some(reason)) = decision { owner["headlessFallback"] = json!(reason); }
+                                }
+                                this.update_in(cx, |this, window, cx| {
+                                    if !Arc::ptr_eq(&core, &this.core) {
+                                        return json!({"error":"The Core connection changed before restore; try again."});
+                                    }
+                                    this.run_as_owned("space.new", launch_args, false, owner.as_ref(), window, cx)
+                                }).unwrap_or_else(|_| json!({"error":"The window closed before the agent started."}))
+                            }
+                        }
                     };
+                    let delivery = if decision == HeadlessLaunch::Rpc && prepared.started.is_none() {
+                        match (prepared.message.clone(), launched["terminal"].as_str().map(str::to_owned)) {
+                            (Some(message), Some(address)) => {
+                                let worker_core = core.clone();
+                                let delivery_address = address.clone();
+                                cx.background_executor().spawn(async move {
+                                    crate::agents::initial_rpc_message(&worker_core, &delivery_address, &message, None)
+                                }).await.err().map(|error| (address, error))
+                            }
+                            _ => None,
+                        }
+                    } else { None };
                     let worker_core = core.clone();
                     let result = cx.background_executor().spawn(async move { parked::finish_restore(&worker_core, &prepared, &launched, parked::CONFIRM_WAIT) }).await;
-                    reply(parked::reply(result));
+                    let mut response = parked::reply(result);
+                    if let Some((address, error)) = delivery { Self::report_initial_delivery_failure(&mut response, &address, &error); }
+                    reply(response);
                 }
                 _ => {
                     let (worker_core, worker_live, worker_args, worker_who, worker_name) = (core.clone(), live.clone(), args.clone(), who.clone(), name.clone());
@@ -6358,34 +6446,62 @@ impl AppWindow {
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
+        let decision = Self::headless_launch(owner.as_ref().is_some_and(|owner| owner["headless"] == true),
+            settings::get().agents.headless, machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
+        let cwd = Self::owned(&args, "folder");
+        let initial_task = Self::owned(&args, "task").filter(|task| !task.trim().is_empty());
+        let launch_deadline = owner.as_ref().and_then(|owner| owner["launchDeadline"].as_u64());
+        let delivery_core = core.clone();
         cx.spawn_in(window, async move |this, cx| {
             let profile = Self::owned(&args, "profile");
             let cli_args = Self::argv(&args).unwrap_or_default();
             let result = cx.background_executor().spawn(async move {
                 let target = machine.as_deref();
                 if interactive_chat {
-                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect());
+                    return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect()).map(|runtime| (runtime, None));
                 }
                 let mut runtime = crate::pi_install::launch(&core, target)?;
                 if let Some(profile) = profile {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
                 }
                 runtime.extend(cli_args.into_iter().skip(1));
-                Ok(runtime)
+                let prefix = if decision == HeadlessLaunch::Rpc {
+                    Some(crate::pi_install::headless_launch(&core, &runtime[2..], cwd.as_deref(), None)?)
+                } else { None };
+                Ok((runtime, prefix))
             }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let response = match result {
-                    Ok(runtime) => {
+            let response = this.update_in(cx, |this, window, cx| {
+                if !Arc::ptr_eq(&delivery_core, &this.core) {
+                    return json!({"error":"The Core connection changed before the agent started; try again."});
+                }
+                match result {
+                    Ok((runtime, prefix)) => {
                         let mut args = args;
+                        let mut owner = owner;
                         if let Some(fields) = args.as_object_mut() { fields.remove("profile"); }
+                        if let Some(owner) = owner.as_mut() {
+                            if let Some(prefix) = prefix { owner["rpcLaunch"] = json!(prefix); }
+                            if let HeadlessLaunch::Tui(Some(reason)) = decision { owner["headlessFallback"] = json!(reason); }
+                        }
                         args["argv"] = json!(runtime);
                         this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
                     }
                     Err(error) => json!({"error":format!("Cannot start Pi with the Herdr integration: {error}")}),
-                };
-                if let Some(reply) = reply { let _ = reply.send(response); }
-                else if let Some(error) = response["error"].as_str() { this.command_error(&name, error, window, cx); }
+                }
             });
+            let Ok(mut response) = response else { return };
+            if decision == HeadlessLaunch::Rpc
+                && let (Some(task), Some(address)) = (initial_task, response["terminal"].as_str().map(str::to_owned)) {
+                let delivery_address = address.clone();
+                let failure = cx.background_executor().spawn(async move {
+                    crate::agents::initial_rpc_message(&delivery_core, &delivery_address, &task, launch_deadline)
+                }).await;
+                if let Err(error) = failure { Self::report_initial_delivery_failure(&mut response, &address, &error); }
+            }
+            if let Some(reply) = reply { let _ = reply.send(response); }
+            else if let Some(error) = response["error"].as_str() {
+                let _ = this.update_in(cx, |this, window, cx| this.command_error(&name, error, window, cx));
+            }
         }).detach();
     }
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
@@ -9014,6 +9130,30 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headless_launch_respects_setting_and_target() {
+        use super::{AppWindow, HeadlessLaunch};
+        assert_eq!(AppWindow::headless_launch(true, true, false, true, true), HeadlessLaunch::Rpc);
+        assert!(matches!(AppWindow::headless_launch(true, true, true, true, true), HeadlessLaunch::Tui(Some(_))));
+        // Both native Windows and macOS lack the Linux-only runtime.
+        assert!(matches!(AppWindow::headless_launch(true, true, false, false, true), HeadlessLaunch::Tui(Some(_))));
+        assert!(matches!(AppWindow::headless_launch(true, true, false, true, false), HeadlessLaunch::Tui(Some(_))));
+        assert_eq!(AppWindow::headless_launch(false, true, false, true, true), HeadlessLaunch::Tui(None));
+        assert_eq!(AppWindow::headless_launch(true, false, false, true, true), HeadlessLaunch::Tui(None));
+    }
+
+    #[test]
+    fn initial_delivery_failure_identifies_the_already_created_helper() {
+        let address = "workstation/t42";
+        // A fresh launch already carries the terminal; restore may return a
+        // separate status error after creating it. Both must expose the address.
+        for mut response in [serde_json::json!({"terminal": address}), serde_json::json!({"error":"fixture restore status"})] {
+            super::AppWindow::report_initial_delivery_failure(&mut response, address, "broker timed out");
+            assert_eq!(response["terminal"], address);
+            assert!(response["error"].as_str().unwrap().contains(address));
+            assert_eq!(response["effect"], "unknown");
+        }
+    }
     #[test]
     fn restart_asks_before_stopping_work_or_restarting_an_owner() {
         use super::{HashMap, json, restart_confirmation};

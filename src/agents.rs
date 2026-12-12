@@ -413,10 +413,25 @@ fn send_message<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> 
             "The agent is still starting. Give its first message through create, not send.".into(),
         );
     }
+    message_text(args)
+}
+
+fn message_text(args: &Value) -> Result<&str, String> {
     args["message"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "agent.send needs a non-empty message".into())
+}
+
+fn headless_message_text<'a>(record: &Value, args: &'a Value) -> Result<&'a str, String> {
+    if pi_label(record).is_some_and(|label| label["startup"] == "interrupted") {
+        return Err("The agent was interrupted during startup. Inspect its recovered session before sending.".into());
+    }
+    let text = message_text(args)?;
+    if json!(text).to_string().len() > 256 * 1024 - 2048 {
+        return Err("The headless message is too large; no message was sent.".into());
+    }
+    Ok(text)
 }
 
 fn send_params(address: &str, record: &Value, args: &Value, deadline: Option<u64>) -> Result<Value, String> {
@@ -549,12 +564,103 @@ fn handoff_stream(core: &Core, params: &Value) -> Result<Value, String> {
     answer
 }
 
+/// A single broker send and read-only status polling, run on the Pi's machine.
+/// Once a send may have reached the socket, every uncertain exit is reported
+/// as unknown; a timeout never cancels a message already in the broker queue.
+const HEADLESS_SEND_CLIENT: &str = r#"
+const net = require('node:net');
+const crypto = require('node:crypto');
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', async () => {
+  const {socket, text, deadline} = JSON.parse(input);
+  const id = crypto.randomUUID();
+  let attempted = false;
+  const unknown = () => ({outcome: attempted ? 'unknown' : 'not-sent'});
+  const request = (body) => new Promise(resolve => {
+    if (Date.now() >= deadline) return resolve(unknown());
+    const connection = net.createConnection(socket);
+    let bytes = Buffer.alloc(0), done = false;
+    const finish = reply => { if (done) return; done = true; clearTimeout(timer); connection.destroy(); resolve(reply); };
+    const timer = setTimeout(() => finish(unknown()), Math.max(1, deadline - Date.now()));
+    connection.on('connect', () => {
+      if (Date.now() >= deadline) return finish(unknown());
+      if (body.op === 'send') attempted = true;
+      connection.write(JSON.stringify(body) + '\n');
+    });
+    connection.on('data', part => {
+      if (bytes.length + part.length > 4096) return finish(unknown());
+      bytes = Buffer.concat([bytes, part]);
+      const end = bytes.indexOf(10);
+      if (end < 0) return;
+      try {
+        const reply = JSON.parse(bytes.subarray(0, end).toString('utf8'));
+        if (reply.v !== 1 || reply.id !== id || !['queued','submitted','refused','failed','unknown'].includes(reply.outcome) ||
+            (['refused','failed'].includes(reply.outcome) && typeof reply.reason !== 'string')) return finish(unknown());
+        finish(reply);
+      } catch { finish(unknown()); }
+    });
+    connection.on('error', () => finish(unknown()));
+    connection.on('close', () => finish(unknown()));
+  });
+  let reply = await request({v:1, op:'send', id, text, from:'app', deadline});
+  while (reply.outcome === 'queued' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
+    reply = await request({v:1, op:'status', id});
+  }
+  if (reply.outcome === 'queued') reply = {outcome:'unknown'};
+  process.stdout.write(JSON.stringify(reply));
+});
+"#;
+
+fn headless_broker_message(core: &Core, address: &str, record: &Value, text: &str, deadline: u64) -> Result<(), String> {
+    let deadline = deadline.min(now_ms().saturating_add(55_000));
+    ensure_send_time(deadline)?;
+    let route = rpc_pane(record).ok_or("The headless broker identity is unavailable; no message was sent.")?;
+    let label = pi_label(record).ok_or("The Pi identity is unavailable; no message was sent.")?;
+    let node = label["node"].as_str().filter(|s| !s.is_empty()).ok_or("The Pi runtime is unavailable; no message was sent.")?;
+    let (machine, id) = address.split_once('/').map_or((None, address), |(machine, id)| (Some(machine), id));
+    let current = core.terminal_get_timeout(address, &["address", "pid", "state", "foreground", "labels"], std::time::Duration::from_secs(3))
+        .map_err(|_| "Cannot verify the headless helper; no message was sent.")?;
+    if current["address"].as_str().is_none_or(|actual| actual != address && actual != id)
+        || current["labels"]["herdr.rpc.headless"] != "true"
+        || rpc_pane(&current).as_ref() != Some(&route)
+        || validate_identity(&current, &label).is_err()
+    {
+        return Err("The headless helper changed; no message was sent. Inspect it again.".into());
+    }
+    ensure_send_time(deadline)?;
+    let input = serde_json::to_vec(&json!({"socket":route["socket"], "text":text, "deadline":deadline})).map_err(|e| e.to_string())?;
+    if input.len() > 256 * 1024 - 1024 { return Err("The headless message is too large; no message was sent.".into()); }
+    let seconds = (deadline.saturating_sub(now_ms()).saturating_add(999) / 1000).max(1);
+    let unknown = || "The headless broker did not confirm delivery. The message may still be queued or submitted; inspect the helper before resending.".to_owned();
+    let observed = core.call_timeout("machine.exec", json!({
+        "on":machine, "argv":[node,"-e",HEADLESS_SEND_CLIENT],
+        "input":base64::engine::general_purpose::STANDARD.encode(input), "timeout":seconds.saturating_add(1),
+    }), std::time::Duration::from_secs(seconds.saturating_add(3))).map_err(|_| unknown())?;
+    if observed["timed_out"] == true || observed["code"] != 0 { return Err(unknown()); }
+    let output = base64::engine::general_purpose::STANDARD.decode(observed["stdout"].as_str().unwrap_or_default()).map_err(|_| unknown())?;
+    if output.len() > 4096 { return Err(unknown()); }
+    let reply: Value = serde_json::from_slice(&output).map_err(|_| unknown())?;
+    match reply["outcome"].as_str() {
+        Some("submitted") => Ok(()),
+        Some("not-sent") => Err("The headless broker could not be reached before the deadline; no message was sent.".into()),
+        Some("refused") => Err(format!("The headless broker refused the message: {}. No message was sent.", reply["reason"].as_str().unwrap_or("unavailable").chars().take(500).collect::<String>())),
+        Some("failed") => Err(format!("The headless broker reported a delivery failure: {}. Inspect the helper before resending.", reply["reason"].as_str().unwrap_or("unknown").chars().take(500).collect::<String>())),
+        _ => Err(unknown()),
+    }
+}
+
 pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelope: Value) -> Result<Value, String> {
     let renaming = envelope["action"] == "rename";
     let ownership_event = envelope["action"] == "ownership-event";
-    let rpc_send = envelope["action"] == "rpc-send";
+    let rpc_send = envelope["action"] == "rpc-send" || envelope["action"] == "rpc-initial";
+    if rpc_send && record["labels"]["herdr.rpc.headless"] == "true" {
+        return Err("The headless broker message route is not available; the message was not sent.".into());
+    }
     let rpc_stop = envelope["action"] == "rpc-stop";
-    let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else if rpc_send { "rpcSend" } else { "inspect" };
+    let capability = if renaming { "rename" } else if ownership_event { "ownershipEvents" } else if envelope["action"] == "rpc-initial" { "rpcInitial" } else if rpc_send { "rpcSend" } else { "inspect" };
     if !current_pi(record) || pi_label(record).is_none_or(|label| label[capability] != 1) {
         let reason = if renaming { "Pi rename is unavailable; reload this Pi with Herdr Workflow enabled" }
             else if rpc_send { "This Pi does not support GUI v2 message delivery. Reload it with the updated Herdr integration, or switch it to TUI." }
@@ -621,6 +727,39 @@ pub(crate) fn pi_request(core: &Core, address: &str, record: &Value, mut envelop
     let confirmation: Value = serde_json::from_slice(&output).map_err(|_| "Invalid Pi session reply")?;
     if let Some(error) = confirmation["error"].as_str() { return Err(error.into()); }
     Ok(confirmation)
+}
+/// Submit the initial task once, after this kept terminal publishes its matching
+/// headless RPC child. An uncertain reply is never retried: the caller retains
+/// the terminal address and must inspect it before taking further action.
+pub(crate) fn initial_rpc_message(core: &Core, address: &str, message: &str, deadline: Option<u64>) -> Result<(), String> {
+    let deadline = deadline.unwrap_or(u64::MAX).min(now_ms().saturating_add(45_000));
+    let mut root = None;
+    loop {
+        if now_ms() >= deadline {
+            return Err("The headless helper did not become ready; the initial task was not sent.".into());
+        }
+        let record = core.terminal_get(address, &["pid", "state", "labels"])
+            .map_err(|error| format!("Cannot inspect the new helper; the initial task was not sent: {error:#}"))?;
+        if record["labels"]["herdr.rpc.headless"] != "true" {
+            return Err("The new helper is not the expected headless RPC launch; the initial task was not sent.".into());
+        }
+        if record["state"] != "live" {
+            return Err("The new helper exited before its initial task was sent.".into());
+        }
+        if let Some(pid) = record["pid"].as_u64() {
+            if root.is_some_and(|previous| previous != pid) {
+                return Err("The new helper changed process before its initial task was sent.".into());
+            }
+            root = Some(pid);
+        }
+        if rpc_pane(&record).is_some() {
+            return headless_broker_message(core, address, &record, message, deadline);
+        }
+        if now_ms() >= deadline {
+            return Err("The headless helper did not become ready; the initial task was not sent.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 fn send_rpc_message(
     core: &Core,
@@ -750,7 +889,11 @@ fn resumed_pi(record: &Value, old: &Value) -> Result<bool, String> {
 fn wake_for_send(core: &Core, address: &str, record: &Value, args: &Value) -> Result<Value, String> {
     let old = validate_sleeping_identity(record, args)?;
     // Validate before waking: invalid input must not cause a lifecycle change.
-    send_params(address, record, args, None)?;
+    if record["labels"]["herdr.rpc.headless"] == "true" {
+        headless_message_text(record, args)?;
+    } else {
+        send_params(address, record, args, None)?;
+    }
     wake_pi(core, address, &old, "deadline")
 }
 
@@ -933,7 +1076,11 @@ pub fn request(
     let record = if action == "agent.send" && sleeping_pi(&record) {
         // These checks do not attempt wake and retain their ordinary refusal semantics.
         validate_sleeping_identity(&record, args)?;
-        send_params(address, &record, args, None)?;
+        if record["labels"]["herdr.rpc.headless"] == "true" {
+            headless_message_text(&record, args)?;
+        } else {
+            send_params(address, &record, args, None)?;
+        }
         match wake_for_send(core, address, &record, args) {
             Ok(record) => record,
             Err(error) => return Ok(json!({"error":error,"code":"HERDR_WAKE_FAILED","effect":"message-not-sent"})),
@@ -950,6 +1097,12 @@ pub fn request(
         "agent.send" => {
             let deadline = deadline.unwrap_or_else(|| now_ms().saturating_add(55_000));
             ensure_send_time(deadline)?;
+            if record["labels"]["herdr.rpc.headless"] == "true" {
+                let message = headless_message_text(&record, args)?;
+                headless_broker_message(core, address, &record, message, deadline)?;
+                let label = pi_label(&record).expect("validated Pi identity");
+                return Ok(json!({"terminal":address,"pid":label["pid"],"session":label["session"],"action":"agent.send","outcome":"submitted"}));
+            }
             if let Some(label) = pi_label(&record).filter(|label| label["rpcOwner"].is_u64()) {
                 return send_rpc_message(core, address, &record, args, &label, deadline);
             }
@@ -1748,6 +1901,168 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn headless_send_uses_the_broker_and_never_falls_back_to_pi_ipc_or_pty() {
+        let deadline = now_ms() + 55_000;
+        let mut target = send_record(true, true);
+        target["labels"]["herdr.rpc.headless"] = json!("true");
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(target.clone()),
+                "machine.exec" => {
+                    let params = &rpc["params"];
+                    assert_eq!(params["on"], "remote");
+                    assert_eq!(params["argv"][0], "/node");
+                    assert_eq!(params["argv"][2], HEADLESS_SEND_CLIENT);
+                    let input = base64::engine::general_purpose::STANDARD.decode(params["input"].as_str().unwrap()).unwrap();
+                    let input: Value = serde_json::from_slice(&input).unwrap();
+                    assert_eq!(input["socket"], "/tmp/pi-rpc-preview-aBc012/s");
+                    assert_eq!(input["text"], "  /literal\ntext 🎉");
+                    assert_eq!(input["deadline"], deadline);
+                    Ok(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(r#"{"outcome":"submitted"}"#)}))
+                }
+                _ => panic!("a headless send must not fall back to {method}"),
+            }
+        });
+        assert_eq!(send_fixture(&core, deadline, 7).unwrap()["outcome"], "submitted");
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.get", "machine.exec"]);
+
+        let mut stale = send_record(false, true);
+        stale["labels"]["herdr.rpc.headless"] = json!("true");
+        let core = crate::hc::test_rpc(move |rpc| {
+            if rpc["method"] == "terminal.get" { Ok(stale.clone()) }
+            else { panic!("a stale headless route must not fall back") }
+        });
+        assert!(send_fixture(&core, deadline, 7).is_err());
+    }
+
+    #[test]
+    fn headless_initial_task_uses_the_same_broker_as_followups_without_waiting_for_startup() {
+        let mut target = send_record(true, false);
+        target["labels"]["herdr.rpc.headless"] = json!("true");
+        let mut pi = pi_label(&target).unwrap();
+        pi["startup"] = json!("starting");
+        target["labels"]["herdr.pi"] = json!(pi.to_string());
+        let core = crate::hc::test_rpc(move |rpc| match rpc["method"].as_str().unwrap() {
+            "terminal.get" => Ok(target.clone()),
+            "machine.exec" => {
+                let params = &rpc["params"];
+                let input = base64::engine::general_purpose::STANDARD.decode(params["input"].as_str().unwrap()).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&input).unwrap()["text"], "!literal");
+                Ok(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(r#"{"outcome":"submitted"}"#)}))
+            }
+            other => panic!("unexpected {other}"),
+        });
+        initial_rpc_message(&core, "remote/t1", "!literal", Some(now_ms() + 5_000)).unwrap();
+    }
+
+    #[test]
+    fn headless_send_never_retries_an_unknown_result_or_a_changed_route() {
+        let deadline = now_ms() + 5_000;
+        let mut target = send_record(true, true);
+        target["labels"]["herdr.rpc.headless"] = json!("true");
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(target.clone()),
+                "machine.exec" => Ok(json!({"code":0,"stdout":base64::engine::general_purpose::STANDARD.encode(r#"{"outcome":"unknown"}"#)})),
+                other => panic!("unexpected {other}"),
+            }
+        });
+        let error = send_fixture(&core, deadline, 7).unwrap_err();
+        assert!(error.contains("inspect") && error.contains("queued"));
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.get", "machine.exec"]);
+
+        let mut original = send_record(true, true);
+        original["labels"]["herdr.rpc.headless"] = json!("true");
+        let mut changed = original.clone();
+        changed["labels"]["herdr.rpc"] = json!("");
+        let mut calls = 0;
+        let core = crate::hc::test_rpc(move |rpc| {
+            assert_eq!(rpc["method"], "terminal.get");
+            calls += 1;
+            Ok(if calls == 1 { original.clone() } else { changed.clone() })
+        });
+        assert!(send_fixture(&core, deadline, 7).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn headless_broker_queues_then_confirms_the_same_literal_message_once() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let dir = (0..256).find_map(|n| {
+            let suffix = (std::process::id().wrapping_add(n)) & 0x00ff_ffff;
+            let dir = std::path::PathBuf::from(format!("/tmp/pi-rpc-preview-{suffix:06x}"));
+            std::fs::create_dir(&dir).ok().map(|_| dir)
+        }).expect("unique broker test directory");
+        let socket = dir.join("s");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let broker = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut requests = Vec::new();
+            while requests.len() < 2 && Instant::now() < until {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => { std::thread::sleep(Duration::from_millis(5)); continue; }
+                    Err(error) => panic!("broker accept: {error}"),
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let outcome = if requests.is_empty() { "queued" } else { "submitted" };
+                writeln!(stream, "{}", json!({"v":1,"id":request["id"],"outcome":outcome})).unwrap();
+                requests.push(request);
+            }
+            requests
+        });
+        let mut target = send_record(true, true);
+        target["labels"]["herdr.rpc.headless"] = json!("true");
+        let mut route = rpc_pane(&target).unwrap();
+        route["socket"] = json!(socket.to_str().unwrap());
+        target["labels"]["herdr.rpc"] = json!(route.to_string());
+        let mut pi = pi_label(&target).unwrap();
+        pi["node"] = json!("node");
+        target["labels"]["herdr.pi"] = json!(pi.to_string());
+        let core = crate::hc::test_rpc(move |rpc| match rpc["method"].as_str().unwrap() {
+            "terminal.get" => Ok(target.clone()),
+            "machine.exec" => {
+                let params = &rpc["params"];
+                let mut child = Command::new("node").args(["-e", params["argv"][2].as_str().unwrap()])
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+                let input = base64::engine::general_purpose::STANDARD.decode(params["input"].as_str().unwrap()).unwrap();
+                child.stdin.take().unwrap().write_all(&input).unwrap();
+                let output = child.wait_with_output().unwrap();
+                Ok(json!({"code":output.status.code(),"stdout":base64::engine::general_purpose::STANDARD.encode(output.stdout)}))
+            }
+            method => panic!("unexpected method {method}"),
+        });
+        let deadline = now_ms() + 4_000;
+        let result = request(&core, "agent.send", &json!({"terminal":"remote/t1","pid":7,"session":"s1","message":"!ls\nplain text"}), None, Some(deadline), ClosedBy::User, &Value::Null);
+        let seen = broker.join().unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(result.unwrap()["outcome"], "submitted");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0]["v"], 1);
+        assert_eq!(seen[0]["op"], "send");
+        assert_eq!(seen[0]["from"], "app");
+        assert_eq!(seen[0]["text"], "!ls\nplain text");
+        assert_eq!(seen[0]["deadline"], deadline);
+        assert!(seen[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(seen[1], json!({"v":1,"op":"status","id":seen[0]["id"]}));
     }
 
     #[test]

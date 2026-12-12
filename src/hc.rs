@@ -612,6 +612,24 @@ pub struct Relaunch {
     pub exit_shell: Option<Vec<String>>,
     /// A headless agent: its Pi gets `HERDR_HEADLESS=1`, also from a recovery record.
     pub headless: bool,
+    /// A validated environment captured with a headless bookmark, overriding Core's current values.
+    pub restore_env: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Validate a saved launch environment before it reaches Core, including when
+/// it comes from an edited bookmark. `None` leaves an ordinary launch alone.
+pub(crate) fn restore_env(value: Option<&Value>) -> std::result::Result<Option<std::collections::BTreeMap<String, String>>, String> {
+    let Some(value) = value else { return Ok(None) };
+    let fields = value.as_object().ok_or("The parked agent's saved environment is invalid")?;
+    let mut env = std::collections::BTreeMap::new();
+    for (name, value) in fields {
+        let value = value.as_str().ok_or("The parked agent's saved environment is invalid")?;
+        if !crate::pi_install::recordable_env(name) || value.contains('\0') {
+            return Err("The parked agent's saved environment contains an unsupported variable or value".into());
+        }
+        env.insert(name.clone(), value.to_owned());
+    }
+    Ok(Some(env))
 }
 
 impl Relaunch {
@@ -621,7 +639,9 @@ impl Relaunch {
         let command = self.command.as_ref().filter(|command| !command.is_empty())?;
         // The target's login launcher reconstructs its own environment, even
         // when this App calls a WSL Core its local machine.
-        let mut env = if self.exit_shell.is_some() {
+        let mut env = if let Some(saved) = &self.restore_env {
+            json!(saved)
+        } else if self.exit_shell.is_some() {
             json!({})
         } else {
             crate::pi_install::recovery_env(on, std::env::vars())
@@ -688,6 +708,13 @@ pub fn core_min() -> &'static str {
 fn semver(v: &str) -> (u64, u64, u64) {
     let mut p = v.trim().trim_start_matches("hc ").split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0));
     (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
+}
+
+fn supports_headless_version(version: &Value) -> bool {
+    version.as_str().and_then(crate::update::fork_order).is_some_and(|(base, build)| {
+        base.len() == 3 && build.len() == 2
+            && (base.as_slice(), build.as_slice()) >= (&[0, 1, 23][..], &[43, 1][..])
+    })
 }
 
 pub fn legacy_child_lifetime(version: &Value) -> bool {
@@ -937,6 +964,11 @@ impl Core {
         LOGIN_EXIT_FALLBACK_FEATURES.iter().all(|feature| self.supports(feature))
     }
 
+    /// Headless RPC relies on the fork's kept-terminal writer fencing fixes.
+    pub fn supports_headless_rpc(&self) -> bool {
+        supports_headless_version(&self.hello["version"])
+    }
+
     pub fn terminal_get(&self, address: &str, fields: &[&str]) -> Result<Value> {
         self.terminal_get_timeout(address, fields, Duration::from_secs(10))
     }
@@ -1023,6 +1055,9 @@ impl Core {
     /// before the Pi inside has set its own.
     pub fn run_agent(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, relaunch: &Relaunch) -> Result<String> {
         let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        if let Some(saved) = &relaunch.restore_env {
+            for (name, value) in saved { env[name] = json!(value); }
+        }
         if relaunch.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         if let Some(shell) = &relaunch.exit_shell {
@@ -1269,6 +1304,15 @@ pub fn test_exec_stream(output: Vec<u8>) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headless_rpc_requires_a_core_with_fork_writer_fencing() {
+        for version in ["0.1.23-fork.43.1", "0.1.23-fork.44.1", "0.1.24-fork.1.1"] {
+            assert!(super::supports_headless_version(&serde_json::json!(version)), "{version}");
+        }
+        for version in ["0.1.23-fork.43.0", "0.1.23-fork.42.9", "0.1.22-fork.99.1", "0.1.24", "invalid"] {
+            assert!(!super::supports_headless_version(&serde_json::json!(version)), "{version}");
+        }
+    }
     use super::*;
 
     #[test]
@@ -2068,6 +2112,43 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_headless_agent_keeps_recorded_environment_on_launch_and_recovery() {
+        let recorded = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"});
+        let relaunch = Relaunch {
+            command: Some(vec!["node".into(), "pi.js".into()]),
+            headless: true,
+            restore_env: restore_env(Some(&recorded)).unwrap(),
+            ..Relaunch::default()
+        };
+        let (core, frames) = fixture_core(json!({"features":["recovery_record"]}));
+        let peer = answer(&core, frames, 1, |_| Ok(json!({"address":"t1"})));
+        core.run_agent(vec!["pi".into()], Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
+        let params = &peer.join().unwrap()[0];
+        // terminal.run overlays these values on the Core environment, even if it changed.
+        let mut changed_core = std::collections::BTreeMap::from([
+            ("PI_OFFLINE".to_owned(), "0".to_owned()),
+            ("PI_CODING_AGENT_DIR".to_owned(), "/agent".to_owned()),
+        ]);
+        for (name, value) in params["env"].as_object().unwrap() {
+            changed_core.insert(name.clone(), value.as_str().unwrap().to_owned());
+        }
+        assert_eq!(changed_core["PI_OFFLINE"], "1");
+        for key in ["PI_OFFLINE", "PI_CODING_AGENT_DIR"] {
+            assert_eq!(params["env"][key], recorded[key]);
+            assert_eq!(params["recover"]["env"][key], recorded[key]);
+        }
+        assert_eq!(params["env"]["HERDR_HEADLESS"], "1");
+    }
+
+    #[test]
+    fn restored_environment_rejects_untrusted_variables_and_invalid_values() {
+        assert!(restore_env(Some(&json!({"PI_OFFLINE":"1", "API_TOKEN":"secret"}))).is_err());
+        assert!(restore_env(Some(&json!({"PI_OFFLINE":7}))).is_err());
+        assert!(restore_env(Some(&json!({"PI_OFFLINE":"1\u{0000}"}))).is_err());
+        assert!(restore_env(None).unwrap().is_none());
+    }
+
+    #[test]
     fn local_recovery_readiness_alone_does_not_enable_login_exit_fallback() {
         let (core, _frames) = fixture_core(json!({"features":["exit_fallback","exit_fallback_ready"]}));
         assert!(!core.supports_login_exit_fallback());
@@ -2098,6 +2179,7 @@ mod tests {
             command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
             exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
             headless: false,
+            restore_env: None,
         };
         let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
         assert_eq!(address, "t3");

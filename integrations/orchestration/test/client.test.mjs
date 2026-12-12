@@ -631,6 +631,39 @@ test('an App refusal before dispatch is recorded as not applied and can be ackno
     await rm(root, { recursive: true, force: true });
   }
 });
+test('an initial delivery failure keeps the created helper address through a tracked call', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'herdr-initial-delivery-'));
+  const previous = process.env.HC_TERMINAL_ID;
+  const documents = new Map();
+  const address = 'workstation/t42';
+  const message = `Helper ${address} was created, but its initial task could not be confirmed: broker timed out. Inspect this helper before taking further action; do not retry the launch.`;
+  const mailbox = fixture({ refusal: { terminal: address, error: message, effect: 'unknown' } });
+  const core = { close() {}, async call(method, args) {
+    if (args.name?.startsWith('hr.')) {
+      if (method === 'doc.set') { documents.set(args.name, { version: 1, value: args.value }); return {}; }
+      if (method === 'doc.get') return documents.get(args.name) ?? { version: 0, value: null };
+    }
+    return mailbox.call(method, args);
+  } };
+  try {
+    process.env.HC_TERMINAL_ID = 't1';
+    const app = new AppClient(() => {}, 12, 'session-a', { recoveryRoot: root, coreFactory: () => core });
+    app.owner = async () => ({ labels: { 'herdr.app': JSON.stringify({ ...route, receipts: 1 }) } });
+    for (const [operation, command] of [['agent.subagent', 'space.new'], ['agent.restore', 'agent.restore']]) {
+      let failure;
+      try { await app.tracked(operation, null, () => app.command(command, {})); }
+      catch (error) { failure = error; }
+      assert.equal(failure?.code, 'HERDR_OUTCOME_UNKNOWN');
+      assert.equal(failure.effect, 'unknown');
+      assert.ok(failure.message.includes(address));
+      assert.ok(failure.message.includes('do not retry'));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a confirmed wake failure preserves the reason and message effect, but not for a composite call', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'herdr-wake-failure-'));
   const previous = process.env.HC_TERMINAL_ID;

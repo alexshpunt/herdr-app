@@ -79,6 +79,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "superseded" => "A newer view selection replaced this request.",
         "legacy-refusal" => "Pi refused to switch. Check the current pane state before retrying.",
         "hidden-pane" => "Show this pane before switching it to TUI.",
+        "headless-rpc" => "A headless RPC agent cannot switch to the terminal or GUI v1.",
         "wrong-pane" => "GUI v2 can switch only this Pi’s own pane.",
         "terminal-starting" => "Wait for the remote terminal to start before switching.",
         "terminal-running" => {
@@ -387,6 +388,18 @@ impl AppWindow {
         };
         if recover && requested != Some("tui") {
             return self.fail("recover requires view: tui");
+        }
+        // This label records the launch mode, unlike the transient broker route.
+        // A marked TUI fallback is not an RPC pane and keeps its normal switches.
+        if self.live[&address]["labels"]["herdr.rpc.headless"] == "true" {
+            let view = match requested {
+                Some("gui") => Some("gui"),
+                Some("tui" | "toggle") => Some("tui"),
+                _ => None,
+            };
+            if let Some(view) = view {
+                return self.refuse_view_attempt(&pane, &address, view, "headless-rpc", cx);
+            }
         }
         // A confirmation or dispatched Force reserves the pane independently
         // of the ordinary pending-intent queue. Never replay a competing view
