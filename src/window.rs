@@ -3717,12 +3717,23 @@ impl AppWindow {
     }
 
     /// Select only the transport; the headless mark remains on TUI fallbacks.
-    fn headless_launch(marked: bool, enabled: bool, remote: bool, native_windows: bool, core_supported: bool) -> HeadlessLaunch {
+    fn headless_launch(marked: bool, enabled: bool, remote: bool, linux_target: bool, core_supported: bool) -> HeadlessLaunch {
         if !marked || !enabled { HeadlessLaunch::Tui(None) }
         else if remote { HeadlessLaunch::Tui(Some("Headless RPC is not available on SSH peers; this agent uses a terminal.")) }
-        else if native_windows { HeadlessLaunch::Tui(Some("Headless RPC is not available on native Windows; this agent uses a terminal.")) }
+        else if !linux_target { HeadlessLaunch::Tui(Some("Headless RPC is only available on Linux; this agent uses a terminal.")) }
         else if !core_supported { HeadlessLaunch::Tui(Some("This Herdr Core is too old for headless RPC; this agent uses a terminal.")) }
         else { HeadlessLaunch::Rpc }
+    }
+
+    fn headless_linux_target() -> bool {
+        cfg!(target_os = "linux") || (cfg!(windows) && crate::wsl::active().is_some())
+    }
+
+    fn report_initial_delivery_failure(response: &mut Value, address: &str, error: &str) {
+        let prior = response["error"].as_str().map(|message| format!(" Restore status: {message}")).unwrap_or_default();
+        response["terminal"] = json!(address);
+        response["error"] = json!(format!("Helper {address} was created, but its initial task could not be confirmed: {error}. Inspect this helper before taking further action; do not retry the launch.{prior}"));
+        response["effect"] = json!("unknown");
     }
 
     fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, relaunch: &crate::hc::Relaunch, window: &Window) -> Result<(String, String), String> {
@@ -6250,7 +6261,7 @@ impl AppWindow {
                         }
                     };
                     let decision = Self::headless_launch(prepared.headless, settings::get().agents.headless,
-                        prepared.machine.is_some(), cfg!(windows) && crate::wsl::active().is_none(), core.supports_headless_rpc());
+                        prepared.machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
                     let launched = if prepared.started.is_some() {
                         // An earlier call of this request already started it.
                         json!({})
@@ -6261,8 +6272,9 @@ impl AppWindow {
                             let core = core.clone();
                             let cli = prepared.command.iter().skip(2).cloned().collect::<Vec<_>>();
                             let folder = prepared.folder.clone();
+                            let agent_dir = prepared.recovery_env.as_ref().and_then(|env| env.get("PI_CODING_AGENT_DIR")).cloned();
                             cx.background_executor().spawn(async move {
-                                crate::pi_install::headless_launch(&core, &cli, Some(&folder))
+                                crate::pi_install::headless_launch(&core, &cli, Some(&folder), agent_dir.as_deref())
                             }).await.map(Some)
                         } else { Ok(None) };
                         match discovery {
@@ -6285,9 +6297,10 @@ impl AppWindow {
                         match (prepared.message.clone(), launched["terminal"].as_str().map(str::to_owned)) {
                             (Some(message), Some(address)) => {
                                 let worker_core = core.clone();
+                                let delivery_address = address.clone();
                                 cx.background_executor().spawn(async move {
-                                    crate::agents::initial_rpc_message(&worker_core, &address, &message, None)
-                                }).await.err()
+                                    crate::agents::initial_rpc_message(&worker_core, &delivery_address, &message, None)
+                                }).await.err().map(|error| (address, error))
                             }
                             _ => None,
                         }
@@ -6295,7 +6308,7 @@ impl AppWindow {
                     let worker_core = core.clone();
                     let result = cx.background_executor().spawn(async move { parked::finish_restore(&worker_core, &prepared, &launched, parked::CONFIRM_WAIT) }).await;
                     let mut response = parked::reply(result);
-                    if let Some(error) = delivery { response["error"] = json!(error); response["effect"] = json!("unknown"); }
+                    if let Some((address, error)) = delivery { Self::report_initial_delivery_failure(&mut response, &address, &error); }
                     reply(response);
                 }
                 _ => {
@@ -6434,7 +6447,7 @@ impl AppWindow {
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         let decision = Self::headless_launch(owner.as_ref().is_some_and(|owner| owner["headless"] == true),
-            settings::get().agents.headless, machine.is_some(), cfg!(windows) && crate::wsl::active().is_none(), core.supports_headless_rpc());
+            settings::get().agents.headless, machine.is_some(), Self::headless_linux_target(), core.supports_headless_rpc());
         let cwd = Self::owned(&args, "folder");
         let initial_task = Self::owned(&args, "task").filter(|task| !task.trim().is_empty());
         let launch_deadline = owner.as_ref().and_then(|owner| owner["launchDeadline"].as_u64());
@@ -6453,7 +6466,7 @@ impl AppWindow {
                 }
                 runtime.extend(cli_args.into_iter().skip(1));
                 let prefix = if decision == HeadlessLaunch::Rpc {
-                    Some(crate::pi_install::headless_launch(&core, &runtime[2..], cwd.as_deref())?)
+                    Some(crate::pi_install::headless_launch(&core, &runtime[2..], cwd.as_deref(), None)?)
                 } else { None };
                 Ok((runtime, prefix))
             }).await;
@@ -6479,10 +6492,11 @@ impl AppWindow {
             let Ok(mut response) = response else { return };
             if decision == HeadlessLaunch::Rpc
                 && let (Some(task), Some(address)) = (initial_task, response["terminal"].as_str().map(str::to_owned)) {
+                let delivery_address = address.clone();
                 let failure = cx.background_executor().spawn(async move {
-                    crate::agents::initial_rpc_message(&delivery_core, &address, &task, launch_deadline)
+                    crate::agents::initial_rpc_message(&delivery_core, &delivery_address, &task, launch_deadline)
                 }).await;
-                if let Err(error) = failure { response["error"] = json!(error); }
+                if let Err(error) = failure { Self::report_initial_delivery_failure(&mut response, &address, &error); }
             }
             if let Some(reply) = reply { let _ = reply.send(response); }
             else if let Some(error) = response["error"].as_str() {
@@ -9119,12 +9133,26 @@ mod tests {
     #[test]
     fn headless_launch_respects_setting_and_target() {
         use super::{AppWindow, HeadlessLaunch};
-        assert_eq!(AppWindow::headless_launch(true, true, false, false, true), HeadlessLaunch::Rpc);
-        assert!(matches!(AppWindow::headless_launch(true, true, true, false, true), HeadlessLaunch::Tui(Some(_))));
-        assert!(matches!(AppWindow::headless_launch(true, true, false, true, true), HeadlessLaunch::Tui(Some(_))));
-        assert!(matches!(AppWindow::headless_launch(true, true, false, false, false), HeadlessLaunch::Tui(Some(_))));
-        assert_eq!(AppWindow::headless_launch(false, true, false, false, true), HeadlessLaunch::Tui(None));
-        assert_eq!(AppWindow::headless_launch(true, false, false, false, true), HeadlessLaunch::Tui(None));
+        assert_eq!(AppWindow::headless_launch(true, true, false, true, true), HeadlessLaunch::Rpc);
+        assert!(matches!(AppWindow::headless_launch(true, true, true, true, true), HeadlessLaunch::Tui(Some(_))));
+        // Both native Windows and macOS lack the Linux-only runtime.
+        assert!(matches!(AppWindow::headless_launch(true, true, false, false, true), HeadlessLaunch::Tui(Some(_))));
+        assert!(matches!(AppWindow::headless_launch(true, true, false, true, false), HeadlessLaunch::Tui(Some(_))));
+        assert_eq!(AppWindow::headless_launch(false, true, false, true, true), HeadlessLaunch::Tui(None));
+        assert_eq!(AppWindow::headless_launch(true, false, false, true, true), HeadlessLaunch::Tui(None));
+    }
+
+    #[test]
+    fn initial_delivery_failure_identifies_the_already_created_helper() {
+        let address = "workstation/t42";
+        // A fresh launch already carries the terminal; restore may return a
+        // separate status error after creating it. Both must expose the address.
+        for mut response in [serde_json::json!({"terminal": address}), serde_json::json!({"error":"fixture restore status"})] {
+            super::AppWindow::report_initial_delivery_failure(&mut response, address, "broker timed out");
+            assert_eq!(response["terminal"], address);
+            assert!(response["error"].as_str().unwrap().contains(address));
+            assert_eq!(response["effect"], "unknown");
+        }
     }
     #[test]
     fn restart_asks_before_stopping_work_or_restarting_an_owner() {

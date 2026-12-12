@@ -572,25 +572,34 @@ pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
 /// Resolve the current managed Stereo pin for a headless launch. This calls
 /// the target's Node and may wait for installation; call it off the UI thread.
 /// `args` are Pi arguments without the executable. `cwd` is the actual launch
-/// folder, needed if Pi's agent directory is relative. Append `args` to the
-/// returned prefix without a shell.
-pub fn headless_launch(core: &Core, args: &[String], cwd: Option<&str>) -> Result<Vec<String>, String> {
+/// folder, needed if Pi's agent directory is relative. `agent_dir_env` is the
+/// restored environment override, if any; CLI arguments still take precedence.
+/// Append `args` to the returned prefix without a shell.
+pub fn headless_launch(core: &Core, args: &[String], cwd: Option<&str>, agent_dir_env: Option<&str>) -> Result<Vec<String>, String> {
     let receipt = ensure(core, None)?;
     let node = receipt["node"].as_str().filter(|s| !s.is_empty())
         .ok_or("The Pi installer did not identify Node on this machine")?;
-    let agent_dir = args.iter().enumerate().filter_map(|(i, part)| {
-        (part == "--agent-dir").then(|| args.get(i + 1)).flatten()
-    }).last().map(String::as_str).unwrap_or_default();
-    let input = base64::engine::general_purpose::STANDARD.encode(include_str!("../scripts/pi-headless-discovery.cjs"));
-    let result = core.call_timeout("machine.exec", json!({
-        "argv": [node, "--input-type=commonjs", "-", agent_dir, if cwd.is_some() { "1" } else { "0" }],
-        "cwd": cwd, "input": input, "timeout": 15,
-    }), Duration::from_secs(20)).map_err(|error| format!("Cannot discover the headless Pi runtime: {error:#}"))?;
+    let request = headless_discovery_request(node, args, cwd, agent_dir_env)?;
+    let result = core.call_timeout("machine.exec", request, Duration::from_secs(20))
+        .map_err(|error| format!("Cannot discover the headless Pi runtime: {error:#}"))?;
     let argv = headless_receipt(node, &result)?;
     let mut runtimes = HEADLESS_RUNTIMES.get_or_init(Mutex::default)
         .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !runtimes.contains(&argv) { runtimes.push(argv.clone()); }
     Ok(argv)
+}
+
+fn headless_discovery_request(node: &str, args: &[String], cwd: Option<&str>, agent_dir_env: Option<&str>) -> Result<Value, String> {
+    let agent_dir = crate::parked::agent_dir_argument(args)?.map(String::as_str).unwrap_or_default();
+    let input = base64::engine::general_purpose::STANDARD.encode(include_str!("../scripts/pi-headless-discovery.cjs"));
+    let mut request = json!({
+        "argv": [node, "--input-type=commonjs", "-", agent_dir, if cwd.is_some() { "1" } else { "0" }],
+        "cwd": cwd, "input": input, "timeout": 15,
+    });
+    if let Some(value) = agent_dir_env {
+        request["env"] = json!({"PI_CODING_AGENT_DIR": value});
+    }
+    Ok(request)
 }
 
 fn headless_receipt(node: &str, result: &Value) -> Result<Vec<String>, String> {
@@ -915,6 +924,22 @@ mod tests {
         assert!(runtime_argv(&json!({"launchError":"unavailable"})).is_err());
         assert!(runtime_argv(&json!({"launch":["node"]})).is_err());
     }
+    #[test]
+    fn headless_discovery_uses_restored_environment_and_pi_argument_precedence() {
+        let args = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
+        let restored = headless_discovery_request("node", &args(&["--session", "saved"]), Some("/work"), Some("/saved-profile")).unwrap();
+        assert_eq!(restored["env"]["PI_CODING_AGENT_DIR"], "/saved-profile");
+        assert_eq!(restored["argv"][3], "");
+        let override_cli = headless_discovery_request("node", &args(&["--agent-dir", "/cli", "--", "--agent-dir", "/prompt"]), Some("/work"), Some("/saved-profile")).unwrap();
+        assert_eq!(override_cli["argv"][3], "/cli");
+        let after_separator = headless_discovery_request("node", &args(&["--", "--agent-dir", "/prompt"]), Some("/work"), None).unwrap();
+        assert_eq!(after_separator["argv"][3], "");
+        assert!(after_separator.get("env").is_none());
+        let empty = headless_discovery_request("node", &[], Some("/work"), Some("")).unwrap();
+        assert_eq!(empty["env"]["PI_CODING_AGENT_DIR"], "");
+        assert!(headless_discovery_request("node", &args(&["--agent-dir"]), None, None).is_err());
+    }
+
     #[test]
     fn headless_launch_only_accepts_a_verified_broker_prefix() {
         let output = "herdr-headless-runtime:{\"runtime\":\"/fixture/headless/rpc-pane-runtime.ts\"}\n";

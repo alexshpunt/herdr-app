@@ -632,7 +632,7 @@ process.stdout.write(JSON.stringify({matches: expected === actual}));
 "#;
 
 /// Mirror Pi's argument scan: the last flag before `--` overrides the environment.
-fn agent_dir_argument(command: &[String]) -> Result<Option<&String>, String> {
+pub(crate) fn agent_dir_argument(command: &[String]) -> Result<Option<&String>, String> {
     let mut args = command.iter();
     let mut selected = None;
     while let Some(arg) = args.next() {
