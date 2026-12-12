@@ -529,8 +529,9 @@ export function panes(): PaneInfo[];
 export function setAgentOrder(addresses: string[]): null;
 
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
- *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
- *  `program` (see Program). Parent addresses use the same machine names as `address`;
+ *  labels, state, ...), except the App's internal `herdr.app.request` label is omitted.
+ *  `status` is a plain word, the agent's report is in `report`, and `program` is described
+ *  by Program. Parent addresses use the same machine names as `address`;
  *  parents on this computer use bare terminal IDs. Parents that cannot be mapped
  *  stay as the core reported them. View-local selection uses TerminalCell positions;
  *  selection is null when absent or without an attached view. Updates when selection changes,

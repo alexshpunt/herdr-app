@@ -11356,7 +11356,26 @@ struct CodeError {
 
 impl std::fmt::Display for CodeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        let Some(deadline) = self.deadline else {
+            return formatter.write_str(&self.message);
+        };
+        let reason = match deadline.reason {
+            "cpu" => "thread CPU",
+            "wall_cap" => "wall backstop",
+            "cpu_clock_unavailable" => "wall fallback",
+            other => other,
+        };
+        let (message, stack) = self.message.split_once('\n').unwrap_or((&self.message, ""));
+        write!(formatter, "{message} ({reason}; budget: {} us; CPU: ", deadline.budget_us)?;
+        match deadline.cpu_us {
+            Some(cpu) => write!(formatter, "{cpu} us")?,
+            None => formatter.write_str("unavailable")?,
+        }
+        write!(formatter, "; wall: {} us)", deadline.wall_us)?;
+        if !stack.is_empty() {
+            write!(formatter, "\n{stack}")?;
+        }
+        Ok(())
     }
 }
 
