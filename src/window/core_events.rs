@@ -143,10 +143,15 @@ fn drain(
     (pushed, false)
 }
 
-fn project(lines: &EventLines, core: &Core, machines: &Value) -> (Value, Value) {
+fn project(
+    lines: &EventLines,
+    hello: &Value,
+    machines: &Value,
+    finished_changed: bool,
+) -> (Value, Option<Value>) {
     (
-        lines.live_for(&core.hello, machines),
-        lines.finished_helpers(),
+        lines.live_for(hello, machines),
+        finished_changed.then(|| lines.finished_helpers()),
     )
 }
 
@@ -202,7 +207,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                         watching = Some(true);
                         refresh_documents = local_document.is_none();
                         seen = Some(lines.take_seen());
-                        listed = Some(project(&lines, &core, &known_machines));
+                        listed = Some(project(&lines, &core.hello, &known_machines, true));
                         if let Some(old) = subscription.take() {
                             core.detach(old.channel);
                         }
@@ -217,7 +222,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     if let Some(result) = result {
                         if *known_machines != result {
                             if has_snapshot {
-                                listed = Some(project(&event_lines, &core, &result));
+                                listed = Some(project(&event_lines, &core.hello, &result, false));
                             }
                             ownership_peers_changed = true;
                             known_machines = Arc::new(result.clone());
@@ -237,9 +242,14 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                                 drain(first, &stream.events, &mut event_lines, |n| {
                                     event_core.credit(stream.channel, n)
                                 });
-                            let listed = pushed
-                                .terminals
-                                .then(|| project(&event_lines, &event_core, &known_machines));
+                            let listed = pushed.terminals.then(|| {
+                                project(
+                                    &event_lines,
+                                    &event_core.hello,
+                                    &known_machines,
+                                    pushed.finished_helpers,
+                                )
+                            });
                             (stream, event_lines, closed, pushed, listed)
                         })
                         .await;
@@ -335,7 +345,7 @@ pub(super) async fn watch(this: WeakEntity<AppWindow>, cx: &mut AsyncWindowConte
                     && this.documents_updated(machine_list, vec![], window, cx);
                 let terminals_changed = listed.is_some();
                 if let Some((list, finished)) = listed {
-                    let changed = mods::publish_finished_helpers(finished);
+                    let changed = finished.is_some_and(mods::publish_finished_helpers);
                     this.terminals_listed(list, window, cx);
                     if changed {
                         this.refresh_snapshot_mods(cx);
@@ -438,6 +448,77 @@ mod tests {
             Wake::Machines(_)
         ));
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn finished_projection_is_only_built_when_requested() {
+        let lines = EventLines::new(&json!({"terminals":[
+            {"address":"done/1","state":"finished","labels":{"herdr.helper-owner":"owner"}},
+            {"address":"live/1","state":"live"}
+        ]}));
+        let (live, finished) = project(&lines, &Value::Null, &Value::Null, true);
+        assert_eq!(live["terminals"][0]["address"], "live/1");
+        assert_eq!(finished.unwrap()[0]["address"], "done/1");
+        let (live, finished) = project(&lines, &Value::Null, &Value::Null, false);
+        assert_eq!(live["terminals"][0]["address"], "live/1");
+        assert!(finished.is_none());
+    }
+
+    // Run explicitly for LPT-2729; timing is evidence, not a pass/fail threshold.
+    #[test]
+    #[ignore]
+    fn measure_finished_projection_on_same_event_stream() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut records: Vec<Value> = (0..260)
+            .map(|i| {
+                json!({
+                    "address": format!("old/{i}"), "state": "finished", "finished_ms": i,
+                    "labels": {"herdr.helper-owner":"owner"}
+                })
+            })
+            .collect();
+        records.push(json!({"address":"live/1","state":"live"}));
+        let snapshot = json!({"seq":1,"terminals":records});
+        let events: Vec<Vec<u8>> = (2..202).map(|seq| format!("{}\n", json!({
+            "method":"event","params":{"seq":seq,"type":"title","terminal":"live/1","data":{"title":seq}}
+        })).into_bytes()).collect();
+        let run = |always_project: bool| {
+            let mut lines = EventLines::new(&snapshot);
+            let mut finished = lines.finished_helpers();
+            let start = Instant::now();
+            for event in &events {
+                let pushed = lines.push(black_box(event));
+                if pushed.terminals {
+                    let (live, update) = project(
+                        &lines,
+                        &Value::Null,
+                        &Value::Null,
+                        always_project || pushed.finished_helpers,
+                    );
+                    black_box(live);
+                    if let Some(update) = update {
+                        finished = update;
+                    }
+                }
+            }
+            (start.elapsed(), finished)
+        };
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for _ in 0..9 {
+            let (before, before_result) = run(true);
+            let (after, after_result) = run(false);
+            assert_eq!(before_result, after_result);
+            old.push(before);
+            new.push(after);
+        }
+        old.sort();
+        new.sort();
+        eprintln!(
+            "200 events, 261 rows, 9 repetitions: old median {:?}, new median {:?}",
+            old[4], new[4]
+        );
     }
 
     #[test]

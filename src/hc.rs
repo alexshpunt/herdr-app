@@ -74,6 +74,8 @@ pub struct Pushed {
     /// A mailbox or ownership document changed; the relation cache filters by key.
     pub ownership_docs: std::collections::HashSet<(String, String)>,
     pub terminals: bool,
+    /// A finished terminal may have changed, so its helper projection must be refreshed.
+    pub finished_helpers: bool,
     /// Older cores omit the replacement PID on wake; refresh their snapshot.
     pub woke: bool,
 }
@@ -83,6 +85,7 @@ impl Pushed {
         self.docs |= other.docs;
         self.parked_docs |= other.parked_docs;
         self.terminals |= other.terminals;
+        self.finished_helpers |= other.finished_helpers;
         self.woke |= other.woke;
         self.ownership_docs.extend(other.ownership_docs);
         for (machine, version) in other.layout_versions {
@@ -205,6 +208,7 @@ impl EventLines {
                     self.resynced = true;
                     pushed.docs = true;
                     pushed.terminals = true;
+                    pushed.finished_helpers = true;
                 }
                 Some("event") if p["seq"].as_u64().is_none_or(|s| s > self.seq) => {
                     self.seq = p["seq"].as_u64().unwrap_or(self.seq);
@@ -230,7 +234,7 @@ impl EventLines {
                             Some(_) => {}
                         }
                     } else {
-                        pushed.terminals |= self.apply(p);
+                        pushed.terminals |= self.apply_with_finished(p, &mut pushed.finished_helpers);
                         pushed.woke |= p["type"] == "woke" && p["data"]["pid"].as_u64().is_none();
                     }
                 }
@@ -241,7 +245,12 @@ impl EventLines {
     }
 
     /// One event's change to the terminal it names (schema/README.md, Events).
+    #[cfg(test)]
     fn apply(&mut self, p: &Value) -> bool {
+        self.apply_with_finished(p, &mut false)
+    }
+
+    fn apply_with_finished(&mut self, p: &Value, finished_helpers: &mut bool) -> bool {
         let (kind, address, data) = (p["type"].as_str().unwrap_or_default(), &p["terminal"], &p["data"]);
         if matches!(kind, "created" | "restarted" | "labels") {
             self.note_seen(address, &data["labels"]);
@@ -252,6 +261,11 @@ impl EventLines {
             "labels" | "exit_fallback_started" => data.get("record"),
             _ => None,
         };
+        // A whole replacement can introduce a finished terminal; any event on an
+        // existing finished terminal may alter or remove its helper projection.
+        *finished_helpers |= at.is_some_and(|i| self.terminals[i]["state"] == "finished")
+            || whole.is_some_and(|record| record["state"] == "finished")
+            || (at.is_some() && kind == "finished");
         if let Some(record) = whole {
             if kind == "exit_fallback_started" && let Some(address) = address.as_str() {
                 self.pi_crashes.remove(address);
@@ -1831,6 +1845,48 @@ mod tests {
         lines.push(event(3, "removed", json!({})).as_bytes());
         assert_eq!(lines.finished_helpers()[0]["address"], "ttamed");
         lines.push(format!("{}\n", json!({"method":"missed","params":{"seq":4,"terminals":[]}})).as_bytes());
+        assert_eq!(lines.finished_helpers(), json!([]));
+    }
+
+    #[test]
+    fn finished_helper_refresh_tracks_lifecycle_without_scanning_on_live_events() {
+        let mut records: Vec<Value> = (0..260).map(|i| json!({
+            "address": format!("old/{i}"), "state": "finished", "finished_ms": i,
+            "labels": {"herdr.helper-owner": "owner"}
+        })).collect();
+        records.push(json!({"address":"live/1", "state":"live", "labels":{"herdr.helper-owner":"owner"}}));
+        let mut lines = EventLines::new(&json!({"seq":1,"terminals":records}));
+        let mut published = lines.finished_helpers();
+        let event = |seq, kind, address, data| format!("{}\n", json!({"method":"event","params":{
+            "seq":seq,"type":kind,"terminal":address,"data":data
+        }}));
+        let mut projected = 0;
+        for seq in 2..102 {
+            let pushed = lines.push(event(seq, "title", "live/1", json!({"title":seq})).as_bytes());
+            assert!(pushed.terminals);
+            if pushed.finished_helpers { projected += 1; published = lines.finished_helpers(); }
+        }
+        // The old projection scanned 261 rows per event; the new path scans none.
+        let old_rows = 100 * 261;
+        let new_rows = projected * 261;
+        assert_eq!((old_rows, new_rows), (26_100, 0));
+        assert_eq!(published.as_array().unwrap().len(), 260);
+
+        let pushed = lines.push(event(102, "finished", "live/1", json!({"finished_ms":999})).as_bytes());
+        assert!(pushed.finished_helpers);
+        published = lines.finished_helpers();
+        assert_eq!(published[0]["address"], "live/1");
+        let pushed = lines.push(event(103, "labels", "live/1", json!({"labels":{}})).as_bytes());
+        assert!(pushed.finished_helpers);
+        assert_ne!(lines.finished_helpers()[0]["address"], "live/1");
+        let pushed = lines.push(event(104, "restarted", "live/1", json!({"address":"live/1","state":"live"})).as_bytes());
+        assert!(pushed.finished_helpers);
+        let pushed = lines.push(event(105, "created", "new/1", json!({"address":"new/1","state":"finished","labels":{"herdr.pi":"identity"}})).as_bytes());
+        assert!(pushed.finished_helpers);
+        let pushed = lines.push(event(106, "removed", "new/1", json!({})).as_bytes());
+        assert!(pushed.finished_helpers);
+        let pushed = lines.push(format!("{}\n", json!({"method":"missed","params":{"seq":107,"terminals":[]}})).as_bytes());
+        assert!(pushed.finished_helpers);
         assert_eq!(lines.finished_helpers(), json!([]));
     }
 
