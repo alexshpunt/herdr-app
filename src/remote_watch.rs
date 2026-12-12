@@ -232,7 +232,12 @@ impl Worker {
             return;
         };
         for entry in self.entries.values_mut() {
-            if target_facts(&entry.watches, terminals) != entry.delivered {
+            let facts = target_facts(&entry.watches, terminals);
+            // Finished helpers have already left the live projection, so their
+            // later removal must also be forwarded from the explicit event.
+            if facts != entry.delivered
+                || facts.keys().any(|address| update.removed.contains(address))
+            {
                 entry.dirty = true;
             }
         }
@@ -504,6 +509,33 @@ mod tests {
             .retain(|t| t["address"] != "peer/t2");
         apply(&mut worker, &mut core, update(Some(gone), false));
         assert_eq!(core.writes.len(), 4, "disappearance is a change");
+    }
+
+    #[test]
+    fn removing_an_already_stopped_helper_wakes_its_parent() {
+        let mut core = FakeCore::new();
+        let mut worker = Worker::default();
+        let mut first = update(Some(snapshot("working")), true);
+        first.machines = Some(json!({"machines":[{"name":"origin","state":"connected"}]}));
+        apply(&mut worker, &mut core, first);
+
+        // The App's live projection drops a helper as soon as it stops.
+        let mut stopped = snapshot("working");
+        stopped["terminals"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|t| t["address"] != "peer/t2");
+        apply(&mut worker, &mut core, update(Some(stopped), false));
+        assert_eq!(core.writes.len(), 2);
+
+        let mut removed = update(None, false);
+        removed.removed.insert("peer/t2".into());
+        apply(&mut worker, &mut core, removed);
+        assert_eq!(
+            core.writes.len(),
+            3,
+            "removal is distinct from the earlier stop"
+        );
     }
 
     #[test]
