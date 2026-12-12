@@ -352,21 +352,36 @@ def read_bench(path, now):
         return {"status": "unset"}
     try:
         with open(wsl_path(path), "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 4096))
-            lines = f.read().decode("utf-8", "replace").splitlines()
+            for text in reversed_lines(f):
+                try:
+                    row = json.loads(text)
+                except ValueError:
+                    continue
+                age = now - row.get("t", 0)
+                if age > BENCH_FRESH_S:
+                    return {"status": "stale", "age_s": round(age)}
+                return {"status": "ok", **{k: v for k, v in row.items() if k != "t"}}
     except FileNotFoundError:
         return {"status": "missing"}
-    for text in reversed(lines):
-        try:
-            row = json.loads(text)
-        except ValueError:
-            continue
-        age = now - row.get("t", 0)
-        if age > BENCH_FRESH_S:
-            return {"status": "stale", "age_s": round(age)}
-        return {"status": "ok", **{k: v for k, v in row.items() if k != "t"}}
     return {"status": "empty"}
+
+
+def reversed_lines(f):
+    """Read complete lines from the end without imposing a maximum line length."""
+    f.seek(0, os.SEEK_END)
+    pos = f.tell()
+    suffix = b""
+    while pos:
+        size = min(pos, 4096)
+        pos -= size
+        f.seek(pos)
+        parts = (f.read(size) + suffix).split(b"\n")
+        suffix = parts.pop(0)
+        for line in reversed(parts):
+            if line:
+                yield line
+    if suffix:
+        yield suffix
 
 
 # ---------------------------------------------------------------- sampling
@@ -583,17 +598,45 @@ def summarize(path, start=None, end=None):
                 continue
             (marks if "mark" in row else samples).append(row)
     fields = {}
+    mod_samples = []
     for row in samples:
+        bench = row.get("bench", {})
+        mods = bench.get("mods") if bench.get("status") == "ok" else None
+        if isinstance(mods, dict):
+            mod_samples.append(bench)
         for name, v in flatten(row):
-            if name != "t":
+            if name != "t" and not name.startswith("bench.mods."):
                 fields.setdefault(name, []).append(v)
+    # A missing mod in a measured interval means zero work, not a missing sample.
+    mod_fields = {}
+    for bench in mod_samples:
+        for mod, counters in bench["mods"].items():
+            for name, _ in flatten(counters):
+                mod_fields.setdefault(mod, set()).add(name)
+    for mod, names in mod_fields.items():
+        for name in names:
+            values = fields.setdefault(f"bench.mods.{mod}.{name}", [])
+            for bench in mod_samples:
+                counters = bench["mods"].get(mod)
+                if counters is None:
+                    values.append(0)
+                else:
+                    value = dict(flatten(counters)).get(name)
+                    if value is not None:
+                        values.append(value)
     out = {}
     for name, values in sorted(fields.items()):
         values.sort()
         out[name] = {"n": len(values), "median": statistics.median(values), "p95": p95(values)}
+    # Ratios of sums weight each interval by its overall script time.
+    timed = [b for b in mod_samples if isinstance(b.get("script_ms"), (int, float))]
+    total = sum(b["script_ms"] for b in timed)
+    shares = {mod: 100 * sum(b["mods"].get(mod, {}).get("script_ms", 0) for b in timed) / total
+              for mod in sorted(mod_fields)} if total else {}
     return {"kind": "summary", "file": os.path.basename(path), "samples": len(samples),
             "from": samples[0]["time"] if samples else None, "to": samples[-1]["time"] if samples else None,
-            "marks": [{"time": m["time"], "mark": m["mark"]} for m in marks], "fields": out}
+            "marks": [{"time": m["time"], "mark": m["mark"]} for m in marks], "fields": out,
+            "mod_script_share_pct": shares}
 
 
 def load_summary(path):
@@ -626,6 +669,11 @@ def cmd_summary(a):
     print(f"{s['file']}: {s['samples']} samples, {s['from']} to {s['to']}")
     for m in s["marks"]:
         print(f"mark {m['time']}: {m['mark']}")
+    if s["mod_script_share_pct"]:
+        print("\nScript time share (ratio of summed per-mod and overall script times):")
+        print("\n| mod | share % |\n|---|---|")
+        for mod, share in s["mod_script_share_pct"].items():
+            print(f"| {mod} | {num(share)} |")
     print("\n| field | n | median | p95 |\n|---|---|---|---|")
     for name, v in s["fields"].items():
         print(f"| {name} | {v['n']} | {num(v['median'])} | {num(v['p95'])} |")
