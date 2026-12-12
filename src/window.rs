@@ -9656,6 +9656,21 @@ mod tests {
     }
 
     #[test]
+    fn gui_v2_allows_peer_root_pi_but_refuses_pi_inside_a_shell() {
+        use serde_json::json;
+        let mut record = json!({"pid":17,"state":"live","keep":true,"status":"idle",
+            "foreground":{"pid":17}, "labels":{"herdr.launch-target":"ssh",
+            "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string()}});
+        let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
+        assert_eq!(super::gui_v2_start_unavailable("peer/t1", &record, Some(&pi), true), None);
+
+        record["pid"] = json!(16);
+        let refusal = super::gui_v2_start_unavailable("peer/t1", &record, Some(&pi), true);
+        assert!(refusal.is_some());
+        assert!(refusal.unwrap().1.contains("shell"));
+    }
+
+    #[test]
     fn gui_v2_requires_current_stereo_switch_contract() {
         use serde_json::json;
         let pi = json!({"pid":17,"rpcCapable":1,"rpcSaved":true});
