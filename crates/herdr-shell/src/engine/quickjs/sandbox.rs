@@ -1114,6 +1114,7 @@ mod tests {
                 let message = error.to_string();
                 assert!(message.contains(reason), "{message}");
                 assert!(message.contains(cpu_text), "{message}");
+                assert!(message.contains("50000"), "{message}");
                 assert!(message.contains(&(wall_ms * 1000).to_string()), "{message}");
             }
         });
