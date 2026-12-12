@@ -47,4 +47,3 @@ function selectedRuntime({ env, cwd, home, platform, major, execve, agentDir, cw
     process.exitCode = 1;
   }
 }
-
