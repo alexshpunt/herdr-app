@@ -1111,7 +1111,8 @@ mod tests {
                     let error = ctx.eval::<Value, _>("while (true) {}").unwrap_err();
                     super::super::CodeError::capture(&ctx, error)
                 });
-                let message = error.to_string();
+                // `unwrap()` in the render tests prints anyhow's Debug output.
+                let message = format!("{:?}", anyhow::Error::new(error));
                 assert!(message.contains(reason), "{message}");
                 assert!(message.contains(cpu_text), "{message}");
                 assert!(message.contains("50000"), "{message}");
