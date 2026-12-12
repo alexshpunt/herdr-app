@@ -101,13 +101,6 @@ jobs:
         env:
           HERDR_FORK_VERSION: ${{ steps.version.outputs.version }}
         run: scripts/fork-package
-      - name: Verify the packaged executable and PDB
-        run: |
-          python scripts/verify-release-pdb-test.py
-          mkdir -p "$RUNNER_TEMP/pdb-check"
-          tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C "$RUNNER_TEMP/pdb-check" --strip-components=1 herdr-app/herdr-app.exe
-          tar -xzf dist/herdr-app-windows-x86_64-pdb.tar.gz -C "$RUNNER_TEMP/pdb-check"
-          python scripts/verify-release-pdb.py "$RUNNER_TEMP/pdb-check/herdr-app.exe" "$RUNNER_TEMP/pdb-check/herdr_app.pdb"
       - name: Note the sources the cache was built from
         run: scripts/ci-sources record
       - name: Save build cache
@@ -115,6 +108,13 @@ jobs:
         with:
           path: *cache-paths
           key: fork-v1-windows-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+      - name: Verify the packaged executable and PDB
+        run: |
+          python scripts/verify-release-pdb-test.py
+          mkdir -p pdb-check
+          tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C pdb-check --strip-components=1 herdr-app/herdr-app.exe
+          tar -xzf dist/herdr-app-windows-x86_64-pdb.tar.gz -C pdb-check
+          python scripts/verify-release-pdb.py pdb-check/herdr-app.exe pdb-check/herdr_app.pdb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: herdr-app-windows-x86_64
