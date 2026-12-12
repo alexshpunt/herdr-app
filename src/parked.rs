@@ -535,12 +535,14 @@ fn headless_recovery_command(
     session: &str,
     runtime: &[String],
 ) -> Result<(Vec<String>, Value), String> {
-    if address.contains('/')
-        || runtime.len() != 2
-        || record["labels"]["herdr.rpc.headless"] != "true"
-    {
-        return Err("the headless recovery target is not local".into());
+    if runtime.len() != 2 || record["labels"]["herdr.rpc.headless"] != "true" {
+        return Err("the headless recovery target is invalid".into());
     }
+    let (machine, terminal) = address
+        .split_once('/')
+        .map_or((None, address), |(machine, terminal)| {
+            (Some(machine), terminal)
+        });
     if record["state"] == "live" && agents::rpc_pane(record).is_none() {
         return Err("the broker and Pi session are not connected".into());
     }
@@ -587,7 +589,7 @@ fn headless_recovery_command(
     }
     let profile = json!(profile);
     let result = core.call_timeout("machine.exec", json!({
-        "argv": [runtime[0], "-e", HEADLESS_PLAN, file, address, session, folder], "timeout": 12,
+        "on": machine, "argv": [runtime[0], "-e", HEADLESS_PLAN, file, terminal, session, folder], "timeout": 12,
     }), Duration::from_secs(15)).map_err(|error| rpc_error(&error))?;
     if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
         return Err(

@@ -367,7 +367,7 @@ static INSTALLS: OnceLock<Mutex<HashMap<Option<String>, Arc<Install>>>> = OnceLo
 // queued UI launch could accidentally regain a shell wrapper during refresh.
 static RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
 // Headless broker launches are direct roots too, but are not Pi CLI commands.
-static HEADLESS_RUNTIMES: OnceLock<Mutex<Vec<Vec<String>>>> = OnceLock::new();
+static HEADLESS_RUNTIMES: OnceLock<Mutex<Vec<(Option<String>, Vec<String>)>>> = OnceLock::new();
 static LOGIN_LAUNCHES: OnceLock<Mutex<Vec<LoginExec>>> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -575,17 +575,19 @@ pub fn launch(core: &Core, on: Option<&str>) -> Result<Vec<String>, String> {
 /// folder, needed if Pi's agent directory is relative. `agent_dir_env` is the
 /// restored environment override, if any; CLI arguments still take precedence.
 /// Append `args` to the returned prefix without a shell.
-pub fn headless_launch(core: &Core, args: &[String], cwd: Option<&str>, agent_dir_env: Option<&str>) -> Result<Vec<String>, String> {
-    let receipt = ensure(core, None)?;
+pub fn headless_launch(core: &Core, on: Option<&str>, args: &[String], cwd: Option<&str>, agent_dir_env: Option<&str>) -> Result<Vec<String>, String> {
+    let receipt = ensure(core, on)?;
     let node = receipt["node"].as_str().filter(|s| !s.is_empty())
         .ok_or("The Pi installer did not identify Node on this machine")?;
-    let request = headless_discovery_request(node, args, cwd, agent_dir_env)?;
+    let mut request = headless_discovery_request(node, args, cwd, agent_dir_env)?;
+    request["on"] = json!(on);
     let result = core.call_timeout("machine.exec", request, Duration::from_secs(20))
         .map_err(|error| format!("Cannot discover the headless Pi runtime: {error:#}"))?;
     let argv = headless_receipt(node, &result)?;
     let mut runtimes = HEADLESS_RUNTIMES.get_or_init(Mutex::default)
         .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !runtimes.contains(&argv) { runtimes.push(argv.clone()); }
+    let verified = (on.map(str::to_owned), argv.clone());
+    if !runtimes.contains(&verified) { runtimes.push(verified); }
     Ok(argv)
 }
 
@@ -618,10 +620,10 @@ fn headless_receipt(node: &str, result: &Value) -> Result<Vec<String>, String> {
 
 /// True only for a headless prefix verified on this App process. Unlike
 /// `is_direct_pi`, this is not a Pi CLI and cannot be parsed as one.
-pub fn is_direct_headless(argv: &[String]) -> bool {
+pub fn is_direct_headless(argv: &[String], on: Option<&str>) -> bool {
     HEADLESS_RUNTIMES.get().is_some_and(|runtimes| runtimes.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter().any(|runtime| argv.starts_with(runtime)))
+        .iter().any(|(target, runtime)| target.as_deref() == on && argv.starts_with(runtime)))
 }
 /// Store literal bytes on the target. An immutable, private file can be
 /// reopened after a crash, unlike a launch-scoped temporary file.
@@ -945,14 +947,16 @@ mod tests {
         let output = "herdr-headless-runtime:{\"runtime\":\"/fixture/headless/rpc-pane-runtime.ts\"}\n";
         let argv = headless_receipt("/fixture/headless/node", &result(0, output)).unwrap();
         assert_eq!(argv, ["/fixture/headless/node", "/fixture/headless/rpc-pane-runtime.ts", "launch"]);
-        assert!(!is_direct_headless(&argv));
-        HEADLESS_RUNTIMES.get_or_init(Mutex::default).lock().unwrap().push(argv.clone());
+        assert!(!is_direct_headless(&argv, Some("peer")));
+        HEADLESS_RUNTIMES.get_or_init(Mutex::default).lock().unwrap().push((Some("peer".into()), argv.clone()));
         let mut with_args = argv.clone();
         with_args.extend(["--model".into(), "provider/model".into()]);
-        assert!(is_direct_headless(&with_args));
+        assert!(is_direct_headless(&with_args, Some("peer")));
+        assert!(!is_direct_headless(&with_args, None));
+        assert!(!is_direct_headless(&with_args, Some("other")));
         assert!(!is_direct_pi(&with_args));
         with_args[2] = "recover".into();
-        assert!(!is_direct_headless(&with_args));
+        assert!(!is_direct_headless(&with_args, Some("peer")));
         assert!(headless_receipt("node", &result(1, output)).is_err());
         assert!(headless_receipt("node", &result(0, "")).is_err());
         assert!(headless_receipt("node", &result(0, "herdr-headless-runtime:{}")).is_err());
