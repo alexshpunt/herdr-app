@@ -28,7 +28,7 @@ export const HEADLESS_LABEL = 'herdr.headless';
 
 /** Tools that reach the user: questions, Plannotator (browser reviews, the Inbox) and showing a file or diff. */
 export function reachesUser(name: string): boolean {
-  return ['ask_user', 'wait_for_answers', 'show_to_user', 'show_diff_to_user'].includes(name)
+  return ['agent', 'ask_user', 'wait_for_answers', 'show_to_user', 'show_diff_to_user'].includes(name)
     || name.startsWith('plannotator')
     || (name.startsWith('mcp__') && name.includes('plannotator'));
 }
@@ -764,7 +764,10 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   function register<T extends TSchema>(name: string, description: string, promptGuidelines: string[], parameters: T, execute: (args: Static<T>, signal?: AbortSignal, update?: (data: unknown) => void) => Promise<unknown>) {
     pi.registerTool({
       name, label: name === 'agent' ? 'Herdr agent' : name.replaceAll('_', ' '), description, promptGuidelines, parameters, outputSchema,
-      exposure: 'deferred', namespace, executionMode: 'sequential',
+      // Deferred tools remain searchable and callable even when inactive. Project the
+      // headless mark into exposure too, including a label learned at session start.
+      get exposure() { return name === 'agent' && (process.env[HEADLESS_ENV] === '1' || headlessLabel) ? 'hidden' : 'deferred'; },
+      namespace, executionMode: 'sequential',
       renderCall(args, theme) {
         const identity = (args as Record<string, unknown>).name ?? (args as Record<string, unknown>).terminal ?? '';
         return new Text(theme.fg('toolTitle', `${name === 'agent' ? 'Herdr agent' : name}${identity ? ` · ${stripVTControlCharacters(String(identity))}` : ''}`), 0, 0);
