@@ -2975,6 +2975,28 @@ mod tests {
     }
 
     #[test]
+    fn request_mailbox_is_excluded_only_from_the_mod_snapshot() {
+        std::thread::spawn(|| {
+            let input = json!([{"address":"t1", "labels":{"herdr.app.request":"request-1", "custom":"a"}}]);
+            assert!(publish_terminals(input.clone()));
+            assert_eq!(input[0]["labels"]["herdr.app.request"], "request-1");
+            let (tx, rx) = async_channel::bounded(1);
+            SNAPSHOT_WATCHERS.with_borrow_mut(|watchers| watchers.push(SnapshotWatcher {
+                copy: 9091, keys: vec!["terminals".into()], sender: tx,
+            }));
+            SNAPSHOT.with_borrow(|s| {
+                assert!(s.terminals[0]["labels"].get("herdr.app.request").is_none());
+                assert_eq!(s.terminals[0]["labels"]["custom"], "a");
+            });
+            assert!(!publish_terminals(json!([{"address":"t1", "labels":{"herdr.app.request":"request-2", "custom":"a"}}])));
+            assert!(!publish_terminals(json!([{"address":"t1", "labels":{"custom":"a"}}])));
+            assert!(rx.try_recv().is_err());
+            assert!(publish_terminals(json!([{"address":"t1", "labels":{"custom":"b"}}])));
+            assert!(rx.try_recv().is_ok());
+        }).join().unwrap();
+    }
+
+    #[test]
     fn selection_snapshots_survive_core_refresh() {
         std::thread::spawn(|| {
             let list = json!([{"address":"t1"}, {"address":"t2"}]);

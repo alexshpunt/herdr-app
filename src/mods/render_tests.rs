@@ -428,6 +428,47 @@ export default class Panel extends View {
 }
 
 #[gpui::test]
+fn app_request_labels_do_not_invalidate_terminal_mods(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let root = staged.0.join("terminal-labels");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("main.js"), r#"
+import { View, div } from 'gpui-kit';
+import { terminals } from 'herdr';
+export default class Panel extends View {
+  init() { this.renders = 0; }
+  render() {
+    this.renders++;
+    const labels = terminals()[0].labels;
+    return div().child(this.renders + ':' + labels.custom + ':' + ('herdr.app.request' in labels));
+  }
+}
+"#).unwrap();
+    let terminal = |request, custom| json!([{
+        "address": "t1", "labels": {"herdr.app.request": request, "custom": custom}
+    }]);
+    publish_terminals(terminal("first", "one"));
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let policy = Policy::new().with_host_module(super::module(Instance { name: "terminal-labels".into(), props: Value::Null }, 9090)).unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut panel = window.update(cx, |_, window, cx| {
+        let mut panel = DescriptionSession::load(runtime, &root, policy, window, cx).unwrap();
+        assert!(panel.describe(window, cx).unwrap().contains("1:one:false"));
+        panel
+    }).unwrap();
+    assert!(!snapshot_changed(9090));
+    assert!(!publish_terminals(terminal("second", "one")));
+    assert!(!snapshot_changed(9090), "request-only update must not trigger a render");
+    assert!(publish_terminals(terminal("second", "two")));
+    assert!(snapshot_changed(9090), "other labels remain live");
+    window.update(cx, |_, window, cx| assert!(panel.describe(window, cx).unwrap().contains("2:two:false"))).unwrap();
+    drop(panel);
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn mod_copies_share_code_without_sharing_props_state_or_lifetime(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
