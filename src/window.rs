@@ -745,6 +745,11 @@ impl AppWindow {
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new_with_components(cx, crate::browser::components()).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        if crate::bench::enabled() {
+            if let Some(runtime) = &runtime {
+                runtime.enable_per_script_metrics();
+            }
+        }
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
@@ -6810,7 +6815,8 @@ impl AppWindow {
             self.refresh_mods(cx);
         }
         if let Some(r) = &self.runtime {
-            crate::bench::note_mods(&r.read_metrics());
+            let mods = crate::bench::enabled().then(|| r.read_per_script_metrics());
+            crate::bench::note_mods(&r.read_metrics(), mods);
         }
         // With file events the disk is only checked now and then, in case one
         // was missed.
@@ -7011,6 +7017,9 @@ impl AppWindow {
                 return false;
             }
         };
+        if crate::bench::enabled() {
+            fresh.enable_per_script_metrics();
+        }
         tracing::warn!("mod memory was nearly used up; restarting this window's mods");
         if let Some(events) = &self.file_events {
             fresh.set_source_revision_provider(events.revision_provider());

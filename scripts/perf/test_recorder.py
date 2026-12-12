@@ -101,6 +101,41 @@ class RecorderTest(unittest.TestCase):
                              {"status": "ok", "window": 3, "window_ms": 12.5, "frame_ms": 14.25})
             self.assertEqual(recorder.read_bench(path, 1100), {"status": "stale", "age_s": 102})
 
+    def test_bench_reads_a_long_latest_line_and_ignores_an_incomplete_tail(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "bench.jsonl")
+            mods = {f"mod-{i}": {"scripts": i, "script_ms": i / 10} for i in range(300)}
+            write(path, json.dumps({"t": 990, "scripts": 1}) + "\n" +
+                  json.dumps({"t": 998, "scripts": 300, "mods": mods}) + "\n{\"t\":")
+            self.assertEqual(recorder.read_bench(path, 1000),
+                             {"status": "ok", "scripts": 300, "mods": mods})
+
+    def test_summary_mod_shares_use_total_time_and_zero_for_absent_mods(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "mods.jsonl")
+            rows = [
+                {"t": 1, "time": "one", "bench": {"status": "ok", "script_ms": 10,
+                    "mods": {"a": {"scripts": 2, "script_ms": 4}}}},
+                {"t": 2, "time": "two", "bench": {"status": "ok", "script_ms": 30,
+                    "mods": {"b": {"scripts": 3, "script_ms": 9}}}},
+                {"t": 3, "time": "three", "bench": {"status": "missing"}},
+                {"t": 4, "time": "four", "bench": {"status": "ok", "script_ms": 100}},
+            ]
+            write(path, "".join(json.dumps(row) + "\n" for row in rows))
+            summary = recorder.summarize(path)
+            self.assertEqual(summary["fields"]["bench.mods.a.script_ms"], {"n": 2, "median": 2, "p95": 4})
+            self.assertEqual(summary["fields"]["bench.mods.b.scripts"], {"n": 2, "median": 1.5, "p95": 3})
+            self.assertEqual(summary["mod_script_share_pct"], {"a": 10, "b": 22.5})
+            self.assertIn("| a | 10 |", capture(recorder.cmd_summary,
+                type("A", (), {"file": path, "start": None, "end": None, "json": False})))
+            cut = recorder.summarize(path, start=2, end=2)
+            self.assertEqual(cut["mod_script_share_pct"], {"b": 30})
+
+    def test_old_recordings_have_no_mod_shares(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = self.fixture(root, "old.jsonl", [1, 2])
+            self.assertEqual(recorder.summarize(path).get("mod_script_share_pct", {}), {})
+
     def test_windows_bench_paths_map_to_wsl(self):
         self.assertEqual(recorder.wsl_path(r"C:\Users\Me\bench.jsonl"), "/mnt/c/Users/Me/bench.jsonl")
         self.assertEqual(recorder.wsl_path("/tmp/bench.jsonl"), "/tmp/bench.jsonl")
