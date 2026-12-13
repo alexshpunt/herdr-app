@@ -218,11 +218,7 @@ pub fn start() {
             let mut succeeded = true;
             if let Some(root) = &app {
                 match check(root) {
-                    Ok(found) => {
-                        if found.is_some() {
-                            *READY.lock().unwrap() = found;
-                        }
-                    }
+                    Ok(found) => *READY.lock().unwrap() = found,
                     Err(e) => {
                         tracing::warn!("update check: {e}");
                         crate::telemetry::count("app_update_failed");
@@ -233,10 +229,10 @@ pub fn start() {
             }
             if core {
                 match check_core() {
-                    Ok(latest) if FORK_RELEASE => {
+                    Ok(latest) if FORK_RELEASE || dev_feed() => {
                         if auto_core_update(&self::core()) {
                             update_core();
-                        } else if let Some(latest) = latest {
+                        } else if FORK_RELEASE && let Some(latest) = latest {
                             connected.check(&latest);
                         }
                     }
@@ -268,7 +264,7 @@ fn check_core() -> Result<Option<CoreRelease>, String> {
     let latest = latest_core()?;
     let same = latest.generation == Some(crate::hc::GENERATION);
     let mut core = CORE.lock().unwrap();
-    core.ready = (same && core.version.as_ref().is_some_and(|have| newer(&latest.version, have)))
+    core.ready = (same && core.version.as_ref().is_some_and(|have| update_requested(&latest.version, have, dev_feed() && latest.hold)))
         .then(|| latest.version.clone());
     Ok(Some(latest))
 }
@@ -277,6 +273,13 @@ fn check_core() -> Result<Option<CoreRelease>, String> {
 struct CoreRelease {
     version: String,
     generation: Option<u64>,
+    #[serde(default)]
+    hold: bool,
+}
+
+fn dev_feed() -> bool {
+    option_env!("HERDR_FORK_VERSION").is_some()
+        && std::env::var("HERDR_RELEASES_URL").is_ok_and(|url| url.starts_with("file://"))
 }
 
 fn latest_core() -> Result<CoreRelease, String> {
@@ -350,7 +353,8 @@ fn check_manifest(root: &Path, manifest_url: &str, notes: Option<&str>) -> Resul
     let text = curl_text(manifest_url)?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest_url}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{manifest_url}: no version"))?;
-    if !newer(version, VERSION) {
+    let held = manifest_url.starts_with("file://") && manifest["hold"].as_bool() == Some(true);
+    if !update_requested(version, VERSION, held) {
         return Ok(None);
     }
     // Notes are optional: a missing feed must never hold up the update.
@@ -368,11 +372,18 @@ fn check_manifest(root: &Path, manifest_url: &str, notes: Option<&str>) -> Resul
     let (Some(url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
+    let url = if url.contains("://") {
+        url.to_owned()
+    } else if let Some(base) = notes {
+        format!("{}/{}", base.trim_end_matches('/'), url.trim_start_matches('/'))
+    } else {
+        return Err("relative update URL without a feed root".into());
+    };
     tracing::info!("downloading Herdr {version}");
     let work = beside(root, ".download");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let result = unpack(url, sha, &work).and_then(|unpacked| {
+    let result = unpack(&url, sha, &work).and_then(|unpacked| {
         if version_of(&unpacked).as_deref() != Some(version) {
             return Err(format!("the download doesn't run as {version}"));
         }
@@ -532,11 +543,29 @@ fn staged_version(root: &Path) -> Option<String> {
     Some(version)
 }
 
+fn update_requested(target: &str, running: &str, held: bool) -> bool {
+    newer(target, running) || (held && target != running)
+}
+
+// A hold invalidates any other staged version. A downgrade is authorized only
+// while the local feed still holds that exact version.
+fn staged_allowed(version: &str, running: &str) -> bool {
+    let feed = releases();
+    if feed.starts_with("file://")
+        && let Ok(text) = curl_text(&format!("{}/app/latest.json", feed.trim_end_matches('/')))
+        && let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text)
+        && manifest["hold"].as_bool() == Some(true)
+    {
+        return manifest["version"].as_str() == Some(version) && version != running;
+    }
+    newer(version, running)
+}
+
 fn startup_target<'a>(running: &str, staged: Option<&'a str>, relaunched: Option<&str>) -> Option<&'a str> {
     if relaunched.is_some() {
         return None;
     }
-    staged.filter(|version| newer(version, running))
+    staged.filter(|version| staged_allowed(version, running))
 }
 
 /// Windows can't rename a folder that is a process's working directory, and a
@@ -599,7 +628,7 @@ pub fn apply_and_relaunch() -> std::io::Result<bool> {
 fn ready_install() -> Option<(PathBuf, String)> {
     let ready = ready()?;
     let root = root()?;
-    if staged_version(&root).as_deref() != Some(ready.as_str()) || !newer(&ready, VERSION) {
+    if staged_version(&root).as_deref() != Some(ready.as_str()) || !staged_allowed(&ready, VERSION) {
         return None;
     }
     Some((root, ready))
@@ -850,6 +879,21 @@ mod tests {
     }
 
     #[test]
+    fn develop_and_release_versions_order_by_commit_then_channel() {
+        assert!(newer("0.1.22-fork.2217.1", "0.1.22-fork.2216.1"));
+        assert!(newer("0.1.22-fork.2217.1", "0.1.22-fork.2216.2"));
+        assert!(newer("0.1.22-fork.2217.2", "0.1.22-fork.2217.1"));
+        assert!(!newer("0.1.22-fork.2216.2", "0.1.22-fork.2217.1"));
+    }
+
+    #[test]
+    fn held_target_can_replace_a_newer_running_build() {
+        assert!(update_requested("0.1.22-fork.2216.1", "0.1.22-fork.2217.1", true));
+        assert!(!update_requested("0.1.22-fork.2216.1", "0.1.22-fork.2217.1", false));
+        assert!(!update_requested("0.1.22-fork.2217.1", "0.1.22-fork.2217.1", true));
+    }
+
+    #[test]
     fn startup_applies_only_a_newer_version_and_never_relaunches_twice() {
         assert_eq!(startup_target("0.1.7", Some("0.1.8"), None), Some("0.1.8"));
         for staged in [None, Some("0.1.6"), Some("0.1.7")] {
@@ -1060,7 +1104,7 @@ mod tests {
 
     #[test]
     fn after_app_update_targets_latest_only_in_our_generation() {
-        let release = |version: &str, generation| CoreRelease { version: version.into(), generation };
+        let release = |version: &str, generation| CoreRelease { version: version.into(), generation, hold: false };
         let latest = release("0.1.13", Some(1));
         assert_eq!(after_update_target("0.1.12", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
         for have in ["0.1.13", "0.1.14"] {
