@@ -19,7 +19,14 @@ pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
+    if cmd.get("shot").is_some() {
+        return Duration::from_secs(30);
+    }
+    let action = cmd.get("do").and_then(Value::as_str).map(|name| {
+        let name = crate::keys::current(name);
+        name.split_once(':').map_or(name, |(action, _)| action.to_owned())
+    });
+    let seconds = match action.as_deref() {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
@@ -28,7 +35,6 @@ fn request_timeout(cmd: &Value) -> Duration {
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
         Some("agent.restore") => 90,
         Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
-        _ if cmd.get("shot").is_some() => 30,
         _ => 5,
     };
     Duration::from_secs(seconds)

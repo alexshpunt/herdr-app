@@ -13,10 +13,6 @@
 //! The core is checked on the same clock (`core/latest.json`): a newer core
 //! of the same generation is offered (also applied after an app update), unless
 //! a package manager owns it. Within a generation a newer core only adds.
-//!
-//! FORK: the fork's Windows release builds read the fork's GitHub releases
-//! instead (see `fork_feed`) and also install a newer core by themselves.
-//! Once that Core is current, the fork also updates older connected fork Cores.
 
 mod connected;
 
@@ -29,9 +25,10 @@ mod windows_relaunch;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::settings::UpdateMode;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// After a failed check or download (offline, a damaged file).
@@ -106,14 +103,6 @@ pub const VERSION: &str = match option_env!("HERDR_FORK_VERSION") {
 fn fork_feed() -> bool {
     FORK_RELEASE && std::env::var_os("HERDR_RELEASES_URL").is_none()
 }
-
-/// The version downloaded and waiting for a restart.
-static READY: Mutex<Option<String>> = Mutex::new(None);
-
-pub fn ready() -> Option<String> {
-    READY.lock().unwrap().clone()
-}
-
 /// The core the app runs, from its `server.status`, and a newer release waiting.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct CoreInfo {
@@ -126,15 +115,6 @@ pub struct CoreInfo {
 }
 
 static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo { version: None, managed: None, ready: None, updating: false, error: None });
-/// When the last check succeeded (unix seconds); a failed check clears it.
-static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
-/// "Check now" wakes the checker early.
-static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
-/// The checker runs (a release, or pointed at a test server), and is looking right now.
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static CHECKING: AtomicBool = AtomicBool::new(false);
-/// Serializes installations without holding the UI's status lock during I/O.
-static CORE_INSTALL: Mutex<()> = Mutex::new(());
 
 pub fn core() -> CoreInfo {
     CORE.lock().unwrap().clone()
@@ -155,103 +135,339 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     }
 }
 
-pub fn set_connected_core(core: &std::sync::Arc<crate::hc::Core>, reconnected: bool) {
-    if FORK_RELEASE {
-        connected::set_active(core);
-        if reconnected {
-            check_now();
-        }
-    }
-}
-
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| checks_core())
+    root().filter(|_| FORK_RELEASE || option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
 }
 
 /// A release build checks the core; a source build only when pointed at a test release server.
 fn checks_core() -> bool {
-    option_env!("HERDR_APP_RELEASE").is_some() || FORK_RELEASE || std::env::var_os("HERDR_RELEASES_URL").is_some()
+    FORK_RELEASE || option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some()
+}
+
+#[derive(Default)]
+struct State {
+    mode: UpdateMode,
+    checks: bool,
+    checking: bool,
+    checked: Option<u64>,
+    check_failed: bool,
+    refresh: bool,
+    manual_check: bool,
+    download: Option<AppRelease>,
+    offer: Option<AppRelease>,
+    ready: Option<String>,
+    applied: bool,
+    downloading: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct Updater {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+static UPDATER: LazyLock<Updater> = LazyLock::new(Updater::default);
+
+static OFF_BY_ENV: LazyLock<bool> = LazyLock::new(|| {
+    env_disables_updates(std::env::var_os("HERDR_APP_NO_UPDATE").as_deref())
+});
+
+fn env_disables_updates(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.to_string_lossy();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    })
+}
+
+pub fn disabled_by_env() -> bool {
+    *OFF_BY_ENV
+}
+
+pub fn automatic_updates() -> bool {
+    allows_apply(UPDATER.state.lock().unwrap().mode, disabled_by_env(), Apply::Automatic)
+}
+
+pub fn background_updates_allowed() -> bool {
+    !disabled_by_env() && UPDATER.state.lock().unwrap().mode != UpdateMode::Off
+}
+
+pub fn set_mode(mode: UpdateMode) {
+    UPDATER.set_mode(mode);
+}
+
+pub fn ready() -> Option<String> {
+    UPDATER.state.lock().unwrap().ready.clone()
+}
+
+pub fn available_for_notification() -> Option<String> {
+    UPDATER.state.lock().unwrap().available_for_notification().map(str::to_owned)
+}
+
+impl State {
+    fn available(&self) -> Option<&str> {
+        self.offer.as_ref().map(|offer| offer.version.as_str())
+            .filter(|version| self.ready.as_deref().is_none_or(|ready| newer(version, ready)))
+    }
+
+    fn available_for_notification(&self) -> Option<&str> {
+        self.available().filter(|_| !(self.mode == UpdateMode::Auto && self.downloading))
+    }
+}
+
+enum Action {
+    Check { manual: bool },
+    Download(AppRelease),
+}
+
+impl Updater {
+    fn set_mode(&self, mode: UpdateMode) {
+        let mut state = self.state.lock().unwrap();
+        if state.mode != mode {
+            state.mode = mode;
+            state.refresh = mode != UpdateMode::Off;
+            self.wake.notify_one();
+        }
+    }
+
+    fn check_now(&self) -> Result<(), &'static str> {
+        let mut state = self.state.lock().unwrap();
+        if !state.checks {
+            return Err("this build does not check for updates");
+        }
+        if !state.checking {
+            state.manual_check = true;
+            self.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    fn download(&self) -> Result<(), &'static str> {
+        let mut state = self.state.lock().unwrap();
+        if !state.checks {
+            return Err("this build does not check for updates");
+        }
+        if state.available().is_none() {
+            return Err("no update is available to download");
+        }
+        if !state.downloading {
+            state.download = state.offer.clone();
+            state.downloading = true;
+            state.error = None;
+            self.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    fn next_action(&self, deadline: Instant) -> Action {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(release) = state.download.take() {
+                return Action::Download(release);
+            }
+            if state.manual_check || (state.mode != UpdateMode::Off && (state.refresh || Instant::now() >= deadline)) {
+                let manual = std::mem::take(&mut state.manual_check);
+                state.refresh = false;
+                state.checking = true;
+                return Action::Check { manual };
+            }
+            state = if state.mode == UpdateMode::Off {
+                self.wake.wait(state).unwrap()
+            } else {
+                self.wake.wait_timeout(state, deadline.saturating_duration_since(Instant::now())).unwrap().0
+            };
+        }
+    }
+
+    fn check(&self, app: Option<&Path>, check_core_release: bool, releases: &str, manual: bool, connected: &mut connected::Attempts) -> Duration {
+        let allowed = || manual || self.state.lock().unwrap().mode != UpdateMode::Off;
+        let mut succeeded = true;
+        if let Some(root) = app && allowed()
+            && let Err(error) = self.check_app(root, releases)
+        {
+            tracing::warn!("update check: {error}");
+            crate::telemetry::count("app_update_failed");
+            succeeded = false;
+        }
+        if check_core_release && allowed() {
+            match check_core_from(releases) {
+                Ok(latest) if FORK_RELEASE => {
+                    if auto_core_update(&core()) {
+                        update_core();
+                    } else if let Some(latest) = latest {
+                        connected.check(&latest);
+                    }
+                }
+                Ok(_) => (),
+                Err(error) => {
+                    tracing::warn!("core update check: {error}");
+                    succeeded = false;
+                }
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut state = self.state.lock().unwrap();
+        if manual || state.mode != UpdateMode::Off {
+            state.checked = checked_at(succeeded, now);
+            state.check_failed = !succeeded;
+        }
+        state.checking = false;
+        if succeeded { EVERY } else { RETRY }
+    }
+
+    fn check_app(&self, root: &Path, releases: &str) -> Result<(), String> {
+        let release = latest_app(releases)?;
+        let verify = {
+            let state = self.state.lock().unwrap();
+            if state.applied {
+                return Ok(());
+            }
+            state.ready.is_some() || release.is_some()
+        };
+        let ready = if verify { verified_stage(root) } else { None };
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.applied {
+                return Ok(());
+            }
+            if verify {
+                state.ready = ready;
+            }
+            if state.offer.as_ref().map(|r| &r.version) != release.as_ref().map(|r| &r.version) {
+                state.error = None;
+            }
+            state.offer = release.clone();
+            if state.mode != UpdateMode::Auto || state.downloading || state.available().is_none() {
+                return Ok(());
+            }
+            state.downloading = true;
+        }
+        self.stage(root, releases, release.unwrap(), false)
+    }
+
+    fn stage(&self, root: &Path, releases: &str, release: AppRelease, manual: bool) -> Result<(), String> {
+        let result = self.stage_release(root, releases, &release, manual);
+        let mut state = self.state.lock().unwrap();
+        state.downloading = false;
+        state.error = result.as_ref().err().cloned();
+        result
+    }
+
+    fn stage_release(&self, root: &Path, releases: &str, release: &AppRelease, manual: bool) -> Result<(), String> {
+        let allowed = |state: &State| !state.applied && (manual || state.mode == UpdateMode::Auto);
+        if !allowed(&self.state.lock().unwrap()) {
+            return Ok(());
+        }
+        let version = &release.version;
+        // Notes are optional: a missing feed must never hold up the update.
+        if !fork_feed()
+            && !crate::update_notes::has(version)
+            && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
+            && allowed(&self.state.lock().unwrap())
+        {
+            crate::update_notes::cache(&text, manual);
+        }
+        if !allowed(&self.state.lock().unwrap()) {
+            return Ok(());
+        }
+
+        tracing::info!("downloading Herdr {version}");
+        let work = beside(root, ".download");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+        let result = unpack(&release.url, &release.sha, &work).and_then(|unpacked| {
+            if version_of(&unpacked).as_ref() != Some(version) {
+                return Err(format!("the download doesn't run as {version}"));
+            }
+            let mut state = self.state.lock().unwrap();
+            if !allowed(&state) {
+                return Ok(());
+            }
+            let staged = beside(root, ".new");
+            let receipt = beside(root, ".new.json");
+            let _ = std::fs::remove_file(&receipt);
+            let _ = std::fs::remove_dir_all(&staged);
+            state.ready = None;
+            std::fs::rename(&unpacked, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+            // Outside the bundle: writing a receipt must not change its signature.
+            std::fs::write(receipt, serde_json::json!({ "version": version }).to_string()).map_err(|e| e.to_string())?;
+            state.ready = Some(version.clone());
+            Ok(())
+        });
+        let _ = std::fs::remove_dir_all(&work);
+        result
+    }
 }
 
 /// For the settings screen: both programs, what's waiting, when we last looked.
 pub fn status() -> serde_json::Value {
+    let (app, mode, ready, checked, failed, checks, checking) = {
+        let state = UPDATER.state.lock().unwrap();
+        let app = serde_json::json!({
+            "version": VERSION,
+            "ready": state.ready,
+            "available": state.available(),
+            "downloading": state.downloading,
+            "error": state.error,
+            "updates": checks_app().is_some() && !disabled_by_env(),
+        });
+        (app, state.mode, state.ready.clone(), state.checked, state.check_failed, state.checks, state.checking || state.manual_check)
+    };
     serde_json::json!({
-        "app": { "version": VERSION, "ready": ready(), "updates": checks_app().is_some() },
-        "notes": crate::update_notes::notes(ready().as_deref()),
+        "app": app,
+        "notes": crate::update_notes::notes(ready.as_deref()),
         "core": core(),
-        "checked": *CHECKED.lock().unwrap(),
-        "checks": RUNNING.load(Ordering::Relaxed),
-        "checking": CHECKING.load(Ordering::Relaxed),
+        "mode": mode,
+        "off_because": disabled_by_env().then_some("HERDR_APP_NO_UPDATE"),
+        "checked": checked,
+        "check_failed": failed,
+        "checks": checks,
+        "checking": checking,
     })
 }
 
-pub fn check_now() {
-    if RUNNING.load(Ordering::Relaxed) {
-        CHECKING.store(true, Ordering::Relaxed);
-    }
-    *WAKE.0.lock().unwrap() = true;
-    WAKE.1.notify_all();
+pub fn check_now() -> Result<(), &'static str> {
+    UPDATER.check_now()
 }
 
-fn sleep(d: Duration) {
-    let woken = WAKE.0.lock().unwrap();
-    let (mut woken, _) = WAKE.1.wait_timeout_while(woken, d, |w| !*w).unwrap();
-    *woken = false;
+pub fn download() -> Result<(), &'static str> {
+    UPDATER.download()
 }
 
-/// Starts checking in the background: the app if it's an installed release, the core too.
+/// Release builds start the worker even in Off, where it waits for a manual check or a mode change.
 pub fn start() {
+    if disabled_by_env() {
+        return;
+    }
     let app = checks_app();
     let core = checks_core();
     if app.is_none() && !core {
         tracing::info!("a build from source: no updates");
         return;
     }
-    RUNNING.store(true, Ordering::Relaxed);
-    CHECKING.store(true, Ordering::Relaxed);
+    {
+        let mut state = UPDATER.state.lock().unwrap();
+        state.checks = true;
+        state.refresh = false;
+        state.ready = app.as_deref().and_then(verified_stage);
+    }
     std::thread::spawn(move || {
+        let releases = releases();
         let mut connected = connected::Attempts::default();
-        sleep(Duration::from_secs(10));
+        let mut deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            CHECKING.store(true, Ordering::Relaxed);
-            let mut wait = EVERY;
-            let mut succeeded = true;
-            if let Some(root) = &app {
-                match check(root) {
-                    Ok(found) => {
-                        if found.is_some() {
-                            *READY.lock().unwrap() = found;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("update check: {e}");
+            match UPDATER.next_action(deadline) {
+                Action::Check { manual } => {
+                    let wait = UPDATER.check(app.as_deref(), core, &releases, manual, &mut connected);
+                    deadline = Instant::now() + wait;
+                }
+                Action::Download(release) => {
+                    if let Some(root) = &app && let Err(error) = UPDATER.stage(root, &releases, release, true) {
+                        tracing::warn!("update download: {error}");
                         crate::telemetry::count("app_update_failed");
-                        wait = RETRY;
-                        succeeded = false;
                     }
                 }
             }
-            if core {
-                match check_core() {
-                    Ok(latest) if FORK_RELEASE => {
-                        if auto_core_update(&self::core()) {
-                            update_core();
-                        } else if let Some(latest) = latest {
-                            connected.check(&latest);
-                        }
-                    }
-                    Ok(_) => (),
-                    Err(e) => {
-                        tracing::warn!("core update check: {e}");
-                        wait = RETRY;
-                        succeeded = false;
-                    }
-                }
-            }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            *CHECKED.lock().unwrap() = checked_at(succeeded, now);
-            CHECKING.store(false, Ordering::Relaxed);
-            sleep(wait);
         }
     });
 }
@@ -261,16 +477,18 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
 }
 
 /// Looks for a newer core of this app's generation.
-fn check_core() -> Result<Option<CoreRelease>, String> {
-    if CORE.lock().unwrap().version.is_none() {
-        return Ok(None);
-    }
-    let latest = latest_core()?;
-    let same = latest.generation == Some(crate::hc::GENERATION);
+fn check_core_from(releases: &str) -> Result<Option<CoreRelease>, String> {
+    if CORE.lock().unwrap().version.is_none() { return Ok(None) }
+    let latest = latest_core(releases)?;
     let mut core = CORE.lock().unwrap();
-    core.ready = (same && core.version.as_ref().is_some_and(|have| newer(&latest.version, have)))
-        .then(|| latest.version.clone());
+    let same = latest.generation == Some(crate::hc::GENERATION);
+    core.ready = (same && core.version.as_deref().is_some_and(|have| newer(&latest.version, have))).then(|| latest.version.clone());
     Ok(Some(latest))
+}
+
+/// FORK: whether the checker installs the newer core it found by itself.
+fn auto_core_update(core: &CoreInfo) -> bool {
+    core.ready.is_some() && core.managed.is_none() && !core.updating
 }
 
 #[derive(serde::Deserialize)]
@@ -279,15 +497,10 @@ struct CoreRelease {
     generation: Option<u64>,
 }
 
-fn latest_core() -> Result<CoreRelease, String> {
-    let url = if fork_feed() { FORK_CORE_MANIFEST.to_owned() } else { format!("{}/core/latest.json", releases()) };
+fn latest_core(releases: &str) -> Result<CoreRelease, String> {
+    let url = if fork_feed() { FORK_CORE_MANIFEST.to_owned() } else { format!("{releases}/core/latest.json") };
     let text = curl_text(&url)?;
     serde_json::from_str(&text).map_err(|e| format!("{url}: {e}"))
-}
-
-/// FORK: whether the checker installs the newer core it found by itself.
-fn auto_core_update(core: &CoreInfo) -> bool {
-    core.ready.is_some() && core.managed.is_none() && !core.updating
 }
 
 fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generation: u64, core_min: &'a str) -> Option<&'a str> {
@@ -302,6 +515,9 @@ fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generati
 
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
 pub fn update_core() {
+    if disabled_by_env() {
+        return;
+    }
     {
         let mut c = CORE.lock().unwrap();
         if c.updating || c.managed.is_some() {
@@ -311,7 +527,6 @@ pub fn update_core() {
         c.error = None;
     }
     std::thread::spawn(|| {
-        let _install = CORE_INSTALL.lock().unwrap();
         let result = crate::core_bin::update();
         let mut c = CORE.lock().unwrap();
         c.updating = false;
@@ -321,7 +536,7 @@ pub fn update_core() {
                 c.ready = None;
                 crate::telemetry::count("core_update_ok");
                 if FORK_RELEASE {
-                    check_now();
+                    let _ = check_now();
                 }
             }
             Err(e) => {
@@ -332,58 +547,27 @@ pub fn update_core() {
     });
 }
 
-/// Downloads the latest release if it's newer. Ok(Some): a version is ready.
-fn check(root: &Path) -> Result<Option<String>, String> {
-    if fork_feed() {
-        return check_manifest(root, FORK_APP_MANIFEST, None);
-    }
-    check_from(root, &releases())
+#[derive(Clone, Debug)]
+struct AppRelease {
+    version: String,
+    url: String,
+    sha: String,
 }
 
-fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
-    check_manifest(root, &format!("{releases}/app/latest.json"), Some(releases))
-}
-
-/// FORK: upstream's check, with the manifest URL passed in; `notes` is the
-/// server with per-version changelogs (fork releases have none).
-fn check_manifest(root: &Path, manifest_url: &str, notes: Option<&str>) -> Result<Option<String>, String> {
-    let text = curl_text(manifest_url)?;
-    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest_url}: {e}"))?;
-    let version = manifest["version"].as_str().ok_or(format!("{manifest_url}: no version"))?;
+fn latest_app(releases: &str) -> Result<Option<AppRelease>, String> {
+    let path = if fork_feed() { FORK_APP_MANIFEST } else { "app/latest.json" };
+    let url = if fork_feed() { path.to_owned() } else { format!("{releases}/{path}") };
+    let text = curl_text(&url)?;
+    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
     if !newer(version, VERSION) {
         return Ok(None);
-    }
-    // Notes are optional: a missing feed must never hold up the update.
-    if let Some(releases) = notes
-        && !crate::update_notes::has(version)
-        && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
-    {
-        crate::update_notes::cache(&text);
-    }
-    let staged = beside(root, ".new");
-    if staged_version(root).as_deref() == Some(version) {
-        return Ok(Some(version.to_owned()));
     }
     let entry = &manifest["targets"][target()];
     let (Some(url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
-    tracing::info!("downloading Herdr {version}");
-    let work = beside(root, ".download");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let result = unpack(url, sha, &work).and_then(|unpacked| {
-        if version_of(&unpacked).as_deref() != Some(version) {
-            return Err(format!("the download doesn't run as {version}"));
-        }
-        let _ = std::fs::remove_file(beside(root, ".new.json"));
-        let _ = std::fs::remove_dir_all(&staged);
-        std::fs::rename(&unpacked, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-        // Outside the bundle: writing a receipt must not change its signature.
-        std::fs::write(beside(root, ".new.json"), serde_json::json!({ "version": version }).to_string()).map_err(|e| e.to_string())
-    });
-    let _ = std::fs::remove_dir_all(&work);
-    result.map(|()| Some(version.to_owned()))
+    Ok(Some(AppRelease { version: version.into(), url: url.into(), sha: sha.into() }))
 }
 
 /// Downloads, checks and unpacks a release into `work`; returns the app inside.
@@ -503,8 +687,6 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-/// FORK: a plain or fork version's base and build numbers, which order it;
-/// None for another pre-release.
 pub(crate) fn fork_order(v: &str) -> Option<(Vec<u64>, Vec<u64>)> {
     let numbers = |s: &str| s.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>();
     let v = v.trim_start_matches('v');
@@ -530,6 +712,10 @@ fn staged_version(root: &Path) -> Option<String> {
         return None;
     }
     Some(version)
+}
+
+fn verified_stage(root: &Path) -> Option<String> {
+    staged_version(root).filter(|version| newer(version, VERSION))
 }
 
 fn startup_target<'a>(running: &str, staged: Option<&'a str>, relaunched: Option<&str>) -> Option<&'a str> {
@@ -568,25 +754,56 @@ pub fn apply_on_startup() -> bool {
         }
         return false;
     }
+    if !automatic_updates() {
+        return false;
+    }
     let Some(root) = checks_app() else { return false };
     let staged = staged_version(&root);
     let Some(version) = startup_target(VERSION, staged.as_deref(), expected.as_deref()) else { return false };
-    match install_and_relaunch(&root, version) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!("update: cannot install and relaunch: {error}");
-            false
-        }
+    if swap(&root).is_err() {
+        return false;
     }
+    mark_updated(UpdateMode::Auto);
+    relaunch_expected(Some(version))
 }
 
-/// Replaces the install on a normal quit without starting a new window.
-pub fn apply() -> std::io::Result<()> {
-    if let Some((root, _)) = ready_install() {
-        swap(&root)?;
-        finish_swap(&root, true);
+/// Puts the downloaded version in place of this one. The running app keeps
+/// its files open, so it can go on until it quits. Ok(false) means nothing is ready.
+/// Windows lets a running program's folder be renamed, not deleted: the old
+/// one goes on the next start (`after_update`).
+#[derive(Clone, Copy)]
+pub enum Apply {
+    Automatic,
+    Explicit,
+}
+
+fn allows_apply(mode: UpdateMode, env_disabled: bool, apply: Apply) -> bool {
+    !env_disabled && (mode == UpdateMode::Auto || matches!(apply, Apply::Explicit))
+}
+
+pub fn apply(apply: Apply) -> std::io::Result<bool> {
+    let Some(root) = checks_app() else { return Ok(false) };
+    let mut state = UPDATER.state.lock().unwrap();
+    let swapped = apply_ready(&root, &mut state, disabled_by_env(), apply)?;
+    if swapped {
+        mark_updated(state.mode);
     }
-    Ok(())
+    Ok(swapped)
+}
+
+fn apply_ready(root: &Path, state: &mut State, env_disabled: bool, apply: Apply) -> std::io::Result<bool> {
+    if !allows_apply(state.mode, env_disabled, apply) || state.ready.is_none() {
+        return Ok(false);
+    }
+    let staged = verified_stage(root);
+    if state.ready != staged {
+        state.ready = staged;
+        return Ok(false);
+    }
+    swap(root)?;
+    state.ready = None;
+    state.applied = true;
+    Ok(true)
 }
 
 /// Returns true once the relaunch has been scheduled, not once the new app is ready.
@@ -620,6 +837,18 @@ fn install_and_relaunch(root: &Path, version: &str) -> std::io::Result<()> {
     windows_relaunch::install_and_schedule(root, version)
 }
 
+fn finish_swap(root: &Path, update_core: bool) {
+    let _ = std::fs::remove_file(beside(root, ".new.json"));
+    if let Ok(mut state) = UPDATER.state.lock() {
+        state.ready = None;
+    }
+    // The supervised Windows update is App-only. Do not start a Core update
+    // or let its completion remove the backup while the helper may need it.
+    if update_core {
+        let _ = std::fs::write(marker(), "");
+    }
+}
+
 fn swap(root: &Path) -> std::io::Result<()> {
     let staged = beside(root, ".new");
     let old = beside(root, ".old");
@@ -635,16 +864,29 @@ fn swap(root: &Path) -> std::io::Result<()> {
         }
         return Err(e);
     }
+    let _ = std::fs::remove_file(beside(root, ".new.json"));
     Ok(())
 }
 
-fn finish_swap(root: &Path, update_core: bool) {
-    let _ = std::fs::remove_file(beside(root, ".new.json"));
-    *READY.lock().unwrap() = None;
-    // The supervised Windows update is App-only. Do not start a Core update
-    // or let its completion remove the backup while the helper may need it.
-    if update_core {
-        let _ = std::fs::write(marker(), "");
+#[cfg(windows)]
+fn register_windows_install(root: &Path) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let install = PathBuf::from(local).join("Programs").join("herdr-app");
+    if !install.canonicalize().is_ok_and(|path| path == root) {
+        return;
+    }
+    let script = install.join("uninstall.ps1");
+    if !script.is_file() {
+        return;
+    }
+    let Some(system_root) = std::env::var_os("SystemRoot") else { return };
+    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let result = run(crate::spawn::command(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .args(["-RegisterVersion", VERSION]));
+    if let Err(error) = result {
+        tracing::warn!("update: cannot refresh Installed Apps: {error}");
     }
 }
 
@@ -664,6 +906,30 @@ fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf
     }
 }
 
+#[cfg(windows)]
+fn relaunch_expected(expected: Option<&str>) -> bool {
+    let Some(exe) = relaunch_exe(root(), expected) else { return false };
+    let exe = exe.to_string_lossy().replace('\'', "''");
+    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
+    let mut command = crate::spawn::command("powershell");
+    if let Some(expected) = expected {
+        command.env("HERDR_APP_UPDATE_EXPECTED", expected);
+    }
+    let spawned = command
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("update: cannot reopen the app: {e}");
+            false
+        }
+    }
+}
+
 /// Opens the app again once this process has exited (after `apply`).
 #[cfg(unix)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
@@ -671,7 +937,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
     let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
     let target = if bundle { root } else { relaunch_exe(root, expected) };
     let Some(target) = target else { return false };
-    let open = if bundle { r#"open "$1""# } else { r#"exec "$1""# };
+    let open = if bundle { r#"open "$@""# } else { r#"exec "$1""# };
     let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
         use std::os::unix::process::CommandExt;
@@ -682,8 +948,13 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
         command
             .arg("-c")
             .arg(script)
-            .arg(std::process::id().to_string())
-            .arg(target)
+            .arg(std::process::id().to_string());
+        if bundle && let Some(value) = std::env::var_os("HERDR_APP_NO_UPDATE") {
+            let mut assignment = std::ffi::OsString::from("HERDR_APP_NO_UPDATE=");
+            assignment.push(value);
+            command.arg("--env").arg(assignment);
+        }
+        command.arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -699,9 +970,18 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
     }
 }
 
-/// Left by `apply`: the next start brings the core up to date too.
 fn marker() -> PathBuf {
     crate::mods::app_dir().join(".updated")
+}
+
+fn mark_updated(mode: UpdateMode) {
+    let _ = std::fs::write(marker(), if mode == UpdateMode::Auto { "" } else { "manual" });
+}
+
+fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
+    let marker = std::fs::read_to_string(path).ok()?;
+    std::fs::remove_file(path).ok()?;
+    Some(automatic && marker.is_empty())
 }
 
 /// The first start after an app update brings the core to the latest release
@@ -710,35 +990,48 @@ fn marker() -> PathBuf {
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
-    if std::fs::remove_file(marker()).is_err() {
+    let Some(update_core) = take_update_marker(&marker(), automatic_updates()) else { return };
+    #[cfg(windows)]
+    if let Some(root) = root() {
+        std::thread::spawn(move || register_windows_install(&root));
+    }
+    if !update_core {
+        if let Some(root) = root() {
+            let _ = std::fs::remove_dir_all(beside(&root, ".old"));
+        }
         return;
     }
-    CORE.lock().unwrap().updating = true;
     std::thread::spawn(move || {
-        let _install = CORE_INSTALL.lock().unwrap();
-        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
-            CORE.lock().unwrap().updating = false;
+        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string()))
+            || !automatic_updates()
+        {
             return;
         }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
-        let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
+        {
+            let mut core = CORE.lock().unwrap();
+            if core.updating {
+                return;
+            }
+            core.updating = true;
+        }
+        let latest = latest_core(&releases()).map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
+        if !automatic_updates() {
+            CORE.lock().unwrap().updating = false;
+            return;
+        }
         let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
         let result = crate::core_bin::update_to(target);
         let mut core = CORE.lock().unwrap();
         core.updating = false;
         match result {
             Ok(now) => {
-                // On Windows a relaunch helper may still need this backup.
-                #[cfg(not(windows))]
                 if let Some(root) = root() {
                     let _ = std::fs::remove_dir_all(beside(&root, ".old"));
                 }
                 tracing::info!("herdr-core is {now}");
                 core.version = Some(now.trim_start_matches("hc ").to_owned());
                 core.error = None;
-                if FORK_RELEASE {
-                    check_now();
-                }
             }
             Err(e) => {
                 tracing::warn!("herdr-core update: {e}");
@@ -765,6 +1058,205 @@ fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn write_version_script(exe: &Path, version: &str) {
+        // Write in a child so parallel tests can't fork while the parent holds the executable open for writing.
+        run(Command::new("sh")
+            .args(["-c", "printf '#!/bin/sh\\necho herdr-app %s\\n' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh"])
+            .arg(exe)
+            .arg(version)).unwrap();
+    }
+
+    #[test]
+    fn no_update_env_matches_package_manager_values() {
+        use std::ffi::OsStr;
+
+        assert!(!env_disables_updates(None));
+        for value in ["", "0", "false", "False", "FALSE"] {
+            assert!(!env_disables_updates(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["1", "true", "yes", "homebrew", "no"] {
+            assert!(env_disables_updates(Some(OsStr::new(value))), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn commands_report_unavailable_checks_and_downloads() {
+        let updater = Updater::default();
+        assert_eq!(updater.check_now(), Err("this build does not check for updates"));
+        assert_eq!(updater.download(), Err("this build does not check for updates"));
+        updater.state.lock().unwrap().checks = true;
+        assert_eq!(updater.download(), Err("no update is available to download"));
+    }
+
+    #[test]
+    fn automatic_download_keeps_the_version_without_notifying() {
+        let mut state = State {
+            offer: Some(AppRelease { version: "99.0.0".into(), url: String::new(), sha: String::new() }),
+            downloading: true,
+            ..State::default()
+        };
+        assert_eq!(state.available(), Some("99.0.0"));
+        assert_eq!(state.available_for_notification(), None);
+        state.downloading = false;
+        state.error = Some("offline".into());
+        assert_eq!(state.available_for_notification(), Some("99.0.0"));
+    }
+
+    #[test]
+    fn only_automatic_swaps_request_a_core_update() {
+        let path = std::env::temp_dir().join(format!("herdr-update-marker-{}", std::process::id()));
+        for mode in [UpdateMode::Auto, UpdateMode::Notify, UpdateMode::Off] {
+            for env_disabled in [false, true] {
+                let automatic = allows_apply(mode, env_disabled, Apply::Automatic);
+                std::fs::write(&path, "").unwrap();
+                assert_eq!(take_update_marker(&path, automatic), Some(mode == UpdateMode::Auto && !env_disabled));
+                assert!(!path.exists());
+            }
+        }
+        std::fs::write(&path, "manual").unwrap();
+        assert_eq!(take_update_marker(&path, true), Some(false));
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_auto_swaps_on_quit_and_explicit_restart_honors_the_env_override() {
+        let work = std::env::temp_dir().join(format!("herdr-update-policy-{}", std::process::id()));
+        let root = work.join(PACKED);
+        let staged = beside(&root, ".new");
+        let exe = exe_in(&staged);
+        let version = "99.0.0";
+        for mode in [UpdateMode::Auto, UpdateMode::Notify, UpdateMode::Off] {
+            for (apply, env_disabled, swapped) in [
+                (Apply::Automatic, false, mode == UpdateMode::Auto),
+                (Apply::Automatic, true, false),
+                (Apply::Explicit, false, true),
+                (Apply::Explicit, true, false),
+            ] {
+                std::fs::create_dir_all(&root).unwrap();
+                std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+                write_version_script(&exe, version);
+                std::fs::write(beside(&root, ".new.json"), serde_json::json!({ "version": version }).to_string()).unwrap();
+                let mut state = State { mode, ready: Some(version.into()), ..State::default() };
+                assert_eq!(apply_ready(&root, &mut state, env_disabled, apply).unwrap(), swapped);
+                assert_eq!(exe_in(&root).is_file(), swapped);
+                assert_eq!(staged.is_dir(), !swapped);
+                std::fs::remove_dir_all(&work).unwrap();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn off_and_notify_check_metadata_until_the_user_downloads() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, mpsc};
+
+        let work = std::env::temp_dir().join(format!("herdr-update-http-{}", std::process::id()));
+        let root = work.join("install");
+        let payload = work.join(PACKED);
+        std::fs::create_dir_all(&payload).unwrap();
+        let exe = exe_in(&payload);
+        write_version_script(&exe, "99.0.0");
+        let archive = work.join("release.tar.gz");
+        run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&work).arg(PACKED)).unwrap();
+        let archive = std::fs::read(archive).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let releases = format!("http://{address}");
+        let manifest = serde_json::json!({
+            "version": "99.0.0",
+            "targets": { (target()): { "url": format!("{releases}/app.tar.gz"), "sha256": sha256(&archive) } },
+        }).to_string();
+        let core_manifest = serde_json::json!({ "version": "99.0.0", "generation": crate::hc::GENERATION }).to_string();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let server = std::thread::spawn(move || {
+            let mut fail_download = true;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                seen.lock().unwrap().push(path.clone());
+                let (status, body): (&str, &[u8]) = match path.as_str() {
+                    "/app/latest.json" => ("200 OK", manifest.as_bytes()),
+                    "/core/latest.json" => ("200 OK", core_manifest.as_bytes()),
+                    "/app.tar.gz" if std::mem::take(&mut fail_download) => ("503 Unavailable", &[]),
+                    "/app.tar.gz" => ("200 OK", &archive),
+                    _ => ("404 Not Found", &[]),
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+
+        let updater = Arc::new(Updater::default());
+        updater.state.lock().unwrap().checks = true;
+        updater.set_mode(UpdateMode::Off);
+        set_core(Some("0.1.18".into()), None);
+        let worker = updater.clone();
+        let (sent, received) = mpsc::channel();
+        let check = std::thread::spawn(move || sent.send(worker.next_action(Instant::now())).unwrap());
+        assert!(matches!(received.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(requests.lock().unwrap().is_empty());
+        updater.check_now().unwrap();
+        let action = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(action, Action::Check { manual: true }));
+        check.join().unwrap();
+        let request_paths = || std::mem::take(&mut *requests.lock().unwrap());
+        let mut connected = connected::Attempts::default();
+        assert_eq!(updater.check(Some(&root), true, &releases, true, &mut connected), EVERY);
+        assert_eq!(request_paths(), ["/app/latest.json", "/core/latest.json"]);
+        assert_eq!(core().ready.as_deref(), Some("99.0.0"));
+        assert_eq!(updater.state.lock().unwrap().available(), Some("99.0.0"));
+
+        updater.set_mode(UpdateMode::Notify);
+        assert!(matches!(updater.next_action(Instant::now() + EVERY), Action::Check { manual: false }));
+        assert_eq!(updater.check(Some(&root), true, &releases, false, &mut connected), EVERY);
+        assert_eq!(request_paths(), ["/app/latest.json", "/core/latest.json"]);
+        assert!(!beside(&root, ".new").exists());
+
+        for succeeds in [false, true] {
+            updater.download().unwrap();
+            assert!(updater.state.lock().unwrap().downloading);
+            let Action::Download(release) = updater.next_action(Instant::now() + EVERY) else { panic!("expected download") };
+            assert_eq!(updater.stage(&root, &releases, release, true).is_ok(), succeeds);
+            assert_eq!(request_paths(), ["/app/99.0.0/changelog.md", "/app.tar.gz"]);
+            let state = updater.state.lock().unwrap();
+            assert_eq!(state.error.is_none(), succeeds);
+            assert!(!state.downloading);
+            assert_eq!(state.ready.as_deref(), succeeds.then_some("99.0.0"));
+            assert_eq!(state.available(), (!succeeds).then_some("99.0.0"));
+        }
+
+        let auto_root = work.join("auto-install");
+        let auto = Updater::default();
+        assert!(matches!(auto.next_action(Instant::now()), Action::Check { manual: false }));
+        assert_eq!(auto.check(Some(&auto_root), true, &releases, false, &mut connected), EVERY);
+        assert_eq!(request_paths(), ["/app/latest.json", "/app/99.0.0/changelog.md", "/app.tar.gz", "/core/latest.json"]);
+        for root in [root, auto_root] {
+            assert_eq!(staged_version(&root).as_deref(), Some("99.0.0"));
+        }
+
+        drop(TcpStream::connect(address).unwrap());
+        server.join().unwrap();
+        std::fs::remove_dir_all(work).unwrap();
+    }
 
     #[test]
     fn plain_restart_reopens_source_build_but_update_requires_installation() {
@@ -795,7 +1287,7 @@ mod tests {
         for manager in ["nix", "homebrew", "mise", "system package manager"] {
             CORE.lock().unwrap().error = Some("an earlier update failed".into());
             set_core(Some("0.1.18".into()), Some(manager.into()));
-            check_core().unwrap();
+            let _ = check_core_from(&releases()).unwrap();
             assert_eq!(core().ready.as_deref(), Some("0.1.20"));
             update_core();
             let state = core();
@@ -830,20 +1322,19 @@ mod tests {
                 }
                 assert!(request.starts_with(b"GET /app/latest.json HTTP/1.1\r\n"));
                 if recover {
-                    let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
+                    let body = format!(r#"{{"version":"{}"}}"#, VERSION);
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 }
             }
         });
-        let home = std::env::temp_dir().join(format!("herdr-offline-check-{}", std::process::id()));
         let mut checked = checked_at(true, 100);
         assert_eq!(checked, Some(100));
-        let failed = check_from(&home, &url);
+        let failed = latest_app(&url);
         assert!(failed.is_err(), "a dropped connection must fail: {failed:?}");
         checked = checked_at(failed.is_ok(), 200);
         assert_eq!(checked, None);
-        let recovered = check_from(&home, &url);
-        assert_eq!(recovered, Ok(None));
+        let recovered = latest_app(&url);
+        assert!(matches!(recovered, Ok(None)));
         checked = checked_at(recovered.is_ok(), 300);
         assert_eq!(checked, Some(300));
         server.join().unwrap();
@@ -863,15 +1354,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stages_need_a_receipt_and_a_matching_executable() {
-        use std::os::unix::fs::PermissionsExt;
         let work = std::env::temp_dir().join(format!("herdr-update-{}", std::process::id()));
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let receipt = beside(&root, ".new.json");
         let exe = exe_in(&staged);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, "#!/bin/sh\necho herdr-app 0.1.8\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_version_script(&exe, "0.1.8");
         assert_eq!(staged_version(&root), None);
         assert!(staged.is_dir()); // Legacy stages are left for the checker.
         std::fs::write(&receipt, r#"{"version":"0.1.8"}"#).unwrap();
@@ -961,7 +1450,7 @@ mod tests {
     #[test]
     #[ignore = "downloads the current release; runs real codesign on isolated bundles"]
     fn macos_unpack_preserves_release_signature_and_prepares_dev_builds() {
-        let version = env!("CARGO_PKG_VERSION");
+        let version = VERSION;
         let manifest: serde_json::Value = serde_json::from_str(&curl_text(&format!("{}/app/{version}/manifest.json", releases())).unwrap()).unwrap();
         let work = std::env::temp_dir().join(format!("herdr-signature-test-{}", std::process::id()));
         let signed = work.join("signed");
@@ -1013,49 +1502,6 @@ mod tests {
         assert!(!newer("1.0.0-rc.1", "1.0.0"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
-    }
-
-    #[test]
-    fn fork_builds_order_by_build_number_after_their_base() {
-        assert!(newer("0.1.22-fork.12.1", "0.1.22-fork.9.1"));
-        assert!(newer("0.1.22-fork.12.2", "0.1.22-fork.12.1"));
-        assert!(newer("0.1.22-fork.13.1", "0.1.22-fork.12.2"));
-        assert!(!newer("0.1.22-fork.12.2", "0.1.22-fork.13.1"));
-        assert!(newer("0.1.22-fork.1.1", "0.1.22"));
-        assert!(newer("0.1.22-fork.1.1", "0.1.21-fork.99.1"));
-        assert!(newer("0.1.23", "0.1.22-fork.99.1"));
-        assert!(!newer("0.1.22", "0.1.22-fork.1.1"));
-        assert!(!newer("0.1.16-fork.66.1", "0.1.16-fork.67.1"));
-        assert!(!newer("0.1.16-fork.67.1", "0.1.16-fork.67.1"));
-        // Other pre-releases keep upstream's order.
-        assert!(newer("0.1.22", "0.1.22-rc.1"));
-    }
-
-    #[test]
-    fn fork_releases_install_only_a_waiting_core_they_may_update() {
-        let info = |ready: Option<&str>, managed: Option<&str>, updating| CoreInfo {
-            ready: ready.map(Into::into),
-            managed: managed.map(Into::into),
-            updating,
-            ..CoreInfo::default()
-        };
-        assert!(auto_core_update(&info(Some("0.1.22-fork.13.1"), None, false)));
-        assert!(!auto_core_update(&info(None, None, false)));
-        assert!(!auto_core_update(&info(Some("0.1.22-fork.13.1"), Some("homebrew"), false)));
-        assert!(!auto_core_update(&info(Some("0.1.22-fork.13.1"), None, true)));
-    }
-
-    #[test]
-    fn a_manifest_without_a_newer_version_downloads_nothing() {
-        let work = std::env::temp_dir().join(format!("herdr-fork-manifest-{}", std::process::id()));
-        std::fs::create_dir_all(&work).unwrap();
-        let manifest = work.join("manifest.json");
-        std::fs::write(&manifest, format!(r#"{{"version":"{VERSION}","targets":{{}}}}"#)).unwrap();
-        let path = manifest.display().to_string().replace('\\', "/");
-        let url = format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" });
-        assert_eq!(check_manifest(&work.join(PACKED), &url, None), Ok(None));
-        assert!(!beside(&work.join(PACKED), ".download").exists());
-        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
