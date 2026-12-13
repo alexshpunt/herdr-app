@@ -542,7 +542,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       try { handoffSupport = await paneHandoffSupport(pi, ctx, owner, promptReference); }
       catch (value) {
         const message = value instanceof Error ? value.message : '';
-        handoffRefusal = message.startsWith('GUI v2 ') || message.startsWith('This Pi ') ? message : 'GUI v2 needs Node 24, Pi 1.8.0 and Linux setpriv/flock.';
+        handoffRefusal = message.startsWith('GUI v2 ') || message.startsWith('This Pi ') ? message : 'GUI v2 could not verify this Pi launch. Reopen the saved session and try again.';
       }
     }
     selectionError = ctx => workflowSelectionError(pi.getFlag('herdr-workflow-model'), pi.getFlag('herdr-workflow-thinking'), ctx.model, pi.getThinkingLevel());

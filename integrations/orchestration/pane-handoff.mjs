@@ -6,18 +6,26 @@ import { supportsPaneInputFence } from './pane-input-fence.mjs';
 
 import { HERDR_SESSION_FLAGS, PROMPT_FLAG } from './workflow-prompt.mjs';
 
-const SUPPORTED_PI = '1.8.0';
+function guiV2Versions() {
+  const policy = JSON.parse(readFileSync(new URL('./pi-compatibility.json', import.meta.url), 'utf8'));
+  if (policy.version !== 1 || !Array.isArray(policy.guiV2Versions) || !policy.guiV2Versions.length ||
+      policy.guiV2Versions.some(version => typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version))) {
+    throw new Error('Invalid GUI v2 Pi compatibility policy.');
+  }
+  return policy.guiV2Versions;
+}
 const HANDLED_FLAGS = [...HERDR_SESSION_FLAGS, 'herdr-workflow-recovery'];
 const CONTINUED_VALUE_FLAGS = new Set(['--session-dir', '--tui-mode', '--use-theme', '--agent-dir']);
 const MODE_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork']);
 const MODE_FLAGS = new Set(['-c', '--continue', '-r', '--resume']);
 
-async function piArguments(argv) {
+export async function piArguments(argv) {
   const entry = realpathSync(argv[1]);
   const dist = path.join(path.dirname(entry), '..');
   const metadata = JSON.parse(readFileSync(path.join(dist, '..', 'package.json'), 'utf8'));
-  if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== SUPPORTED_PI || entry !== path.join(dist, 'bundle', 'cli.js')) {
-    throw new Error(`GUI v2 needs the Herdr-managed npm build of Pi ${SUPPORTED_PI}.`);
+  const supported = guiV2Versions();
+  if (metadata.name !== '@earendil-works/pi-coding-agent' || !supported.includes(metadata.version) || entry !== path.join(dist, 'bundle', 'cli.js')) {
+    throw new Error(`GUI v2 needs a supported Herdr-managed npm build of Pi (${supported.join(', ')}).`);
   }
   const { parseArgs } = await import(pathToFileURL(path.join(dist, 'cli', 'args.js')).href);
   const original = argv.slice(2);

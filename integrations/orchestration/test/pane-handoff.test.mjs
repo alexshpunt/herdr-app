@@ -1,9 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { paneHandoffComponentRefusal, preparePaneHandoff, waitForPaneHandoff } from '../pane-handoff.mjs';
+import { piArguments } from '../pane-handoff.mjs';
+
+for (const [version, supported] of [['1.8.0', true], ['1.10.0', true], ['1.11.0', false]]) {
+  test(`handoff admits only validated Pi releases: ${version}`, async t => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-package-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bundle = path.join(dir, 'dist', 'bundle');
+    const cli = path.join(dir, 'dist', 'cli');
+    mkdirSync(bundle, { recursive: true });
+    mkdirSync(cli, { recursive: true });
+    const entry = path.join(bundle, 'cli.js');
+    writeFileSync(entry, '');
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version, type: 'module' }));
+    writeFileSync(path.join(cli, 'args.js'), 'export const parseArgs = () => ({ diagnostics: [], unknownFlags: new Map(), resumeFlags: [] });');
+    if (supported) assert.equal((await piArguments(['node', entry])).entry, entry);
+    else await assert.rejects(piArguments(['node', entry]));
+  });
+}
 
 const following = { kind: 'subagent', paneHandoff: 'restore-from-session' };
 const launch = { entry: '/pi/cli.js', options: [] };
