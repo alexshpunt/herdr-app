@@ -4,6 +4,39 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { paneHandoffComponentRefusal, preparePaneHandoff, waitForPaneHandoff } from '../pane-handoff.mjs';
+import { piArguments } from '../pane-handoff.mjs';
+
+test('handoff preserves public launch options without inspecting Pi package internals', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-launch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, 'custom-pi-entry.js');
+  writeFileSync(entry, '');
+  const result = await piArguments(['node', entry, '--tools', 'read', '--no-skills', '--session', 'old', '--model', 'old', '--offline']);
+  assert.equal(result.entry, entry);
+  assert.deepEqual(result.options, ['--tools', 'read', '--no-skills', '--offline']);
+});
+
+test('handoff accepts a real Herdr helper launch and drops shell-only state', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-launch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, 'pi.js');
+  writeFileSync(entry, '');
+  const result = await piArguments(['node', entry, '--model', 'provider/model', '--thinking', 'high',
+    '--herdr-workflow-model', 'provider/model', '--herdr-workflow-thinking', 'high', '--herdr-depth', '2', '--herdr-shell-hosted']);
+  assert.deepEqual(result.options, []);
+});
+
+test('handoff refuses options it cannot safely reproduce', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-launch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, 'pi.js');
+  writeFileSync(entry, '');
+  for (const args of [['--api-key', 'secret'], ['--new-unknown-option'], ['--tools'], ['--no-session']]) {
+    await assert.rejects(piArguments(['node', entry, ...args]));
+  }
+  await assert.rejects(piArguments(['node', entry, '--new-unknown-option=secret']), error =>
+    error.message.includes('--new-unknown-option') && !error.message.includes('secret'));
+});
 
 const following = { kind: 'subagent', paneHandoff: 'restore-from-session' };
 const launch = { entry: '/pi/cli.js', options: [] };
