@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
@@ -56,10 +57,14 @@ jobs:
         run: printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
-      # Do not set HERDR_APP_RELEASE or HERDR_FORK_RELEASE: native-check builds
-      # must not update themselves or send release telemetry.
+      # Native checks do not use release feeds or telemetry. A configured dev
+      # feed can still update these binaries, which carry a monotonic version.
       - name: Build
-        run: cargo build --release --locked
+        run: |
+          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "HERDR_FORK_VERSION=$base-fork.$(git rev-list --count HEAD).1" >> "$GITHUB_ENV"
+          export HERDR_FORK_VERSION="$base-fork.$(git rev-list --count HEAD).1"
+          cargo build --release --locked
       - name: Note the sources the cache was built from
         run: scripts/ci-sources record
       - name: Save build cache
@@ -82,6 +87,7 @@ jobs:
               "branch": os.environ["GITHUB_REF_NAME"],
               "commit": os.environ["GITHUB_SHA"],
               "run_id": os.environ["GITHUB_RUN_ID"],
+              "version": os.environ["HERDR_FORK_VERSION"],
               "toolchain": {"rust": os.environ["RUST_TOOLCHAIN"], "zig": os.environ["ZIG_VERSION"]},
               "files": files,
           }

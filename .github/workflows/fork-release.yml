@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
@@ -91,12 +92,15 @@ jobs:
         run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
-      # The version the build reports and updates by: the crate's, then this run.
+      # A release at the same commit sorts after its develop build; descendants
+      # sort after both. Full history is required for the stable commit count.
       - id: version
         run: |
           base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "version=$base-fork.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          sum=$((GITHUB_RUN_NUMBER + GITHUB_RUN_ATTEMPT))
+          release=$((sum * (sum + 1) / 2 + GITHUB_RUN_ATTEMPT + 1))
+          echo "version=$base-fork.$(git rev-list --count HEAD).$release" >> "$GITHUB_OUTPUT"
       - name: Build and pack
         env:
           HERDR_FORK_VERSION: ${{ steps.version.outputs.version }}
