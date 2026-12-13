@@ -98,7 +98,9 @@ jobs:
         run: |
           base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "version=$base-fork.$(git rev-list --count HEAD).2" >> "$GITHUB_OUTPUT"
+          sum=$((GITHUB_RUN_NUMBER + GITHUB_RUN_ATTEMPT))
+          release=$((sum * (sum + 1) / 2 + GITHUB_RUN_ATTEMPT + 1))
+          echo "version=$base-fork.$(git rev-list --count HEAD).$release" >> "$GITHUB_OUTPUT"
       - name: Build and pack
         env:
           HERDR_FORK_VERSION: ${{ steps.version.outputs.version }}
