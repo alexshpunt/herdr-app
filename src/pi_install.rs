@@ -79,8 +79,8 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/interrupted-turn.mjs"),
     ),
     (
-        "pi-compatibility.json",
-        include_str!("../integrations/orchestration/pi-compatibility.json"),
+        "pi-capability-probe.mjs",
+        include_str!("../integrations/orchestration/pi-capability-probe.mjs"),
     ),
     (
         "pane-handoff.mjs",

@@ -1,54 +1,47 @@
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { paneHandoffBlocker } from './pending.mjs';
 import { supportsPaneInputFence } from './pane-input-fence.mjs';
+import { probePi } from './pi-capability-probe.mjs';
 
 import { HERDR_SESSION_FLAGS, PROMPT_FLAG } from './workflow-prompt.mjs';
 
-function guiV2Versions() {
-  const policy = JSON.parse(readFileSync(new URL('./pi-compatibility.json', import.meta.url), 'utf8'));
-  if (policy.version !== 1 || !Array.isArray(policy.guiV2Versions) || !policy.guiV2Versions.length ||
-      policy.guiV2Versions.some(version => typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version))) {
-    throw new Error('Invalid GUI v2 Pi compatibility policy.');
-  }
-  return policy.guiV2Versions;
-}
-const HANDLED_FLAGS = [...HERDR_SESSION_FLAGS, 'herdr-workflow-recovery'];
-const CONTINUED_VALUE_FLAGS = new Set(['--session-dir', '--tui-mode', '--use-theme', '--agent-dir']);
-const MODE_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork']);
-const MODE_FLAGS = new Set(['-c', '--continue', '-r', '--resume']);
+// Preserve only documented Pi options whose effects must survive reopening.
+// Unknown flags fail closed: dropping one could change tools or instructions.
+const KEEP_VALUE_FLAGS = new Set(['--tools', '-t', '--exclude-tools', '-xt', '--extension', '-e', '--skill',
+  '--prompt-template', '--theme', '--system-prompt', '--append-system-prompt', '--models',
+  '--session-dir', '--tui-mode', '--use-theme', '--agent-dir']);
+const KEEP_FLAGS = new Set(['--no-tools', '-nt', '--no-builtin-tools', '-nbt', '--no-extensions', '-ne',
+  '--no-mcp', '--no-skills', '-ns', '--no-prompt-templates', '-np', '--no-themes', '--no-context-files',
+  '-nc', '--approve', '-a', '--no-approve', '-na', '--offline', '--verbose']);
+const REPLACED_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork',
+  ...HERDR_SESSION_FLAGS.map(name => `--${name}`)]);
+const REPLACED_FLAGS = new Set(['-c', '--continue', '-r', '--resume', '--herdr-workflow-recovery', '--herdr-shell-hosted']);
 
 export async function piArguments(argv) {
+  // Reuse the actual entry of this running Pi, without depending on its package layout.
   const entry = realpathSync(argv[1]);
-  const dist = path.join(path.dirname(entry), '..');
-  const metadata = JSON.parse(readFileSync(path.join(dist, '..', 'package.json'), 'utf8'));
-  const supported = guiV2Versions();
-  if (metadata.name !== '@earendil-works/pi-coding-agent' || !supported.includes(metadata.version) || entry !== path.join(dist, 'bundle', 'cli.js')) {
-    throw new Error(`GUI v2 needs a supported Herdr-managed npm build of Pi (${supported.join(', ')}).`);
-  }
-  const { parseArgs } = await import(pathToFileURL(path.join(dist, 'cli', 'args.js')).href);
-  const original = argv.slice(2);
-  const separator = original.indexOf('--');
-  const args = separator < 0 ? original : original.slice(0, separator);
-  if (args.some(arg => arg === '--api-key' || arg.startsWith('--api-key='))) {
-    throw new Error('GUI v2 cannot safely resume a launch with --api-key. Configure the credential in Pi and reopen the saved session.');
-  }
-  // --agent-dir only sets Pi's already-effective directory. Do not let the parser mutate this process's environment.
-  const parsed = parseArgs(args.flatMap((arg, i) => arg === '--agent-dir' || args[i - 1] === '--agent-dir' ? [] : [arg]));
-  if (parsed.noSession || parsed.mode || parsed.print || parsed.export || parsed.diagnostics.length ||
-    [...parsed.unknownFlags.keys()].some(flag => !HANDLED_FLAGS.includes(flag))) {
-    throw new Error('This Pi was launched with options GUI v2 cannot safely reproduce. Reopen the saved session using a normal Herdr Pi launch.');
-  }
   const kept = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (CONTINUED_VALUE_FLAGS.has(arg)) kept.push(arg, args[++i]);
-    else if (MODE_VALUE_FLAGS.has(arg) || HERDR_SESSION_FLAGS.includes(arg.slice(2))) i++;
-    else if (arg === '--offline' || arg === '--verbose') kept.push(arg);
-    else if (MODE_FLAGS.has(arg) || arg === '--herdr-workflow-recovery') continue;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') break;
+    if (HERDR_SESSION_FLAGS.some(name => arg.startsWith(`--${name}=`)) ||
+        arg === '--herdr-workflow-recovery=true' || arg === '--herdr-shell-hosted=true') continue;
+    if (arg === '--api-key' || arg.startsWith('--api-key=')) {
+      throw new Error('GUI v2 cannot safely resume a launch with --api-key. Configure the credential in Pi and reopen the saved session.');
+    }
+    if (KEEP_VALUE_FLAGS.has(arg) || REPLACED_VALUE_FLAGS.has(arg)) {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith('-')) throw new Error('This Pi was launched with options GUI v2 cannot safely reproduce.');
+      if (KEEP_VALUE_FLAGS.has(arg)) kept.push(arg, value);
+    } else if (KEEP_FLAGS.has(arg)) kept.push(arg);
+    else if (REPLACED_FLAGS.has(arg) || !arg.startsWith('-')) continue;
+    else {
+      const flag = /^--?[a-zA-Z0-9][a-zA-Z0-9-]*/.exec(arg)?.[0] ?? 'an unrecognized option';
+      throw new Error(`This Pi was launched with ${flag}, which GUI v2 cannot safely reproduce. Reopen the saved session using a normal Herdr Pi launch.`);
+    }
   }
-  return { entry, options: [...parsed.resumeFlags, ...kept] };
+  return { entry, options: kept };
 }
 
 /** Probe once per managed foreground Pi. Do not publish argv, env or session paths. */
@@ -78,6 +71,7 @@ export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
   }
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
+  await probePi(launch.entry);
   const workflow = HERDR_SESSION_FLAGS.flatMap(name => {
     const value = name === PROMPT_FLAG ? promptReference : pi.getFlag(name);
     return typeof value === 'string' && value ? [`--${name}`, value] : [];
