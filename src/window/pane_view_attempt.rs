@@ -79,7 +79,7 @@ fn reason(code: &str) -> (&str, &'static str) {
         "superseded" => "A newer view selection replaced this request.",
         "legacy-refusal" => "Pi refused to switch. Check the current pane state before retrying.",
         "hidden-pane" => "Show this pane before switching it to TUI.",
-        "headless-rpc" => "A headless RPC agent cannot switch to the terminal or GUI v1.",
+        "headless-rpc" => "Direct RPC agents cannot yet switch to the terminal or GUI v1.",
         "wrong-pane" => "GUI v2 can switch only this Pi’s own pane.",
         "terminal-starting" => "Wait for the remote terminal to start before switching.",
         "terminal-running" => {

@@ -11,7 +11,8 @@ test('probe verifies RPC responses in an isolated profile and cleans up', async 
   const entry = path.join(root, 'pi.mjs');
   await writeFile(entry, `
     import readline from 'node:readline';
-    if (process.env.HOME !== process.cwd() || process.env.PI_CODING_AGENT_DIR !== process.cwd() + '/agent') process.exit(2);
+    import path from 'node:path';
+    if (process.env.HOME !== process.cwd() || process.env.PI_CODING_AGENT_DIR !== path.join(process.cwd(), 'agent')) process.exit(2);
     readline.createInterface({input: process.stdin}).on('line', line => {
       const command = JSON.parse(line);
       console.log(JSON.stringify({type:'response', id:command.id, command:command.type, success:true,

@@ -30,6 +30,13 @@ pub(crate) fn is_headless(record: &Value) -> bool {
     record.pointer(&format!("/labels/{HEADLESS_LABEL}")).and_then(Value::as_str) == Some("true")
 }
 
+/// Only a live, verified GUI v2 route can choose RPC for a new owned helper.
+pub(crate) fn uses_gui_v2(record: &Value) -> bool {
+    record["labels"]["herdr.view"] == "gui-v2"
+        && record["labels"]["herdr.rpc.transition"].as_str().is_none_or(str::is_empty)
+        && crate::agents::rpc_pane(record).is_some()
+}
+
 /// Settle a helper launch's mark from its owner binding (the caller's `askUser`, which is spent here)
 /// and the launching terminal's record. The App decides at launch: the caller said `askUser: false`,
 /// or the launching terminal is itself headless, whatever the caller said. A missing `askUser` and

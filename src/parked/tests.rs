@@ -878,6 +878,39 @@ fn headless_recovery_reads_the_plan_on_the_terminal_machine() {
 }
 
 #[test]
+fn restore_transport_follows_the_current_owner_not_the_bookmark() {
+    // A former GUI helper restored by a TUI owner uses TUI.
+    let (world, id) = parked_world();
+    world.state.lock().unwrap().docs.get_mut(&doc_name("owner-s")).unwrap().0["items"][&id]["guiV2Transport"] = json!(true);
+    let prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"tui-owner"})).unwrap();
+    assert!(!prepared.gui_v2_transport);
+    assert!(!prepared.headless);
+
+    // A former TUI helper restored by a live, verified GUI v2 owner uses RPC,
+    // without acquiring the independent headless access restriction.
+    let (world, id) = parked_world();
+    world.edit("t1", |record| {
+        record["pid"] = json!(17);
+        record["labels"]["herdr.view"] = json!("gui-v2");
+        record["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":3,"rpcOwner":17,"session":"owner-s"}).to_string());
+        record["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":17,"pid":3,"session":"owner-s","socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string());
+    });
+    let prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"gui-owner"})).unwrap();
+    assert!(prepared.gui_v2_transport);
+    assert!(!prepared.headless);
+    let owner = launch_owner(&prepared).unwrap();
+    assert_eq!(owner["guiV2Transport"], true);
+    assert!(owner.get("headless").is_none());
+
+    // A user restore has no GUI parent and keeps the existing policy.
+    let (world, id) = parked_world();
+    let prepared = restore(&world, None, json!({"id":id,"requestId":"user"})).unwrap();
+    assert!(!prepared.gui_v2_transport);
+    assert!(!prepared.headless);
+    assert!(launch_owner(&prepared).is_none());
+}
+
+#[test]
 fn a_headless_broker_parks_and_restores_the_verified_pi_session() {
     let world = world();
     world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl","--herdr-depth","1"], "profile":{"value":"/agent"}}));
