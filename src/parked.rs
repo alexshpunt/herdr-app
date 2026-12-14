@@ -1746,6 +1746,8 @@ pub struct Prepared {
     pub relation: String,
     /// The bookmark was headless, or its restorer is: the restored agent is headless too.
     pub headless: bool,
+    /// A GUI helper's direct RPC transport is independent of its access policy.
+    pub gui_v2_transport: bool,
     pub task: String,
     pub session: String,
     pub session_file: String,
@@ -2041,6 +2043,9 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
                     .get(caller.terminal)
                     .is_some_and(crate::helper_relations::is_headless)
             }),
+        gui_v2_transport: caller.is_some_and(|caller| {
+            ctx.live.get(caller.terminal).is_some_and(crate::helper_relations::uses_gui_v2)
+        }),
         task: text(&item, "task").to_owned(),
         session,
         session_file: text(&item["child"], "sessionFile").to_owned(),
@@ -2081,6 +2086,9 @@ pub fn launch_owner(prepared: &Prepared) -> Option<Value> {
     };
     if prepared.headless {
         owner["headless"] = json!(true);
+    }
+    if prepared.gui_v2_transport {
+        owner["guiV2Transport"] = json!(true);
     }
     if let Some(env) = &prepared.recovery_env {
         owner["restoreEnv"] = json!(env);

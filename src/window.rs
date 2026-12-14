@@ -2320,7 +2320,7 @@ impl AppWindow {
     fn pane_view_options(&self, pane: &str, cx: &App) -> Vec<Value> {
         let headless = self.pane_view_address(pane).and_then(|address| self.live.get(&address))
             .is_some_and(|record| record["labels"]["herdr.rpc.headless"] == "true");
-        let reason = headless.then_some("A headless RPC agent cannot switch to the terminal or GUI v1.");
+        let reason = headless.then_some("Direct RPC agents cannot yet switch to the terminal or GUI v1.");
         let mut views = vec![json!({"id": "tui", "label": "TUI", "available": !headless, "reason": reason})];
         views.extend(self.pane_views_for(pane).into_iter().map(|(view, matches)| {
             let failed = view.id() == "gui" && self.copies.get(&format!("{pane}#view")).is_some_and(|c| c.root.is_none());
@@ -3735,7 +3735,7 @@ impl AppWindow {
     }
 
     // Discovery runs on the target and is deliberately off the UI thread.
-    fn prepare_headless(core: &crate::hc::Core, on: Option<&str>, marked: bool, enabled: bool, args: &[String], cwd: Option<&str>, agent_dir: Option<&str>) -> Result<(HeadlessLaunch, Option<Vec<String>>), String> {
+    fn prepare_headless(core: &crate::hc::Core, on: Option<&str>, marked: bool, enabled: bool, fallback_on_error: bool, args: &[String], cwd: Option<&str>, agent_dir: Option<&str>) -> Result<(HeadlessLaunch, Option<Vec<String>>), String> {
         let supported = match on {
             Some(machine) if marked && enabled => crate::hc::peer_supports_headless(core, machine),
             Some(_) => false,
@@ -3753,7 +3753,7 @@ impl AppWindow {
                 Ok((decision, Some(prefix)))
             },
             // Local behavior is unchanged; unsupported peers retain a terminal and a reason.
-            Err(_) if on.is_some() => Ok((HeadlessLaunch::Tui(Some("The peer cannot start headless RPC; this agent uses a terminal.")), None)),
+            Err(_) if on.is_some() || fallback_on_error => Ok((HeadlessLaunch::Tui(Some("The target cannot start headless RPC; this agent uses a terminal.")), None)),
             Err(error) => Err(error),
         }
     }
@@ -3767,6 +3767,8 @@ impl AppWindow {
         response["terminal"] = json!(address);
         response["error"] = json!(format!("Helper {address} was created, but its initial task could not be confirmed: {error}. Inspect this helper before taking further action; do not retry the launch.{prior}"));
         response["effect"] = json!("unknown");
+        response["outcome"] = json!("unknown");
+        response["detail"] = json!(error);
     }
 
     fn spawn_owned(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, owner: Option<&Value>, helper_name: Option<&str>, task: Option<&str>, relaunch: &crate::hc::Relaunch, window: &Window) -> Result<(String, String), String> {
@@ -6032,6 +6034,7 @@ impl AppWindow {
                                     Ok(Some((wire, mut owner))) => {
                                         // Headless is decided here, from the launching terminal's own label, not by the caller.
                                         crate::helper_relations::bind_headless(&mut owner, this.live.get(&address));
+                                        if this.live.get(&address).is_some_and(crate::helper_relations::uses_gui_v2) { owner["guiV2Transport"] = json!(true); }
                                         owner["launchDeadline"] = json!(claim.deadline());
                                         let name = wire["do"].as_str().unwrap_or_default();
                                         let args = &wire["args"];
@@ -6313,11 +6316,12 @@ impl AppWindow {
                             let cli = prepared.command.iter().skip(2).cloned().collect::<Vec<_>>();
                             let folder = prepared.folder.clone();
                             let machine = prepared.machine.clone();
-                            let marked = prepared.headless;
-                            let enabled = settings::get().agents.headless;
+                            let gui_v2 = prepared.gui_v2_transport;
+                            let marked = prepared.headless || gui_v2;
+                            let enabled = gui_v2 || settings::get().agents.headless;
                             let agent_dir = prepared.recovery_env.as_ref().and_then(|env| env.get("PI_CODING_AGENT_DIR")).cloned();
                             cx.background_executor().spawn(async move {
-                                Self::prepare_headless(&core, machine.as_deref(), marked, enabled, &cli, Some(&folder), agent_dir.as_deref())
+                                Self::prepare_headless(&core, machine.as_deref(), marked, enabled, gui_v2, &cli, Some(&folder), agent_dir.as_deref())
                             }).await
                         };
                         match discovery {
@@ -6504,8 +6508,9 @@ impl AppWindow {
 
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
-        let marked = owner.as_ref().is_some_and(|owner| owner["headless"] == true);
-        let enabled = settings::get().agents.headless;
+        let gui_v2 = owner.as_ref().is_some_and(|owner| owner["guiV2Transport"] == true);
+        let marked = gui_v2 || owner.as_ref().is_some_and(|owner| owner["headless"] == true);
+        let enabled = gui_v2 || settings::get().agents.headless;
         let cwd = Self::owned(&args, "folder");
         let initial_task = Self::owned(&args, "task").filter(|task| !task.trim().is_empty());
         let launch_deadline = owner.as_ref().and_then(|owner| owner["launchDeadline"].as_u64());
@@ -6523,7 +6528,7 @@ impl AppWindow {
                     runtime.extend(crate::workflow::launch_args(&core, target, &runtime[0], &profile)?);
                 }
                 runtime.extend(cli_args.into_iter().skip(1));
-                let (decision, prefix) = Self::prepare_headless(&core, target, marked, enabled, &runtime[2..], cwd.as_deref(), None)?;
+                let (decision, prefix) = Self::prepare_headless(&core, target, marked, enabled, gui_v2, &runtime[2..], cwd.as_deref(), None)?;
                 Ok((runtime, decision, prefix))
             }).await;
             let decision = result.as_ref().map(|(_, decision, _)| *decision).unwrap_or(HeadlessLaunch::Tui(None));
@@ -9188,6 +9193,28 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_a_ready_live_gui_v2_parent_selects_gui_transport() {
+        use serde_json::json;
+        let pi = json!({"version":1,"pid":18,"session":"session","rpcOwner":17});
+        let route = json!({"version":1,"owner":17,"pid":18,"session":"session","socket":"/tmp/pi-rpc-preview-Abc123/s"});
+        let mut record = json!({"state":"live","pid":17,"labels":{"herdr.view":"gui-v2","herdr.pi":pi.to_string(),"herdr.rpc":route.to_string()}});
+        assert!(crate::helper_relations::uses_gui_v2(&record));
+        for view in ["tui", "gui"] {
+            record["labels"]["herdr.view"] = json!(view);
+            assert!(!crate::helper_relations::uses_gui_v2(&record));
+        }
+        record["labels"]["herdr.view"] = json!("gui-v2");
+        record["labels"]["herdr.rpc.transition"] = json!("switching");
+        assert!(!crate::helper_relations::uses_gui_v2(&record));
+        record["labels"]["herdr.rpc.transition"] = json!("");
+        record["pid"] = json!(19);
+        assert!(!crate::helper_relations::uses_gui_v2(&record));
+        record["pid"] = json!(17);
+        record["state"] = json!("asleep");
+        assert!(!crate::helper_relations::uses_gui_v2(&record));
+    }
+
+    #[test]
     fn headless_launch_respects_setting_and_target() {
         use super::{AppWindow, HeadlessLaunch};
         assert_eq!(AppWindow::headless_launch(true, true, false, true, true), HeadlessLaunch::Rpc);
@@ -9210,6 +9237,8 @@ mod tests {
             assert_eq!(response["terminal"], address);
             assert!(response["error"].as_str().unwrap().contains(address));
             assert_eq!(response["effect"], "unknown");
+            assert_eq!(response["outcome"], "unknown");
+            assert_eq!(response["detail"], "broker timed out");
         }
     }
     #[test]

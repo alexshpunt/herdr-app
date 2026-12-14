@@ -487,7 +487,7 @@ fn headless_rpc_view_refusal(cx: &mut gpui::TestAppContext) {
         this.model = crate::model::Model::default();
         this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
         let record = json!({"address":"t1", "state":"live", "keep":true, "pid":17, "labels":{
-            "herdr.headless":"true", "herdr.rpc.headless":"true", "herdr.view":"gui-v2",
+            "herdr.rpc.headless":"true", "herdr.view":"gui-v2",
             "herdr.pi":json!({"version":1,"pid":18,"session":"chat","rpcOwner":17}).to_string(),
             "herdr.rpc":json!({"version":1,"pid":18,"owner":17,"session":"chat",
                 "socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string()
@@ -498,6 +498,7 @@ fn headless_rpc_view_refusal(cx: &mut gpui::TestAppContext) {
             assert_eq!(result["outcome"], "refused", "{result}");
             assert_eq!(result["code"], "headless-rpc", "{result}");
             assert_eq!(result["view"], expected, "{result}");
+            assert!(result["reason"].as_str().is_some_and(|s| s.contains("cannot yet switch")), "{result}");
             assert!(!this.pane_view_attempts.contains_key("pane"));
         }
         // A missing route during start or recovery must not let a switch through either.
