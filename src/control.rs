@@ -18,55 +18,63 @@ pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
 
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
-fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
-        Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
-        Some("agent.send") => 60,
-        Some("terminal.restart") => 20,
+fn reply_timeout(cmd: &Value) -> Duration {
+    if cmd.get("shot").is_some() {
+        return Duration::from_secs(30);
+    }
+    let Some(name) = cmd.get("do").and_then(Value::as_str) else {
+        return Duration::from_secs(5);
+    };
+    let name = crate::keys::current(name);
+    let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+    let seconds = match action {
+        // Two folders, each with a possible shell fallback, at up to 10s per call.
+        "space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot" => 90,
+        "agent.send" => 60,
+        "terminal.restart" => 20,
         // Test input waits a frame per event and up to its own settle time.
-        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
+        "ui.pointer" | "ui.key" | "window.resize" | "app.test_scale" => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
-        Some("agent.restore") => 90,
-        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
-        _ if cmd.get("shot").is_some() => 30,
+        "agent.restore" => 90,
+        "agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget" => 30,
         _ => 5,
     };
     Duration::from_secs(seconds)
 }
 
 #[cfg(test)]
-mod request_timeout_tests {
+mod reply_timeout_tests {
     use super::*;
     #[test]
     fn async_launch_and_agent_observation_fit_inside_control_deadlines() {
         assert_eq!(
-            request_timeout(&json!({"do":"space.new"})),
+            reply_timeout(&json!({"do":"space.new"})),
             Duration::from_secs(90)
         );
         assert_eq!(
-            request_timeout(&json!({"do":"agent.send"})),
+            reply_timeout(&json!({"do":"agent.send"})),
             Duration::from_secs(60)
         );
         assert_eq!(
-            request_timeout(&json!({"do":"agent.stop"})),
+            reply_timeout(&json!({"do":"agent.stop"})),
             Duration::from_secs(30)
         );
-        assert_eq!(request_timeout(&json!({"do":"agent.park"})), Duration::from_secs(30));
-        assert_eq!(request_timeout(&json!({"do":"agent.restore"})), Duration::from_secs(90));
-        assert_eq!(request_timeout(&json!({"do":"agent.parked"})), Duration::from_secs(30));
+        assert_eq!(reply_timeout(&json!({"do":"agent.park"})), Duration::from_secs(30));
+        assert_eq!(reply_timeout(&json!({"do":"agent.restore"})), Duration::from_secs(90));
+        assert_eq!(reply_timeout(&json!({"do":"agent.parked"})), Duration::from_secs(30));
         for command in ["pane.view", "pane.view:toggle"] {
             assert!(is_pane_view_command(&json!({"do":command})));
         }
         assert_eq!(
-            request_timeout(&json!({"do":"workflow.get"})),
+            reply_timeout(&json!({"do":"workflow.get"})),
             Duration::from_secs(5)
         );
         assert_eq!(
-            request_timeout(&json!({"do":"ui.pointer"})),
+            reply_timeout(&json!({"do":"ui.pointer"})),
             Duration::from_secs(30)
         );
         assert_eq!(
-            request_timeout(&json!({"shot":"proof.png"})),
+            reply_timeout(&json!({"shot":"proof.png"})),
             Duration::from_secs(30)
         );
     }
@@ -107,7 +115,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     }
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(mut cmd) => {
-            let timeout = request_timeout(&cmd);
+            let timeout = reply_timeout(&cmd);
             if cmd["do"] == "agent.send" {
                 cmd["_agent_deadline"] = json!(crate::agents::now_ms().saturating_add(timeout.as_millis() as u64).saturating_sub(5_000));
             }
@@ -207,7 +215,7 @@ pub fn client(args: &[String]) -> i32 {
         Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
     };
     let timeout = (!is_pane_view_command(&cmd))
-        .then(|| request_timeout(&cmd).max(Duration::from_secs(30)) + Duration::from_secs(5));
+        .then(|| reply_timeout(&cmd).max(Duration::from_secs(30)) + Duration::from_secs(5));
     let _ = stream.set_read_timeout(timeout);
     let mut line = String::new();
     if stream.write_all(format!("{cmd}\n").as_bytes()).is_err()
