@@ -41,6 +41,7 @@ export default class VirtualFollowProbe extends View {
         .p(6).child("Start stream").on_click((_event, cx) => { this.running = true; cx.notify(); }))
       .child(div().id("follow-probe-reset").role("button").accessibility_label("Resume following")
         .p(6).child("Resume following").on_click((_event, cx) => {
+          console.log("FOLLOW_PROBE_RESUME");
           this.following = true; this.samples = 0; this.bottomSamples = 0;
           this.scroll.scroll_to_bottom(); cx.notify();
         }))

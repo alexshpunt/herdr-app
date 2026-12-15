@@ -887,6 +887,16 @@ impl Element for VirtualList {
                         }
                     }
 
+                    // Opt-in diagnostic trace: the offset actually used by this prepaint,
+                    // after all deferred targets and clamps have been applied.
+                    if tracing::enabled!(target: "herdr_virtual_follow", tracing::Level::TRACE) {
+                        static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let frame = FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::trace!(target: "herdr_virtual_follow", kind = "prepaint", frame,
+                            list = ?global_id, offset = f32::from(-scroll_offset.along(self.axis)),
+                            max = f32::from((-min_scroll_offset).max(px(0.))), "virtual list prepaint");
+                    }
+
                     // The viewport in content space: the scroll offset is
                     // negative, and the leading padding is admitted at the
                     // start so an item under it is still drawn.

@@ -4544,6 +4544,7 @@ impl ShellRuntime {
         let Some(view) = entry.live_view() else { return };
         let policy = view.as_ref().map(|view| view.read(cx).policy())
             .unwrap_or_else(crate::policy::default);
+        tracing::trace!(target: "herdr_virtual_follow", kind = "user", x = offset[0], y = offset[1], "virtual list user movement");
         let (_guard, generation) = scope::enter_with_application(
             self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
         );

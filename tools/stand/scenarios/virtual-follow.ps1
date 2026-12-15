@@ -1,6 +1,5 @@
-# Synthetic follow-while-streaming specimen. Timer sampling checks persistence after input;
-# it does not prove that no intervening rendered frame ever touched the bottom. The test
-# surface captures individual requested frames only; it cannot capture every intervening frame.
+# Synthetic follow-while-streaming specimen. Native prepaint traces record the offset
+# used for every prepaint after user input, independently of the timer samples.
 $script:SeedQuota = $false
 $script:Checks = [ordered]@{}
 $script:OriginalPrepareHome = ${function:Prepare-Home}
@@ -39,6 +38,34 @@ function Check-Stopped([string]$name, $before) {
     $script:Checks["$name-sampled"] = (!$after.following -and $after.events -gt $before.events -and $after.samples -ge 5 -and $after.bottom -eq 0 -and $after.count -gt $before.count)
     $null = Save-StandShot "follow-$name"
 }
+function Check-PrepaintTrace {
+    # Stop flushes both logging pipes before parsing their ordered records.
+    $null = Stop-StandApp
+    $log = Join-Path $script:Stand.Root 'app-001.stdout.log'
+    $segments = @(); $current = $null; $records = @(); $lastFrame = -1
+    foreach ($line in [IO.File]::ReadLines($log)) {
+        if ($line -match 'FOLLOW_PROBE_RESUME') {
+            if ($current) { $segments += $current; $current = $null }
+        } elseif ($line -match 'herdr_virtual_follow.*kind="user"') {
+            if (!$current) { $current = @{ events=0; frames=0; bottom=0 } }
+            $current.events++
+            $records += $line
+        } elseif ($current -and $line -match 'herdr_virtual_follow.*kind="prepaint"' -and $line.Contains('follow-probe-rows')) {
+            $records += $line
+            if ($line -notmatch 'frame=(\d+).*offset=([-0-9.eE]+).*max=([-0-9.eE]+)') { throw 'Malformed virtual-list prepaint trace' }
+            $frame = [long]$Matches[1]
+            if ($frame -le $lastFrame) { throw 'Prepaint trace frame counter is not increasing' }
+            $lastFrame = $frame
+            $offset = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+            $max = [double]::Parse($Matches[3], [Globalization.CultureInfo]::InvariantCulture)
+            $current.frames++
+            if ($max -gt 0 -and $offset -ge $max) { $current.bottom++ }
+        }
+    }
+    if ($current) { $segments += $current }
+    Save-Json 'prepaint-trace.json' @{segments=$segments; records=$records}
+    $script:Checks['prepaint-never-bottom-after-user-input'] = ($segments.Count -eq 3 -and @($segments | Where-Object { $_.events -lt 1 -or $_.frames -lt 1 -or $_.bottom -ne 0 }).Count -eq 0)
+}
 function Invoke-Scenario {
     Prepare-Home 'follow'
     $null = Start-FixtureApp 'follow'
@@ -74,7 +101,8 @@ function Invoke-Scenario {
     $barBottom = $list.bounds.y + $list.bounds.height - 8
     $null = Invoke-AppDo 'ui.pointer' @{action='drag'; x=$barX; y=$barBottom; to=@{x=$barX; y=($list.bounds.y + $list.bounds.height * 0.4)}; steps=8; settle_ms=200}
     Check-Stopped 'scrollbar' $before
-    Save-Json 'coverage.json' @{perFrameProof=$false; reason='Stand exposes requested snapshots, not a capture of every rendered frame. Timer samples cannot rule out a transient bottom frame.'}
+    Check-PrepaintTrace
+    Save-Json 'coverage.json' @{prepaintTrace=$true; screenshots='Requested still frames; prepaint offset trace is the per-frame evidence.'}
     Save-Json 'checks.json' $script:Checks
     $failed = @($script:Checks.Keys | Where-Object { !$script:Checks[$_] })
     if ($failed.Count) { throw "Checks failed: $($failed -join ', ')" }
