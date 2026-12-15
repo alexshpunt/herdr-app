@@ -153,23 +153,23 @@ function Invoke-Scenario {
     Start-Sleep -Seconds 2
     Save-Json 'peek-ui.json' (Invoke-AppDo 'ui.tree' @{})
     $null = Save-StandShot 'peek-diagnostic'
-    $null = Wait-UiElement @{id='keep'} 'present' 3000
+    $null = Wait-For 'peek open' { @((Get-AppStatus).overlays) -contains 'layout' } 10
     $null = Save-StandShot 'peek-popup'
     Send-StandKeys 'escape' 300
-    $null = Wait-For 'peek closed by Escape' { $null -eq (Get-UiElement @{id='keep'}) } 10
+    $null = Wait-For 'peek closed by Escape' { @((Get-AppStatus).overlays) -notcontains 'layout' } 10
     Check 'popup-survives-peek-close' ((Record $popup.terminal).state -ceq 'live')
 
     $null = Stop-StandApp
     $null = Start-FixtureApp 'popup-restart'
     Select-Fixture
     Assert-Paneless 'popup-after-restart' $popup
-    Check 'restart-does-not-open-peek' ($null -eq (Get-UiElement @{id='keep'}))
+    Check 'restart-does-not-open-peek' (@((Get-AppStatus).overlays) -notcontains 'layout')
     $null = Save-StandShot 'popup-after-restart'
 
     # Switch the real Workflow setting, then launch another helper. Existing
     # popup helpers must remain paneless after the change.
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
-    $null = Wait-UiElement @{id='wf-helpers-popup'} 'present' 15000
+    $null = Wait-UiElement @{id='wf-helpers-popup'} 'present' 3000
     Check 'popup-selected-by-default' ((Get-UiElement @{id='wf-helpers-popup'}).selected -eq $true)
     $null = Save-StandShot 'workflow-popup-setting'
     $null = Invoke-UiClick @{id='wf-helpers-space'}
@@ -186,8 +186,11 @@ function Invoke-Scenario {
     # space. It is tested after the persistence checks so it does not place the
     # original popup prematurely.
     $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
-    $null = Wait-UiElement @{id='keep'} 'present' 15000
-    $null = Invoke-UiClick @{id='keep'}
+    $null = Wait-For 'peek open for keep' { @((Get-AppStatus).overlays) -contains 'layout' } 10
+    # The existing peek bar does not expose accessibility nodes. Its dialog is
+    # 80% of the client; keep sits just left of the close button in its header.
+    $client = (Invoke-AppDo 'ui.tree' @{}).client
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=($client.width * 0.9 - 60); y=($client.height * 0.1 + 17); settle_ms=450}
     $kept = Wait-For 'kept popup has a pane' {
         $panes = @(Placement $popup.terminal)
         if ($panes.Count -eq 1) { $panes[0] }
