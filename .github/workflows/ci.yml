@@ -130,6 +130,7 @@ jobs:
       # Prove this Zig version honors the dead proxy, before using it for the
       # actual ghostty-sys build. An isolated empty cache forces a fetch attempt.
       - name: Verify Zig package downloads are blocked
+        working-directory: vendor/ghostty
         if: steps.zig-packages.outputs.cache-hit == 'true'
         env:
           http_proxy: http://127.0.0.1:1
