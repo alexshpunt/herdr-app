@@ -30,7 +30,9 @@ use gpui::{
     Refineable as _, ScrollHandle, SharedString, Size, StatefulInteractiveElement, StyleRefinement,
     Styled, UniformListScrollHandle, Window, div, px,
 };
-use gpui_base::{ElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarHandle, VirtualListScrollHandle};
+use gpui_base::{
+    ElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarHandle, VirtualListScrollHandle,
+};
 
 use crate::materialize::{Behavior, Children, StateStyles, warn_ignored_key, warn_unhonoured_a11y};
 
@@ -107,7 +109,9 @@ pub(in crate::materialize) fn scrollbar(
 ///
 /// Called from `flex_element` for every `overflow_*_scroll` element, which is
 /// what turns `id("watchlist")` into a name a bar elsewhere can address.
-pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElement + ParentElement>(
+pub(in crate::materialize) fn track_scroll_position<
+    E: StatefulInteractiveElement + ParentElement,
+>(
     element: E,
     identity: &ElementId,
     owned: Option<crate::entities::PlainScrollHandle>,
