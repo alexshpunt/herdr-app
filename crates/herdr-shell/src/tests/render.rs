@@ -12188,6 +12188,93 @@ export default class Rows extends View {
 }
 
 #[gpui::test]
+fn streaming_text_keeps_its_height_and_the_user_scroll_position_in_a_virtual_list(
+    cx: &mut TestAppContext,
+) {
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { TextView, VirtualListScrollHandle, v_flex, v_virtual_list } from "gpui-base";
+
+globalThis.paragraph = "<p>A reasoning paragraph with several words in its text.</p>";
+globalThis.html = paragraph.repeat(40);
+globalThis.sizes = new Float64Array([40, 600, 80]);
+globalThis.bodyHeights = [];
+export default class History extends View {
+  init() { globalThis.history = VirtualListScrollHandle.new(); }
+  render() {
+    return div().w(300).h(200).child(v_virtual_list("history", 3, sizes,
+      i => `row-${i}`,
+      range => Array.from({length: range.end - range.start}, (_, j) => {
+        const i = range.start + j;
+        if (i !== 1) return div().w_full().h(sizes[i]);
+        return v_flex().id("turn-part-row-1").w_full().flex_none()
+          .on_size_change((size, cx) => {
+            if (Math.abs(sizes[1] - size.height) > 0.1) {
+              sizes[1] = size.height;
+              cx.notify();
+            }
+          })
+          .child(div().id("body-row-1").w_full()
+            .on_size_change(size => { bodyHeights.push(size.height); })
+            .child(TextView.html("thought-row-1", html).scrollable(false)));
+      }),
+      {item_cache: range => Array.from({length: range.end - range.start}, (_, j) => {
+        const i = range.start + j;
+        return `${i}:${sizes[i]}:${i === 1 ? html.length : 0}`;
+      })}
+    ).w(300).h(200).track_scroll(history));
+  }
+}
+"#;
+    let (runtime, _, view, mut context) = mount_list_source(cx, source);
+    for _ in 0..4 {
+        redraw_and_read(&mut context, &view);
+        context.run_until_parked();
+    }
+    runtime.eval_for_benchmark(r#"
+        if (!bodyHeights.length || bodyHeights[bodyHeights.length - 1] <= 400)
+          throw new Error('initial body was not measured at a scrollable height');
+        globalThis.initialHeight = bodyHeights[bodyHeights.length - 1];
+        history.scroll_to_offset(initialHeight / 2);
+    "#).expect("initial measured body");
+    redraw_and_read(&mut context, &view);
+    context.run_until_parked();
+    runtime.eval_for_benchmark(r#"
+        {
+          globalThis.userOffset = history.offset().y;
+          const max = history.content_size().height - history.viewport_size().height;
+          if (userOffset < initialHeight / 2 - 1 || userOffset >= max - 1)
+            throw new Error(`expected a user position inside the list: ${userOffset}, ${max}`);
+          globalThis.bodyHeights = [];
+        }
+    "#).expect("user scroll position");
+
+    // Cross the background HTML parsing threshold and keep streaming. Inspect
+    // every drawn frame, including the frame before the parse can finish.
+    for _ in 0..3 {
+        runtime.eval_for_benchmark("html += paragraph.repeat(24)").expect("grow HTML");
+        for _ in 0..4 {
+            redraw_and_read(&mut context, &view);
+            context.run_until_parked();
+            runtime.eval_for_benchmark(r#"
+                {
+                  if (bodyHeights.some(height => height < initialHeight - 1))
+                    throw new Error(`streaming body collapsed: ${bodyHeights}`);
+                  const max = history.content_size().height - history.viewport_size().height;
+                  const offset = history.offset().y;
+                  if (max < userOffset - 1 || Math.abs(offset - userOffset) > 1)
+                    throw new Error(`user scroll was clamped: ${offset}, max ${max}, was ${userOffset}`);
+                }
+            "#).expect("streaming geometry and scroll position");
+        }
+    }
+    runtime.eval_for_benchmark(r#"
+        if (!bodyHeights.some(height => height > initialHeight + 1))
+          throw new Error('updated text was never laid out');
+    "#).expect("streaming updates reached layout");
+}
+
+#[gpui::test]
 fn virtual_list_geometry_tracks_in_place_size_changes(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
