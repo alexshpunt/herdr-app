@@ -30,7 +30,7 @@ use gpui::{
     Refineable as _, ScrollHandle, SharedString, Size, StatefulInteractiveElement, StyleRefinement,
     Styled, UniformListScrollHandle, Window, div, px,
 };
-use gpui_base::{ElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarHandle};
+use gpui_base::{ElementExt as _, Scrollbar, ScrollbarAxis, ScrollbarHandle, VirtualListScrollHandle};
 
 use crate::materialize::{Behavior, Children, StateStyles, warn_ignored_key, warn_unhonoured_a11y};
 
@@ -204,6 +204,7 @@ fn warn_about_two_scrollers(identity: &ElementId, window: &mut Window, cx: &mut 
 #[derive(Clone)]
 pub(in crate::materialize) enum SharedScroll {
     Handle(ScrollHandle),
+    Virtual(VirtualListScrollHandle),
     Uniform(UniformListScrollHandle),
     List(ListState),
 }
@@ -223,6 +224,7 @@ impl SharedScroll {
     fn inner(&self) -> &dyn ScrollbarHandle {
         match self {
             Self::Handle(handle) => handle,
+            Self::Virtual(handle) => handle,
             Self::Uniform(handle) => handle,
             Self::List(state) => state,
         }
@@ -240,6 +242,10 @@ impl ScrollbarHandle for SharedScroll {
 
     fn set_offset(&self, offset: Point<Pixels>) {
         self.inner().set_offset(offset)
+    }
+
+    fn set_user_offset(&self, offset: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        self.inner().set_user_offset(offset, window, cx)
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -276,6 +282,38 @@ fn axis_name(axis: ScrollbarAxis) -> &'static str {
         ScrollbarAxis::Vertical => "vertical",
         ScrollbarAxis::Horizontal => "horizontal",
         ScrollbarAxis::Both => "both",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, point};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Empty;
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn paired_virtual_scrollbar_forwards_user_movement(cx: &mut TestAppContext) {
+        let handle = VirtualListScrollHandle::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        handle.on_user_scroll({
+            let events = events.clone();
+            move |offset, _, _| events.borrow_mut().push(offset)
+        });
+        let paired = SharedScroll::Virtual(handle);
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        cx.update(|window, cx| {
+            paired.set_offset(point(px(0.), px(-5.)));
+            paired.set_user_offset(point(px(0.), px(-10.)), window, cx);
+            paired.set_user_offset(point(px(0.), px(-10.)), window, cx);
+        });
+        assert_eq!(&*events.borrow(), &[point(px(0.), px(-10.))]);
     }
 }
 

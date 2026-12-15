@@ -592,7 +592,7 @@ fn scroll_position(
     }
 
     shared_scroll_position(identity, window, cx).update(cx, |shared, _| {
-        *shared = SharedScroll::Handle(scroll.base_handle().clone())
+        *shared = SharedScroll::Virtual(scroll.clone())
     });
 
     scroll
