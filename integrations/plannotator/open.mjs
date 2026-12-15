@@ -67,7 +67,7 @@ export async function openExternal(url) {
 export function openArgs({ url, id, tabName, app, session, terminal, space }) {
     return {
         mod: 'plannotator-browser', ...(app ? { app } : { reuse: 'none' }),
-        for: terminal, ...(space ? { space } : {}),
+        for: terminal, ...(space ? { space } : {}), focus: false,
         title: tabName ?? 'Plannotator', props: { url, session, review: id },
     };
 }

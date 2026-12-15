@@ -44,6 +44,7 @@ impl AppWindow {
     /// instead: its stored props take the new ones and its running copy gets
     /// them from `nextLink()`.
     pub(super) fn open_app(&mut self, a: &Value) -> Result<Value, String> {
+        let focus = Self::focus(a).ok_or("app.open focus is true or false")?;
         let name = Self::owned(a, "mod").ok_or("app.open needs mod")?;
         if !self.folders.contains_key(&name) {
             return Err(format!("no mod {name:?} in mods/"));
@@ -123,8 +124,10 @@ impl AppWindow {
             project: project.as_ref(),
             reuse,
         };
-        self.focused_block = None;
-        self.focused_pane = None;
+        if focus {
+            self.focused_block = None;
+            self.focused_pane = None;
+        }
         if let Some(pane) = self.model.find_app(&query) {
             self.model.update_app_props(&pane, &props);
             if let Some(copy) = self.copies.get(&pane).filter(|c| c.root.is_some()) {
@@ -132,7 +135,9 @@ impl AppWindow {
                 update["pane"] = json!(pane);
                 mods::send_link_to(copy.id, update);
             }
-            self.model.focus_pane(&pane);
+            if focus {
+                self.model.focus_pane(&pane);
+            }
             let tab = self.model.tab_of(&pane).map(|t| t.id.clone());
             let space = self.model.space_of(&pane).map(|s| s.id.clone());
             return Ok(json!({ "space": space, "tab": tab, "pane": pane, "reused": true }));
@@ -144,15 +149,17 @@ impl AppWindow {
             self.model.fresh_id_on("tb", machine.as_deref()),
             self.model.fresh_id_on("p", machine.as_deref()),
         );
-        self.model.add_tab(
-            &space,
-            Tab::with_pane(
-                &tab,
-                title.trim(),
-                Node::block(pane.clone(), Content::Mod { name, props }),
-            ),
+        let new_tab = Tab::with_pane(
+            &tab,
+            title.trim(),
+            Node::block(pane.clone(), Content::Mod { name, props }),
         );
-        self.model.active = Some(space.clone());
+        if focus {
+            self.model.add_tab(&space, new_tab);
+            self.model.active = Some(space.clone());
+        } else {
+            self.model.add_tab_unselected(&space, new_tab);
+        }
         Ok(json!({ "space": space, "tab": tab, "pane": pane, "reused": false }))
     }
 
