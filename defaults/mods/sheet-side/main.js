@@ -1,7 +1,8 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { typography, agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window, uiText, uiSize } from "herdr";
+import { typography, agents, terminals, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window, uiText, uiSize } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
+import { agentCounts, agentCountsDetail } from "./agent-counts.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
@@ -57,9 +58,10 @@ export default class SheetSide extends View {
   // "Needs you" group says how many need you, so the heading does.
   agentsTitle(t) {
     const list = agents();
+    const counts = agentCounts(terminals(), list);
     const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(uiSize(6)).items_center().child("Agents")
-      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
+      .when(counts.total > 0 || counts.asleep > 0, el => el.child(div().text_color(t.dim).opacity(0.8).tooltip(agentCountsDetail(counts)).child(String(counts.total))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 

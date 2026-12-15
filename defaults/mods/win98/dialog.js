@@ -22,6 +22,7 @@ import {
   scale, gradient, openDialog, dosPath, setApp,
 } from "./kit.js";
 import { userName } from "./taskbar.js";
+import { agentCounts, agentCountsDetail } from "./agent-counts.js";
 
 const KIND_TITLE = {
   run: "Run",
@@ -453,7 +454,7 @@ export default class Dialog {
   renderAbout(u) {
     const up = updates();
     const n = terminals().length;
-    const a = agents().length;
+    const counts = agentCounts(terminals(), agents());
     return v_flex()
       .p(u(10))
       .gap(u(10))
@@ -478,7 +479,7 @@ export default class Dialog {
               .child(etch(u))
               .child(div().h(u(4)))
               .child(`Terminals running:  ${n}`)
-              .child(`Agents at work:  ${a}`)
+              .child(div().tooltip(agentCountsDetail(counts)).child(`Agents:  ${counts.total}`))
               .child(`herdr-core:  ${up?.core?.version ?? "?"}`)
               .child("Physical memory available to agents:  64.0 MB RAM"),
           ),
