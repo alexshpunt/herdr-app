@@ -88,6 +88,7 @@ function Invoke-Scenario {
     $list = Get-UiElement @{id='follow-probe-list'}
     $x = $list.bounds.x + $list.bounds.width * 0.3
     $y = $list.center.y
+    Save-Json 'wheel-target.json' @{list=$list; x=$x; y=$y}
     $before = Follow-State
     $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$x; y=$y; dy=-6; unit='lines'; settle_ms=200}
     Check-Stopped 'wheel' $before
@@ -100,6 +101,7 @@ function Invoke-Scenario {
     $list = Get-UiElement @{id='follow-probe-list'}
     $barX = $list.bounds.x + $list.bounds.width - 5
     $barBottom = $list.bounds.y + $list.bounds.height - 8
+    Save-Json 'scrollbar-target.json' @{list=$list; x=$barX; y=$barBottom}
     $null = Invoke-AppDo 'ui.pointer' @{action='drag'; x=$barX; y=$barBottom; to=@{x=$barX; y=($list.bounds.y + $list.bounds.height * 0.4)}; steps=8; settle_ms=200}
     Check-Stopped 'scrollbar' $before
     Check-PrepaintTrace
