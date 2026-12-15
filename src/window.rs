@@ -13075,8 +13075,11 @@ export default class Stereo extends View {
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "b", "pb", "t2"));
             this.model.select_tab("a");
             this.sync(window, cx);
+            this.focused_pane = Some("pa".into());
+            this.live.insert("t2".into(), json!({}));
             let open = |this: &mut super::AppWindow, args, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
                 this.run_as("app.open", args, false, window, cx)
             };
@@ -13092,6 +13095,23 @@ export default class Stereo extends View {
             let pane = second["pane"].as_str().unwrap();
             let node = this.model.tab_of(pane).unwrap().root.find(pane).unwrap();
             assert_eq!(crate::model::app_of(node).unwrap().2["review"], "two");
+            assert_eq!(this.focused_pane.as_deref(), Some("pa"));
+
+            // A request from a terminal in another space must not select that
+            // space, including when its app is subsequently reused.
+            let remote = open(this, json!({"mod": "board", "app": "other", "for": "t2", "focus": false, "props": {"review": "remote"}}), window, cx);
+            assert_eq!(remote["reused"], false, "{remote}");
+            let updated = open(this, json!({"mod": "board", "app": "other", "for": "t2", "focus": false, "props": {"review": "updated"}}), window, cx);
+            assert_eq!(updated["reused"], true, "{updated}");
+            assert_eq!(updated["pane"], remote["pane"]);
+            assert_eq!(this.model.active.as_deref(), Some("s1"));
+            assert_eq!(this.model.active_tab().unwrap().id, "a");
+            assert_eq!(this.model.space("s2").unwrap().active.as_deref(), Some("b"));
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert_eq!(this.focused_pane.as_deref(), Some("pa"));
+            let pane = updated["pane"].as_str().unwrap();
+            let node = this.model.tab_of(pane).unwrap().root.find(pane).unwrap();
+            assert_eq!(crate::model::app_of(node).unwrap().2["review"], "updated");
             let invalid = open(this, json!({"mod": "board", "focus": "false"}), window, cx);
             assert!(invalid["error"].is_string());
             let shown = open(this, json!({"mod": "board"}), window, cx);
