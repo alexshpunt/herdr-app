@@ -1620,22 +1620,30 @@ mod tests {
     }
 
     #[test]
-    fn remove_does_not_kill_an_unplaced_live_or_asleep_pi() {
+    fn remove_ends_an_unplaced_live_or_asleep_pi_without_closing_a_tab() {
         let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
         for state in ["live", "asleep"] {
             let mut pi = record();
             pi["state"] = json!(state);
             let (calls, seen) = std::sync::mpsc::channel();
             let core = crate::hc::test_rpc(move |rpc| {
-                calls.send(rpc["method"].clone()).unwrap();
-                if rpc["method"] == "terminal.get" {
-                    Ok(pi.clone())
-                } else {
-                    Err(json!({"message":"unexpected mutating RPC"}))
+                let method = rpc["method"].as_str().unwrap();
+                calls.send((method.to_owned(), rpc["params"]["terminal"].clone())).unwrap();
+                match method {
+                    "terminal.get" => Ok(pi.clone()),
+                    "terminal.label" => Ok(Value::Null),
+                    "terminal.kill" => Ok(json!({"state":"finished","reason":"killed"})),
+                    _ => Err(json!({"message":"unexpected RPC"})),
                 }
             });
-            assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
-            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
+            let result = request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).unwrap();
+            assert_eq!(result["outcome"], "removed");
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [
+                ("terminal.get".into(), json!("remote/t1")),
+                ("terminal.label".into(), json!("remote/t1")),
+                ("terminal.kill".into(), json!("remote/t1")),
+            ]);
+            assert_eq!(removal_tab(None, None, false).unwrap(), None);
         }
     }
 
