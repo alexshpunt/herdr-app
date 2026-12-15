@@ -368,11 +368,13 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `terminal.peek`
 
-Peek at a running terminal over the tab, with keep-as-tab and close controls.
+Peek at a running terminal over the tab, with keep-as-tab and close controls. To open a specific ask form, pass view: "ask" and its non-empty flowId together. The terminal must have a GUI v2 route and Stereo View.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `view` | no |
+| `flowId` | no |
 
 ## `terminal.show`
 
