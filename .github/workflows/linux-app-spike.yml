@@ -15,6 +15,7 @@ jobs:
     env:
       RUST_TOOLCHAIN: 1.95.0
       ZIG_VERSION: 0.16.0
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global-cache
       CARGO_INCREMENTAL: "0"
       EVIDENCE: ${{ github.workspace }}/spike-evidence
       CORE_DIR: ${{ github.workspace }}/spike-core
@@ -34,6 +35,18 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Identify Ghostty source
+        id: ghostty-source
+        shell: bash
+        run: echo "revision=$(git rev-parse HEAD:vendor/ghostty)" >> "$GITHUB_OUTPUT"
+      # Keep only downloaded packages, not Zig compiler output.
+      - name: Restore Zig packages
+        id: zig-packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: zig-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ steps.ghostty-source.outputs.revision }}-${{ hashFiles('vendor/ghostty/**/build.zig.zon') }}
       - name: Install Linux build and desktop dependencies
         timeout-minutes: 10
         run: |
@@ -41,10 +54,20 @@ jobs:
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev mesa-vulkan-drivers libfontconfig-dev libfreetype-dev libwebkit2gtk-4.1-dev \
             xvfb xauth vulkan-tools python3-pil
+      # A restored Cargo target can otherwise skip Zig and leave a new package cache empty.
+      - name: Rebuild ghostty-sys on a Zig package cache miss
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        run: cargo clean -p ghostty-sys
       - name: Build App
         run: |
           set -o pipefail
           cargo build --release --locked -p herdr-app 2>&1 | tee "$EVIDENCE/build.log"
+      - name: Save Zig packages
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: ${{ steps.zig-packages.outputs.cache-primary-key }}
       - name: Fetch and verify Core artifact
         env:
           GH_TOKEN: ${{ github.token }}

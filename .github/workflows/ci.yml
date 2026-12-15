@@ -34,6 +34,7 @@ env:
   RUST_TOOLCHAIN: 1.95.0
   # In the cache key: ghostty-sys can't tell when Zig changes.
   ZIG_VERSION: 0.16.0
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global-cache
   # File/line backtraces without full debug info: smaller target, faster cache.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -114,6 +115,32 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Identify Ghostty source
+        id: ghostty-source
+        shell: bash
+        run: echo "revision=$(git rev-parse HEAD:vendor/ghostty)" >> "$GITHUB_OUTPUT"
+      # Keep only downloaded packages, not Zig compiler output.
+      - name: Restore Zig packages
+        id: zig-packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: zig-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ steps.ghostty-source.outputs.revision }}-${{ hashFiles('vendor/ghostty/**/build.zig.zon') }}
+      # --system disables package fetching: this proves a warm cache is complete.
+      - name: Verify warm Zig packages without network fetching
+        if: steps.zig-packages.outputs.cache-hit == 'true'
+        working-directory: vendor/ghostty
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            target=x86_64-windows-msvc
+          else
+            target=x86_64-linux-gnu
+          fi
+          zig build --system "$ZIG_GLOBAL_CACHE_DIR/p" \
+            -Demit-lib-vt -Demit-xcframework=false -Doptimize=ReleaseFast -Dtarget="$target" \
+            -fno-sys=simdutf -fno-sys=highway \
+            --prefix "$RUNNER_TEMP/zig-proof-out" --cache-dir "$RUNNER_TEMP/zig-proof-cache"
       # The whole target/, like release.yml: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).
@@ -153,6 +180,10 @@ jobs:
           else
             echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
           fi
+      # A restored Cargo target can otherwise skip Zig and leave a new package cache empty.
+      - name: Rebuild ghostty-sys on a Zig package cache miss
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        run: cargo clean -p ghostty-sys
       - name: Build tests
         run: |
           cargo test --locked $PKGS \
@@ -162,6 +193,12 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
           fi
+      - name: Save Zig packages
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: ${{ steps.zig-packages.outputs.cache-primary-key }}
       # Run render recovery controls even if unrelated App tests fail later.
       - name: Test render recovery
         if: runner.os == 'Linux'
