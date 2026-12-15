@@ -2760,6 +2760,7 @@ impl AppWindow {
                         "address": addr, "pane": p.id, "space": pr.id, "space_name": m.space_name(pr, &home),
                         "tab": ctx.id, "tab_index": ci + 1, "tab_name": Model::tab_name(pr, ctx), "pane_name": p.title,
                         "status": status, "review": review_origins.contains(&(pr.id.clone(), addr.to_owned())),
+                        "notifies": self.live.get(addr).is_some_and(|record| m.notifies(addr, record)),
                         "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::hc::agent_since),
@@ -3152,9 +3153,15 @@ impl AppWindow {
         self.prune_rpc_recovery(window, cx);
         self.written_views.retain(|addr, view| self.live.get(addr).is_some_and(|r| self.view_writes_in_flight.contains(addr) || r.pointer("/labels/herdr.view").and_then(Value::as_str) != Some(view.as_str())));
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
+        self.tend_terminals(true, window, cx);
+        // Reconciliation places new terminals before eligibility is published.
+        for terminal in list.as_array_mut().into_iter().flatten() {
+            let Some(addr) = terminal.get("address").and_then(Value::as_str).map(str::to_owned) else { continue };
+            let notifies = self.model.notifies(&addr, terminal);
+            terminal["notifies"] = json!(notifies);
+        }
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
-        self.tend_terminals(true, window, cx);
         if terminals_changed || parked_changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -3176,8 +3183,7 @@ impl AppWindow {
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
             let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
-            let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
+            if let Some(alert) = self.model.alert_for(addr, rec, prev.as_deref(), word.as_deref(), looking) {
                 alerts.push((addr.clone(), alert, looking));
             }
             changed |= self.model.set_word(addr, word, app, looking);
@@ -3216,9 +3222,6 @@ impl AppWindow {
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
     /// looking at that agent.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
-        }
         // Needing the person brings a settled tab back.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
@@ -3229,18 +3232,32 @@ impl AppWindow {
         if looking {
             return;
         }
+        if settings::get().sounds.enabled {
+            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
+        }
         let rec = self.live.get(addr);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .or_else(|| app.as_deref().map(crate::programs::name))
             .unwrap_or_else(|| "An agent".into());
-        // A sub-agent lives where its top agent does.
-        let home = self.root_agent(addr);
-        let place = self.model.pane_of(&home).and_then(|pane| {
-            let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
-            Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
-        });
+        let owner = rec.and_then(|record| crate::helper_relations::label(record, "herdr.helper-owner").ok().flatten())
+            .and_then(|owner| owner["terminal"].as_str().map(str::to_owned));
+        let place = if self.model.pane_of(addr).is_none() && owner.is_some() {
+            owner.map(|address| {
+                let name = self.live.get(&address)
+                    .and_then(|record| record["labels"]["herdr.helper-name"].as_str().filter(|s| !s.is_empty())
+                        .or_else(|| record["name"].as_str().filter(|s| !s.is_empty())))
+                    .unwrap_or(&address);
+                format!("from {name}")
+            })
+        } else {
+            let home = self.root_agent(addr);
+            self.model.pane_of(&home).and_then(|pane| {
+                let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
+                Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
+            })
+        };
         let (title, level) = match alert {
             model::Alert::Blocked => (format!("{name} needs you"), "error"),
             model::Alert::Done => (format!("{name} finished"), "info"),
