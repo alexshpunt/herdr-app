@@ -72,6 +72,10 @@ pub trait ScrollbarHandle: 'static {
     fn offset(&self) -> Point<Pixels>;
     /// Set the offset of the scroll handle.
     fn set_offset(&self, offset: Point<Pixels>);
+    /// Apply a scrollbar gesture. Handles can observe effective user movement here.
+    fn set_user_offset(&self, offset: Point<Pixels>, _window: &mut Window, _cx: &mut App) {
+        self.set_offset(offset);
+    }
     /// The full size of the content, including padding.
     fn content_size(&self) -> Size<Pixels>;
     /// Called when start dragging the scrollbar thumb.
@@ -1795,12 +1799,16 @@ impl Element for Scrollbar {
                                 return;
                             }
                             if event.phase != TouchPhase::Cancelled {
-                                scroll_handle.set_offset(active_geometry.drag_offset(
-                                    axis,
-                                    event.position,
-                                    state.get().drag_pos,
-                                    scroll_handle.offset(),
-                                ));
+                                scroll_handle.set_user_offset(
+                                    active_geometry.drag_offset(
+                                        axis,
+                                        event.position,
+                                        state.get().drag_pos,
+                                        scroll_handle.offset(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
                             }
                             if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                                 scroll_handle.end_drag();
@@ -1848,23 +1856,31 @@ impl Element for Scrollbar {
                                         state.set(dragging);
                                         // Active styling can change the inset or minimum length.
                                         // Keep the original grab point under the pointer on that frame.
-                                        scroll_handle.set_offset(active_geometry.drag_offset(
-                                            axis,
-                                            event.position,
-                                            pos,
-                                            scroll_handle.offset(),
-                                        ));
+                                        scroll_handle.set_user_offset(
+                                            active_geometry.drag_offset(
+                                                axis,
+                                                event.position,
+                                                pos,
+                                                scroll_handle.offset(),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
                                     } else {
                                         // click on the scrollbar, jump to the position
                                         // Set the thumb bar center to the click position
                                         let center =
                                             point(geometry.length / 2., geometry.length / 2.);
-                                        scroll_handle.set_offset(geometry.drag_offset(
-                                            axis,
-                                            event.position,
-                                            center,
-                                            scroll_handle.offset(),
-                                        ));
+                                        scroll_handle.set_user_offset(
+                                            geometry.drag_offset(
+                                                axis,
+                                                event.position,
+                                                center,
+                                                scroll_handle.offset(),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
                                     }
 
                                     cx.notify(view_id);
@@ -1940,7 +1956,7 @@ impl Element for Scrollbar {
                                 );
                                 if scroll_handle.offset() != offset {
                                     // Coalesce rendering, never discard the newest pointer position.
-                                    scroll_handle.set_offset(offset);
+                                    scroll_handle.set_user_offset(offset, window, cx);
                                     notify = true;
                                 }
                                 if notify {
@@ -1965,17 +1981,21 @@ impl Element for Scrollbar {
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
 
-                        move |event: &MouseUpEvent, _, cx| {
+                        move |event: &MouseUpEvent, window, cx| {
                             if event.button == gpui::MouseButton::Left
                                 && state.get().mouse_drag
                                 && state.get().dragged_axis == Some(axis)
                             {
-                                scroll_handle.set_offset(active_geometry.drag_offset(
-                                    axis,
-                                    event.position,
-                                    state.get().drag_pos,
-                                    scroll_handle.offset(),
-                                ));
+                                scroll_handle.set_user_offset(
+                                    active_geometry.drag_offset(
+                                        axis,
+                                        event.position,
+                                        state.get().drag_pos,
+                                        scroll_handle.offset(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
                                 scroll_handle.end_drag();
                                 state.set(state.get().with_unset_drag_pos(Instant::now()));
                                 cx.notify(view_id);

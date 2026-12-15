@@ -1769,7 +1769,12 @@ A virtual handle's `scroll_to_offset(distance)` moves to an exact non-negative
 script-pixel offset on the next frame, clamped to the new scrollable extent.
 To keep an item in place after sizes change above it, save its intra-item offset,
 then scroll to the sum of the new preceding sizes plus that offset. The last of
-`scroll_to_item`, `scroll_to_offset` and `scroll_to_bottom` wins.
+`scroll_to_item`, `scroll_to_offset` and `scroll_to_bottom` wins. A virtual list's
+`.on_user_scroll((offset, cx) => …)` runs synchronously after user movement, before
+the next frame, with the new `{x, y}` in script pixels; programmatic scrolling and
+nested scroll areas do not fire it. Call `handle.cancel_pending_scroll()` there to
+prevent a pending scroll target from overriding the user's position, or replace it
+with `handle.scroll_to_offset(offset.y)` (use `offset.x` for horizontal lists).
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.

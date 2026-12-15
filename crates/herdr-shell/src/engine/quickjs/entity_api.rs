@@ -1502,6 +1502,15 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }),
     )?;
 
+    let cancel_pending = runtime.clone();
+    globals.set(
+        "__virtual_scroll_cancel_pending",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<()> {
+            live_virtual_scroll(&ctx, &cancel_pending, handle)?.cancel_deferred_scroll();
+            Ok(())
+        }),
+    )?;
+
     let scroll_to_bottom = runtime.clone();
     globals.set(
         "__virtual_scroll_to_bottom",
