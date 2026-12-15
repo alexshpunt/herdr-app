@@ -54,9 +54,14 @@ function Invoke-Scenario {
     $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
     $null = Wait-For 'GUI peek open' { @((Get-AppStatus).overlays) -contains 'layout' } 10
     Start-Sleep -Seconds 3
-    Save-Json 'popup-gui-ui.json' (Invoke-AppDo 'ui.tree' @{})
+    $tree = Invoke-AppDo 'ui.tree' @{}
+    Save-Json 'popup-gui-ui.json' $tree
     $null = Save-StandShot 'popup-gui-peek'
-    # Capture an actual typed draft in the peek composer for visual review.
+    # Both owner and peek have composers. Select the input inside the 80% peek,
+    # rather than typing into whichever view retained focus when it opened.
+    $inputs = @($tree.nodes | Where-Object { $_.role -ceq 'text_input' -and $_.center.y -lt $tree.client.height * 0.9 })
+    Check 'gui-peek-has-input' ($inputs.Count -eq 1)
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=$inputs[0].center.x; y=$inputs[0].center.y; settle_ms=300}
     $null = Invoke-AppDo 'ui.key' @{text='GUI popup input marker'; settle_ms=300}
     $null = Save-StandShot 'popup-gui-input'
     Save-Json 'popup-gui-result.json' @{result='pass'; checks=$script:Checks}

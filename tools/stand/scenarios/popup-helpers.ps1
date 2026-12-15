@@ -207,6 +207,17 @@ function Invoke-Scenario {
     Check 'keep-focuses-tab' ((Get-AppStatus).tab -ceq $kept.tab)
     $null = Save-StandShot 'popup-kept'
 
+    # Send back through the kept pane's context menu. The menu entries do not
+    # expose accessibility nodes; Send back is the sixth entry for this pane.
+    $client = (Invoke-AppDo 'ui.tree' @{}).client
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; button='right'; x=($client.width * 0.65); y=($client.height * 0.5); settle_ms=450}
+    $null = Save-StandShot 'popup-send-back-menu'
+    foreach ($step in 1..5) { Send-StandKeys 'down' 100 }
+    Send-StandKeys 'enter' 300
+    $null = Wait-For 'sent back popup has no pane' { @(Placement $popup.terminal).Count -eq 0 } 15
+    Check 'send-back-keeps-helper-live' ((Record $popup.terminal).state -ceq 'live')
+    $null = Save-StandShot 'popup-sent-back'
+
     # Closing the owner terminal is stronger than merely exiting its Pi: both
     # paneless children must survive the Core parent process ending.
     $null = Core-Rpc 'terminal.kill' @{terminal=$created.address}
