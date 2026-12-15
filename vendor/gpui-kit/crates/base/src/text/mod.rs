@@ -1,3 +1,4 @@
+mod block_actions;
 #[cfg(test)]
 mod block_surface_tests;
 mod document;
@@ -21,6 +22,7 @@ mod style;
 mod text_view;
 mod utils;
 
+pub use block_actions::*;
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 pub use inline_element::*;
 pub use markdown_ext::*;

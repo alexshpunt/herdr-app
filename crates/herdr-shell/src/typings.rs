@@ -2551,6 +2551,22 @@ const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested 
     release(): boolean;
   }
   export const TextViewScrollHandle: { new: () => TextViewScrollHandle };
+  /** Measurements are in logical pixels at App zoom 1. */
+  export interface TextBlockMeasurement { height: number; overflow: boolean }
+  export type TextBlock =
+    | { id: string; kind: "code"; language: string | null; source: string }
+    | { id: string; kind: "table"; headers: string[]; rows: string[][]; markdown: string; /** UTF-8 byte offsets into the Markdown source. */ span: { start: number; end: number } | null };
+  export type TextBlockLayout = TextBlock & { measurement: TextBlockMeasurement };
+  export type TextBlockAction = TextBlock & { slot: "below" | "topRight"; measurement: TextBlockMeasurement | null };
+  /** Retain one handle per Markdown document and release it when the view is discarded. */
+  export interface TextViewBlockActionsHandle {
+    /** Recalculates overflow for measured blocks without reparsing Markdown. */
+    setOverflowHeight(height: number): void;
+    release(): boolean;
+  }
+  export const TextViewBlockActionsHandle: { new: (options: {
+    rowHeight: number; overflowHeight: number; visibility?: "hover" | "always";
+  }) => TextViewBlockActionsHandle };
   /** Font values in logical pixels (DIP) at App zoom 1. */
   export interface NativeFontRole {
     family: string;
@@ -2598,6 +2614,11 @@ const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested 
     max_lines(count: number): this;
     /** Override the keyboard focus outline color; defaults to the kit theme ring. */
     focus_ring_color(color: Color): this;
+    /** Reserve and render per-block action slots. Render may return null for an empty slot. */
+    block_actions(handle: TextViewBlockActionsHandle, options: {
+      render: (block: TextBlockAction, cx: Context) => NativeElement | null;
+      onLayout: (block: TextBlockLayout, cx: Context) => void;
+    }): this;
     /** Attach a retained handle for programmatic scrolling. */
     scroll_handle(handle: TextViewScrollHandle): this;
     /**

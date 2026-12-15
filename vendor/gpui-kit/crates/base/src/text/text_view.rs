@@ -291,6 +291,7 @@ pub struct TextView {
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     background_code_block_highlighting: bool,
     table_actions: Option<Arc<TableActionsFn>>,
+    block_actions: Option<super::BlockActionsHandle>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_hook: Option<Arc<LinkFn>>,
     link_tooltip: Option<Arc<LinkTooltipFn>>,
@@ -423,6 +424,7 @@ impl TextView {
             code_block_highlighter: None,
             background_code_block_highlighting: false,
             table_actions: None,
+            block_actions: None,
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
@@ -458,6 +460,7 @@ impl TextView {
             code_block_highlighter: None,
             background_code_block_highlighting: false,
             table_actions: None,
+            block_actions: None,
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
@@ -493,6 +496,7 @@ impl TextView {
             code_block_highlighter: None,
             background_code_block_highlighting: false,
             table_actions: None,
+            block_actions: None,
             link_click_handler: None,
             link_hook: None,
             link_tooltip: None,
@@ -646,6 +650,12 @@ impl TextView {
     /// Ignored when [`Self::scrollable`] is set.
     pub fn max_lines(mut self, max_lines: usize) -> Self {
         self.max_lines = Some(max_lines);
+        self
+    }
+
+    /// Enables per-block actions for Markdown code blocks and tables.
+    pub fn block_actions(mut self, actions: super::BlockActionsHandle) -> Self {
+        self.block_actions = Some(actions);
         self
     }
 
@@ -1113,6 +1123,7 @@ impl Element for TextView {
             state.code_block_highlighter = code_block_highlighter;
             state.background_code_block_highlighting = self.background_code_block_highlighting;
             state.table_actions = self.table_actions.clone();
+            state.block_actions = self.block_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
             state.link_hook = self.link_hook.clone();
             state.link_tooltip = self.link_tooltip.clone();

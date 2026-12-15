@@ -335,6 +335,9 @@ struct Behavior {
     text_max_lines: Option<usize>,
     text_focus_ring_color: Option<gpui::Hsla>,
     text_view_scroll_handle: Option<crate::entities::EntityHandle>,
+    text_block_actions_handle: Option<crate::entities::EntityHandle>,
+    block_actions_render: Option<CallbackId>,
+    block_actions_layout: Option<CallbackId>,
     /// HERDR: `raw_html(false)` keeps a TextView's Markdown HTML as text.
     raw_html: Option<bool>,
     /// Render code as static themed text instead of the default Markdown code style.
@@ -1394,6 +1397,31 @@ fn materialize_text_view(
         .and_then(|handle| runtime.entities().text_view_scroll(handle))
     {
         view = view.scroll_handle(&handle);
+    }
+    if let (Some(handle), Some(render), Some(layout)) = (
+        behavior.text_block_actions_handle.and_then(|id| runtime.entities().text_block_actions(id)),
+        behavior.block_actions_render,
+        behavior.block_actions_layout,
+    ) {
+        let render = crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), render);
+        let layout = crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), layout);
+        handle.set_callbacks(
+            move |block, slot, measurement, window, cx| {
+                let slot = match slot {
+                    gpui_base::text::BlockActionSlot::Below => "below",
+                    gpui_base::text::BlockActionSlot::TopRight => "topRight",
+                };
+                let mut payload = block_action_value(block, measurement);
+                if let crate::HostValue::Object(fields) = &mut payload {
+                    fields.push(("slot".into(), crate::HostValue::Str(slot.into())));
+                }
+                render.render(payload, window, cx).unwrap_or_else(|| div().into_any_element())
+            },
+            move |block, measurement, window, cx| {
+                layout.emit(block_action_value(block, Some(measurement)), window, cx);
+            },
+        );
+        view = view.block_actions(handle);
     }
     if let Some(raw_html) = behavior.raw_html {
         view = view.markdown_raw_html(raw_html);
@@ -3556,6 +3584,8 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_click" => behavior.on_click = Some(*id),
                 "on_link_click" => behavior.on_link_click = Some(*id),
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
+                "block_actions_render" => behavior.block_actions_render = Some(*id),
+                "block_actions_layout" => behavior.block_actions_layout = Some(*id),
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
                 "on_window_mouse_up_left" => {
@@ -4477,6 +4507,14 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 _ => None,
             };
         }
+        "block_actions_handle" => {
+            behavior.text_block_actions_handle = match args.first() {
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
+                    Some(*handle as crate::entities::EntityHandle)
+                }
+                _ => None,
+            };
+        }
         "scroll_handle" => {
             behavior.text_view_scroll_handle = match args.first() {
                 Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
@@ -4913,6 +4951,35 @@ fn utf16_range_to_bytes(text: &str, range: std::ops::Range<usize>) -> Option<std
         units += ch.len_utf16();
     }
     (units >= range.end).then(|| start.unwrap_or(text.len())..text.len())
+}
+
+fn block_action_value(block: &gpui_base::text::BlockData, measurement: Option<gpui_base::text::BlockMeasurement>) -> crate::HostValue {
+    use crate::HostValue::{Array, Bool, Null, Number, Object, Str};
+    use gpui_base::text::{BlockContent, BlockKind};
+    let kind = match block.id.kind { BlockKind::Code => "code", BlockKind::Table => "table" };
+    let mut fields = vec![
+        ("id".into(), Str(format!("{}:{}", kind, block.id.source_start))),
+        ("kind".into(), Str(kind.into())),
+    ];
+    match &block.content {
+        BlockContent::Code { language, source } => {
+            fields.push(("language".into(), language.as_ref().map_or(Null, |v| Str(v.to_string()))));
+            fields.push(("source".into(), Str(source.to_string())));
+        }
+        BlockContent::Table(table) => {
+            fields.push(("headers".into(), Array(table.headers.iter().cloned().map(Str).collect())));
+            fields.push(("rows".into(), Array(table.rows.iter().map(|row| Array(row.iter().cloned().map(Str).collect())).collect())));
+            fields.push(("markdown".into(), Str(table.markdown.clone())));
+            fields.push(("span".into(), table.span.as_ref().map_or(Null, |span| Object(vec![
+                ("start".into(), Number(span.start as f64)), ("end".into(), Number(span.end as f64)),
+            ]))));
+        }
+    }
+    fields.push(("measurement".into(), measurement.map_or(Null, |m| Object(vec![
+        ("height".into(), Number(crate::value::script_px(m.height, crate::value::pixel_scale()))),
+        ("overflow".into(), Bool(m.overflow)),
+    ]))));
+    Object(fields)
 }
 
 /// HERDR: what `on_selection_change` hands a script.

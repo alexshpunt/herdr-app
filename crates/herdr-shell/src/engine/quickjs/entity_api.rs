@@ -1354,6 +1354,53 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }),
     )?;
 
+    let create_text_block_actions = runtime.clone();
+    globals.set(
+        "__text_block_actions_new",
+        Func::from(move |ctx: Ctx<'_>, row_height: f32, overflow_height: f32, visibility: String| -> JsResult<EntityHandle> {
+            refuse_creation_in_render(&ctx, "TextViewBlockActionsHandle.new()")?;
+            if !row_height.is_finite() || row_height < 0.0 || !overflow_height.is_finite() || overflow_height < 0.0 {
+                return Err(Exception::throw_type(&ctx, "block action heights must be finite and nonnegative"));
+            }
+            let visibility = match visibility.as_str() {
+                "hover" => gpui_base::text::BlockActionsVisibility::Hover,
+                "always" => gpui_base::text::BlockActionsVisibility::Always,
+                _ => return Err(Exception::throw_type(&ctx, "block action visibility must be hover or always")),
+            };
+            alive(&ctx, &create_text_block_actions)?.entities().create_text_block_actions(
+                crate::value::scaled_px(row_height), crate::value::scaled_px(overflow_height), visibility,
+                scope::current_application_generation(),
+            ).map_err(|_| entity_limit_reached(&ctx))
+        }),
+    )?;
+    let validate_text_block_actions = runtime.clone();
+    globals.set("__text_block_actions_validate", Func::from(move |ctx: Ctx<'_>, id: EntityHandle| -> JsResult<()> {
+        if alive(&ctx, &validate_text_block_actions)?.entities().text_block_actions(id).is_none() {
+            return Err(Exception::throw_type(&ctx, "block_actions expects a live TextViewBlockActionsHandle"));
+        }
+        Ok(())
+    }))?;
+    let set_text_block_overflow = runtime.clone();
+    globals.set("__text_block_actions_set_overflow", Func::from(move |ctx: Ctx<'_>, id: EntityHandle, height: f32| -> JsResult<()> {
+        refuse_mutation_in_render(&ctx, "TextViewBlockActionsHandle.setOverflowHeight()")?;
+        if !height.is_finite() || height < 0.0 {
+            return Err(Exception::throw_type(&ctx, "overflow height must be finite and nonnegative"));
+        }
+        let handle = alive(&ctx, &set_text_block_overflow)?.entities().text_block_actions(id)
+            .ok_or_else(|| Exception::throw_type(&ctx, "this TextView block actions handle has been released"))?;
+        scope::with_current(|window, cx| {
+            let height = crate::value::scaled_px(height);
+            // Recalculation can call back into JS. Defer it until the event
+            // handler that invoked this method has released the QuickJS borrow.
+            window.defer(cx, move |window, cx| handle.set_overflow_height(height, window, cx));
+        })
+        .ok_or_else(|| needs_call(&ctx, "TextViewBlockActionsHandle.setOverflowHeight()"))
+    }))?;
+    let discard_text_block_actions = runtime.clone();
+    globals.set("__text_block_actions_release", Func::from(move |id: EntityHandle| {
+        discard_text_block_actions.upgrade().is_some_and(|runtime| runtime.entities().release(id))
+    }))?;
+
     let create_text_view_scroll = runtime.clone();
     globals.set(
         "__text_view_scroll_new",

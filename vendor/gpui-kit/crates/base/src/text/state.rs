@@ -138,6 +138,7 @@ pub struct TextViewState {
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) background_code_block_highlighting: bool,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
+    pub(super) block_actions: Option<super::BlockActionsHandle>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     // HERDR: only views with a selection handler build reports.
@@ -303,6 +304,7 @@ impl TextViewState {
             code_block_highlighter: None,
             background_code_block_highlighting,
             table_actions: None,
+            block_actions: None,
             link_click_handler: None,
             reports_selection: false,
             selection_report_pending: false,
@@ -417,6 +419,9 @@ impl TextViewState {
         {
             self.push_str(delta, cx);
             return;
+        }
+        if let Some(actions) = &self.block_actions {
+            actions.clear_measurements();
         }
         self.stream_fade.note_replace();
 
@@ -702,6 +707,9 @@ impl TextViewState {
                 // rather than consuming its fade with the earlier chunk.
                 if parsed_update.revision < self.revision {
                     self.stream_fade.note_extend(content.document.source.len());
+                }
+                if let Some(actions) = &self.block_actions {
+                    actions.retain_document(&content.document.blocks);
                 }
                 self.parsed_content = content;
                 self.parsed_error = None;
@@ -1382,6 +1390,7 @@ impl Render for TextViewState {
                 .background_code_block_highlighting
                 .then(|| cx.weak_entity()),
             table_actions: self.table_actions.clone(),
+            block_actions: self.block_actions.clone(),
             link_click_handler: self.link_click_handler.clone(),
             link_hook: self.link_hook.clone(),
             task_toggle_handler: self.task_toggle_handler.clone(),
