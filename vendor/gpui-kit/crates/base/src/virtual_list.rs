@@ -1090,8 +1090,16 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
+        let wheel = |cx: &mut gpui::VisualTestContext, dy| {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: point(px(10.), px(10.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), dy)),
+                ..Default::default()
+            });
+        };
+
         // The list is already at the top: an outward gesture is not movement.
-        cx.simulate_scroll(point(px(10.), px(10.)), point(px(0.), px(20.)));
+        wheel(cx, px(20.));
         assert!(events.borrow().is_empty());
 
         for target in 0..3 {
@@ -1100,7 +1108,7 @@ mod tests {
                 1 => handle.scroll_to_bottom(),
                 _ => handle.scroll_to_offset(250.),
             }
-            cx.simulate_scroll(point(px(10.), px(10.)), point(px(0.), px(-20.)));
+            wheel(cx, px(-20.));
             let offset = handle.offset();
             assert_eq!(events.borrow().last(), Some(&offset));
             cx.update(|window, cx| window.draw(cx).clear(cx));
