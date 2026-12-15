@@ -2227,6 +2227,26 @@ mod tests {
     }
 
     #[test]
+    fn paneless_parent_is_forwarded_with_independent_lifetime() {
+        for (on, parent) in [(None, None), (None, Some("t1")), (Some("peer"), Some("t2"))] {
+            let (core, frames) = fixture_core(json!({"features": []}));
+            let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t3"})));
+            let relaunch = Relaunch { parent: parent.map(str::to_owned), ..Relaunch::default() };
+            core.run_agent(vec!["pi".into()], None, json!({}), on, None, json!({}), &relaunch).unwrap();
+            let params = &peer.join().unwrap()[0];
+            if let Some(parent) = parent {
+                assert_eq!(params["parent"], parent);
+                assert_eq!(params["outlive_parent"], true);
+                assert_eq!(params["die_with_parent"], false);
+            } else {
+                assert!(params.get("parent").is_none());
+                assert!(params.get("outlive_parent").is_none());
+                assert!(params.get("die_with_parent").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn a_headless_agent_start_sets_the_variable_in_its_environment_and_in_its_recovery_record() {
         let relaunch = Relaunch { command: Some(vec!["node".into(), "pi.js".into(), "--herdr-workflow-recovery".into()]), headless: true, ..Relaunch::default() };
         for (on, exit_shell) in [(None, None), (Some("peer"), None), (None, Some(vec!["/bin/zsh".into(), "-li".into()]))] {

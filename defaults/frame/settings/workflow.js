@@ -400,11 +400,11 @@ export class WorkflowSettings {
         .child(this.button(t, "wf-add", "Add role", this.config && !this.loading && !this.busy ? (_e, cx) => this.edit(null, cx) : null)))
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model, thinking level and system prompt to use for different kinds of work. Roles are shared by all machines."))
       .child(this.card(t, [v_flex().w_full().gap(uiSize(8)).px(uiSize(16)).py(uiSize(12))
-        .child(div().text_size(uiText.body).text_color(t.foreground).child("New helpers"))
+        .child(div().text_size(uiText.body).text_color(t.foreground).child("Helpers open"))
         .child(this.caption(t, "Choose where new helpers appear across the App. Running helpers stay where they are."))
         .child(h_flex().w_full().gap(uiSize(8)).children([
-          { id: "popup", name: "Popup" },
-          { id: "space", name: "Space" },
+          { id: "popup", name: "In a popup" },
+          { id: "space", name: "In their own space" },
         ].map((option, index) => {
           const selected = (this.settings.person.agents?.helpers ?? "popup") === option.id;
           return Radio.new(`wf-helpers-${option.id}`).flex().flex_1().items_center().gap(uiSize(6))
