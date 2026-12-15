@@ -17,6 +17,12 @@ export function bindPlacement(snapshot, terminal, pid, session) {
       }
     }
   }
+  const route = terminal.labels?.['herdr.app'];
+  for (const entry of snapshot.paneless ?? []) {
+    if (route && entry.route === route && (entry.terminal === terminal.address || entry.terminal?.endsWith(`/${terminal.address}`))) {
+      matches.push({ pid, session, terminal: entry.terminal, machine: entry.machine ?? null });
+    }
+  }
   if (matches.length !== 1) throw new Error('This Pi has no unambiguous stable placement in the running Herdr App');
   return matches[0];
 }
@@ -145,7 +151,11 @@ export class Orchestrator {
         if (receipt.attempts.length === 0 && error?.code === 'HERDR_NOT_SUBMITTED' && error.effect === 'not-applied') unsubmittedPrimary = error;
         throw error;
       }
-      for (const field of ['terminal', 'tab', 'space']) nonempty(target[field], `launch result ${field}`);
+      nonempty(target?.terminal, 'launch result terminal');
+      // A paneless helper has only a terminal; a pane placement must have both.
+      if (target.tab !== undefined || target.space !== undefined) {
+        for (const field of ['tab', 'space']) nonempty(target[field], `launch result ${field}`);
+      }
       receipt = { ...receipt, ...target, outcome: 'pending', detail: 'Waiting for the first successful assistant response', attempts: [...receipt.attempts, { model: chosen, thinking, ...target }] };
       await this.save(file, receipt);
       update({ ...receipt });

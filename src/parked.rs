@@ -826,8 +826,8 @@ fn blocking_nodes(tree: &Value) -> Vec<Value> {
 }
 
 /// Close the caller's own idle helper for good and keep a bookmark of it.
-pub fn park(ctx: &Context, caller: &Caller, args: &Value, placement: Option<&Value>) -> Res<Value> {
-    park_with(ctx, caller, args, placement, &mut |_| false)
+pub fn park(ctx: &Context, caller: &Caller, args: &Value, placement: Option<&Value>, placement_current: &dyn Fn() -> bool) -> Res<Value> {
+    park_with(ctx, caller, args, placement, placement_current, &mut |_| false)
 }
 
 /// `park` with a hook after each durable step; a hook that returns true stops there, as a crash would.
@@ -836,6 +836,7 @@ pub fn park_with(
     caller: &Caller,
     args: &Value,
     placement: Option<&Value>,
+    placement_current: &dyn Fn() -> bool,
     hook: &mut dyn FnMut(Step) -> bool,
 ) -> Res<Value> {
     let (address, pid, session, revision) = valid_park_args(args)?;
@@ -847,6 +848,7 @@ pub fn park_with(
         session,
         revision,
         placement,
+        placement_current,
         hook,
     )
 }
@@ -868,6 +870,7 @@ pub(crate) fn park_selection(
         &selection.target.session,
         selection.revision,
         placement,
+        placement_current,
         &mut |_| false,
     )
 }
@@ -1082,6 +1085,7 @@ fn park_impl(
     session: &str,
     revision: u64,
     placement: Option<&Value>,
+    placement_current: &dyn Fn() -> bool,
     hook: &mut dyn FnMut(Step) -> bool,
 ) -> Res<Value> {
     let (owner_terminal, owner_session) = authority.owner();
@@ -1162,7 +1166,9 @@ fn park_impl(
 
     let relation = check_ownership(ctx.core, &authority, address, &record, revision)?;
 
-    if agents::require_dedicated(placement).is_err() {
+    // A paneless helper has no tab to protect; any existing tab must be dedicated.
+    let paneless = placement.is_none();
+    if !paneless && agents::require_dedicated(placement).is_err() {
         return Err(refuse(
             "HERDR_PARK_SPLIT_TAB",
             "The agent's tab holds other panes; only an agent in its own tab can be parked.",
@@ -1262,6 +1268,7 @@ fn park_impl(
         let mut item = json!({
             "id": new, "name": unique_name(doc, &agent_name), "state": "closing", "relation": relation, "parkedAt": now,
             "headless": crate::helper_relations::is_headless(&record),
+            "userFocus": record["labels"]["herdr.helper-user-focus"] == "true",
             "parkedBy": if authority.is_user() { json!({"user":true}) } else { json!({"terminal":owner_terminal,"session":owner_session}) },
             "child": {
                 "session": session, "sessionFile": file, "folder": folder, "machine": machine.unwrap_or_default(),
@@ -1367,24 +1374,31 @@ fn park_impl(
         drop_item(ctx.core, &name, &id)?;
         return Err(failure);
     }
-    let closed = agents::request(
-        ctx.core,
-        "agent.remove",
-        &json!({"terminal": address, "pid": pid, "session": session}),
-        placement,
-        None,
-        if authority.is_user() {
-            agents::ClosedBy::User
-        } else {
-            agents::ClosedBy::Agent {
-                terminal: owner_terminal,
-                session: owner_session,
+    let args = json!({"terminal": address, "pid": pid, "session": session});
+    let closed_by = if authority.is_user() {
+        agents::ClosedBy::User
+    } else {
+        agents::ClosedBy::Agent { terminal: owner_terminal, session: owner_session }
+    };
+    let placement_changed = std::cell::Cell::new(false);
+    let closed = if paneless {
+        agents::remove_parked(ctx.core, &args, closed_by, || {
+            if placement_current() {
+                Ok(())
+            } else {
+                placement_changed.set(true);
+                Err("The agent's placement changed; try again.".into())
             }
-        },
-        &Value::Null,
-    );
+        })
+    } else {
+        agents::request(ctx.core, "agent.remove", &args, placement, None, closed_by, &Value::Null)
+    };
     drop(gate);
     let removal = match closed {
+        Err(_) if placement_changed.get() => {
+            drop_item(ctx.core, &name, &id)?;
+            return Err(refuse("HERDR_PARK_SPLIT_TAB", "The agent's placement changed; try again.", Value::Null));
+        }
         Ok(removal) => removal,
         Err(message) => {
             // Still running: the park never happened. Otherwise reconciliation settles it.
@@ -1746,6 +1760,8 @@ pub struct Prepared {
     pub relation: String,
     /// The bookmark was headless, or its restorer is: the restored agent is headless too.
     pub headless: bool,
+    /// The original subagent explicitly requested access to the user.
+    pub user_focus: bool,
     /// A GUI helper's direct RPC transport is independent of its access policy.
     pub gui_v2_transport: bool,
     pub task: String,
@@ -2043,6 +2059,7 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
                     .get(caller.terminal)
                     .is_some_and(crate::helper_relations::is_headless)
             }),
+        user_focus: item["userFocus"] == true,
         gui_v2_transport: caller.is_some_and(|caller| {
             ctx.live.get(caller.terminal).is_some_and(crate::helper_relations::uses_gui_v2)
         }),
@@ -2089,6 +2106,9 @@ pub fn launch_owner(prepared: &Prepared) -> Option<Value> {
     }
     if prepared.gui_v2_transport {
         owner["guiV2Transport"] = json!(true);
+    }
+    if prepared.user_focus && !prepared.headless {
+        owner["userFocus"] = json!(true);
     }
     if let Some(env) = &prepared.recovery_env {
         owner["restoreEnv"] = json!(env);
@@ -2187,11 +2207,17 @@ pub fn finish_restore(
     } else {
         launched
     };
-    Ok(json!({
-        "outcome": "restored", "terminal": terminal, "space": placement["space"], "tab": placement["tab"],
+    let mut reply = json!({
+        "outcome": "restored", "terminal": terminal,
         "name": prepared.name, "bookmark": prepared.id, "session": prepared.session,
         "sessionFile": prepared.session_file, "relation": prepared.relation, "confirmed": confirmed,
-    }))
+    });
+    for key in ["space", "tab"] {
+        if let Some(value) = placement.get(key).filter(|value| !value.is_null()) {
+            reply[key] = value.clone();
+        }
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

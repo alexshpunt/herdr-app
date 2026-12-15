@@ -306,6 +306,7 @@ impl World {
             caller,
             &args,
             Some(&json!({"tab": "tb1", "dedicated": true, "space": "sp1", "name": "worker"})),
+            &|| true,
             hook,
         )
     }
@@ -539,9 +540,29 @@ fn park_refuses_a_split_tab() {
         runtime: &runtime,
     };
     let split = json!({"tab": "tb1", "dedicated": false});
-    let refused = park(&ctx, &OWNER, &args(), Some(&split)).unwrap_err();
+    let refused = park(&ctx, &OWNER, &args(), Some(&split), &|| true).unwrap_err();
     assert_eq!(refused.code, "HERDR_PARK_SPLIT_TAB");
     assert!(world.state.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn park_accepts_paneless_helpers_and_rechecks_placement() {
+    for headless in [false, true] {
+        let world = world();
+        world.edit("t5", |record| record["labels"]["herdr.headless"] = json!(headless.to_string()));
+        let live = world.live();
+        let runtime = |_: Option<&str>| Ok(vec!["node".to_owned(), "/p/pi.js".to_owned()]);
+        let ctx = Context { core: &world.core, live: &live, runtime: &runtime };
+        let split = json!({"tab":"tb1", "dedicated":false});
+        assert_eq!(park(&ctx, &OWNER, &args(), Some(&split), &|| true).unwrap_err().code, "HERDR_PARK_SPLIT_TAB");
+        assert_eq!(park(&ctx, &OWNER, &args(), None, &|| false).unwrap_err().code, "HERDR_PARK_SPLIT_TAB");
+        assert!(world.state.lock().unwrap().killed.is_empty());
+        assert!(world.items("owner-s").is_empty());
+        let reply = park(&ctx, &OWNER, &args(), None, &|| true).unwrap();
+        assert_eq!(reply["outcome"], "parked");
+        assert_eq!(world.state.lock().unwrap().killed, ["t5"]);
+        assert_eq!(world.items("owner-s")[0]["headless"], headless);
+    }
 }
 
 #[test]
@@ -1212,6 +1233,18 @@ fn user_restore_retry_returns_the_recorded_launch_without_starting_again() {
         finish_restore(&world.core, &same, &json!({}), Duration::ZERO).unwrap(),
         first
     );
+}
+
+#[test]
+fn paneless_restore_receipt_omits_placement_on_retry() {
+    let (world, id) = parked_world();
+    let input = json!({"id": id, "requestId": "paneless-restore"});
+    let prepared = restore(&world, None, input.clone()).unwrap();
+    let first = finish_restore(&world.core, &prepared, &json!({"terminal":"t9"}), Duration::ZERO).unwrap();
+    assert!(first.get("space").is_none());
+    assert!(first.get("tab").is_none());
+    let same = restore(&world, None, input).unwrap();
+    assert_eq!(finish_restore(&world.core, &same, &json!({}), Duration::ZERO).unwrap(), first);
 }
 
 #[test]

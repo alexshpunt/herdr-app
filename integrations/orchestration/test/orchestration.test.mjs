@@ -33,6 +33,34 @@ test('a verified caller still needs an unambiguous live App placement', () => {
   assert.throws(() => bindPlacement(snapshot, { ...terminal, state: 'finished' }, 12, 's'), /not live/);
   assert.throws(() => bindPlacement({ spaces: [...snapshot.spaces, ...snapshot.spaces] }, terminal, 12, 's'), /unambiguous/);
 });
+test('a paneless caller requires a unique matching terminal and App route', () => {
+  const terminal = { address: 't1', state: 'live', labels: { 'herdr.app': 'route-a' } };
+  const entry = { terminal: 'm/t1', route: 'route-a', machine: 'm' };
+  const snapshot = { spaces: [], paneless: [entry] };
+  assert.deepEqual(bindPlacement(snapshot, terminal, 12, 's'), { pid: 12, session: 's', terminal: 'm/t1', machine: 'm' });
+  assert.throws(() => bindPlacement({ ...snapshot, paneless: [{ ...entry, route: 'route-b' }] }, terminal, 12, 's'), /unambiguous/);
+  assert.throws(() => bindPlacement({ ...snapshot, paneless: [entry, entry] }, terminal, 12, 's'), /unambiguous/);
+  assert.throws(() => bindPlacement(snapshot, { ...terminal, labels: {} }, 12, 's'), /unambiguous/);
+  assert.throws(() => bindPlacement(snapshot, { ...terminal, address: 't2' }, 12, 's'), /unambiguous/);
+});
+test('paneless launch receipts support startup observation and fallback', () => fixture(async root => {
+  const api = client([record('failed'), record('failed'), record('started')]);
+  let next = 1;
+  api.launch = async args => { api.calls.push(['launch', args]); return { terminal: `m/t${++next}` }; };
+  const result = await new Orchestrator(api, root, { pollMs: 0 }).create(input, undefined, undefined, { depth: 1 });
+  assert.equal(result.outcome, 'started');
+  assert.equal(result.terminal, 'm/t3');
+  assert.equal(result.retainedPrimary.terminal, 'm/t2');
+  assert.deepEqual(api.calls.filter(([kind]) => kind === 'launch').map(([, args]) => args.space), [undefined, undefined]);
+  assert.equal((await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 })).reused, true);
+}));
+test('partial pane launch receipts remain unconfirmed', () => fixture(async root => {
+  const api = client();
+  api.launch = async () => ({ terminal: 'm/t2', tab: 'm/tb2' });
+  const result = await new Orchestrator(api, root).create(input);
+  assert.equal(result.outcome, 'unknown');
+  assert.match(result.detail, /launch result space/);
+}));
 test('first successful response is a permanent startup boundary', () => {
   assert.equal(startupOutcome({ state: 'live', startup: 'started', status: 'error' }), 'started');
   assert.equal(startupOutcome({ state: 'live', startup: 'failed' }), 'model-failed');

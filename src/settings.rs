@@ -440,14 +440,29 @@ pub struct Person {
 pub struct AgentSettings {
     #[serde(skip_serializing_if = "is_true")]
     pub headless: bool,
+    #[serde(skip_serializing_if = "HelperPlacement::is_popup")]
+    pub helpers: HelperPlacement,
 }
 
 impl Default for AgentSettings {
-    fn default() -> Self { Self { headless: true } }
+    fn default() -> Self { Self { headless: true, helpers: HelperPlacement::Popup } }
 }
 
 impl AgentSettings {
     fn is_default(&self) -> bool { *self == Self::default() }
+}
+
+/// Where newly started helpers appear in the App.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HelperPlacement {
+    #[default]
+    Popup,
+    Space,
+}
+
+impl HelperPlacement {
+    fn is_popup(&self) -> bool { *self == Self::Popup }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1573,6 +1588,27 @@ mod tests {
     }
 
     #[test]
+    fn helper_placement_defaults_to_popup_and_round_trips_independently() {
+        let compose = |person: &Person| Settings::compose(person, &crate::layout::Look::default(), true);
+        for input in ["{}", r#"{"agents":{}}"#, r#"{"agents":{"helpers":"popup"}}"#] {
+            let person: Person = serde_json::from_str(input).unwrap();
+            assert_eq!(compose(&person).agents.helpers, HelperPlacement::Popup);
+        }
+        for headless in [true, false] {
+            for (value, expected) in [("popup", HelperPlacement::Popup), ("space", HelperPlacement::Space)] {
+                let person: Person = serde_json::from_value(serde_json::json!({
+                    "agents": { "headless": headless, "helpers": value }
+                })).unwrap();
+                let restored: Person = serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
+                let agents = compose(&restored).agents;
+                assert_eq!(agents.helpers, expected);
+                assert_eq!(agents.headless, headless);
+            }
+        }
+        assert!(serde_json::from_str::<Person>(r#"{"agents":{"helpers":"other"}}"#).is_err());
+    }
+
+    #[test]
     fn integration_switches_default_on_and_round_trip_independently() {
         let defaults: Person = serde_json::from_str("{}").unwrap();
         assert!(defaults.workflow_enabled && defaults.usage_enabled);
@@ -1591,7 +1627,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), fonts: serde_json::from_value(serde_json::json!({"font":"", "font_size":14, "font_weight":400, "font_weight_bold":700, "ui_font":"", "ui_font_size":13, "terminal_line_height":1, "terminal_cell_width":1, "typography":{"chat":{"size":12}}})).unwrap(), telemetry: false, agents: AgentSettings { headless: false }, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), fonts: serde_json::from_value(serde_json::json!({"font":"", "font_size":14, "font_weight":400, "font_weight_bold":700, "ui_font":"", "ui_font_size":13, "terminal_line_height":1, "terminal_cell_width":1, "typography":{"chat":{"size":12}}})).unwrap(), telemetry: false, agents: AgentSettings { headless: false, helpers: HelperPlacement::Space }, workflow_enabled: false, usage_enabled: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
