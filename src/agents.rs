@@ -943,9 +943,8 @@ fn remove(
     closed_by: ClosedBy<'_>,
 ) -> Result<Value, String> {
     let finished = record["state"] == "finished";
-    // A vanished placement is confirmation only for the matching finished Pi.
-    // Never end a live or sleeping terminal without a dedicated tab.
-    if !finished || placement.is_some() {
+    // An unplaced agent has no tab to close; placed agents must own their tab.
+    if placement.is_some() {
         require_dedicated(placement)?;
     }
     let exit = if finished {
@@ -1620,23 +1619,63 @@ mod tests {
     }
 
     #[test]
-    fn remove_does_not_kill_an_unplaced_live_or_asleep_pi() {
+    fn remove_ends_an_unplaced_live_or_asleep_pi_without_closing_a_tab() {
         let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
         for state in ["live", "asleep"] {
             let mut pi = record();
             pi["state"] = json!(state);
             let (calls, seen) = std::sync::mpsc::channel();
             let core = crate::hc::test_rpc(move |rpc| {
-                calls.send(rpc["method"].clone()).unwrap();
-                if rpc["method"] == "terminal.get" {
-                    Ok(pi.clone())
-                } else {
-                    Err(json!({"message":"unexpected mutating RPC"}))
+                let method = rpc["method"].as_str().unwrap();
+                calls.send((method.to_owned(), rpc["params"]["terminal"].clone())).unwrap();
+                match method {
+                    "terminal.get" => Ok(pi.clone()),
+                    "terminal.label" => Ok(Value::Null),
+                    "terminal.kill" => Ok(json!({"state":"finished","reason":"killed"})),
+                    _ => Err(json!({"message":"unexpected RPC"})),
                 }
             });
-            assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_err());
-            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [json!("terminal.get")]);
+            let split = json!({"tab":"shared","dedicated":false});
+            assert!(request(&core, "agent.remove", &identity, Some(&split), None, ClosedBy::User, &Value::Null).is_err());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [("terminal.get".into(), json!("remote/t1"))]);
+            let result = request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).unwrap();
+            assert_eq!(result["outcome"], "removed");
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [
+                ("terminal.get".into(), json!("remote/t1")),
+                ("terminal.label".into(), json!("remote/t1")),
+                ("terminal.kill".into(), json!("remote/t1")),
+            ]);
+            assert_eq!(removal_tab(None, None, false).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn a_kept_then_parked_agent_can_be_removed_without_closing_other_tabs() {
+        use crate::model::{Model, Tab};
+
+        let mut model = Model::default();
+        model.add_space("sp1", "work", "/work", Tab::new("owner", "owner", "owner-pane", "remote/t2"));
+        model.add_tab("sp1", Tab::new("helper", "helper", "helper-pane", "remote/t1"));
+        assert_eq!(placement(&model, "remote/t1").unwrap()["dedicated"], true);
+
+        model.remove_pane("helper-pane");
+        assert!(placement(&model, "remote/t1").is_none());
+        let owner = placement(&model, "remote/t2").unwrap();
+        let core = crate::hc::test_rpc(|rpc| match rpc["method"].as_str().unwrap() {
+            "terminal.get" => Ok(record()),
+            "terminal.label" => Ok(Value::Null),
+            "terminal.kill" => {
+                assert_eq!(rpc["params"]["terminal"], "remote/t1");
+                Ok(json!({"state":"finished","reason":"killed"}))
+            }
+            _ => Err(json!({"message":"unexpected RPC"})),
+        });
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let place = placement(&model, "remote/t1");
+        let result = request(&core, "agent.remove", &identity, place.as_ref(), None, ClosedBy::User, &Value::Null).unwrap();
+        assert_eq!(result["outcome"], "removed");
+        assert_eq!(removal_tab(place.as_ref(), place.as_ref(), false).unwrap(), None);
+        assert_eq!(placement(&model, "remote/t2"), Some(owner));
     }
 
     #[test]
