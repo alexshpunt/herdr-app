@@ -19,6 +19,7 @@ import {
   AnsiRows,
   TextView,
   TextViewScrollHandle,
+  TextViewBlockActionsHandle,
   Tabs,
   Tab,
   Progress,
@@ -266,6 +267,7 @@ export default class KitchenSink extends View {
     this.scrollHandle = ScrollHandle.new();
     this.vListHandle = VirtualListScrollHandle.new();
     this.textViewHandle = TextViewScrollHandle.new();
+    this.blockActions = TextViewBlockActionsHandle.new({ rowHeight: 20, overflowHeight: 200 });
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
     this.scrollHandle.scroll_to_item(0);
@@ -616,6 +618,7 @@ export default class KitchenSink extends View {
     this.scrollHandle.release();
     this.vListHandle.release();
     this.textViewHandle.release();
+    this.blockActions.release();
     this.dock.release();
     this.keyFocus.release();
     this.altFocus.release();
@@ -1014,6 +1017,10 @@ export default class KitchenSink extends View {
               .focus_ring_color("#3569ff")
               .w(200)
               .scroll_handle(this.textViewHandle)
+              .block_actions(this.blockActions, {
+                render: (block) => block.slot === "below" ? div().child(block.kind) : null,
+                onLayout: (_block, _cx) => {},
+              })
               .raw_html(false)
               .static_code(true, 12)
               .unified_typography(true)
@@ -1028,6 +1035,7 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           .child(Button.new("ks-md-scroll").on_click(() => this.textViewHandle.scroll("end")).child("End"))
+          .child(Button.new("ks-md-overflow").on_click(() => this.blockActions.setOverflowHeight(400)).child("Resize"))
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false).max_lines(2))
           .child(
             h_flex().gap(4).children([
