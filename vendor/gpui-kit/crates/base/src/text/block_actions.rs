@@ -67,6 +67,7 @@ type ChangeFn = dyn Fn(&BlockData, BlockMeasurement, &mut Window, &mut App) + Se
 
 struct Measured {
     data: BlockData,
+    width: Pixels,
     measurement: BlockMeasurement,
 }
 struct Measurements {
@@ -212,18 +213,20 @@ impl BlockActionsHandle {
     pub(crate) fn measure(
         &self,
         data: BlockData,
-        height: Pixels,
+        size: gpui::Size<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
         let measurement = {
             let mut state = self.measurements.lock().expect("block measurements lock");
             let measurement = BlockMeasurement {
-                height,
-                overflow: height > state.threshold,
+                height: size.height,
+                overflow: size.height > state.threshold,
             };
             if state.blocks.get(&data.id).is_some_and(|previous| {
-                previous.data == data && previous.measurement == measurement
+                previous.data == data
+                    && previous.width == size.width
+                    && previous.measurement == measurement
             }) {
                 return;
             }
@@ -231,6 +234,7 @@ impl BlockActionsHandle {
                 data.id,
                 Measured {
                     data: data.clone(),
+                    width: size.width,
                     measurement,
                 },
             );
@@ -287,6 +291,7 @@ mod tests {
                                 source: "x".into(),
                             },
                         },
+                        width: px(300.),
                         measurement: BlockMeasurement {
                             height: px(20.),
                             overflow: false,
@@ -307,10 +312,11 @@ mod tests {
     fn blocks_report_changes_and_threshold_updates_without_reparsing(cx: &mut TestAppContext) {
         struct Root {
             handle: BlockActionsHandle,
+            width: Pixels,
         }
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(300.)).child(
+                div().w(self.width).child(
                     TextView::markdown("blocks", "```rust\nlet a = 1;\n```\n\n| A |\n|---|\n| B |")
                         .block_actions(self.handle.clone()),
                 )
@@ -326,9 +332,12 @@ mod tests {
             |_, _, _, _, _| div().into_any_element(),
             move |data, measurement, _, _| sink.lock().unwrap().push((data.clone(), measurement)),
         );
-        let (_, cx) = cx.add_window_view({
+        let (root, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| Root { handle }
+            move |_, _| Root {
+                handle,
+                width: px(300.),
+            }
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -347,9 +356,29 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert_eq!(changes.lock().unwrap().len(), 2);
+        root.update(cx, |root, cx| {
+            root.width = px(400.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        {
+            let resized = changes.lock().unwrap();
+            assert_eq!(resized.len(), 4);
+            for (data, measurement) in &initial {
+                assert!(
+                    resized[2..]
+                        .iter()
+                        .any(|(resized_data, resized_measurement)| {
+                            resized_data.id == data.id && resized_measurement == measurement
+                        })
+                );
+            }
+        }
         cx.update(|window, cx| handle.set_overflow_height(px(10000.), window, cx));
         let changes = changes.lock().unwrap();
-        assert_eq!(changes.len(), 4);
-        assert!(changes[2..].iter().all(|(_, size)| !size.overflow));
+        assert_eq!(changes.len(), 6);
+        assert!(changes[4..].iter().all(|(_, size)| !size.overflow));
     }
 }

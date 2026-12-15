@@ -3685,12 +3685,7 @@ fn render_block_actions(
                         .w_full()
                         .child(body)
                         .on_prepaint(move |bounds, window, cx| {
-                            measured_handle.measure(
-                                measured_data.clone(),
-                                bounds.size.height,
-                                window,
-                                cx,
-                            );
+                            measured_handle.measure(measured_data.clone(), bounds.size, window, cx);
                         }),
                 )
                 .children(top.map(|top| {
