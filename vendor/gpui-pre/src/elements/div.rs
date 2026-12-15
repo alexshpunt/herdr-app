@@ -3470,6 +3470,7 @@ impl Interactivity {
         let listeners = mem::take(&mut self.scroll_listeners);
         if scroll.is_some() || !listeners.is_empty() {
             let ongoing_scroll = self.ongoing_scroll.clone();
+            let tracked_scroll_handle = self.tracked_scroll_handle.clone();
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
@@ -3535,6 +3536,10 @@ impl Interactivity {
                         *offset = next;
                         cx.notify(current_view);
                     }
+                }
+
+                if scrolled && let Some(handle) = &tracked_scroll_handle {
+                    handle.notify_user_scroll(window, cx);
                 }
 
                 // Preserve local on_scroll callbacks and the offset they observe
@@ -4404,6 +4409,15 @@ impl ScrollAnchor {
     }
 }
 
+#[derive(Clone)]
+struct UserScrollCallback(Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>);
+
+impl std::fmt::Debug for UserScrollCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UserScrollCallback")
+    }
+}
+
 #[derive(Default, Debug)]
 struct ScrollHandleState {
     offset: Rc<RefCell<Point<Pixels>>>,
@@ -4414,6 +4428,7 @@ struct ScrollHandleState {
     scroll_to_bottom: bool,
     overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
+    user_scroll_callback: Option<UserScrollCallback>,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -4445,6 +4460,25 @@ impl ScrollHandle {
     /// Construct a new scroll handle.
     pub fn new() -> Self {
         Self(Rc::default())
+    }
+
+    /// Replace the callback invoked after user input changes the offset.
+    /// Programmatic changes and input that cannot move the viewport do not invoke it.
+    pub fn on_user_scroll(&self, callback: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) {
+        self.0.borrow_mut().user_scroll_callback = Some(UserScrollCallback(Rc::new(callback)));
+    }
+
+    /// Remove the user scroll callback.
+    pub fn clear_user_scroll(&self) {
+        self.0.borrow_mut().user_scroll_callback = None;
+    }
+
+    /// Notify the callback after a user-initiated offset change.
+    pub fn notify_user_scroll(&self, window: &mut Window, cx: &mut App) {
+        let callback = self.0.borrow().user_scroll_callback.clone();
+        if let Some(callback) = callback {
+            (callback.0)(self.offset(), window, cx);
+        }
     }
 
     /// Get the current scroll offset.

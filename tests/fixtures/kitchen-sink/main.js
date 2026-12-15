@@ -270,6 +270,7 @@ export default class KitchenSink extends View {
     this.blockActions = TextViewBlockActionsHandle.new({ rowHeight: 20, overflowHeight: 200 });
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
+    this.vListHandle.cancel_pending_scroll();
     this.scrollHandle.scroll_to_item(0);
 
     // Retained input states
@@ -1270,6 +1271,7 @@ export default class KitchenSink extends View {
               },
             )
               .track_scroll(this.vListHandle)
+              .on_user_scroll((_offset, _cx) => {})
               .w(100)
               .h(60),
           )

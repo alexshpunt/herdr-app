@@ -488,6 +488,7 @@ struct Behavior {
     on_resize: Option<CallbackId>,
     on_size_change: Option<CallbackId>,
     on_scroll_change: Option<CallbackId>,
+    on_user_scroll: Option<CallbackId>,
     /// Reports which item of a `VirtualList` was clicked.
     ///
     /// This list-level handler receives the key captured with the row.
@@ -3629,6 +3630,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_resize" => behavior.on_resize = Some(*id),
                 "on_size_change" => behavior.on_size_change = Some(*id),
                 "on_scroll_change" => behavior.on_scroll_change = Some(*id),
+                "on_user_scroll" => behavior.on_user_scroll = Some(*id),
                 "on_change" => behavior.on_change = Some(*id),
                 "token" => behavior.token = Some(*id),
                 "on_token_click" => behavior.on_token_click = Some(*id),
