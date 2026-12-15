@@ -1388,8 +1388,13 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }
         let handle = alive(&ctx, &set_text_block_overflow)?.entities().text_block_actions(id)
             .ok_or_else(|| Exception::throw_type(&ctx, "this TextView block actions handle has been released"))?;
-        scope::with_current(|window, cx| handle.set_overflow_height(crate::value::scaled_px(height), window, cx))
-            .ok_or_else(|| needs_call(&ctx, "TextViewBlockActionsHandle.setOverflowHeight()"))
+        scope::with_current(|window, cx| {
+            let height = crate::value::scaled_px(height);
+            // Recalculation can call back into JS. Defer it until the event
+            // handler that invoked this method has released the QuickJS borrow.
+            window.defer(cx, move |window, cx| handle.set_overflow_height(height, window, cx));
+        })
+        .ok_or_else(|| needs_call(&ctx, "TextViewBlockActionsHandle.setOverflowHeight()"))
     }))?;
     let discard_text_block_actions = runtime.clone();
     globals.set("__text_block_actions_release", Func::from(move |id: EntityHandle| {
