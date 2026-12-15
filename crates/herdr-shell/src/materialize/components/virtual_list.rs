@@ -403,6 +403,16 @@ pub(in crate::materialize) fn virtual_list(
 
     let identity = ElementId::Name(SharedString::from(spec.id().to_owned()));
     let scroll = scroll_position(runtime, &behavior, &identity, window, cx);
+    let keyboard_focus = behavior.on_user_scroll.map(|_| {
+        window
+            .use_keyed_state(
+                (identity.clone(), "virtual-list-keyboard-focus"),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone()
+    });
     let host = window.use_keyed_state((identity.clone(), "virtual-list"), cx, |_, _| VirtualItems);
     let cache = window
         .use_keyed_state((identity.clone(), "virtual-list-ranges"), cx, |_, _| {
@@ -508,6 +518,9 @@ pub(in crate::materialize) fn virtual_list(
         })
     })
     .track_scroll(&scroll);
+    if let Some(focus) = keyboard_focus.as_ref() {
+        list = list.keyboard_scroll(focus);
+    }
 
     if let Some(index) = behavior.item_to_measure_index {
         list = list.with_item_to_measure_index(index);
@@ -560,6 +573,23 @@ fn scroll_position(
     });
 
     scroll.set_scroll_offset_scale(crate::value::pixel_scale());
+    if let Some(callback) = behavior.on_user_scroll {
+        let weak = Rc::downgrade(runtime);
+        let scale = crate::value::pixel_scale();
+        scroll.on_user_scroll(move |offset, window, cx| {
+            if let Some(runtime) = weak.upgrade() {
+                let px = |value| crate::value::script_px(value, scale);
+                runtime.dispatch_user_scroll(
+                    callback,
+                    [(-px(offset.x)).max(0.), (-px(offset.y)).max(0.)],
+                    window,
+                    cx,
+                );
+            }
+        });
+    } else {
+        scroll.clear_user_scroll();
+    }
 
     shared_scroll_position(identity, window, cx).update(cx, |shared, _| {
         *shared = SharedScroll::Handle(scroll.base_handle().clone())

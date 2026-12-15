@@ -374,6 +374,9 @@ export default class extends View {
       if (e.key === "a") { this.sizes[0] = 50; this.rows.scroll_to_offset(235); }
       if (e.key === "b") { this.rows.scroll_to_offset(Number.MAX_VALUE); }
       if (e.key === "c") { this.rows.scroll_to_bottom(); this.rows.scroll_to_offset(25); }
+      if (e.key === "d") { this.rows.scroll_to_bottom(); this.rows.cancel_pending_scroll(); }
+      if (e.key === "e") { this.rows.scroll_to_item(40); this.rows.cancel_pending_scroll(); }
+      if (e.key === "f") { this.rows.scroll_to_offset(700); this.rows.cancel_pending_scroll(); }
       if (e.key === "r") note(this.rows.offset().y);
       cx.notify();
     }).child(div().w(40).h(100).child(v_virtual_list("rows", 50, this.sizes, i => String(i),
@@ -407,6 +410,77 @@ export default class extends View {
     assert_eq!(notes.borrow().last(), Some(&930.));
     read("c"); read("r");
     assert_eq!(notes.borrow().last(), Some(&25.));
+    for key in ["d", "e", "f"] {
+        read(key); read("r");
+        assert_eq!(notes.borrow().last(), Some(&25.));
+    }
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn virtual_list_user_scroll_cancels_pending_target_before_prepaint(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { note } from "fixture";
+export default class extends View {
+  init(_, cx) {
+    this.rows = VirtualListScrollHandle.new();
+    this.rows.scroll_to_offset(200);
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  render() {
+    return div().size_full().track_focus(this.focus).on_key_down((e, cx) => {
+      if (e.key === "q") this.rows.scroll_to_offset(700);
+      if (e.key === "r") note(2, this.rows.offset().y);
+    }).child(div().w(100).h(100).child(v_virtual_list("rows", 50, 20, i => String(i),
+      range => Array.from({ length: range.end - range.start }, (_, i) =>
+        div().h(20).w(100).child(div().id(`nested-${range.start + i}`).w(40).h(20)
+          .overflow_y_scroll().child(div().h(100)))))
+      .track_scroll(this.rows).on_user_scroll((offset, cx) => {
+        note(1, offset.y);
+        this.rows.cancel_pending_scroll();
+      })));
+  }
+}"#);
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    herdr_shell::policy::set_default(Policy::new().with_host_module(
+        HostModule::new("fixture").function("note", move |a| {
+            calls.borrow_mut().push((a.number(0)?, a.number(1)?));
+            Ok(HostValue::Null)
+        })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    for _ in 0..3 {
+        visual.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        visual.run_until_parked();
+    }
+    assert!(notes.borrow().is_empty(), "programmatic scrolling is not user input");
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: gpui::point(gpui::px(10.), gpui::px(10.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-10.))),
+        ..Default::default()
+    });
+    assert!(notes.borrow().is_empty(), "a nested scroll must not report list movement");
+    visual.simulate_keystrokes("q");
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: gpui::point(gpui::px(70.), gpui::px(10.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(30.))),
+        ..Default::default()
+    });
+    let event_offset = notes.borrow().last().copied().expect("callback runs during input");
+    assert_eq!(event_offset.0, 1.);
+    assert!(event_offset.1 < 200.);
+    visual.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("r");
+    assert_eq!(notes.borrow().last(), Some(&(2., event_offset.1)), "cancelled target must not pull back");
     visual.update(|window, _| window.remove_window());
     visual.run_until_parked();
 }
