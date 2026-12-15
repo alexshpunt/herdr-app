@@ -126,7 +126,7 @@ Close a pane and end its terminal.
 
 ## `app.open`
 
-Open a mod as an app in a tab of its own (title: its name; default: the app's label) and show it. It is opened for the agent the pane of `for` works for (a terminal: an address, or the id on its machine with space naming its space there; default: the focused pane): that agent's own terminal, else the agent the pane's tab was opened for, else the agent focused last in that tab. Its tab goes after the agent's tab and its earlier tabs and closes with the agent; without an agent it goes after the selected tab. app: which of the mod's mod.json `app` registrations it is. props get `app` (the registration), `origin` (the agent) and `project` (the agent's Git work tree or folder) unless given. An open app is shown again instead, its running copy given the props from nextLink(): with reuse "agent" (the default, or the registration's `reuse`) the one opened for that agent, "project" the one for that agent on the same project, "none" never, and no later open shows one opened so (its props get `reuse: "none"`). Returns space, tab, pane and reused.
+Open a mod as an app in a tab of its own (title: its name; default: the app's label) and show it. focus false opens or updates it in the background without changing the selection or keyboard focus. It is opened for the agent the pane of `for` works for (a terminal: an address, or the id on its machine with space naming its space there; default: the focused pane): that agent's own terminal, else the agent the pane's tab was opened for, else the agent focused last in that tab. Its tab goes after the agent's tab and its earlier tabs and closes with the agent; without an agent it goes after the selected tab. app: which of the mod's mod.json `app` registrations it is. props get `app` (the registration), `origin` (the agent) and `project` (the agent's Git work tree or folder) unless given. An open app is shown again instead, its running copy given the props from nextLink(): with reuse "agent" (the default, or the registration's `reuse`) the one opened for that agent, "project" the one for that agent on the same project, "none" never, and no later open shows one opened so (its props get `reuse: "none"`). Returns space, tab, pane and reused.
 
 | Argument | Required |
 |---|---|
@@ -137,6 +137,7 @@ Open a mod as an app in a tab of its own (title: its name; default: the app's la
 | `for` | no |
 | `space` | no |
 | `reuse` | no |
+| `focus` | no |
 
 ## `app.beside`
 
