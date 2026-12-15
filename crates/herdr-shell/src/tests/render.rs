@@ -554,9 +554,11 @@ export default class BlockActions extends View {
     assert!(tree(&mut context).contains("true:true:no"));
     let bounds = context.update(|window, _| {
         let background: gpui::Background = gpui::rgb(0x123456).into();
-        window.painted_quads().iter().find(|quad| quad.background == background).map(|quad| quad.bounds)
+        window.painted_quads().iter().find(|quad| quad.background == background).map(|quad| {
+            point(px(quad.bounds.origin.x.0 / window.scale_factor() + 5.), px(quad.bounds.origin.y.0 / window.scale_factor() + 5.))
+        })
     }).expect("code action was painted");
-    context.simulate_click(point(bounds.origin.x + px(5.), bounds.origin.y + px(5.)), Modifiers::default());
+    context.simulate_click(bounds, Modifiers::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
     assert!(tree(&mut context).contains("hello()"), "the nested QuickJS click handler ran");
