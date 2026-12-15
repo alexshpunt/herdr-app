@@ -156,7 +156,12 @@ function Invoke-Scenario {
     $null = Wait-For 'peek open' { @((Get-AppStatus).overlays) -contains 'layout' } 10
     $null = Save-StandShot 'peek-popup'
     Send-StandKeys 'escape' 300
-    $null = Wait-For 'peek closed by Escape' { @((Get-AppStatus).overlays) -notcontains 'layout' } 10
+    Check 'escape-stays-with-terminal' (@((Get-AppStatus).overlays) -contains 'layout')
+    # The existing peek bar has no accessibility nodes; close is at the right
+    # edge of the 80%-wide dialog header.
+    $client = (Invoke-AppDo 'ui.tree' @{}).client
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=($client.width * 0.9 - 24); y=($client.height * 0.1 + 17); settle_ms=450}
+    $null = Wait-For 'peek closed by close button' { @((Get-AppStatus).overlays) -notcontains 'layout' } 10
     Check 'popup-survives-peek-close' ((Record $popup.terminal).state -ceq 'live')
 
     $null = Stop-StandApp
