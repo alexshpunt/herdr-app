@@ -715,14 +715,19 @@ impl Model {
         }
     }
 
-    /// `alert` for one terminal: only ours ring. A sub-agent reports to its
-    /// parent; a terminal in none of the spaces (another machine's, another
-    /// app's) isn't the person's business here.
-    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        if sub_agent || self.pane_of(addr).is_none() {
-            return None;
-        }
-        Self::alert(prev, new, looking)
+    /// Whether this terminal can notify the person in this window. Orchestration
+    /// helpers may be paneless or have a Core parent; ordinary child terminals
+    /// and terminals outside the window remain quiet.
+    pub fn notifies(&self, addr: &str, record: &serde_json::Value) -> bool {
+        let labels = &record["labels"];
+        let helper = ["herdr.relation", "herdr.helper-owner"].iter()
+            .any(|key| labels[*key].as_str().is_some_and(|s| !s.is_empty()));
+        let child = record["parent"].as_str().is_some_and(|s| !s.is_empty());
+        labels["herdr.headless"] != "true" && (helper || (!child && self.pane_of(addr).is_some()))
+    }
+
+    pub fn alert_for(&self, addr: &str, record: &serde_json::Value, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
+        self.notifies(addr, record).then(|| Self::alert(prev, new, looking)).flatten()
     }
 
     /// Marks what the person is looking at as seen.
@@ -994,15 +999,33 @@ mod tests {
     }
 
     #[test]
-    fn only_our_own_agents_alert() {
+    fn notifications_follow_interaction_capability_and_ownership() {
         let m = model_with_one();
-        // In a space: it rings.
-        assert_eq!(m.alert_for("t1", false, Some("working"), Some("done"), false), Some(Alert::Done));
-        // Another machine's, or another app's, in none of the spaces: quiet.
-        assert_eq!(m.alert_for("vps/t7", false, Some("working"), Some("done"), false), None);
-        assert_eq!(m.alert_for("t9", false, Some("working"), Some("blocked"), false), None);
-        // A sub-agent reports to its parent, not to the person.
-        assert_eq!(m.alert_for("t1", true, Some("working"), Some("blocked"), false), None);
+        let helper = |relation: &str, headless: bool, parent: bool| serde_json::json!({
+            "parent": if parent { "t1" } else { "" },
+            "labels": {"herdr.relation": relation, "herdr.helper-owner": "owner", "herdr.headless": if headless { "true" } else { "" }}
+        });
+        let cases = [
+            ("user tab", "t1", serde_json::json!({}), true),
+            ("user agent", "t1", serde_json::json!({}), true),
+            ("conductor replica", "t1", helper("replica", false, false), true),
+            ("replica of replica", "t1", helper("replica", false, false), true),
+            ("manager", "t1", helper("subagent", false, false), true),
+            ("manager replica", "t1", helper("replica", false, false), true),
+            ("executor", "t1", helper("subagent", true, false), false),
+            ("executor replica", "t1", helper("replica", true, false), false),
+            ("executor subagent", "t1", helper("subagent", true, false), false),
+            ("restored headless helper", "t1", helper("subagent", true, false), false),
+            ("paneless replica", "popup", helper("replica", false, true), true),
+            ("paneless headless helper", "popup", helper("replica", true, true), false),
+            ("unrelated child", "t1", serde_json::json!({"parent":"t0"}), false),
+            ("unowned terminal", "elsewhere", serde_json::json!({}), false),
+        ];
+        for (name, addr, record, expected) in cases {
+            assert_eq!(m.notifies(addr, &record), expected, "{name}");
+            assert_eq!(m.alert_for(addr, &record, Some("working"), Some("blocked"), false), expected.then_some(Alert::Blocked), "{name}");
+            assert_eq!(m.alert_for(addr, &record, Some("working"), Some("done"), false), expected.then_some(Alert::Done), "{name}");
+        }
     }
 
     #[test]
