@@ -46,17 +46,17 @@ function Get-SelectedTab { $script:targets.owner.tab }
 function World { Invoke-App @('ls') | ConvertFrom-Json }
 function Record([string]$terminal) { Core-Rpc 'terminal.get' @{terminal=$terminal} }
 
-function Invoke-BridgeCase([string]$id, [string]$name, $arguments) {
+function Invoke-BridgeCase([string]$caseId, [string]$name, $arguments) {
     $dir = "$wslRoot/profile/popup-helper-cases"
-    Write-WslFixtureFile "$dir/$id.json" (@{name=$name; args=$arguments} | ConvertTo-Json -Depth 30 -Compress)
-    $null = Invoke-AppDo 'ui.key' @{text="/fixture-bridge $id"; settle_ms=100}
+    Write-WslFixtureFile "$dir/$caseId.json" (@{name=$name; args=$arguments} | ConvertTo-Json -Depth 30 -Compress)
+    $null = Invoke-AppDo 'ui.key' @{text="/fixture-bridge $caseId"; settle_ms=100}
     Send-StandKeys 'enter' 200
-    $result = Wait-For "bridge case $id" {
-        try { (Invoke-RealPiGuest @('/bin/cat',"$dir/$id.result.json")) | ConvertFrom-Json } catch { $null }
+    $result = Wait-For "bridge case $caseId" {
+        try { (Invoke-RealPiGuest @('/bin/cat',"$dir/$caseId.result.json")) | ConvertFrom-Json } catch { $null }
     } 150
-    Save-Json "$id-receipt.json" $result
-    if ($result.error) { throw "Bridge case $id failed: $($result.error)" }
-    if (!$result.value.terminal) { throw "Bridge case $id did not return a terminal" }
+    Save-Json "$caseId-receipt.json" $result
+    if ($result.error) { throw "Bridge case $caseId failed: $($result.error)" }
+    if (!$result.value.terminal) { throw "Bridge case $caseId did not return a terminal" }
     # Fixture cleanup refuses untagged terminals. Tag only the terminal returned
     # by this run's request, including a failed startup retained by the App.
     $null = Core-Rpc 'terminal.label' @{terminal=$result.value.terminal; labels=@{$fixtureTag=$Id}}
