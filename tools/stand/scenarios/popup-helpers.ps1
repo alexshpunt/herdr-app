@@ -151,6 +151,16 @@ function Invoke-Scenario {
     Assert-Space 'ask-user' $ask
     Check 'ask-user-does-not-focus' ((Get-AppStatus).tab -ceq $initial.tab)
 
+    # Opening another helper replaces the first peek instead of stacking it.
+    $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
+    $null = Wait-For 'first helper peek' { @((Get-AppStatus).overlays) -contains 'layout' } 10
+    $null = Invoke-AppDo 'terminal.peek' @{terminal=$replica.terminal}
+    $null = Wait-For 'replacement helper peek' { @((Get-AppStatus).overlays | Where-Object { $_ -ceq 'layout' }).Count -eq 1 } 10
+    $null = Save-StandShot 'popup-replacement-peek'
+    $client = (Invoke-AppDo 'ui.tree' @{}).client
+    $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=($client.width * 0.9 - 24); y=($client.height * 0.1 + 17); settle_ms=450}
+    $null = Wait-For 'replacement peek closed' { @((Get-AppStatus).overlays) -notcontains 'layout' } 10
+
     # Park an idle paneless replica and restore it under the same owner without
     # allocating a space. The initial launch ownership revision is zero.
     $replicaRecord = Wait-For 'replica idle before park' {
