@@ -12199,6 +12199,7 @@ globalThis.paragraph = "<p>A reasoning paragraph with several words in its text.
 globalThis.html = paragraph.repeat(40);
 globalThis.sizes = new Float64Array([40, 600, 80]);
 globalThis.bodyHeights = [];
+globalThis.showBadge = false;
 export default class History extends View {
   init() { globalThis.history = VirtualListScrollHandle.new(); }
   render() {
@@ -12207,6 +12208,11 @@ export default class History extends View {
       range => Array.from({length: range.end - range.start}, (_, j) => {
         const i = range.start + j;
         if (i !== 1) return div().w_full().h(sizes[i]);
+        const header = div().h(20);
+        if (showBadge) header.child(div().child("streaming"));
+        const card = v_flex().w_full().child(div().id("body-row-1").w_full()
+          .on_size_change(size => { bodyHeights.push(size.height); })
+          .child(TextView.html("thought-row-1", html).scrollable(false)));
         return v_flex().id("turn-part-row-1").w_full().flex_none()
           .on_size_change((size, cx) => {
             if (Math.abs(sizes[1] - size.height) > 0.1) {
@@ -12214,9 +12220,7 @@ export default class History extends View {
               cx.notify();
             }
           })
-          .child(div().id("body-row-1").w_full()
-            .on_size_change(size => { bodyHeights.push(size.height); })
-            .child(TextView.html("thought-row-1", html).scrollable(false)));
+          .child(header).child(card);
       }),
       {item_cache: range => Array.from({length: range.end - range.start}, (_, j) => {
         const i = range.start + j;
@@ -12252,7 +12256,7 @@ export default class History extends View {
     // Cross the background HTML parsing threshold and keep streaming. Inspect
     // every drawn frame, including the frame before the parse can finish.
     for _ in 0..3 {
-        runtime.eval_for_benchmark("html += paragraph.repeat(24)").expect("grow HTML");
+        runtime.eval_for_benchmark("html += paragraph.repeat(24); showBadge = !showBadge").expect("grow HTML");
         for _ in 0..4 {
             redraw_and_read(&mut context, &view);
             context.run_until_parked();
