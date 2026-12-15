@@ -723,6 +723,21 @@ mod tests {
         }
     }
     #[test]
+    fn old_snapshot_helper_is_admitted_and_derived_before_warning() {
+        let route = new_route();
+        let mut value = document(&route);
+        let request = &mut value["requests"]["request-1"];
+        request.as_object_mut().unwrap().remove("extensionRevision");
+        request["wire"] = json!({"do":"space.new","args":{"helper":"subagent","folder":"/repo/pkg","argv":["pi"]}});
+        let (claims, _) = claim_document(&mut value, &route, &record(), 1000).unwrap();
+        let claim = claims.into_iter().next().expect("old request is accepted");
+        let (mut wire, owner) = claim.helper_launch("t1").unwrap().unwrap();
+        crate::helper_guest::prepare(&mut wire["args"], owner["relation"].as_str(), Some("/repo"), claim.current_extension_revision()).unwrap();
+        assert!(wire["args"]["argv"].as_array().unwrap().iter().any(|arg| arg == "--herdr-guest"));
+        let result = result_with_revision_warning(&claim, json!({"terminal":"t2"}));
+        assert_eq!(result["orchestrationWarning"]["code"], "HERDR_EXTENSION_STALE");
+    }
+    #[test]
     fn only_the_narrow_app_protocol_is_accepted() {
         let route = new_route();
         let name = route["mailbox"].as_str().unwrap();
