@@ -1,0 +1,204 @@
+# LPT-2843: exercise the real orchestration bridge and App on an isolated
+# Windows Core with a WSL peer. The provider gives each helper one local reply.
+$script:SeedQuota = $false
+$script:Checks = [ordered]@{}
+
+function Check([string]$name, [bool]$condition) {
+    $script:Checks[$name] = $condition
+    Save-Json 'checks.json' $script:Checks
+    if (!$condition) { throw "Popup helper check failed: $name" }
+}
+
+function Seed-Fixture {
+    $script:realPi = Prepare-RealPi
+    $script:fixtureExtension = "$wslRoot/profile/popup-helper-driver.ts"
+    $directory = ("$wslRoot/profile/popup-helper-cases" | ConvertTo-Json -Compress)
+    # The driver only invokes the same bridge exposed to pi-agent-herdr. Files
+    # contain synthetic arguments and receipts, not user sessions or credentials.
+    $source = @"
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+const dir = $directory;
+export default function(pi) {
+  pi.registerCommand('fixture-bridge', {
+    description: 'Run one scripted Herdr bridge request',
+    async handler(id) {
+      if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Bad fixture case');
+      try {
+        const request = JSON.parse(await readFile(path.join(dir, id + '.json'), 'utf8'));
+        let bridge;
+        pi.events.emit('herdr:bridge', { provide(value) { bridge = value; } });
+        if (!bridge) throw new Error('Herdr bridge not ready');
+        const value = await bridge.command(request.name, request.args);
+        await writeFile(path.join(dir, id + '.result.json'), JSON.stringify({ value }));
+      } catch (error) {
+        await writeFile(path.join(dir, id + '.result.json'), JSON.stringify({ error: String(error) }));
+      }
+    },
+  });
+}
+"@
+    Write-WslFixtureFile $fixtureExtension $source
+}
+
+function Get-HomeShared { @{} }
+function Get-SelectedTab { $script:targets.owner.tab }
+function World { Invoke-App @('ls') | ConvertFrom-Json }
+function Record([string]$terminal) { Core-Rpc 'terminal.get' @{terminal=$terminal} }
+
+function Invoke-BridgeCase([string]$id, [string]$name, $arguments) {
+    $dir = "$wslRoot/profile/popup-helper-cases"
+    Write-WslFixtureFile "$dir/$id.json" (@{name=$name; args=$arguments} | ConvertTo-Json -Depth 30 -Compress)
+    $null = Invoke-AppDo 'ui.key' @{text="/fixture-bridge $id"; settle_ms=100}
+    Send-StandKeys 'enter' 200
+    $result = Wait-For "bridge case $id" {
+        try { (Invoke-RealPiGuest @('/bin/cat',"$dir/$id.result.json")) | ConvertFrom-Json } catch { $null }
+    } 150
+    Save-Json "$id-receipt.json" $result
+    if ($result.error) { throw "Bridge case $id failed: $($result.error)" }
+    if (!$result.value.terminal) { throw "Bridge case $id did not return a terminal" }
+    # Fixture cleanup refuses untagged terminals. Tag only the terminal returned
+    # by this run's request, including a failed startup retained by the App.
+    $null = Core-Rpc 'terminal.label' @{terminal=$result.value.terminal; labels=@{$fixtureTag=$Id}}
+    $result.value
+}
+
+function Placement([string]$terminal) {
+    $found = @()
+    foreach ($space in @((World).spaces)) {
+        foreach ($tab in @($space.tabs)) {
+            foreach ($pane in @($tab.terminals)) {
+                if ($pane.terminal -ceq $terminal) { $found += @{space=$space.id; tab=$tab.id; pane=$pane.pane} }
+            }
+        }
+    }
+    $found
+}
+
+function Assert-Paneless([string]$name, $receipt) {
+    Check "$name-terminal-only-receipt" (!$receipt.space -and !$receipt.tab)
+    $record = Record $receipt.terminal
+    Save-Json "$name-record.json" $record
+    $ownerId = $script:targets.owner.address.Split('/')[-1]
+    $parentId = ([string]$record.parent).Split('/')[-1]
+    Check "$name-parent" ($parentId -ceq $ownerId)
+    Check "$name-no-placement-labels" (!$record.labels.'herdr.space' -and !$record.labels.'herdr.tab')
+    Check "$name-no-pane" (@(Placement $receipt.terminal).Count -eq 0)
+    $null = Wait-For "$name listed as paneless" { @((World).paneless | Where-Object { $_.terminal -ceq $receipt.terminal }).Count -eq 1 } 20
+    Check "$name-live" ($record.state -ceq 'live')
+}
+
+function Assert-Space([string]$name, $receipt) {
+    Check "$name-has-placement-receipt" ([bool]$receipt.space -and [bool]$receipt.tab)
+    $placement = Wait-For "$name has a pane" {
+        $panes = @(Placement $receipt.terminal)
+        if ($panes.Count -eq 1) { $panes[0] }
+    } 25
+    Check "$name-space-matches-receipt" ($placement.space -ceq $receipt.space -and $placement.tab -ceq $receipt.tab)
+}
+
+function Invoke-Scenario {
+    Prepare-Home 'popup'
+    Save-Json 'profile/home/app-popup/workflow.json' @{version=1; profiles=@(@{
+        id='fixture'; name='Fixture'; description='Synthetic helper'; model='stand/stand-model'; thinking='off'
+    })}
+    $null = Start-FixtureApp 'popup'
+    $null = Wait-For 'WSL orchestration installation' {
+        $value = (Invoke-AppDo 'workflow.models' @{machine=$peerName}).installation
+        if ($value.state -eq 'error') { throw $value.error }
+        if ($value.state -eq 'ready') { $value }
+    } 60
+
+    $labels = @{$fixtureTag=$Id; 'fixture.slot'='owner'; 'herdr.seen'='0';
+        'herdr.space'='sp-popup-owner'; 'herdr.tab'='tb-popup-owner'; 'herdr.helper-name'='Popup owner'}
+    $created = Core-Rpc 'terminal.run' @{on=$peerName; cwd=$realPi.work; name='popup-owner'; keep=$true;
+        no_parent=$true; no_notify=$true; labels=$labels;
+        argv=@($realPi.pi,$realPi.cli,'--offline','--session',$realPi.sessionFile,'--no-builtin-tools',
+            '--no-skills','--no-prompt-templates','--provider','stand','--model',$realPi.model,
+            '--thinking','off','--extension',$fixtureExtension)}
+    $script:targets.owner = @{address=$created.address; tab="$peerName/tb-popup-owner"}
+    Save-Json 'targets.json' $script:targets
+    $null = Wait-For 'owner bridge ready' {
+        $record = Record $created.address
+        if ($record.state -ceq 'live' -and $record.labels.'herdr.pi') {
+            $pi = $record.labels.'herdr.pi' | ConvertFrom-Json
+            if ($pi.session -ceq $realPi.session -and $pi.inspect -eq 1) { $record }
+        }
+    } 60
+    Select-Fixture
+    $initial = Get-AppStatus
+    $initialSpaceCount = @((World).spaces).Count
+    $replicaSession = New-FixtureSession 'popup-replica' 'Popup replica' $realPi.work $false
+    $base = @{folder=$realPi.work; profile='fixture'; task='Complete the synthetic fixture task.'; fallbackModel=$null}
+
+    $popup = Invoke-BridgeCase 'popup' 'agent.subagent' ($base + @{requestId='stand-popup'; name='Popup subagent'})
+    Check 'popup-started' ($popup.outcome -ceq 'started')
+    Assert-Paneless 'popup' $popup
+    $replica = Invoke-BridgeCase 'replica' 'agent.replicate' @{name='Popup replica'; session=$replicaSession.path;
+        folder=$realPi.work; model='stand/stand-model'; thinking='off'; task='Complete the synthetic replica task.'}
+    Assert-Paneless 'replica' $replica
+    $afterPopup = Get-AppStatus
+    Check 'popup-keeps-selected-tab' ($afterPopup.tab -ceq $initial.tab -and $afterPopup.space -ceq $initial.space)
+    Check 'popup-creates-no-space' (@((World).spaces).Count -eq $initialSpaceCount)
+
+    $ask = Invoke-BridgeCase 'ask-user' 'agent.subagent' ($base + @{requestId='stand-ask'; name='Ask user helper'; askUser=$true})
+    Check 'ask-user-started' ($ask.outcome -ceq 'started')
+    Assert-Space 'ask-user' $ask
+    Check 'ask-user-does-not-focus' ((Get-AppStatus).tab -ceq $initial.tab)
+
+    # Inspect the existing peek directly: sidebar row behavior belongs to the
+    # separate plugins change. Capture the GUI rather than assuming a text tree
+    # can prove what the embedded chat rendered.
+    $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
+    $null = Wait-UiElement @{id='keep'} 'present' 15000
+    Save-Json 'peek-ui.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot 'peek-popup'
+    Send-StandKeys 'escape' 300
+    $null = Wait-For 'peek closed by Escape' { $null -eq (Get-UiElement @{id='keep'}) } 10
+    Check 'popup-survives-peek-close' ((Record $popup.terminal).state -ceq 'live')
+
+    $null = Stop-StandApp
+    $null = Start-FixtureApp 'popup-restart'
+    Select-Fixture
+    Assert-Paneless 'popup-after-restart' $popup
+    Check 'restart-does-not-open-peek' ($null -eq (Get-UiElement @{id='keep'}))
+    $null = Save-StandShot 'popup-after-restart'
+
+    # Switch the real Workflow setting, then launch another helper. Existing
+    # popup helpers must remain paneless after the change.
+    $null = Invoke-AppDo 'app.settings' @{section='workflow'}
+    $null = Wait-UiElement @{id='wf-helpers-popup'} 'present' 15000
+    Check 'popup-selected-by-default' ((Get-UiElement @{id='wf-helpers-popup'}).selected -eq $true)
+    $null = Save-StandShot 'workflow-popup-setting'
+    $null = Invoke-UiClick @{id='wf-helpers-space'}
+    $null = Wait-For 'space setting persisted' { (Read-Json (Join-Path $appHome 'settings.json')).agents.helpers -ceq 'space' } 10
+    $null = Save-StandShot 'workflow-space-setting'
+    Send-StandKeys 'escape' 300
+    Assert-Paneless 'popup-after-setting-switch' $popup
+    $space = Invoke-BridgeCase 'space' 'agent.subagent' ($base + @{requestId='stand-space'; name='Space subagent'})
+    Check 'space-started' ($space.outcome -ceq 'started')
+    Assert-Space 'space' $space
+    Check 'space-does-not-focus' ((Get-AppStatus).tab -ceq $initial.tab)
+
+    # The peek's Keep control should create a pane in the owner's machine and
+    # space. It is tested after the persistence checks so it does not place the
+    # original popup prematurely.
+    $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
+    $null = Wait-UiElement @{id='keep'} 'present' 15000
+    $null = Invoke-UiClick @{id='keep'}
+    $kept = Wait-For 'kept popup has a pane' {
+        $panes = @(Placement $popup.terminal)
+        if ($panes.Count -eq 1) { $panes[0] }
+    } 25
+    Check 'keep-in-owner-space' ($kept.space -ceq $initial.space)
+    Check 'keep-focuses-tab' ((Get-AppStatus).tab -ceq $kept.tab)
+    $null = Save-StandShot 'popup-kept'
+
+    # Closing the owner terminal is stronger than merely exiting its Pi: both
+    # paneless children must survive the Core parent process ending.
+    $null = Core-Rpc 'terminal.kill' @{terminal=$created.address}
+    $null = Wait-For 'owner stopped' { (Record $created.address).state -cne 'live' } 20
+    Check 'replica-outlives-owner' ((Record $replica.terminal).state -ceq 'live')
+    Check 'kept-helper-outlives-owner' ((Record $popup.terminal).state -ceq 'live')
+    Save-Json 'popup-result.json' @{result='pass'; checks=$script:Checks}
+}
