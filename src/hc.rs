@@ -1121,6 +1121,8 @@ impl Core {
             params["outlive_parent"] = json!(true);
             params["die_with_parent"] = json!(false);
         }
+        // Orchestration reports helper stops; Core must not inject a second notice into the owner.
+        if params["labels"]["herdr.helper-paneless"] == "true" { params["no_notify"] = json!(true); }
         if let Some(shell) = &relaunch.exit_shell {
             // Launch preparation can outlive a reconnect. Revalidate immediately
             // before sending; only Core can fence a peer reconnect during forwarding.
@@ -2228,12 +2230,14 @@ mod tests {
 
     #[test]
     fn paneless_parent_is_forwarded_with_independent_lifetime() {
-        for (on, parent) in [(None, None), (None, Some("t1")), (Some("peer"), Some("t2"))] {
+        for (on, parent, paneless) in [(None, None, false), (None, Some("t1"), true), (Some("peer"), Some("t2"), true), (Some("peer"), None, true)] {
             let (core, frames) = fixture_core(json!({"features": []}));
             let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t3"})));
             let relaunch = Relaunch { parent: parent.map(str::to_owned), ..Relaunch::default() };
-            core.run_agent(vec!["pi".into()], None, json!({}), on, None, json!({}), &relaunch).unwrap();
+            let labels = if paneless { json!({"herdr.helper-paneless":"true"}) } else { json!({}) };
+            core.run_agent(vec!["pi".into()], None, labels, on, None, json!({}), &relaunch).unwrap();
             let params = &peer.join().unwrap()[0];
+            if paneless { assert_eq!(params["no_notify"], true); } else { assert!(params.get("no_notify").is_none()); }
             if let Some(parent) = parent {
                 assert_eq!(params["parent"], parent);
                 assert_eq!(params["outlive_parent"], true);

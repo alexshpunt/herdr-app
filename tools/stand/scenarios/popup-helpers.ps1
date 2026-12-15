@@ -173,6 +173,13 @@ function Invoke-Scenario {
     }
     Check 'popup-replica-parked' ($parked.outcome -ceq 'parked' -and [bool]$parked.bookmark)
     $null = Save-StandShot 'popup-replica-parked'
+    # Core normally sends a child-exit message to its parent. The owner's Pi
+    # session must not receive it when a paneless helper is parked.
+    Start-Sleep -Seconds 3
+    $ownerSession = (Invoke-RealPiGuest @('/bin/cat', $realPi.sessionFile)) -join "`n"
+    $replicaId = $replica.terminal.Split('/')[-1]
+    Check 'popup-exit-does-not-notify-owner' (!$ownerSession.Contains("<hc>$replicaId "))
+    $null = Save-StandShot 'popup-owner-after-replica-exit'
     $replica = Invoke-BridgeCase 'restore-replica' 'agent.restore' @{
         id=$parked.bookmark; requestId='stand-restore-replica'
     }
