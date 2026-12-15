@@ -46,7 +46,7 @@ function Get-SelectedTab { $script:targets.owner.tab }
 function World { Invoke-App @('ls') | ConvertFrom-Json }
 function Record([string]$terminal) { Core-Rpc 'terminal.get' @{terminal=$terminal} }
 
-function Invoke-BridgeCase([string]$caseId, [string]$name, $arguments) {
+function Invoke-BridgeRaw([string]$caseId, [string]$name, $arguments) {
     $dir = "$wslRoot/profile/popup-helper-cases"
     Write-WslFixtureFile "$dir/$caseId.json" (@{name=$name; args=$arguments} | ConvertTo-Json -Depth 30 -Compress)
     $null = Invoke-AppDo 'ui.key' @{text="/fixture-bridge $caseId"; settle_ms=100}
@@ -56,11 +56,16 @@ function Invoke-BridgeCase([string]$caseId, [string]$name, $arguments) {
     } 150
     Save-Json "$caseId-receipt.json" $result
     if ($result.error) { throw "Bridge case $caseId failed: $($result.error)" }
-    if (!$result.value.terminal) { throw "Bridge case $caseId did not return a terminal" }
+    $result.value
+}
+
+function Invoke-BridgeCase([string]$caseId, [string]$name, $arguments) {
+    $value = Invoke-BridgeRaw $caseId $name $arguments
+    if (!$value.terminal) { throw "Bridge case $caseId did not return a terminal" }
     # Fixture cleanup refuses untagged terminals. Tag only the terminal returned
     # by this run's request, including a failed startup retained by the App.
-    $null = Core-Rpc 'terminal.label' @{terminal=$result.value.terminal; labels=@{$fixtureTag=$Id}}
-    $result.value
+    $null = Core-Rpc 'terminal.label' @{terminal=$value.terminal; labels=@{$fixtureTag=$Id}}
+    $value
 }
 
 function Placement([string]$terminal) {
@@ -145,6 +150,24 @@ function Invoke-Scenario {
     Check 'ask-user-started' ($ask.outcome -ceq 'started')
     Assert-Space 'ask-user' $ask
     Check 'ask-user-does-not-focus' ((Get-AppStatus).tab -ceq $initial.tab)
+
+    # Park an idle paneless replica and restore it under the same owner without
+    # allocating a space. The initial launch ownership revision is zero.
+    $replicaRecord = Wait-For 'replica idle before park' {
+        $record = Record $replica.terminal
+        if ($record.status.state -ceq 'done' -and $record.labels.'herdr.pi') { $record }
+    } 60
+    $replicaPi = $replicaRecord.labels.'herdr.pi' | ConvertFrom-Json
+    $parked = Invoke-BridgeRaw 'park-replica' 'agent.park' @{
+        terminal=$replica.terminal; pid=$replicaPi.pid; session=$replicaPi.session; revision=0
+    }
+    Check 'popup-replica-parked' ($parked.outcome -ceq 'parked' -and [bool]$parked.bookmark)
+    $null = Save-StandShot 'popup-replica-parked'
+    $replica = Invoke-BridgeCase 'restore-replica' 'agent.restore' @{
+        id=$parked.bookmark; requestId='stand-restore-replica'
+    }
+    Assert-Paneless 'restored-replica' $replica
+    $null = Save-StandShot 'popup-replica-restored'
 
     # Inspect the existing peek directly: sidebar row behavior belongs to the
     # separate plugins change. Capture the GUI rather than assuming a text tree
