@@ -179,6 +179,10 @@ enum Record {
         handle: TextViewScrollHandle,
         application: Option<Rc<ApplicationGeneration>>,
     },
+    TextBlockActions {
+        handle: gpui_base::text::BlockActionsHandle,
+        application: Option<Rc<ApplicationGeneration>>,
+    },
 }
 
 /// A plain scroll area's position and a request consumed during its next layout.
@@ -335,6 +339,7 @@ impl EntityStore {
             Record::Scroll { .. } => Some("ScrollHandle"),
             Record::VirtualScroll { .. } => Some("VirtualListScrollHandle"),
             Record::TextViewScroll { .. } => Some("TextViewScrollHandle"),
+            Record::TextBlockActions { .. } => Some("TextViewBlockActionsHandle"),
         }
     }
 
@@ -842,6 +847,29 @@ impl EntityStore {
         }
     }
 
+    pub(crate) fn create_text_block_actions(
+        &mut self,
+        row_height: gpui::Pixels,
+        overflow_height: gpui::Pixels,
+        visibility: gpui_base::text::BlockActionsVisibility,
+        application: Option<Rc<ApplicationGeneration>>,
+    ) -> Result<EntityHandle, EntityLimitError> {
+        use gpui::IntoElement as _;
+        let handle = gpui_base::text::BlockActionsHandle::new(
+            row_height, overflow_height, visibility,
+            |_, _, _, _, _| gpui::div().into_any_element(),
+            |_, _, _, _| {},
+        );
+        self.push(Record::TextBlockActions { handle, application })
+    }
+
+    pub(crate) fn text_block_actions(&self, id: EntityHandle) -> Option<gpui_base::text::BlockActionsHandle> {
+        match self.record(id) {
+            Some(Record::TextBlockActions { handle, .. }) => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn create_text_view_scroll(
         &mut self,
         application: Option<Rc<ApplicationGeneration>>,
@@ -1114,6 +1142,7 @@ impl EntityStore {
                     application: owner, ..
                 }
                 | Record::TextViewScroll { application: owner, .. }
+                | Record::TextBlockActions { application: owner, .. }
                 | Record::Dock {
                     application: owner, ..
                 } => owner,

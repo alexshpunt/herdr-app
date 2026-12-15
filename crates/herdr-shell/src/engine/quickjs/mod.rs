@@ -1315,6 +1315,7 @@ pub(crate) mod exports {
         "v_virtual_list",
         "h_virtual_list",
         "VirtualListScrollHandle",
+        "TextViewBlockActionsHandle",
         "TextViewScrollHandle",
         "ScrollHandle",
         "supports_nested_scroll_reveal",
@@ -6259,6 +6260,17 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "track_scroll", [handle.__handle]);
     return this;
   };
+  methods.block_actions = function (handle, options) {
+    if (typeof handle?.__handle !== "number") throw new TypeError("block_actions expects a TextViewBlockActionsHandle");
+    __text_block_actions_validate(handle.__handle);
+    if (typeof options?.render !== "function" || typeof options?.onLayout !== "function") {
+      throw new TypeError("block_actions requires render and onLayout callbacks");
+    }
+    __apply(this.__id, "block_actions_handle", [handle.__handle]);
+    __apply(this.__id, "block_actions_render", [options.render]);
+    __apply(this.__id, "block_actions_layout", [options.onLayout]);
+    return this;
+  };
   methods.scroll_handle = function (handle) {
     if (typeof handle?.__handle !== "number") {
       throw new TypeError("scroll_handle(handle) expects a TextViewScrollHandle");
@@ -7653,6 +7665,11 @@ globalThis.__gpui = (() => {
     uniform_list: lazyList(__uniform_list, "uniform_list", false),
     ScrollHandle: { new: () => scrollHandle(__scroll_new()) },
     VirtualListScrollHandle: { new: () => virtualScrollHandle(__virtual_scroll_new()) },
+    TextViewBlockActionsHandle: { new: (options) => {
+      if (!options) throw new TypeError("TextViewBlockActionsHandle.new requires options");
+      const handle = __text_block_actions_new(options.rowHeight, options.overflowHeight, options.visibility ?? "hover");
+      return { __handle: handle, setOverflowHeight: (height) => __text_block_actions_set_overflow(handle, height), release: () => __text_block_actions_release(handle) };
+    } },
     TextViewScrollHandle: { new: () => {
       const handle = __text_view_scroll_new();
       return { __handle: handle, scroll: (command) => __text_view_scroll(handle, String(command)), release: () => __text_view_scroll_release(handle) };
@@ -8875,6 +8892,8 @@ impl ShellRuntime {
             "on_click"
             | "on_link_click"
             | "on_selection_change"
+            | "block_actions_render"
+            | "block_actions_layout"
             | "on_resize"
             | "on_size_change"
             | "on_scroll_change"
@@ -8946,6 +8965,7 @@ impl ShellRuntime {
             | "track_focus"
             | "track_scroll"
             | "scroll_handle"
+            | "block_actions_handle"
             | "with_item_to_measure_index"
             | "content_focus_handle"
             | "key_context"
@@ -9012,6 +9032,7 @@ impl ShellRuntime {
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
                     "scroll_handle" => "scroll_handle",
+                    "block_actions_handle" => "block_actions_handle",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
@@ -11200,6 +11221,8 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_click" => "on_click",
         "on_link_click" => "on_link_click",
         "on_selection_change" => "on_selection_change",
+        "block_actions_render" => "block_actions_render",
+        "block_actions_layout" => "block_actions_layout",
         "on_mouse_move" => "on_mouse_move",
         "on_window_mouse_move" => "on_window_mouse_move",
         "on_hover" => "on_hover",

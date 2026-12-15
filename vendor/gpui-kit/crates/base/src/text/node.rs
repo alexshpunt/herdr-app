@@ -16,7 +16,7 @@ use gpui::{
 use markdown::mdast;
 
 use crate::{
-    GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
+    ElementExt, GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
     scrollable_mask::horizontal_scroll_area,
     text::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
@@ -2775,7 +2775,11 @@ impl CodeBlock {
         // the scrolled content so it holds its corner.
         let lang_label = self
             .lang()
-            .filter(|lang| !lang.is_empty() && node_cx.code_block_actions.is_none())
+            .filter(|lang| {
+                !lang.is_empty()
+                    && node_cx.code_block_actions.is_none()
+                    && node_cx.block_actions.is_none()
+            })
             .map(|lang| {
                 let family = if style.unified_typography() {
                     window.text_style().font_family
@@ -2862,16 +2866,20 @@ impl CodeBlock {
                 .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
                 .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
             );
-        let actions = node_cx.code_block_actions.clone().map(|actions| {
-            div()
-                .id("actions")
-                .absolute()
-                .top_2()
-                .right_2()
-                .bg(style.code_background())
-                .rounded(cx.theme().tokens.radius.md)
-                .child(actions(&self, window, cx))
-        });
+        let actions = node_cx
+            .code_block_actions
+            .clone()
+            .filter(|_| node_cx.block_actions.is_none())
+            .map(|actions| {
+                div()
+                    .id("actions")
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .bg(style.code_background())
+                    .rounded(cx.theme().tokens.radius.md)
+                    .child(actions(&self, window, cx))
+            });
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
@@ -2914,6 +2922,25 @@ impl CodeBlock {
             }
         };
 
+        let block = match (&node_cx.block_actions, self.span) {
+            (Some(handle), Some(span)) => render_block_actions(
+                block,
+                super::BlockData {
+                    id: super::BlockId {
+                        kind: super::BlockKind::Code,
+                        source_start: span.start,
+                    },
+                    content: super::BlockContent::Code {
+                        language: self.lang(),
+                        source: self.code(),
+                    },
+                },
+                handle,
+                window,
+                cx,
+            ),
+            _ => block,
+        };
         gapped(
             block,
             if options.is_last {
@@ -2937,6 +2964,7 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     pub(crate) background_code_highlight_owner: Option<WeakEntity<TextViewState>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
+    pub(crate) block_actions: Option<super::BlockActionsHandle>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     /// Replaces each link before it is drawn; links are kept as written when
@@ -3585,6 +3613,104 @@ impl Paragraph {
         }
         render
     }
+}
+
+pub(crate) fn block_action_ids(
+    blocks: &[BlockNode],
+    ids: &mut std::collections::HashSet<super::BlockId>,
+) {
+    for block in blocks {
+        match block {
+            BlockNode::Root { children, .. }
+            | BlockNode::Blockquote { children, .. }
+            | BlockNode::Surface { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. } => block_action_ids(children, ids),
+            BlockNode::CodeBlock(code) => {
+                if let Some(span) = code.span {
+                    ids.insert(super::BlockId {
+                        kind: super::BlockKind::Code,
+                        source_start: span.start,
+                    });
+                }
+            }
+            BlockNode::Table(table) => {
+                if let Some(span) = table.span {
+                    ids.insert(super::BlockId {
+                        kind: super::BlockKind::Table,
+                        source_start: span.start,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn render_block_actions(
+    body: AnyElement,
+    data: super::BlockData,
+    handle: &super::BlockActionsHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let kind = match data.id.kind {
+        super::BlockKind::Code => "block-actions-code",
+        super::BlockKind::Table => "block-actions-table",
+    };
+    let id: ElementId = (kind, data.id.source_start).into();
+    let hover = window.use_keyed_state(id.clone(), cx, |_, _| false);
+    let visible = handle.visibility == super::BlockActionsVisibility::Always || *hover.read(cx);
+    let top = visible.then(|| handle.render(&data, super::BlockActionSlot::TopRight, window, cx));
+    let below = visible.then(|| handle.render(&data, super::BlockActionSlot::Below, window, cx));
+    let measured_handle = handle.clone();
+    let measured_data = data.clone();
+    div()
+        .id(id)
+        .w_full()
+        .on_hover(move |entered, _, cx| {
+            hover.update(cx, |hover, cx| {
+                if *hover != *entered {
+                    *hover = *entered;
+                    cx.notify();
+                }
+            });
+        })
+        .child(
+            div()
+                .w_full()
+                .relative()
+                .child(
+                    div()
+                        .w_full()
+                        .child(body)
+                        .on_prepaint(move |bounds, window, cx| {
+                            measured_handle.measure(
+                                measured_data.clone(),
+                                bounds.size.height,
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+                .children(top.map(|top| {
+                    div()
+                        .id("top-right")
+                        .absolute()
+                        .top_2()
+                        .right_2()
+                        .child(top)
+                })),
+        )
+        .child(
+            div()
+                .id("below")
+                .w_full()
+                .h(handle.row_height)
+                .overflow_hidden()
+                .children(below),
+        )
+        .into_any_element()
 }
 
 /// The element id of a block that needs one, from `kind` and the block's
@@ -4484,6 +4610,22 @@ impl BlockNode {
                 .into_any_element()
         };
 
+        let body = match (&node_cx.block_actions, table.span) {
+            (Some(handle), Some(span)) => render_block_actions(
+                body,
+                super::BlockData {
+                    id: super::BlockId {
+                        kind: super::BlockKind::Table,
+                        source_start: span.start,
+                    },
+                    content: super::BlockContent::Table((*table.cached_table_data()).clone()),
+                },
+                handle,
+                window,
+                cx,
+            ),
+            _ => body,
+        };
         div()
             .pb(block_gap(options, style))
             .w_full()
@@ -4494,12 +4636,18 @@ impl BlockNode {
             // backgrounds of the action buttons off the table border, and the
             // id scopes the caller's element ids per table, so plain ids like
             // `"copy"` don't collide across tables (same as code blocks).
-            .children(node_cx.table_actions.clone().map(|f| {
-                div()
-                    .id(block_element_id("table-actions", table.span, options.ix))
-                    .mt_1()
-                    .child(f(&table.cached_table_data(), window, cx))
-            }))
+            .children(
+                node_cx
+                    .table_actions
+                    .clone()
+                    .filter(|_| node_cx.block_actions.is_none())
+                    .map(|f| {
+                        div()
+                            .id(block_element_id("table-actions", table.span, options.ix))
+                            .mt_1()
+                            .child(f(&table.cached_table_data(), window, cx))
+                    }),
+            )
             .into_any_element()
     }
 

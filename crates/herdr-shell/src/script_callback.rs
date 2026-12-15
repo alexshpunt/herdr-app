@@ -50,6 +50,41 @@ impl ScriptCallbackRoute {
         Self(Arc::new(RouteId(id)))
     }
 
+    pub(crate) fn render(
+        &self,
+        payload: HostValue,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<gpui::AnyElement> {
+        fn data(value: HostValue) -> crate::ComponentDataValue {
+            use crate::ComponentDataValue as D;
+            match value {
+                HostValue::Null => D::Null,
+                HostValue::Bool(v) => D::Boolean(v),
+                HostValue::Number(v) => D::Number(v),
+                HostValue::Str(v) => D::String(v),
+                HostValue::Array(v) => D::Array(v.into_iter().map(data).collect()),
+                HostValue::Object(v) => {
+                    D::Object(v.into_iter().map(|(k, v)| (k, data(v))).collect())
+                }
+            }
+        }
+        let target = ROUTES.with_borrow(|routes| {
+            routes
+                .get(&self.0.0)
+                .map(|t| (t.runtime.clone(), t.callback))
+        });
+        let (runtime, callback) = target?;
+        let runtime = runtime.upgrade()?;
+        match runtime.dispatch_inline_element_data(callback, &[data(payload)], true, window, cx) {
+            Ok(element) => element,
+            Err(error) => {
+                tracing::error!(%error, "block action renderer failed");
+                None
+            }
+        }
+    }
+
     pub(crate) fn emit(&self, payload: HostValue, window: &mut Window, cx: &mut App) {
         let target = ROUTES.with_borrow(|routes| {
             routes

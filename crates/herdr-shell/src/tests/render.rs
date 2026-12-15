@@ -521,6 +521,52 @@ fn mount_text_view_link(
 }
 
 #[gpui::test]
+fn text_view_block_actions_deliver_measurements_and_interactive_script_elements(cx: &mut TestAppContext) {
+    let source = r##"
+import { View, div } from "gpui-kit";
+import { TextView, TextViewBlockActionsHandle, v_flex } from "gpui-base";
+export default class BlockActions extends View {
+  init() {
+    this.actions = TextViewBlockActionsHandle.new({ rowHeight: 24, overflowHeight: 1, visibility: "always" });
+    this.code = "none"; this.table = "none"; this.clicked = "no";
+  }
+  render() {
+    return v_flex()
+      .child(div().id("threshold").w(100).h(24).on_click((_, cx) => {
+        this.actions.setOverflowHeight(10000); cx.notify();
+      }).child("threshold"))
+      .child(div().child(`${this.code}:${this.table}:${this.clicked}`))
+      .child(TextView.markdown("doc", "```js\nhello()\n```\n\n| A | B |\n|---|---|\n| x | y |")
+        .static_code("panel").block_actions(this.actions, {
+          render: (block) => block.kind === "code" && block.slot === "below"
+            ? div().id("copy").w(80).h(20).bg("#123456").on_click((_, cx) => { this.clicked = block.source; cx.notify(); })
+            : null,
+          onLayout: (block, cx) => {
+            this[block.kind] = String(block.measurement.overflow);
+            cx.notify();
+          },
+        }));
+  }
+}
+"##;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    let tree = |context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+    assert!(tree(&mut context).contains("true:true:no"));
+    let bounds = context.update(|window, _| {
+        let background: gpui::Background = gpui::rgb(0x123456).into();
+        window.painted_quads().iter().find(|quad| quad.background == background).map(|quad| quad.bounds)
+    }).expect("code action was painted");
+    context.simulate_click(point(bounds.origin.x + px(5.), bounds.origin.y + px(5.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(tree(&mut context).contains("hello()"), "the nested QuickJS click handler ran");
+    context.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(tree(&mut context).contains("false:false:hello()"));
+}
+
+#[gpui::test]
 fn text_view_inline_code_style_paints_only_the_chip_and_pads_in_code_em(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";
