@@ -48,6 +48,7 @@ env:
   RUST_TOOLCHAIN: 1.95.0
   # In the cache key: ghostty-sys can't tell when Zig changes.
   ZIG_VERSION: 0.16.0
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global-cache
 
 jobs:
   build:
@@ -72,6 +73,18 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Identify Ghostty source
+        id: ghostty-source
+        shell: bash
+        run: echo "revision=$(git rev-parse HEAD:vendor/ghostty)" >> "$GITHUB_OUTPUT"
+      # Keep only downloaded packages, not Zig compiler output.
+      - name: Restore Zig packages
+        id: zig-packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: zig-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ steps.ghostty-source.outputs.revision }}-${{ hashFiles('vendor/ghostty/**/build.zig.zon') }}
       - name: Restore build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -101,10 +114,20 @@ jobs:
           sum=$((GITHUB_RUN_NUMBER + GITHUB_RUN_ATTEMPT))
           release=$((sum * (sum + 1) / 2 + GITHUB_RUN_ATTEMPT + 1))
           echo "version=$base-fork.$(git rev-list --count HEAD).$release" >> "$GITHUB_OUTPUT"
+      # A restored Cargo target can otherwise skip Zig and leave a new package cache empty.
+      - name: Rebuild ghostty-sys on a Zig package cache miss
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        run: cargo clean -p ghostty-sys
       - name: Build and pack
         env:
           HERDR_FORK_VERSION: ${{ steps.version.outputs.version }}
         run: scripts/fork-package
+      - name: Save Zig packages
+        if: steps.zig-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+          key: ${{ steps.zig-packages.outputs.cache-primary-key }}
       - name: Note the sources the cache was built from
         run: scripts/ci-sources record
       - name: Save build cache
