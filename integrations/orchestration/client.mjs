@@ -274,7 +274,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
         const error = new Error(typeof result.result.error === 'string' ? result.result.error : JSON.stringify(result.result.error));
         if (result.result.code === 'HERDR_RECEIPT_REFUSED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'storage', refusedRequestId: id });
         if (result.result.code === 'HERDR_DEADLINE_BEFORE_DISPATCH' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
-        if (result.result.code === 'HERDR_EXTENSION_STALE' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
+        if (result.result.code === 'HERDR_GUEST_UNDETERMINED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
         // A park or restore the App refused changed nothing: report it as a refusal with its cause.
         if (typeof result.result.code === 'string' && result.result.code.startsWith('HERDR_PARK_') && result.result.effect === 'not-applied') {
           Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
@@ -582,7 +582,7 @@ export class AppClient {
     const prompt = input.promptRef === undefined ? [] : [`--${PROMPT_FLAG}`, input.promptRef];
     const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt, ...(input.guest === true ? ['--herdr-guest'] : [])], task: input.message, focus: false,
       // `askUser: false` asks for a headless helper. The App also marks a helper of a headless caller, whatever this says.
-      ...(input.depth ? { helper: 'subagent', ...(typeof input.askUser === 'boolean' ? { askUser: input.askUser } : {}) } : {}) };
+      ...(input.depth ? { helper: 'subagent', ...(typeof input.askUser === 'boolean' ? { askUser: input.askUser } : {}), ...(typeof input.guest === 'boolean' ? { guest: input.guest } : {}) } : {}) };
     if (input.space) {
       const result = await this.command('tab.new', { ...common, space: input.space, name: input.name });
       // A paneless helper has no tab or space, even when requested as a fallback tab.

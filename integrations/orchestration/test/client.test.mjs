@@ -297,15 +297,20 @@ test('requests retain the revision of the loaded snapshot across an App update',
     assert.equal(Object.values(args.value.requests)[0].extensionRevision, expected);
   }
 });
-test('a stale extension refusal reports that the request was not dispatched', async () => {
-  const core = fixture({ refusal: { error: 'The orchestration extension is outdated. This request was not run. Use reload_pi, then retry.', code: 'HERDR_EXTENSION_STALE', effect: 'not-applied' } });
-  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 }), error => {
+test('a stale extension warning is retained without refusing the request', async () => {
+  const warning = { code: 'HERDR_EXTENSION_STALE', message: 'Orchestration is outdated; run reload_pi.' };
+  const core = fixture({ refusal: { marker: 'origin-app', orchestrationWarning: warning } });
+  const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 });
+  assert.equal(result.marker, 'origin-app');
+  assert.deepEqual(result.orchestrationWarning, warning);
+});
+test('an indeterminate guest launch reports a safe refusal', async () => {
+  const core = fixture({ refusal: { error: 'Cannot determine guest status. Run reload_pi.', code: 'HERDR_GUEST_UNDETERMINED', effect: 'not-applied' } });
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'space.new', args: {} }, { timeout: 50, pollMs: 0 }), error => {
     assert.equal(error.code, 'HERDR_NOT_SUBMITTED');
-    assert.equal(error.refusal.code, 'HERDR_EXTENSION_STALE');
-    assert.equal(error.reason, 'refused');
+    assert.equal(error.refusal.code, 'HERDR_GUEST_UNDETERMINED');
     assert.equal(error.effect, 'not-applied');
     assert.equal(error.notDispatched, true);
-    assert.match(error.message, /reload_pi/u);
     return true;
   });
 });
@@ -510,6 +515,7 @@ test('guest subagent launches retain their marker on a new space and a fallback 
   assert.deepEqual(calls.map(([name, args]) => [name, args.argv.includes('--herdr-guest')]), [
     ['space.new', true], ['tab.new', true], ['space.new', false], ['space.new', false],
   ]);
+  assert.deepEqual(calls.map(([, args]) => args.guest), [true, true, undefined, false]);
 });
 test('a fallback requested as a tab preserves a terminal-only helper receipt', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');

@@ -6023,6 +6023,20 @@ impl AppWindow {
                             };
                             let (reply, receive) = std::sync::mpsc::channel();
                             let helper: anyhow::Result<Option<(Value, Value)>> = claim.helper_launch(&address);
+                            // Do not infer guest from the UI's cached cwd: it can
+                            // belong to an earlier process in the same terminal.
+                            let needs_caller_folder = !claim.current_extension_revision() && helper.as_ref().is_ok_and(|helper| helper.as_ref().is_some_and(|(wire, owner)| {
+                                owner["relation"] == "subagent" && wire["args"].get("guest").is_none()
+                            }));
+                            let caller_folder = if needs_caller_folder {
+                                let reader = core.clone();
+                                let source = address.clone();
+                                let pid = claim.pid();
+                                cx.background_executor().spawn(async move {
+                                    reader.terminal_get(&source, &["labels", "state", "pid", "foreground"])
+                                        .ok().and_then(|record| crate::helper_guest::caller_folder(&record, pid))
+                                }).await
+                            } else { None };
                             let mut wire = claim.wire.clone();
                             if wire["do"] == "agent.send" {
                                 wire["_agent_deadline"] = json!(claim.deadline());
@@ -6094,7 +6108,11 @@ impl AppWindow {
                                     return;
                                 }
                                 match helper {
-                                    Ok(Some((wire, mut owner))) => {
+                                    Ok(Some((mut wire, mut owner))) => {
+                                        if let Err(error) = crate::helper_guest::prepare(&mut wire["args"], owner["relation"].as_str(), caller_folder.as_deref(), claim.current_extension_revision()) {
+                                            let _ = reply.send(json!({"error":error,"code":"HERDR_GUEST_UNDETERMINED","effect":"not-applied"}));
+                                            return;
+                                        }
                                         // Headless is decided here, from the launching terminal's own label, not by the caller.
                                         let popup = helper_opens_paneless(settings::get().agents.helpers,
                                             owner["relation"].as_str().unwrap_or_default(), owner["askUser"] == true,

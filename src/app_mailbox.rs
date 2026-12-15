@@ -355,6 +355,9 @@ pub struct Claim {
     accepted: Value,
 }
 impl Claim {
+    pub fn current_extension_revision(&self) -> bool {
+        self.accepted["extensionRevision"].as_str() == Some(crate::pi_install::orchestration_revision())
+    }
     pub fn session(&self) -> &str {
         self.accepted["session"].as_str().expect("validated mailbox caller")
     }
@@ -405,15 +408,7 @@ fn claim_document(
     ready.sort_by_key(|(_, request)| request["sequence"].as_u64().unwrap_or(0));
     for (id, request) in ready.into_iter().take(take) {
         changed = true;
-        let valid = valid_request(id, request, record, now);
-        if valid && request["extensionRevision"].as_str() != Some(crate::pi_install::orchestration_revision()) {
-            request["state"] = json!("done");
-            request["result"] = json!({
-                "error":"This Pi loaded an outdated Herdr orchestration extension. This request was not run. Use reload_pi, then retry.",
-                "code":"HERDR_EXTENSION_STALE",
-                "effect":"not-applied"
-            });
-        } else if valid {
+        if valid_request(id, request, record, now) {
             request["state"] = json!("accepted");
             claims.push(Claim {
                 id: id.clone(),
@@ -623,8 +618,22 @@ fn finish_refusal(core: &Core, address: &str, route: &Value, claim: Claim, resul
     )
 }
 
+const STALE_WARNING: &str = "The orchestration extension is outdated. Run reload_pi.";
+fn result_with_revision_warning(claim: &Claim, mut result: Value) -> Value {
+    if claim.current_extension_revision() {
+        return result;
+    }
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("orchestrationWarning".into(), json!({"code":"HERDR_EXTENSION_STALE","message":STALE_WARNING}));
+        if let Some(error) = fields.get("error").and_then(Value::as_str).map(str::to_owned) {
+            fields.insert("error".into(), json!(format!("{error} {STALE_WARNING}")));
+        }
+    }
+    result
+}
 /// Complete a claim and return whether the committed snapshot has more work.
 pub fn finish(core: &Core, address: &str, route: &Value, claim: Claim, result: Value) -> anyhow::Result<bool> {
+    let result = result_with_revision_warning(&claim, result);
     publish_completion(
         || finish_receipt(core, address, &claim, &result),
         || finish_mailbox(core, address, route, &claim, &result),
@@ -689,35 +698,29 @@ mod tests {
         json!({"version":1,"epoch":route["epoch"],"requests":{"request-1":request()}})
     }
     #[test]
-    fn stale_requests_are_refused_even_after_reload_and_matching_requests_are_claimed() {
+    fn old_snapshot_requests_run_with_a_warning_even_after_reload() {
         let route = new_route();
-        let launch = json!({"do":"space.new","args":{"helper":"subagent","argv":["pi","--herdr-guest"]}});
-        for wire in [launch.clone(), json!({"do":"agent.list","args":{}})] {
-            for stale_revision in [None, Some("old-revision")] {
-                let mut value = document(&route);
-                let request = &mut value["requests"]["request-1"];
-                request["wire"] = wire.clone();
-                if let Some(revision) = stale_revision {
-                    request["extensionRevision"] = json!(revision);
-                } else {
-                    request.as_object_mut().unwrap().remove("extensionRevision");
-                }
-                // The caller label can already be the reloaded Pi's label.
-                let (claims, changed) = claim_document(&mut value, &route, &record(), 1000).unwrap();
-                assert!(changed);
-                assert!(claims.is_empty());
-                let result = &value["requests"]["request-1"]["result"];
-                assert_eq!(result["code"], "HERDR_EXTENSION_STALE");
-                assert_eq!(result["effect"], "not-applied");
-                assert!(result["error"].as_str().unwrap().contains("reload_pi"));
+        for revision in [None, Some("old-revision"), Some(crate::pi_install::orchestration_revision())] {
+            let mut value = document(&route);
+            let request = &mut value["requests"]["request-1"];
+            if let Some(revision) = revision {
+                request["extensionRevision"] = json!(revision);
+            } else {
+                request.as_object_mut().unwrap().remove("extensionRevision");
+            }
+            // The caller label may already be the reloaded Pi's label.
+            let (claims, changed) = claim_document(&mut value, &route, &record(), 1000).unwrap();
+            assert!(changed);
+            assert_eq!(claims.len(), 1);
+            let result = result_with_revision_warning(&claims[0], json!({"ok":true}));
+            assert_eq!(result["ok"], true);
+            if revision == Some(crate::pi_install::orchestration_revision()) {
+                assert!(result.get("orchestrationWarning").is_none());
+            } else {
+                assert_eq!(result["orchestrationWarning"]["code"], "HERDR_EXTENSION_STALE");
+                assert!(result["orchestrationWarning"]["message"].as_str().is_some_and(|s| !s.is_empty()));
             }
         }
-        let mut reloaded = document(&route);
-        reloaded["requests"]["request-1"]["wire"] = launch;
-        let (claims, _) = claim_document(&mut reloaded, &route, &record(), 1000).unwrap();
-        assert_eq!(claims.len(), 1);
-        let (wire, _) = claims[0].helper_launch("workstation/t1").unwrap().unwrap();
-        assert_eq!(wire["args"]["argv"][1], "--herdr-guest");
     }
     #[test]
     fn only_the_narrow_app_protocol_is_accepted() {
