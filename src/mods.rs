@@ -711,7 +711,7 @@ pub enum Request {
     /// User-facing parked-agent actions, separate from the verified agent mailbox.
     ParkedAgents { action: String, args: Value, reply: async_channel::Sender<Value> },
     /// A worker is about to close a parked selection. Only the window knows its current placement.
-    ValidateParkPlacement { address: String, generation: u64, placement: Value, reply: std::sync::mpsc::Sender<bool> },
+    ValidateParkPlacement { address: String, generation: u64, placement: Option<Value>, reply: std::sync::mpsc::Sender<bool> },
     /// A browser pane asked for a new window: a link clicked in the shown tab.
     BrowserLink { url: String, pane: Option<String> },
     /// A link resolved off the UI thread (a file on another machine), to open
@@ -1141,6 +1141,22 @@ pub fn publish_terminals(mut v: Value) -> bool {
             // This label is the App's internal request mailbox, not mod state.
             if let Some(labels) = terminal.get_mut("labels").and_then(Value::as_object_mut) {
                 labels.remove("herdr.app.request");
+            }
+            // Cross-machine helpers have no Core parent, but carry the owner's
+            // launch identity. Project it only for mods; Core lifecycle still
+            // uses the original parent. Keep it even if the owner is offline.
+            if terminal["labels"]["herdr.helper-paneless"] == "true"
+                && !terminal["parent"].as_str().is_some_and(|parent| !parent.is_empty()) {
+                let owner = terminal.pointer("/labels/herdr.helper-owner").and_then(Value::as_str)
+                    .and_then(|label| serde_json::from_str::<Value>(label).ok());
+                let parent = owner.as_ref().and_then(|owner| {
+                    let address = owner["terminal"].as_str().filter(|s| !s.is_empty())?;
+                    owner["session"].as_str().filter(|s| !s.is_empty())?;
+                    (terminal["address"].as_str() != Some(address)).then(|| address.to_owned())
+                });
+                if let Some(parent) = parent {
+                    terminal["parent"] = parent.into();
+                }
             }
             terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
         }
@@ -2997,6 +3013,33 @@ mod tests {
             assert!(rx.try_recv().is_err());
             assert!(publish_terminals(json!([{"address":"t1", "labels":{"custom":"b"}}])));
             assert!(rx.try_recv().is_ok());
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn helper_owner_supplies_only_a_missing_mod_parent() {
+        std::thread::spawn(|| {
+            let owner = json!({"terminal":"local/t1", "session":"owner-session"}).to_string();
+            let input = json!([
+                {"address":"remote/t2", "labels":{"herdr.helper-owner":owner,"herdr.helper-paneless":"true"}},
+                {"address":"remote/t3", "parent":"core/t4", "labels":{"herdr.helper-owner":owner}},
+                {"address":"remote/t5", "labels":{"herdr.helper-owner":"invalid","herdr.helper-paneless":"true"}},
+                {"address":"remote/t6", "labels":{"herdr.helper-owner":json!({"terminal":"local/t1"}).to_string(),"herdr.helper-paneless":"true"}},
+                {"address":"local/t1", "labels":{"herdr.helper-owner":owner,"herdr.helper-paneless":"true"}},
+                {"address":"remote/t7", "labels":{"herdr.helper-owner":owner}}
+            ]);
+            publish_terminals(input.clone());
+            SNAPSHOT.with_borrow(|s| {
+                assert_eq!(s.terminals[0]["parent"], "local/t1");
+                assert_eq!(s.terminals[1]["parent"], "core/t4");
+                assert!(s.terminals[2].get("parent").is_none());
+                assert!(s.terminals[3].get("parent").is_none());
+                assert!(s.terminals[4].get("parent").is_none());
+                assert!(s.terminals[5].get("parent").is_none());
+            });
+            assert!(input[0].get("parent").is_none());
+            // No owner record is required, including after a refresh.
+            assert!(!publish_terminals(input));
         }).join().unwrap();
     }
 
