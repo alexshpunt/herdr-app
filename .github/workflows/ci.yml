@@ -145,7 +145,8 @@ jobs:
             exit 1
           fi
           cat zig-negative.log
-          grep -i 'ConnectionRefused' zig-negative.log
+          # Zig reports the refused proxy connection as Unexpected on Windows.
+          grep -E 'unable to connect to server: (ConnectionRefused|Unexpected)' zig-negative.log
       # The whole target/, like release.yml: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).
