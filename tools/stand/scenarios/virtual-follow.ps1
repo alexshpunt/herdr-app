@@ -90,7 +90,7 @@ function Invoke-Scenario {
     $y = $list.center.y
     Save-Json 'wheel-target.json' @{list=$list; x=$x; y=$y}
     $before = Follow-State
-    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$x; y=$y; dy=-6; unit='lines'; settle_ms=200}
+    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$x; y=$y; dy=6; unit='lines'; settle_ms=200}
     Check-Stopped 'wheel' $before
     $before = Reset-Follow
     $null = Invoke-AppDo 'ui.pointer' @{action='click'; x=$x; y=$y; settle_ms=100}
@@ -99,9 +99,11 @@ function Invoke-Scenario {
     $before = Reset-Follow
     # The paired scrollbar overlays the list at its right edge. Start at its bottom thumb.
     $list = Get-UiElement @{id='follow-probe-list'}
-    $barX = $list.bounds.x + $list.bounds.width - 5
-    $barBottom = $list.bounds.y + $list.bounds.height - 8
+    $barX = $list.bounds.x + $list.bounds.width - 8
+    $barBottom = $list.bounds.y + $list.bounds.height - 15
     Save-Json 'scrollbar-target.json' @{list=$list; x=$barX; y=$barBottom}
+    # The scrollbar hitbox is updated on paint after the pointer enters it.
+    Move-StandPointer $barX $barBottom 150
     $null = Invoke-AppDo 'ui.pointer' @{action='drag'; x=$barX; y=$barBottom; to=@{x=$barX; y=($list.bounds.y + $list.bounds.height * 0.4)}; steps=8; settle_ms=200}
     Check-Stopped 'scrollbar' $before
     Check-PrepaintTrace
