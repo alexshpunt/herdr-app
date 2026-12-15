@@ -174,10 +174,13 @@ function Invoke-Scenario {
     # Switch the real Workflow setting, then launch another helper. Existing
     # popup helpers must remain paneless after the change.
     $null = Invoke-AppDo 'app.settings' @{section='workflow'}
-    $null = Wait-UiElement @{id='wf-helpers-popup'} 'present' 3000
-    Check 'popup-selected-by-default' ((Get-UiElement @{id='wf-helpers-popup'}).selected -eq $true)
     $null = Save-StandShot 'workflow-popup-setting'
-    $null = Invoke-UiClick @{id='wf-helpers-space'}
+    Save-Json 'workflow-ui.json' (Invoke-AppDo 'ui.tree' @{})
+    $popupOption = @{role='radio_button'; label='In a popup'}
+    $spaceOption = @{role='radio_button'; label='In their own space'}
+    $null = Wait-UiElement $popupOption 'present' 3000
+    Check 'popup-selected-by-default' ((Get-UiElement $popupOption).selected -eq $true)
+    $null = Invoke-UiClick $spaceOption
     $null = Wait-For 'space setting persisted' { (Read-Json (Join-Path $appHome 'settings.json')).agents.helpers -ceq 'space' } 10
     $null = Save-StandShot 'workflow-space-setting'
     Send-StandKeys 'escape' 300
