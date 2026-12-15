@@ -1277,7 +1277,7 @@ impl Element for TextView {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        global_id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         request_layout: &mut Self::RequestLayoutState,
@@ -1285,6 +1285,15 @@ impl Element for TextView {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let state = request_layout.state.clone();
+        static TRACE_GEOMETRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE_GEOMETRY.get_or_init(|| std::env::var_os("HERDR_TRACE_THOUGHT_GEOMETRY").is_some())
+            && self.id.to_string().contains("rpc-thought-markdown-")
+        {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut path_hash = DefaultHasher::new();
+            global_id.hash(&mut path_hash);
+            state.read(cx).trace_geometry(path_hash.finish(), bounds);
+        }
         let max_lines_active = state.read(cx).max_lines.is_some();
         if max_lines_active {
             if let Ok(mut line_spans) = state.read(cx).line_spans.lock() {
