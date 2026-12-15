@@ -107,6 +107,15 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/fallback-bash-env.sh"),
     ),
 ];
+/// Revision of the exact bundled payload, also computed by the installer.
+pub(crate) fn orchestration_revision() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static REVISION: OnceLock<String> = OnceLock::new();
+    REVISION.get_or_init(|| {
+        let payload = serde_json::to_vec(FILES).expect("bundled extension files serialize");
+        format!("{:x}", Sha256::digest(payload))
+    })
+}
 const PREFIX: &str = "herdr-pi-install:";
 const INSTALLER: &str = r###"
 const fs = require('node:fs/promises');
@@ -879,6 +888,19 @@ mod tests {
         json!({ "code": code, "stdout": base64::engine::general_purpose::STANDARD.encode(output), "stderr": "", "timed_out": false })
     }
 
+    #[test]
+    fn rust_revision_matches_the_javascript_installer() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let payload = serde_json::to_vec(FILES).unwrap();
+        let mut node = Command::new("node")
+            .args(["-e", "let s='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>process.stdout.write(require('node:crypto').createHash('sha256').update(JSON.stringify(JSON.parse(s))).digest('hex')))"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("node is required for the installer");
+        node.stdin.take().unwrap().write_all(&payload).unwrap();
+        let output = node.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(std::str::from_utf8(&output.stdout).unwrap(), orchestration_revision());
+    }
     #[test]
     fn embedded_unix_scripts_keep_lf_on_windows() {
         for (name, source) in FILES.iter().filter(|(name, _)| name.ends_with(".sh")) {

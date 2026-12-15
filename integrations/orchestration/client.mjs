@@ -8,9 +8,14 @@ import { homedir, release } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fileURLToPath } from 'node:url';
 import { RecoveryJournal, receiptName } from './recovery.mjs';
 import { PROMPT_FLAG } from './workflow-prompt.mjs';
 
+// Bind requests to this loaded module graph, not the current on-disk Pi label.
+const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
+const revision = path.basename(moduleDirectory);
+const extensionRevision = path.basename(path.dirname(moduleDirectory)) === 'herdr-orchestration-revisions' && /^[a-f0-9]{64}$/u.test(revision) ? revision : undefined;
 // Pi normally clamps unsupported thinking and may fuzzy-resolve model ids.
 // A workflow must either launch its saved selection exactly or fail startup.
 export function workflowSelectionError(requestedModel, requestedThinking, model, thinking) {
@@ -204,7 +209,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
   const id = randomUUID(), expires = Date.now() + Math.min(timeout, 120000);
   const expired = () => Object.assign(new Error('The Herdr App could not submit this request before its deadline. This request was not submitted. Wait for the App to respond, then retry.'), { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline' });
   await admit(route.mailbox, expires, expired, async () => {
-    const request = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire,
+    const request = { pid: identity.pid, session: identity.session, expires, state: 'ready', wire, extensionRevision,
       ...(identity.processToken ? { processToken: identity.processToken } : {}) };
     const largestRequest = { ...request, sequence: Number.MAX_SAFE_INTEGER, ...(prepareReceipt ? { receipt: receiptName(id) } : {}) };
     if (!fitsMailbox({ version: 1, epoch: route.epoch, requests: { [id]: largestRequest } })) {
@@ -269,6 +274,7 @@ export async function requestViaMailbox(core, route, identity, wire, { timeout =
         const error = new Error(typeof result.result.error === 'string' ? result.result.error : JSON.stringify(result.result.error));
         if (result.result.code === 'HERDR_RECEIPT_REFUSED' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'storage', refusedRequestId: id });
         if (result.result.code === 'HERDR_DEADLINE_BEFORE_DISPATCH' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'deadline', notDispatched: true });
+        if (result.result.code === 'HERDR_EXTENSION_STALE' && result.result.effect === 'not-applied') Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
         // A park or restore the App refused changed nothing: report it as a refusal with its cause.
         if (typeof result.result.code === 'string' && result.result.code.startsWith('HERDR_PARK_') && result.result.effect === 'not-applied') {
           Object.assign(error, { code: 'HERDR_NOT_SUBMITTED', effect: 'not-applied', reason: 'refused', refusal: { code: result.result.code, data: result.result.data ?? {} }, notDispatched: true });
