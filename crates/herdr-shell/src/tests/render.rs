@@ -12210,7 +12210,7 @@ export default class History extends View {
         if (i !== 1) return div().w_full().h(sizes[i]);
         const header = div().h(20);
         if (showBadge) header.child(div().child("streaming"));
-        const card = v_flex().w_full().child(div().id("body-row-1").w_full()
+        const card = v_flex().w_full().on_hover(() => {}).child(div().id("body-row-1").w_full()
           .on_size_change(size => { bodyHeights.push(size.height); })
           .child(TextView.html("thought-row-1", html).scrollable(false)));
         return v_flex().id("turn-part-row-1").w_full().flex_none()
