@@ -3822,8 +3822,8 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, guest: argv.iter().any(|arg| arg == "--herdr-guest"), parent: relaunch.parent.clone(), ..Default::default() };
-                self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
+                let (command, named) = Self::powershell_fallback(&argv, relaunch);
+                self.core.run_agent(command, cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
         })
@@ -3834,6 +3834,11 @@ impl AppWindow {
             self.cwds.insert(addr.clone(), cwd.clone());
         }
         Ok((addr, cwd))
+    }
+
+    fn powershell_fallback(argv: &[String], relaunch: &crate::hc::Relaunch) -> (Vec<String>, crate::hc::Relaunch) {
+        let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, guest: argv.iter().any(|arg| arg == "--herdr-guest"), parent: relaunch.parent.clone(), ..Default::default() };
+        (Self::powershell_argv(argv), named)
     }
 
     /// The PowerShell form of a remote agent start (`agent_argv`): the program,
@@ -9285,6 +9290,23 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_peer_fallback_preserves_guest_identity() {
+        for guest in [false, true] {
+            let mut command = vec!["pi".to_owned()];
+            if guest { command.push("--herdr-guest".into()); }
+            let argv = crate::remote_shell::launch(command);
+            let original = crate::hc::Relaunch { name: Some("helper".into()), headless: true, ..Default::default() };
+            let (powershell, fallback) = super::AppWindow::powershell_fallback(&argv, &original);
+            assert_eq!(powershell[0], "powershell.exe");
+            assert_eq!(powershell[4].contains("--herdr-guest"), guest);
+            assert_eq!(fallback.guest, guest);
+            assert_eq!(fallback.name.as_deref(), Some("helper"));
+            assert!(fallback.headless);
+            assert!(fallback.command.is_none());
+        }
+    }
+
     #[test]
     fn only_a_ready_live_gui_v2_parent_selects_gui_transport() {
         use serde_json::json;

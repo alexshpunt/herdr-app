@@ -2300,6 +2300,21 @@ mod tests {
     }
 
     #[test]
+    fn windows_peer_fallback_sets_guest_environment_with_wrapped_command() {
+        for guest in [false, true] {
+            let relaunch = Relaunch { guest, ..Relaunch::default() };
+            let (core, frames) = fixture_core(json!({"features": ["recovery_record"]}));
+            let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+            let line = if guest { "& pi --herdr-guest" } else { "& pi" };
+            let command = vec!["powershell.exe".into(), "-Command".into(), line.into()];
+            core.run_agent(command, None, json!({}), Some("peer"), None, json!({}), &relaunch).unwrap();
+            let params = &peer.join().unwrap()[0];
+            assert_eq!(params["env"].get("HERDR_GUEST").and_then(Value::as_str), guest.then_some("1"));
+            assert!(params.get("recover").is_none());
+        }
+    }
+
+    #[test]
     fn a_restored_headless_agent_keeps_recorded_environment_on_launch_and_recovery() {
         let recorded = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"});
         let relaunch = Relaunch {
