@@ -43,7 +43,8 @@ function Check-PrepaintTrace {
     $null = Stop-StandApp
     $log = Join-Path $script:Stand.Root 'app-001.stdout.log'
     $segments = @(); $current = $null; $records = @(); $lastFrame = -1
-    foreach ($line in [IO.File]::ReadLines($log)) {
+    foreach ($rawLine in [IO.File]::ReadLines($log)) {
+        $line = $rawLine -replace '\x1b\[[0-9;]*m', ''
         if ($line -match 'FOLLOW_PROBE_RESUME') {
             if ($current) { $segments += $current; $current = $null }
         } elseif ($line -match 'herdr_virtual_follow.*kind="user"') {
@@ -76,7 +77,7 @@ function Invoke-Scenario {
     $script:Checks['programmatic-bottom-does-not-fire'] = ($initial.following -and $initial.events -eq 0)
     $nested = Get-UiElement @{id='follow-nested'}
     if (!$nested) { throw 'No visible nested scroll area' }
-    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$nested.center.x; y=$nested.center.y; dy=3; unit='lines'; settle_ms=300}
+    $null = Invoke-AppDo 'ui.pointer' @{action='wheel'; x=$nested.center.x; y=$nested.center.y; dy=-3; unit='lines'; settle_ms=300}
     $afterNested = Follow-State
     $script:Checks['nested-scroll-does-not-fire'] = ($afterNested.following -and $afterNested.events -eq $initial.events -and $afterNested.nested -gt $initial.nested)
     Save-Json 'nested.json' @{before=$initial; after=$afterNested}

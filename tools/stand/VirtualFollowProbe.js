@@ -45,7 +45,7 @@ export default class VirtualFollowProbe extends View {
           this.following = true; this.samples = 0; this.bottomSamples = 0;
           this.scroll.scroll_to_bottom(); cx.notify();
         }))
-      .child(div().id("follow-probe-list").role("group").accessibility_label("Follow list").relative().flex_1().min_h(0)
+      .child(div().id("follow-probe-list").role("group").accessibility_label("Follow list").relative().h(500).min_h(0)
         .child(v_virtual_list("follow-probe-rows", this.count, 48, i => String(i), range => {
           const rows = [];
           for (let i = range.start; i < range.end; i++) {
