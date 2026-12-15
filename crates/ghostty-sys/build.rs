@@ -30,19 +30,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", src.join(path).display());
     }
     println!("cargo:rerun-if-env-changed=ZIG");
-    println!("cargo:rerun-if-env-changed=GHOSTTY_ZIG_NO_NETWORK_PROOF");
 
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
-    let mut build = Command::new(&zig);
-    // CI can prove a restored package cache is sufficient without affecting Cargo downloads.
-    if std::env::var("GHOSTTY_ZIG_NO_NETWORK_PROOF").as_deref() == Ok("true") {
-        println!("cargo:warning=ghostty-sys: verifying Zig package cache with network proxy blocked");
-        for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
-            build.env(name, "http://127.0.0.1:1");
-        }
-        build.env("no_proxy", "").env("NO_PROXY", "");
-    }
-    let status = build
+    let status = Command::new(&zig)
         .current_dir(&src)
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
         // xcodebuild, and with only the Command Line Tools /usr/bin/xcodebuild exists but fails.

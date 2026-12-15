@@ -192,9 +192,18 @@ jobs:
         run: cargo clean -p ghostty-sys
       - name: Build tests
         env:
-          GHOSTTY_ZIG_NO_NETWORK_PROOF: ${{ steps.zig-packages.outputs.cache-hit }}
+          ZIG_PACKAGES_WARM: ${{ steps.zig-packages.outputs.cache-hit }}
         run: |
-          cargo test --locked $PKGS \
+          proof_env=()
+          if [ "$ZIG_PACKAGES_WARM" = true ]; then
+            # Fetch Rust dependencies before blocking network for the actual App build.
+            cargo fetch --locked
+            proof_env=(env http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1
+              HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1
+              all_proxy=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 no_proxy= NO_PROXY=)
+            echo 'Building with the verified blocked proxy and restored Zig packages'
+          fi
+          "${proof_env[@]}" cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --no-run
