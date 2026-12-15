@@ -13061,6 +13061,46 @@ export default class Stereo extends View {
     }
 
     #[test]
+    fn app_open_can_keep_the_current_tab_and_focus() {
+        in_own_process("app_open_without_focus");
+    }
+
+    #[gpui::test]
+    fn app_open_without_focus(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("app_open_without_focus") { return; }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+            let open = |this: &mut super::AppWindow, args, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+                this.run_as("app.open", args, false, window, cx)
+            };
+            let first = open(this, json!({"mod": "board", "focus": false, "props": {"review": "one"}}), window, cx);
+            assert_eq!(first["reused"], false, "{first}");
+            assert_eq!(this.model.active_tab().unwrap().id, "a");
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            let second = open(this, json!({"mod": "board", "focus": false, "props": {"review": "two"}}), window, cx);
+            assert_eq!(second["reused"], true, "{second}");
+            assert_eq!(second["pane"], first["pane"]);
+            assert_eq!(this.model.active_tab().unwrap().id, "a");
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            let pane = second["pane"].as_str().unwrap();
+            let node = this.model.tab_of(pane).unwrap().root.find(pane).unwrap();
+            assert_eq!(crate::model::app_of(node).unwrap().2["review"], "two");
+            let invalid = open(this, json!({"mod": "board", "focus": "false"}), window, cx);
+            assert!(invalid["error"].is_string());
+            let shown = open(this, json!({"mod": "board"}), window, cx);
+            assert_eq!(shown["reused"], true);
+            assert_eq!(this.model.active_tab().unwrap().id, first["tab"].as_str().unwrap());
+        }));
+    }
+
+    #[test]
     fn find_focus_survives_tab_and_space_switches() {
         in_own_process("find_focus_switches");
     }

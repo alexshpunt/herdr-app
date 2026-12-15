@@ -5,7 +5,7 @@ import { openArgs, showsReview } from '../open.mjs';
 const review = { url: 'http://localhost:19432/', id: 'pn-1', session: 's1', terminal: 't7', space: 'sp-one' };
 test('a button’s review opens in the tab that button opened for the requesting agent', () => {
   assert.deepEqual(openArgs({ ...review, app: 'review', tabName: 'Annotate diff' }), {
-    mod: 'plannotator-browser', app: 'review', for: 't7', space: 'sp-one',
+    mod: 'plannotator-browser', app: 'review', for: 't7', space: 'sp-one', focus: false,
     title: 'Annotate diff', props: { url: 'http://localhost:19432/', session: 's1', review: 'pn-1' },
   });
 });
@@ -13,6 +13,7 @@ test('a review the agent opens itself gets a new Plannotator tab', () => {
   const args = openArgs(review);
   assert.equal(args.app, undefined);
   assert.equal(args.reuse, 'none');
+  assert.equal(args.focus, false);
   assert.equal(args.title, 'Plannotator');
   // Without its space, Herdr resolves the terminal id alone.
   assert.equal(openArgs({ ...review, space: undefined }).space, undefined);
