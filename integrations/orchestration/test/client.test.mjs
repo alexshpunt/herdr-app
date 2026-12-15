@@ -463,6 +463,20 @@ test('each agent opens in a new space named after it; a fallback joins its given
   await app.launch({ ...input, askUser: false });
   assert.equal('askUser' in calls.at(-1)[1], false);
 });
+test('guest subagent launches retain their marker on a new space and a fallback tab', async () => {
+  const app = new AppClient(() => {}, 12, 'session-a');
+  const calls = [];
+  app.context = async () => ({ machine: 'laptop' });
+  app.command = async (name, args) => { calls.push([name, args]); return { terminal: 'laptop/t2', tab: 'laptop/tb2' }; };
+  const input = { name: 'worker', folder: '/repo', model: 'p/main', message: 'Work', depth: 1 };
+  await app.launch({ ...input, guest: true });
+  await app.launch({ ...input, guest: true, space: 'laptop/sp1' });
+  await app.launch(input);
+  await app.launch({ ...input, guest: false });
+  assert.deepEqual(calls.map(([name, args]) => [name, args.argv.includes('--herdr-guest')]), [
+    ['space.new', true], ['tab.new', true], ['space.new', false], ['space.new', false],
+  ]);
+});
 test('a fallback requested as a tab preserves a terminal-only helper receipt', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');
   app.command = async () => ({ terminal: 'laptop/t3' });
@@ -476,12 +490,16 @@ test('a replica opens its session copy with Pi in a new space on the caller’s 
   app.command = async (name, args) => { calls.push([name, args]); return { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp2' }; };
   const input = { name: 'check-auth', session: '/home/u/.pi/agent/sessions/x/replica.jsonl', folder: '/repo', model: 'p/main', thinking: 'high', task: 'Check auth\n"quoted"' };
   assert.deepEqual(await app.replicate(input), { terminal: 'laptop/t4', tab: 'laptop/tb4', space: 'laptop/sp2' });
-  assert.deepEqual(calls[0], ['space.new', { machine: 'laptop', tab: 'check-auth', name: 'check-auth', folder: '/repo',
-    argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false, helper: 'replica' }]);
+  assert.equal(calls[0][1].argv.filter(arg => arg === '--herdr-guest').length, 1);
+  assert.deepEqual([calls[0][0], { ...calls[0][1], argv: calls[0][1].argv.filter(arg => arg !== '--herdr-guest') }],
+    ['space.new', { machine: 'laptop', tab: 'check-auth', name: 'check-auth', folder: '/repo',
+      argv: ['pi', '--session', input.session, '--model', 'p/main', '--thinking', 'high'], task: input.task, focus: false, helper: 'replica' }]);
   await app.replicate({ ...input, session: 'C:\\Users\\u\\s.jsonl', folder: 'C:\\repo', thinking: undefined });
-  assert.deepEqual(calls[1][1].argv, ['pi', '--session', 'C:\\Users\\u\\s.jsonl', '--model', 'p/main']);
+  assert.equal(calls[1][1].argv.filter(arg => arg === '--herdr-guest').length, 1);
+  assert.deepEqual(calls[1][1].argv.filter(arg => arg !== '--herdr-guest'), ['pi', '--session', 'C:\\Users\\u\\s.jsonl', '--model', 'p/main']);
   await app.replicate({ ...input, depth: 2 });
-  assert.deepEqual(calls[2][1].argv.slice(-2), ['--herdr-depth', '2']);
+  assert.equal(calls[2][1].argv.filter(arg => arg === '--herdr-guest').length, 1);
+  assert.equal(calls[2][1].argv[calls[2][1].argv.indexOf('--herdr-depth') + 1], '2');
   for (const bad of [{ task: ' ' }, { folder: 'repo' }, { session: '/tmp/s.txt' }, { session: 'relative.jsonl' }, { thinking: 'max' }, { model: undefined }, { depth: 0 }, { depth: '1' }])
     await assert.rejects(app.replicate({ ...input, ...bad }), /agent\.replicate/);
   assert.equal(calls.length, 3, 'invalid input launches nothing');

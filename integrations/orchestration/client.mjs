@@ -574,7 +574,7 @@ export class AppClient {
   async launch(input) {
     const depth = input.depth ? ['--herdr-depth', String(input.depth)] : [];
     const prompt = input.promptRef === undefined ? [] : [`--${PROMPT_FLAG}`, input.promptRef];
-    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt], task: input.message, focus: false,
+    const common = { folder: input.folder, argv: ['pi', '--model', input.model, '--thinking', input.thinking, '--herdr-workflow-model', input.model, '--herdr-workflow-thinking', input.thinking, ...depth, ...prompt, ...(input.guest === true ? ['--herdr-guest'] : [])], task: input.message, focus: false,
       // `askUser: false` asks for a headless helper. The App also marks a helper of a headless caller, whatever this says.
       ...(input.depth ? { helper: 'subagent', ...(typeof input.askUser === 'boolean' ? { askUser: input.askUser } : {}) } : {}) };
     if (input.space) {
@@ -598,7 +598,7 @@ export class AppClient {
     if (input.depth !== undefined && !(Number.isSafeInteger(input.depth) && input.depth > 0)) throw new Error('agent.replicate got an invalid depth');
     const origin = await this.context();
     const argv = ['pi', '--session', input.session, '--model', input.model, ...(input.thinking ? ['--thinking', input.thinking] : []),
-      ...(input.depth ? ['--herdr-depth', String(input.depth)] : [])];
+      ...(input.depth ? ['--herdr-depth', String(input.depth)] : []), '--herdr-guest'];
     return this.command('space.new', { machine: origin.machine ?? '', name: input.name, tab: input.name, folder: input.folder, argv, task: input.task, focus: false, helper: 'replica' });
   }
 }

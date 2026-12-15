@@ -639,6 +639,8 @@ pub struct Relaunch {
     pub exit_shell: Option<Vec<String>>,
     /// A headless agent: its Pi gets `HERDR_HEADLESS=1`, also from a recovery record.
     pub headless: bool,
+    /// The launch carries `--herdr-guest`, including when wrapped as a PowerShell command.
+    pub guest: bool,
     /// A validated environment captured with a headless bookmark, overriding Core's current values.
     pub restore_env: Option<std::collections::BTreeMap<String, String>>,
     /// A paneless helper's parent on the target Core.
@@ -676,6 +678,7 @@ impl Relaunch {
             crate::pi_install::recovery_env(on, std::env::vars())
         };
         if self.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
+        if self.guest || command.iter().any(|arg| arg == "--herdr-guest") { env["HERDR_GUEST"] = json!("1"); }
         let mut record = json!({"command": command, "env": env});
         if let Some(folder) = folder.as_deref().filter(|folder| !folder.is_empty()) { record["folder"] = json!(folder); }
         Some(record)
@@ -1115,6 +1118,9 @@ impl Core {
             for (name, value) in saved { env[name] = json!(value); }
         }
         if relaunch.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
+        if relaunch.guest || argv.iter().any(|arg| arg == "--herdr-guest") || relaunch.command.as_ref().is_some_and(|command| command.iter().any(|arg| arg == "--herdr-guest")) {
+            env["HERDR_GUEST"] = json!("1");
+        }
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         if let Some(parent) = &relaunch.parent {
             params["parent"] = json!(parent);
@@ -2272,6 +2278,28 @@ mod tests {
     }
 
     #[test]
+    fn guest_launch_and_recovery_set_the_guest_environment() {
+        for on in [None, Some("peer")] {
+            let command = vec!["node".into(), "pi.js".into(), "--herdr-guest".into()];
+            let relaunch = Relaunch { command: Some(command.clone()), ..Relaunch::default() };
+            let (core, frames) = fixture_core(json!({"features": ["recovery_record"]}));
+            let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+            core.run_agent(command, Some("/work".into()), json!({}), on, None, json!({}), &relaunch).unwrap();
+            let params = &peer.join().unwrap()[0];
+            assert_eq!(params["env"]["HERDR_GUEST"], "1");
+            assert_eq!(params["recover"]["env"]["HERDR_GUEST"], "1");
+            assert!(params["labels"].get("herdr.guest").is_none());
+        }
+        let relaunch = Relaunch { command: Some(vec!["node".into(), "pi.js".into()]), ..Relaunch::default() };
+        let (core, frames) = fixture_core(json!({"features": ["recovery_record"]}));
+        let peer = answer(&core, frames, 1, |_| Ok(json!({"address": "t1"})));
+        core.run_agent(vec!["pi".into()], None, json!({}), Some("peer"), None, json!({}), &relaunch).unwrap();
+        let params = &peer.join().unwrap()[0];
+        assert!(params["env"].get("HERDR_GUEST").is_none());
+        assert!(params["recover"]["env"].get("HERDR_GUEST").is_none());
+    }
+
+    #[test]
     fn a_restored_headless_agent_keeps_recorded_environment_on_launch_and_recovery() {
         let recorded = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"});
         let relaunch = Relaunch {
@@ -2388,6 +2416,7 @@ mod tests {
             command: Some(argv.iter().cloned().chain(["--herdr-workflow-recovery".into()]).collect()),
             exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
             headless: false,
+            guest: false,
             restore_env: None,
             parent: None,
         };

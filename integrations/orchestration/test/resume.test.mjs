@@ -65,6 +65,19 @@ test('the recovery command reopens the session file with Herdr flags and never t
   assert.equal(resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: undefined }), undefined, 'an unsaved, in-memory session has nothing to reopen');
 });
 
+test('guest identity survives session resume and durable Core recovery', async () => {
+  for (const record of [false, true]) for (const shellHosted of [false, true]) {
+    const argv = resumeArgv({ execPath: '/node', script: '/pi/cli.js', sessionFile: '/s/a.jsonl',
+      flags: { 'herdr-guest': true }, started: true, record, shellHosted });
+    assert.equal(argv.filter(arg => arg === '--herdr-guest').length, 1);
+  }
+  const core = recordCore();
+  const resume = recorded(core, { env: { HERDR_GUEST: '1' } });
+  await resume.update({ sessionFile: '/s/a.jsonl', flags: { 'herdr-guest': true } });
+  assert.ok(core.recovery.command.includes('--herdr-guest'));
+  assert.equal(core.recovery.env.HERDR_GUEST, '1');
+  await resume.shutdown('reload');
+});
 test('a shell-hosted chat still returns to its shell after recovery', () => {
   const sessionFile = `/s/a 'quoted' $(name)\nnext.jsonl`;
   const argv = resumeArgv({ execPath: '/my tools/node', script: '/pi/cli.js', sessionFile, shellHosted: true });

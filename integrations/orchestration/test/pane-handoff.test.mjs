@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { paneHandoffComponentRefusal, preparePaneHandoff, waitForPaneHandoff } from '../pane-handoff.mjs';
-import { piArguments } from '../pane-handoff.mjs';
+import { handoffSessionOptions, piArguments } from '../pane-handoff.mjs';
 
 test('handoff preserves public launch options without inspecting Pi package internals', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-launch-'));
@@ -87,6 +87,19 @@ test('an idle TUI prepares the same saved session while following a live helper'
   assert.equal(result.stereo, staged);
 });
 
+test('a guest handoff reopens the session with its guest marker', async t => {
+  const { pi, ctx, file } = fixture(t);
+  const flags = { 'herdr-guest': true, 'herdr-depth': '1' };
+  pi.getFlag = name => flags[name];
+  const entry = path.join(path.dirname(file), 'pi.js');
+  writeFileSync(entry, '');
+  const parsed = await piArguments(['node', entry, '--herdr-guest', '--herdr-depth', '1']);
+  const options = [...parsed.options, ...handoffSessionOptions(pi)];
+  const result = preparePaneHandoff(pi, ctx, { entry, options });
+  assert.equal(result.args.filter(arg => arg === '--herdr-guest').length, 1);
+  flags['herdr-guest'] = false;
+  assert.ok(!handoffSessionOptions(pi).includes('--herdr-guest'));
+});
 test('the compatibility probe does not stage a handoff', t => {
   const { pi } = fixture(t);
   assert.equal(paneHandoffComponentRefusal(pi), undefined);

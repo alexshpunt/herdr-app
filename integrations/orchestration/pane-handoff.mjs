@@ -16,7 +16,7 @@ const KEEP_FLAGS = new Set(['--no-tools', '-nt', '--no-builtin-tools', '-nbt', '
   '-nc', '--approve', '-a', '--no-approve', '-na', '--offline', '--verbose']);
 const REPLACED_VALUE_FLAGS = new Set(['--model', '--provider', '--thinking', '--name', '-n', '--session', '--session-id', '--fork',
   ...HERDR_SESSION_FLAGS.map(name => `--${name}`)]);
-const REPLACED_FLAGS = new Set(['-c', '--continue', '-r', '--resume', '--herdr-workflow-recovery', '--herdr-shell-hosted']);
+const REPLACED_FLAGS = new Set(['-c', '--continue', '-r', '--resume', '--herdr-workflow-recovery', '--herdr-shell-hosted', '--herdr-guest']);
 
 export async function piArguments(argv) {
   // Reuse the actual entry of this running Pi, without depending on its package layout.
@@ -26,7 +26,7 @@ export async function piArguments(argv) {
     const arg = argv[i];
     if (arg === '--') break;
     if (HERDR_SESSION_FLAGS.some(name => arg.startsWith(`--${name}=`)) ||
-        arg === '--herdr-workflow-recovery=true' || arg === '--herdr-shell-hosted=true') continue;
+        arg === '--herdr-workflow-recovery=true' || arg === '--herdr-shell-hosted=true' || arg === '--herdr-guest=true') continue;
     if (arg === '--api-key' || arg.startsWith('--api-key=')) {
       throw new Error('GUI v2 cannot safely resume a launch with --api-key. Configure the credential in Pi and reopen the saved session.');
     }
@@ -72,11 +72,15 @@ export async function paneHandoffSupport(pi, ctx, owner, promptReference) {
   if (!await supportsPaneInputFence()) throw new Error('GUI v2 needs a newer Herdr Core with ordered terminal input.');
   const launch = await piArguments(process.argv);
   await probePi(launch.entry);
+  return { ...launch, options: [...launch.options, ...handoffSessionOptions(pi, promptReference)] };
+}
+
+export function handoffSessionOptions(pi, promptReference) {
   const workflow = HERDR_SESSION_FLAGS.flatMap(name => {
     const value = name === PROMPT_FLAG ? promptReference : pi.getFlag(name);
     return typeof value === 'string' && value ? [`--${name}`, value] : [];
   });
-  return { ...launch, options: [...launch.options, ...workflow] };
+  return [...workflow, ...(pi.getFlag('herdr-guest') === true ? ['--herdr-guest'] : [])];
 }
 
 const REFUSALS = {

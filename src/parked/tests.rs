@@ -934,7 +934,7 @@ fn restore_transport_follows_the_current_owner_not_the_bookmark() {
 #[test]
 fn a_headless_broker_parks_and_restores_the_verified_pi_session() {
     let world = world();
-    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl","--herdr-depth","1"], "profile":{"value":"/agent"}}));
+    world.state.lock().unwrap().headless_plan = Some(json!({"args":["--session","/s/a.jsonl","--herdr-depth","1","--herdr-guest"], "profile":{"value":"/agent"}}));
     world.edit("t5", |child| {
         let mut pi: Value = serde_json::from_str(child["labels"]["herdr.pi"].as_str().unwrap()).unwrap();
         pi["pid"] = json!(8);
@@ -944,19 +944,19 @@ fn a_headless_broker_parks_and_restores_the_verified_pi_session() {
         child["labels"]["herdr.rpc.headless"] = json!("true");
         child["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":7,"pid":8,"session":"child-s","socket":"/tmp/pi-rpc-preview-Abc123/s","agentDir":"/agent"}).to_string());
         child["recovery"]["command"] = json!(["/node", "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts", "recover", "/private/plan.json", "headless", ""]);
-        child["recovery"]["env"] = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent", "API_TOKEN":"never persist"});
+        child["recovery"]["env"] = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent", "HERDR_GUEST":"1", "API_TOKEN":"never persist"});
     });
     let id = world.park(json!({"terminal":"t5","pid":8,"session":"child-s","revision":0})).unwrap()["bookmark"].as_str().unwrap().to_owned();
     let item = &world.items("owner-s")[0];
     assert_eq!(item["headless"], true);
     assert_eq!(item["headlessProfile"], "/agent");
-    assert_eq!(item["recover"]["env"], json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"}));
-    assert_eq!(item["recover"]["command"], json!(["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-workflow-recovery"]));
+    assert_eq!(item["recover"]["env"], json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent", "HERDR_GUEST":"1"}));
+    assert_eq!(item["recover"]["command"], json!(["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-guest","--herdr-workflow-recovery"]));
     world.state.lock().unwrap().terminals.remove("t5");
     let mut prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap();
-    assert_eq!(prepared.command, ["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-workflow-recovery"]);
+    assert_eq!(prepared.command, ["node","/p/pi.js","--session","/s/a.jsonl","--herdr-depth","1","--herdr-guest","--herdr-workflow-recovery"]);
     assert!(prepared.headless);
-    let saved = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent"});
+    let saved = json!({"PI_OFFLINE":"1", "PI_CODING_AGENT_DIR":"/agent", "HERDR_GUEST":"1"});
     assert_eq!(launch_owner(&prepared).unwrap()["restoreEnv"], saved);
     prepared.owner = None;
     assert_eq!(launch_owner(&prepared).unwrap()["restoreEnv"], saved);

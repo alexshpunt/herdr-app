@@ -3822,7 +3822,7 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, parent: relaunch.parent.clone(), ..Default::default() };
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, guest: argv.iter().any(|arg| arg == "--herdr-guest"), parent: relaunch.parent.clone(), ..Default::default() };
                 self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
