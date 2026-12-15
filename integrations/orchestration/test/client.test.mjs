@@ -3,9 +3,10 @@ import test from 'node:test';
 import { AppClient, ownsTerminal, requestViaMailbox, resolveHc, workflowSelectionError } from '../client.mjs';
 import { bindPlacement } from '../orchestration.mjs';
 import { reachable } from '../request.mjs';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 test('workflow startup refuses a silently substituted model or thinking level', () => {
   const selected = { provider: 'p', id: 'model' };
@@ -275,6 +276,44 @@ test('ownership reports use the verified claimant and downgrade only for an olde
   assert.deepEqual(invalid.core.calls, []);
 });
 
+test('requests retain the revision of the loaded snapshot across an App update', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'herdr-revision-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const oldRevision = 'a'.repeat(64), newRevision = 'b'.repeat(64);
+  async function snapshot(revision) {
+    const dir = path.join(root, 'herdr-orchestration-revisions', revision);
+    await mkdir(dir, { recursive: true });
+    for (const file of ['client.mjs', 'recovery.mjs', 'workflow-prompt.mjs']) {
+      await copyFile(new URL('../' + file, import.meta.url), path.join(dir, file));
+    }
+    return import(pathToFileURL(path.join(dir, 'client.mjs')).href);
+  }
+  const oldPi = await snapshot(oldRevision);
+  const updatedPi = await snapshot(newRevision);
+  for (const [module, expected] of [[oldPi, oldRevision], [updatedPi, newRevision], [oldPi, oldRevision]]) {
+    const core = fixture();
+    await module.requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 });
+    const [, args] = core.calls.find(([method, args]) => method === 'doc.set' && Object.keys(args.value.requests).length);
+    assert.equal(Object.values(args.value.requests)[0].extensionRevision, expected);
+  }
+});
+test('a stale extension warning is retained without refusing the request', async () => {
+  const warning = { code: 'HERDR_EXTENSION_STALE', message: 'Orchestration is outdated; run reload_pi.' };
+  const core = fixture({ refusal: { marker: 'origin-app', orchestrationWarning: warning } });
+  const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 });
+  assert.equal(result.marker, 'origin-app');
+  assert.deepEqual(result.orchestrationWarning, warning);
+});
+test('an indeterminate guest launch reports a safe refusal', async () => {
+  const core = fixture({ refusal: { error: 'Cannot determine guest status. Run reload_pi.', code: 'HERDR_GUEST_UNDETERMINED', effect: 'not-applied' } });
+  await assert.rejects(requestViaMailbox(core, route, identity, { do: 'space.new', args: {} }, { timeout: 50, pollMs: 0 }), error => {
+    assert.equal(error.code, 'HERDR_NOT_SUBMITTED');
+    assert.equal(error.refusal.code, 'HERDR_GUEST_UNDETERMINED');
+    assert.equal(error.effect, 'not-applied');
+    assert.equal(error.notDispatched, true);
+    return true;
+  });
+});
 test('mailbox routes through the terminal core, not an arbitrary local App', async () => {
   const core = fixture();
   const result = await requestViaMailbox(core, route, identity, { do: 'agent.list', args: {} }, { timeout: 50, pollMs: 0 });
@@ -476,6 +515,7 @@ test('guest subagent launches retain their marker on a new space and a fallback 
   assert.deepEqual(calls.map(([name, args]) => [name, args.argv.includes('--herdr-guest')]), [
     ['space.new', true], ['tab.new', true], ['space.new', false], ['space.new', false],
   ]);
+  assert.deepEqual(calls.map(([, args]) => args.guest), [true, true, undefined, false]);
 });
 test('a fallback requested as a tab preserves a terminal-only helper receipt', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');
