@@ -81,6 +81,61 @@ fn open_sidebar_peek(
 }
 
 #[test]
+fn ask_peek_targets_a_flow_without_taking_the_composer() {
+    in_own_process("ask_peek_target");
+}
+
+#[gpui::test]
+fn ask_peek_target(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("ask_peek_target") { return; }
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("other", "", "under", "other"));
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        for args in [
+            json!({"terminal":terminal, "view":"ask"}),
+            json!({"terminal":terminal, "view":"ask", "flowId":""}),
+            json!({"terminal":terminal, "view":"other", "flowId":"flow-1"}),
+            json!({"terminal":terminal, "flowId":"flow-1"}),
+            json!({"terminal":terminal, "view":"ask", "flowId":42}),
+        ] {
+            assert!(this.run_as("terminal.peek", args, false, window, cx).get("error").is_some());
+            assert!(this.peek().is_none());
+        }
+        let reply = this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let pane = this.peek().unwrap().1.pane.clone();
+        let slot = format!("{pane}#view");
+        let props = &this.copies[&slot].inst.props;
+        assert_eq!(props["terminal"], terminal);
+        assert_eq!(props["peekView"], "ask");
+        assert_eq!(props["flowId"], "flow-1");
+        assert_eq!(props["rpcReadOnly"], true);
+
+        this.model.add_tab("space", super::Tab::new("helper", "", "tab-pane", terminal));
+        this.model.select_tab("helper");
+        this.sync(window, cx);
+        assert_eq!(this.peek().unwrap().1.pane, pane);
+        assert_eq!(this.copies[&slot].inst.props["flowId"], "flow-1");
+        assert_eq!(this.copies[&slot].inst.props["rpcReadOnly"], true);
+        assert!(this.copies["tab-pane#view"].inst.props["rpcReadOnly"].is_null());
+        this.live.get_mut(terminal).unwrap()["labels"]["herdr.rpc"] = json!("stale route");
+        this.sync(window, cx);
+        assert!(this.peek().is_none(), "a lost ask route must not expose an interactive terminal");
+        assert!(!this.copies.contains_key(&slot));
+        assert!(!this.terms.contains_key(&pane));
+        let reply = this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx);
+        assert!(reply.get("error").is_some());
+        assert!(this.peek().is_none());
+    });
+}
+
+#[test]
 fn sidebar_peek_reports_broker_loss_without_switching_the_tab() {
     in_own_process("sidebar_peek_broker_loss");
 }

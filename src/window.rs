@@ -500,9 +500,24 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeekRequest {
+    terminal: String,
+    view: Option<PeekView>,
+    flow_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PeekView {
+    Ask,
+}
+
 struct TerminalPeek {
     pane: String,
     gui: bool,
+    ask_flow: Option<String>,
 }
 
 struct Overlay {
@@ -2004,6 +2019,15 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A targeted form must never turn into an interactive terminal on route loss.
+        let lost_ask_route = self.peek().is_some_and(|(_, peek)| {
+            peek.ask_flow.is_some() && self.pane_view_mode(&peek.pane) != "gui-v2"
+        });
+        if lost_ask_route {
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
+            return;
+        }
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -2072,7 +2096,7 @@ impl AppWindow {
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
             let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TerminalEvent, window, cx| match ev {
-                TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
+                TerminalEvent::Peek(address) => this.peek_terminal(address, None, window, cx),
                 TerminalEvent::Link(click) => this.handle_link(&block, &addr, click, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
                 TerminalEvent::FolderReported(report) => this.folder_reported(&addr, report.clone(), cx),
@@ -5054,11 +5078,22 @@ impl AppWindow {
                 self.route_link(link, source, Self::owned(a, "space"), origin, Self::owned(a, "cwd"), "command", system, window, cx);
             }
             "terminal.peek" => {
-                let t = Self::arg(a, "terminal").unwrap_or_default();
-                if !self.live.contains_key(t) {
-                    return self.fail(format!("no running terminal {t:?}"));
+                let request: PeekRequest = match serde_json::from_value(a.clone()) {
+                    Ok(request) => request,
+                    Err(error) => return self.fail(format!("invalid peek request: {error}")),
+                };
+                let flow = match (request.view, request.flow_id) {
+                    (None, None) => None,
+                    (Some(PeekView::Ask), Some(flow)) if !flow.trim().is_empty() => Some(flow),
+                    _ => return self.fail("view ask requires a non-empty flowId, and flowId requires view ask"),
+                };
+                let Some(record) = self.live.get(&request.terminal) else {
+                    return self.fail(format!("no running terminal {:?}", request.terminal));
+                };
+                if flow.is_some() && (crate::agents::rpc_pane(record).is_none() || self.view_mod("stereo-view").is_none()) {
+                    return self.fail("ask peek requires an available GUI v2 route and Stereo View");
                 }
-                self.peek_terminal(t, window, cx);
+                self.peek_terminal(&request.terminal, flow, window, cx);
             }
             "pane.view" => return self.switch_pane_view(a, person, None, window, cx),
             "terminal.show" => {
@@ -5735,7 +5770,8 @@ impl AppWindow {
         let first_term = layout.as_ref().and_then(|l| l.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Terminal { .. }))).map(|n| n.id.clone()));
         let has_layout = layout.is_some();
         let peek = first_term.as_ref().filter(|_| id == TERMINAL_PEEK)
-            .map(|pane| TerminalPeek { pane: pane.clone(), gui: false });
+            .map(|pane| TerminalPeek { pane: pane.clone(), gui: false,
+                ask_flow: spec.get("peekFlowId").and_then(Value::as_str).map(str::to_owned) });
         self.overlays.push(Overlay {
             id,
             kind,
@@ -5830,7 +5866,12 @@ impl AppWindow {
     fn peek_view(&self) -> Option<(String, Instance)> {
         let (_, peek) = self.peek()?;
         let mut instance = self.pane_view_instance(&peek.pane)?;
-        if self.tab_hosts_peek_route(&instance) {
+        if let Some(flow) = &peek.ask_flow {
+            instance.props["peekView"] = json!("ask");
+            instance.props["flowId"] = json!(flow);
+            // Ask ownership is separate from the composer writer, even without a tab.
+            instance.props["rpcReadOnly"] = json!(true);
+        } else if self.tab_hosts_peek_route(&instance) {
             instance.props["rpcReadOnly"] = json!(true);
         }
         Some((format!("{}#view", peek.pane), instance))
@@ -5854,7 +5895,7 @@ impl AppWindow {
         self.overlays[i].peek.as_mut().unwrap().gui = gui;
     }
 
-    fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn peek_terminal(&mut self, address: &str, ask_flow: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(TERMINAL_PEEK, window, cx);
         // A reopened peek must not accept recovery from the previous mount.
         let pane = mods::new_overlay_id();
@@ -5862,6 +5903,7 @@ impl AppWindow {
             "kind": "dialog",
             "width": 0.8,
             "height": 0.8,
+            "peekFlowId": ask_flow,
             "layout": {
                 "type": "column",
                 "children": [
