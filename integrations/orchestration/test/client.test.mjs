@@ -463,6 +463,12 @@ test('each agent opens in a new space named after it; a fallback joins its given
   await app.launch({ ...input, askUser: false });
   assert.equal('askUser' in calls.at(-1)[1], false);
 });
+test('a fallback requested as a tab preserves a terminal-only helper receipt', async () => {
+  const app = new AppClient(() => {}, 12, 'session-a');
+  app.command = async () => ({ terminal: 'laptop/t3' });
+  const result = await app.launch({ name: 'worker', folder: '/repo', model: 'p/backup', thinking: 'high', message: 'Work', depth: 1, space: 'laptop/sp2' });
+  assert.deepEqual(result, { terminal: 'laptop/t3' });
+});
 test('a replica opens its session copy with Pi in a new space on the caller’s machine', async () => {
   const app = new AppClient(() => {}, 12, 'session-a');
   const calls = [];

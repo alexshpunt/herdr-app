@@ -569,8 +569,8 @@ export class AppClient {
   async helperLocate(input) { return this.ownershipCall('locate', input); }
   async teleportOwnership(action, input) { return this.ownershipCall(action, input); }
   async inspect(terminal, lines = 40, screen) { return this.command('agent.inspect', { terminal, lines, screen }); }
-  // Every agent gets a space of its own, named after it, so it does not crowd
-  // the caller's tab bar. Only a startup fallback joins its primary's space.
+  // Request a separate space; the App can place helpers without a pane instead.
+  // A startup fallback may request a tab in its primary's space.
   async launch(input) {
     const depth = input.depth ? ['--herdr-depth', String(input.depth)] : [];
     const prompt = input.promptRef === undefined ? [] : [`--${PROMPT_FLAG}`, input.promptRef];
@@ -579,12 +579,13 @@ export class AppClient {
       ...(input.depth ? { helper: 'subagent', ...(typeof input.askUser === 'boolean' ? { askUser: input.askUser } : {}) } : {}) };
     if (input.space) {
       const result = await this.command('tab.new', { ...common, space: input.space, name: input.name });
-      return { ...result, space: result.space || input.space };
+      // A paneless helper has no tab or space, even when requested as a fallback tab.
+      return result.tab ? { ...result, space: result.space || input.space } : result;
     }
     const origin = await this.context();
     return this.command('space.new', { ...common, name: input.name, tab: input.name, machine: input.machine ?? origin.machine ?? '' });
   }
-  // A replica opens its prepared session copy in its own space on the caller's machine.
+  // A replica opens its prepared session copy on the caller's machine.
   // The bridge launches only Pi, never an arbitrary argv.
   async replicate(input = {}) {
     for (const key of ['name', 'session', 'folder', 'model', 'task']) {

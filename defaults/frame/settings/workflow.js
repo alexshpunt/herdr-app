@@ -399,6 +399,26 @@ export class WorkflowSettings {
         .child(div().text_size(uiText.heading).font_weight(typography("weights").label).text_color(t.foreground).child("Workflow"))
         .child(this.button(t, "wf-add", "Add role", this.config && !this.loading && !this.busy ? (_e, cx) => this.edit(null, cx) : null)))
       .child(div().text_size(uiText.secondary).text_color(t.muted).child("Roles tell agents what model, thinking level and system prompt to use for different kinds of work. Roles are shared by all machines."))
+      .child(this.card(t, [v_flex().w_full().gap(uiSize(8)).px(uiSize(16)).py(uiSize(12))
+        .child(div().text_size(uiText.body).text_color(t.foreground).child("New helpers"))
+        .child(this.caption(t, "Choose where new helpers appear across the App. Running helpers stay where they are."))
+        .child(h_flex().w_full().gap(uiSize(8)).children([
+          { id: "popup", name: "Popup" },
+          { id: "space", name: "Space" },
+        ].map((option, index) => {
+          const selected = (this.settings.person.agents?.helpers ?? "popup") === option.id;
+          return Radio.new(`wf-helpers-${option.id}`).flex().flex_1().items_center().gap(uiSize(6))
+            .px(uiSize(10)).py(uiSize(9)).rounded(uiSize(8)).border_2()
+            .border_color(selected ? t.accent : t.border).bg(t.raised)
+            .checked(selected).set_position(index + 1, 2).accessibility_label(option.name)
+            .focus_visible(s => s.border_color(t.foreground)).cursor_pointer().hover(s => s.bg(t.hover))
+            .on_change((_checked, cx) => this.settings.change(p => {
+              p.agents = { ...(p.agents ?? {}), helpers: option.id };
+            }, cx))
+            .child(h_flex().size(uiSize(12)).rounded_full().border_1().border_color(selected ? t.accent : t.muted)
+              .items_center().justify_center().when(selected, el => el.child(div().size(uiSize(6)).rounded_full().bg(t.accent))))
+            .child(div().text_size(uiText.body).text_color(t.foreground).child(option.name));
+        }))) ]))
       .when(!enabled, el => el.child(this.disabledNotice(t)))
       .when(this.loading && !this.config, el => el.child(this.caption(t, "Loading roles…")))
       .when(Boolean(this.error), el => el.child(this.notice(t, "wf-load-error", this.error.message ?? this.error,

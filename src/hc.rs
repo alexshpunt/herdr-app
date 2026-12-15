@@ -641,6 +641,8 @@ pub struct Relaunch {
     pub headless: bool,
     /// A validated environment captured with a headless bookmark, overriding Core's current values.
     pub restore_env: Option<std::collections::BTreeMap<String, String>>,
+    /// A paneless helper's parent on the target Core.
+    pub parent: Option<String>,
 }
 
 /// Validate a saved launch environment before it reaches Core, including when
@@ -1114,6 +1116,11 @@ impl Core {
         }
         if relaunch.headless { env[crate::helper_relations::HEADLESS_ENV] = json!("1"); }
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
+        if let Some(parent) = &relaunch.parent {
+            params["parent"] = json!(parent);
+            params["outlive_parent"] = json!(true);
+            params["die_with_parent"] = json!(false);
+        }
         if let Some(shell) = &relaunch.exit_shell {
             // Launch preparation can outlive a reconnect. Revalidate immediately
             // before sending; only Core can fence a peer reconnect during forwarding.
@@ -2358,6 +2365,7 @@ mod tests {
             exit_shell: Some(vec!["/bin/zsh".into(), "-li".into()]),
             headless: false,
             restore_env: None,
+            parent: None,
         };
         let address = core.run_agent(argv.to_vec(), Some("/work".into()), json!({}), None, None, json!({}), &relaunch).unwrap();
         assert_eq!(address, "t3");

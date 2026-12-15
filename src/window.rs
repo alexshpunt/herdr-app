@@ -681,6 +681,7 @@ pub struct AppWindow {
     documents_watching: bool,
     draining: bool,
     changing_terminals: HashSet<String>,
+    parking_terminals: HashSet<String>,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
@@ -840,6 +841,7 @@ impl AppWindow {
             documents_watching: false,
             draining: false,
             changing_terminals: HashSet::new(),
+            parking_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
             pending_terminals: Default::default(),
             documents: {
@@ -3276,6 +3278,7 @@ impl AppWindow {
                 || !self.documents.get(key).is_some_and(|s| s.available)
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
+                || self.parking_terminals.contains(addr)
                 || self.closing_terminals.contains_key(addr)
             {
                 continue;
@@ -3704,12 +3707,16 @@ impl AppWindow {
     }
 
     fn launch_labels(space: &str, ctx: &str, on: Option<&str>, owner: Option<&Value>, helper_name: Option<&str>) -> Value {
-        let mut labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        let mut labels = json!({ "herdr.seen": "0", "herdr.app": crate::app_mailbox::new_route().to_string() });
+        if !space.is_empty() {
+            labels["herdr.space"] = json!(crate::mirror::local(space, on));
+            labels["herdr.tab"] = json!(crate::mirror::local(ctx, on));
+        }
         labels["herdr.launch-target"] = json!(if on.is_some() { "ssh" } else { "local" });
         if let Some(owner) = owner {
             // `assignment` only carries a restored agent's original task to the launch label; `headless` is its own label.
             let mut bound = owner.clone();
-            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); fields.remove("headless"); fields.remove("rpcLaunch"); fields.remove("headlessFallback"); fields.remove("launchDeadline"); fields.remove("restoreEnv"); }
+            if let Some(fields) = bound.as_object_mut() { fields.remove("assignment"); fields.remove("headless"); fields.remove("rpcLaunch"); fields.remove("headlessFallback"); fields.remove("launchDeadline"); fields.remove("restoreEnv"); fields.remove("popup"); fields.remove("guiV2Transport"); fields.remove("userFocus"); }
             // A user's restore of a headless agent has a mark but no owner.
             if owner["terminal"].is_string() {
                 labels["herdr.helper-owner"] = json!(bound.to_string());
@@ -3717,6 +3724,7 @@ impl AppWindow {
                 if let Some(name) = helper_name.map(str::trim).filter(|name| !name.is_empty()) { labels["herdr.helper-name"] = json!(name); }
             }
             if owner["headless"] == true { labels[crate::helper_relations::HEADLESS_LABEL] = json!("true"); }
+            if owner["userFocus"] == true { labels["herdr.helper-user-focus"] = json!("true"); }
         }
         labels
     }
@@ -3778,6 +3786,13 @@ impl AppWindow {
         Self::mark_direct_chat(&mut labels, relaunch.exit_shell.is_some());
         let mut marked = crate::hc::Relaunch { headless: owner.is_some_and(|owner| owner["headless"] == true), ..relaunch.clone() };
         marked.restore_env = crate::hc::restore_env(owner.and_then(|owner| owner.get("restoreEnv")))?;
+        if space.is_empty() {
+            let parent = owner.and_then(|owner| owner["terminal"].as_str()).ok_or("A paneless helper needs an owner")?;
+            let (parent_machine, parent_id) = crate::helper_relations::address(parent)?;
+            labels["herdr.helper-paneless"] = json!("true");
+            // Core parents cannot span machines; mods project the verified launch owner in that case.
+            if parent_machine == on { marked.parent = Some(parent_id.to_owned()); }
+        }
         if let Some(prefix) = owner.and_then(|owner| owner["rpcLaunch"].as_array()) {
             if (on.is_none() && !self.core.supports_headless_rpc()) || !crate::pi_install::is_direct_pi(&argv) {
                 return Err("The Core connection or Pi launch changed; try starting the helper again.".into());
@@ -3807,7 +3822,7 @@ impl AppWindow {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead. Its
             // record would name the `sh` form, so only the name goes along.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, ..Default::default() };
+                let named = crate::hc::Relaunch { name: relaunch.name.clone(), headless: relaunch.headless, parent: relaunch.parent.clone(), ..Default::default() };
                 self.core.run_agent(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window), &named)
             }
             r => r,
@@ -3875,6 +3890,20 @@ impl AppWindow {
             p.machine = machine;
         }
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+    }
+
+    /// Start an owned helper without changing the layout or focus.
+    fn new_paneless_helper(&mut self, args: &Value, on: Option<&str>, owner: &Value, window: &Window) -> Result<Value, String> {
+        let argv = Self::argv(args);
+        let name = Self::arg(args, "tab").or_else(|| Self::arg(args, "name"));
+        let task = Self::arg(args, "task");
+        let folder = Self::owned(args, "folder");
+        let follow = folder.is_none();
+        let folder = new_terminal_folder(folder, || None, on.is_some(), home);
+        let relaunch = Self::relaunch(argv.as_ref(), on, name);
+        let cli_task = if owner["rpcLaunch"].is_array() { None } else { task };
+        let (terminal, _) = self.spawn_owned(Self::agent_argv(argv.clone(), cli_task, on).or(argv), folder, follow, "", "", on, None, Some(owner), name, task, &relaunch, window)?;
+        Ok(json!({"terminal": terminal}))
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
@@ -4041,8 +4070,17 @@ impl AppWindow {
             return Ok(json!({ "pane": p }));
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
-        if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        if self.changing_terminals.contains(addr) || self.parking_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
+        let owner_space = self.live.get(addr).and_then(|record| record["parent"].as_str().map(str::to_owned)
+            .or_else(|| (record["labels"]["herdr.helper-paneless"] == "true").then(|| crate::helper_relations::label(record, "herdr.helper-owner").ok().flatten())
+                .flatten().and_then(|owner| owner["terminal"].as_str().map(str::to_owned))))
+            .and_then(|parent| self.model.pane_of(&parent))
+            .and_then(|pane| self.model.space_of(&pane).map(|space| space.id.clone()));
+        let target_machine = addr.split_once('/').map(|(machine, _)| machine);
+        let space = owner_space.filter(|space| self.machine_of(space).as_deref() == target_machine)
+            .or_else(|| self.model.active_space().filter(|space| space.machine.as_deref() == target_machine).map(|space| space.id.clone()))
+            .or_else(|| self.model.spaces.iter().find(|space| space.machine.as_deref() == target_machine).map(|space| space.id.clone()))
+            .ok_or("No space on this terminal's machine to keep it in")?;
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
@@ -4064,7 +4102,7 @@ impl AppWindow {
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         self.require_document(addr.split_once('/').map(|(m, _)| m))?;
-        if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
+        if self.changing_terminals.contains(addr) || self.parking_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
         self.start_terminal_change(addr.to_owned(), TerminalChange::Park, window, cx);
         Ok(json!({"pending":true,"terminal":addr}))
     }
@@ -4075,7 +4113,7 @@ impl AppWindow {
             TerminalChange::Keep { space, tab, .. } => (true, json!({
                 "herdr.space":crate::mirror::local(space, machine), "herdr.tab":crate::mirror::local(tab, machine),
             })),
-            TerminalChange::Park => (false, json!({"herdr.space":"","herdr.tab":""})),
+            TerminalChange::Park => (self.live.get(&address).is_some_and(|record| record["labels"]["herdr.helper-owner"].is_string()), json!({"herdr.space":"","herdr.tab":""})),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         self.changing_terminals.insert(address.clone());
@@ -5920,7 +5958,8 @@ impl AppWindow {
     fn service_app_mailboxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.app_mailbox.retain(&self.live);
         let work: Vec<_> = self.live.iter().filter_map(|(address, record)| {
-            crate::agents::placement(&self.model, address)?;
+            if crate::agents::placement(&self.model, address).is_none()
+                && record["labels"]["herdr.helper-paneless"] != "true" { return None; }
             self.app_mailbox.plan(address, record).map(|work| (address.clone(), work))
         }).collect();
         for (address, work) in work {
@@ -5967,7 +6006,9 @@ impl AppWindow {
                                 wire["_agent_deadline"] = json!(claim.deadline());
                             }
                             let dispatched = this.update_in(cx, |this, window, cx| {
-                                if generation != this.core_generation || this.agent_placement(&address).is_none() {
+                                if generation != this.core_generation || !this.live.get(&address).is_some_and(|record| {
+                                    this.agent_placement(&address).is_some() || record["labels"]["herdr.helper-paneless"] == "true"
+                                }) {
                                     let _ = reply.send(json!({"error":"The caller placement or core connection changed. Inspect Herdr before retrying."}));
                                     return;
                                 }
@@ -6033,7 +6074,14 @@ impl AppWindow {
                                 match helper {
                                     Ok(Some((wire, mut owner))) => {
                                         // Headless is decided here, from the launching terminal's own label, not by the caller.
+                                        let popup = helper_opens_paneless(settings::get().agents.helpers,
+                                            owner["relation"].as_str().unwrap_or_default(), owner["askUser"] == true,
+                                            this.live.get(&address).is_some_and(crate::helper_relations::is_headless));
+                                        let user_focus = owner["relation"] == "subagent" && owner["askUser"] == true
+                                            && !this.live.get(&address).is_some_and(crate::helper_relations::is_headless);
                                         crate::helper_relations::bind_headless(&mut owner, this.live.get(&address));
+                                        if user_focus { owner["userFocus"] = json!(true); }
+                                        if popup { owner["popup"] = json!(true); }
                                         if this.live.get(&address).is_some_and(crate::helper_relations::uses_gui_v2) { owner["guiV2Transport"] = json!(true); }
                                         owner["launchDeadline"] = json!(claim.deadline());
                                         let name = wire["do"].as_str().unwrap_or_default();
@@ -6219,6 +6267,10 @@ impl AppWindow {
             Err(error) => { send(error.to_value()); return; }
         };
         let address = selection.target.terminal.clone();
+        if self.changing_terminals.contains(&address) || !self.parking_terminals.insert(address.clone()) {
+            send(rejected("This terminal already has a change in progress.", "HERDR_PARK_CONFLICT"));
+            return;
+        }
         let placement = self.agent_placement(&address);
         let generation = self.core_generation;
         let core = self.core.clone();
@@ -6229,7 +6281,7 @@ impl AppWindow {
             let runtime = |on: Option<&str>| crate::pi_install::launch(&core, on);
             let ctx = parked::Context { core: &core, live: &live, runtime: &runtime };
             let current = || {
-                let Some(placement) = pinned.clone() else { return false };
+                let placement = pinned.clone();
                 let (reply, result) = std::sync::mpsc::channel();
                 mods::request(Request::ValidateParkPlacement {
                     address: selection.target.terminal.clone(), generation, placement, reply,
@@ -6240,13 +6292,17 @@ impl AppWindow {
             let _ = done.send_blocking(result);
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = result.recv().await else { return; };
+            let result = result.recv().await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if generation == this.core_generation && result.as_ref().is_ok_and(|r| r["repeated"] != true) {
+                this.parking_terminals.remove(&address);
+                if generation == this.core_generation && result.as_ref().is_ok_and(|r| r.as_ref().is_ok_and(|r| r["repeated"] != true)) {
                     this.finish_park_tab(&address, placement.as_ref(), window, cx);
                 }
             });
-            send(parked::reply(result));
+            match result {
+                Ok(result) => send(parked::reply(result)),
+                Err(_) => send(json!({"error":"Parking completion is unknown; inspect the agent before retrying.", "code":"HERDR_PARK_FAILED", "effect":"unknown"})),
+            }
         }).detach();
     }
 
@@ -6269,6 +6325,10 @@ impl AppWindow {
         let core = self.core.clone();
         let live = self.live.clone();
         let address = Self::arg(&args, "terminal").unwrap_or_default().to_owned();
+        if name == "agent.park" && (self.changing_terminals.contains(&address) || !self.parking_terminals.insert(address.clone())) {
+            reply(json!({"error":"This terminal already has a change in progress.", "code":"HERDR_PARK_CONFLICT", "effect":"not-applied"}));
+            return;
+        }
         let placement = self.agent_placement(&address);
         cx.spawn_in(window, async move |this, cx| {
             // The worker rebuilds the borrowed caller from these owned parts.
@@ -6277,13 +6337,21 @@ impl AppWindow {
             match name.as_str() {
                 "agent.park" => {
                     let (worker_core, worker_live, worker_args, worker_placement) = (core.clone(), live.clone(), args.clone(), placement.clone());
+                    let generation = this.update(cx, |this, _| this.core_generation).unwrap_or_default();
+                    let target = address.clone();
                     let result = cx.background_executor().spawn(async move {
                         let (terminal, session, pid) = caller_of(&who).expect("park has a caller");
                         let runtime = |on: Option<&str>| crate::pi_install::launch(&worker_core, on);
                         let ctx = parked::Context { core: &worker_core, live: &worker_live, runtime: &runtime };
-                        parked::park(&ctx, &parked::Caller { terminal: &terminal, session: &session, pid }, &worker_args, worker_placement.as_ref())
+                        let current = || {
+                            let (reply, result) = std::sync::mpsc::channel();
+                            mods::request(Request::ValidateParkPlacement { address: target.clone(), generation, placement: worker_placement.clone(), reply });
+                            result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+                        };
+                        parked::park(&ctx, &parked::Caller { terminal: &terminal, session: &session, pid }, &worker_args, worker_placement.as_ref(), &current)
                     }).await;
                     let _ = this.update_in(cx, |this, window, cx| {
+                        this.parking_terminals.remove(&address);
                         if result.is_ok() { this.finish_park_tab(&address, placement.as_ref(), window, cx); }
                         reply(parked::reply(result));
                     });
@@ -6336,7 +6404,13 @@ impl AppWindow {
                                     if !Arc::ptr_eq(&core, &this.core) {
                                         return json!({"error":"The Core connection changed before restore; try again."});
                                     }
-                                    this.run_as_owned("space.new", launch_args, false, owner.as_ref(), window, cx)
+                                    if owner.as_ref().is_some_and(|owner| owner["terminal"].is_string())
+                                        && helper_opens_paneless(settings::get().agents.helpers, &prepared.relation, prepared.user_focus, prepared.headless) {
+                                        this.new_paneless_helper(&launch_args, prepared.machine.as_deref(), owner.as_ref().expect("owned restore"), window)
+                                            .unwrap_or_else(|error| json!({"error":error}))
+                                    } else {
+                                        this.run_as_owned("space.new", launch_args, false, owner.as_ref(), window, cx)
+                                    }
                                 }).unwrap_or_else(|_| json!({"error":"The window closed before the agent started."}))
                             }
                         }
@@ -6518,8 +6592,9 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let profile = Self::owned(&args, "profile");
             let cli_args = Self::argv(&args).unwrap_or_default();
+            let target_machine = machine.clone();
             let result = cx.background_executor().spawn(async move {
-                let target = machine.as_deref();
+                let target = target_machine.as_deref();
                 if interactive_chat {
                     return crate::pi_install::launch_interactive(&core, target, cli_args.into_iter().skip(1).collect()).map(|runtime| (runtime, HeadlessLaunch::Tui(None), None));
                 }
@@ -6546,7 +6621,12 @@ impl AppWindow {
                             if let HeadlessLaunch::Tui(Some(reason)) = decision { owner["headlessFallback"] = json!(reason); }
                         }
                         args["argv"] = json!(runtime);
-                        this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
+                        if owner.as_ref().is_some_and(|owner| owner["popup"] == true) {
+                            this.new_paneless_helper(&args, machine.as_deref(), owner.as_ref().expect("popup has an owner"), window)
+                                .unwrap_or_else(|error| json!({"error":error}))
+                        } else {
+                            this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
+                        }
                     }
                     Err(error) => json!({"error":format!("Cannot start Pi with the Herdr integration: {error}")}),
                 }
@@ -6614,9 +6694,12 @@ impl AppWindow {
                 let machine = address.split_once('/').map(|(alias, _)| alias);
                 let current = generation == self.core_generation
                     && !self.draining && self.documents_watching && self.require_document(machine).is_ok()
-                    && self.agent_placement(&address).is_some_and(|current| {
-                        current["dedicated"] == true && current["tab"] == placement["tab"] && current["space"] == placement["space"]
-                    });
+                    && !self.changing_terminals.contains(&address)
+                    && match (&placement, self.agent_placement(&address)) {
+                        (None, None) => self.live.contains_key(&address),
+                        (Some(expected), Some(current)) => current["dedicated"] == true && current["tab"] == expected["tab"] && current["space"] == expected["space"],
+                        _ => false,
+                    };
                 let _ = reply.send(current);
             }
             Request::Control { cmd, reply } => {
@@ -6802,7 +6885,12 @@ impl AppWindow {
                 json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
             })
             .collect();
-        json!({ "spaces": spaces, "recent": m.recent })
+        let paneless: Vec<Value> = self.live.iter().filter_map(|(address, record)| {
+            if m.pane_of(address).is_some() || record["labels"]["herdr.helper-paneless"] != "true" { return None; }
+            let route = record["labels"]["herdr.app"].as_str()?;
+            Some(json!({"terminal":address, "route":route, "machine":address.split_once('/').map(|(machine, _)| machine)}))
+        }).collect();
+        json!({ "spaces": spaces, "recent": m.recent, "paneless": paneless })
     }
 
     // ---- mods on disk ----------------------------------------------------
@@ -8596,6 +8684,10 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
     Ok((address, folder))
 }
 
+fn helper_opens_paneless(placement: settings::HelperPlacement, relation: &str, user_focus: bool, owner_headless: bool) -> bool {
+    placement == settings::HelperPlacement::Popup && (relation == "replica" || !user_focus || owner_headless)
+}
+
 fn new_space_machine(args: &Value, person: bool, model: &Model) -> Option<String> {
     args.get("machine").and_then(Value::as_str)
         .or_else(|| if person { model.active_space().and_then(|s| s.machine.as_deref()) } else { None })
@@ -8779,6 +8871,7 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
         for (addr, rec) in live {
             if rec["parent"].as_str() == Some(parent.as_str())
                 && walk(addr)
+                && !rec["labels"]["herdr.helper-owner"].is_string()
                 && !doomed.contains(addr)
                 && model.pane_of(addr).is_none()
                 && !rec.pointer("/labels/herdr.space").and_then(Value::as_str).is_some_and(|space| !space.is_empty())
@@ -9258,6 +9351,23 @@ mod tests {
         live.remove("t3");
         assert!(restart_confirmation(address, &live).is_none());
     }
+    #[test]
+    fn helper_placement_follows_setting_and_user_focus() {
+        use crate::settings::HelperPlacement::{Popup, Space};
+        use super::helper_opens_paneless;
+        assert!(helper_opens_paneless(Popup, "subagent", false, false));
+        assert!(!helper_opens_paneless(Popup, "subagent", true, false));
+        assert!(helper_opens_paneless(Popup, "subagent", true, true));
+        assert!(helper_opens_paneless(Popup, "replica", true, false));
+        for relation in ["subagent", "replica"] {
+            for focused in [false, true] {
+                for headless in [false, true] {
+                    assert!(!helper_opens_paneless(Space, relation, focused, headless));
+                }
+            }
+        }
+    }
+
     #[test]
     fn helper_owner_is_in_initial_terminal_labels_only_when_present() {
         let owner = serde_json::json!({"terminal":"workstation/t1","session":"s1"});

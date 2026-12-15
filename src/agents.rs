@@ -980,6 +980,51 @@ fn remove(
     Ok(result)
 }
 
+/// Park-only removal of an agent that has no window placement. Unlike ordinary
+/// agent.remove, this must never remove a terminal that has returned to a shell.
+/// The caller checks the window again immediately before the close is initiated.
+pub(crate) fn remove_parked(
+    core: &Core,
+    args: &Value,
+    closed_by: ClosedBy<'_>,
+    check_paneless: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
+    let address = args["terminal"]
+        .as_str()
+        .filter(|s| exact_address(s))
+        .ok_or("Use an exact terminal id such as t7 or machine/t7, not a display name")?;
+    let record = core.call("terminal.get", json!({"terminal":address}))
+        .map_err(|e| format!("Cannot inspect {address}: {e:#}"))?;
+    let id = address.rsplit('/').next().unwrap_or(address);
+    if record["address"].as_str().is_none_or(|actual| actual != address && actual != id) {
+        return Err("The selector resolved through a display name. Use the stable terminal id from agent.list.".into());
+    }
+    let finished = record["state"] == "finished";
+    if finished {
+        validate_pi_label(&pi_label(&record).ok_or("No current Pi identity in this terminal. Inspect it before acting.")?, args)?;
+    } else if record["state"] == "asleep" {
+        validate_sleeping_identity(&record, args)?;
+    } else {
+        validate_identity(&record, args)?;
+    }
+    check_paneless()?;
+    let exit = if finished {
+        exit_details(&record)
+    } else {
+        label_close(core, address, closed_by);
+        let killed = core.call_timeout("terminal.kill", json!({"terminal":address}), std::time::Duration::from_secs(20))
+            .map_err(|e| format!("agent.remove: {e:#}"))?;
+        if killed["state"] == "live" {
+            return Err("The terminal is still live; its tab was retained.".into());
+        }
+        exit_details(&killed)
+    };
+    let mut result = json!({
+        "terminal":address,"pid":args["pid"],"session":args["session"],"action":"agent.remove","outcome":"removed"
+    });
+    if let Some(exit) = exit { result["exit"] = exit; }
+    Ok(result)
+}
 /// Runs on a worker. Re-read before mutations rather than trusting the window cache.
 pub fn request(
     core: &Core,
@@ -1594,6 +1639,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parked_removal_checks_identity_and_placement_before_killing() {
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for state in ["live", "asleep", "finished"] {
+            let mut pi = record();
+            pi["state"] = json!(state);
+            let (calls, seen) = std::sync::mpsc::channel();
+            let core = crate::hc::test_rpc(move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                match method {
+                    "terminal.get" => Ok(pi.clone()),
+                    "terminal.label" => Ok(Value::Null),
+                    "terminal.kill" => Ok(json!({"state":"finished","reason":"killed"})),
+                    _ => Err(json!({"message":"unexpected RPC"})),
+                }
+            });
+            let mut stale = identity.clone();
+            stale["session"] = json!("other");
+            assert!(remove_parked(&core, &stale, ClosedBy::User, || panic!("stale identity")).is_err());
+            assert!(remove_parked(&core, &identity, ClosedBy::User, || Err("placed".into())).is_err());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.get"]);
+            assert_eq!(remove_parked(&core, &identity, ClosedBy::User, || Ok(())).unwrap()["outcome"], "removed");
+            let expected = if state == "finished" { vec!["terminal.get"] } else { vec!["terminal.get", "terminal.label", "terminal.kill"] };
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn parked_removal_never_kills_a_shell_or_retries_an_unknown_kill() {
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let mut shell = record();
+        shell["foreground"] = json!({"pid":1,"argv":["bash"]});
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            calls.send(rpc["method"].as_str().unwrap().to_owned()).unwrap();
+            Ok(shell.clone())
+        });
+        assert!(remove_parked(&core, &identity, ClosedBy::User, || panic!("not a live Pi")).is_err());
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get"]);
+
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc(move |rpc| {
+            let method = rpc["method"].as_str().unwrap();
+            calls.send(method.to_owned()).unwrap();
+            match method {
+                "terminal.get" => Ok(record()),
+                "terminal.label" => Ok(Value::Null),
+                "terminal.kill" => Err(json!({"message":"result unavailable"})),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        assert!(remove_parked(&core, &identity, ClosedBy::User, || Ok(())).is_err());
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.label", "terminal.kill"]);
+    }
     #[test]
     fn a_force_killed_pi_left_in_its_shell_is_exited_whatever_its_last_report_said() {
         // The Pi (pid 7) died; the shell (pid 1) is back in the foreground, and the status is the Pi's last.

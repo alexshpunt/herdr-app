@@ -1270,7 +1270,9 @@ What's about the user, never a look:
   including the Play buttons in Settings > Alerts.
 - `agents`: `{ "headless": false }` turns off RPC headless launch for new
   helpers; the default is `true`. Changing it does not affect running agents.
-  Unsupported machines and older cores keep the terminal launch.
+  Unsupported machines and older cores keep the terminal launch. `"helpers"`
+  selects where new helpers appear: `"popup"` (the default) or `"space"`.
+  This App-wide preference does not move running helpers.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
