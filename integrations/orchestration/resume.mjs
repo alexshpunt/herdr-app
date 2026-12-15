@@ -32,7 +32,8 @@ function inShell(argv) {
  */
 export function resumeArgv({ execPath, script, sessionFile, flags = {}, started = false, shellHosted = false, loginPrefix, model, thinking, record = false }) {
   if (!execPath || !script || !sessionFile) return undefined;
-  const herdr = HERDR_SESSION_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []);
+  const herdr = [...HERDR_SESSION_FLAGS.flatMap(name => typeof flags[name] === 'string' && flags[name] ? [`--${name}`, flags[name]] : []),
+    ...(flags['herdr-guest'] === true ? ['--herdr-guest'] : [])];
   const chosenModel = model || flags['herdr-workflow-model'];
   const chosenThinking = thinking || flags['herdr-workflow-thinking'];
   let startup = [];
@@ -141,7 +142,9 @@ export function createResume(recoveryRecord, { pid = process.pid, env = process.
       }
       const command = resumeArgv({ execPath, script: argv[1], sessionFile, flags, started, shellHosted, loginPrefix: prefix, model, thinking, record: true });
       if (!command) return false;
-      const wanted = { command, ...(folder ? { folder } : {}), env: launchEnv(env) };
+      const recordedEnv = launchEnv(env);
+      if (flags['herdr-guest'] === true) recordedEnv.HERDR_GUEST = '1';
+      const wanted = { command, ...(folder ? { folder } : {}), env: recordedEnv };
       if (sameRecord(owned.recovery, wanted)) { current = JSON.stringify(wanted); return true; }
       try {
         await call('terminal.keep', { terminal, recover: wanted, expect_revision: owned.recovery?.revision ?? 0 });

@@ -91,9 +91,10 @@ export async function startSubagent(service: Service | undefined, args: Record<s
     if (args[key] !== undefined && (typeof args[key] !== 'string' || !(args[key] as string).trim())) throw new Error(`agent.subagent needs a non-empty ${key}`);
   if (args.machine !== undefined && typeof args.machine !== 'string') throw new Error('agent.subagent needs a string machine');
   if (args.askUser !== undefined && typeof args.askUser !== 'boolean') throw new Error('agent.subagent needs askUser to be true or false');
+  if (args.guest !== undefined && typeof args.guest !== 'boolean') throw new Error('agent.subagent needs guest to be true or false');
   if (args.fallbackModel !== undefined && args.fallbackModel !== null && (typeof args.fallbackModel !== 'string' || !args.fallbackModel.trim())) throw new Error('agent.subagent needs a non-empty fallbackModel or null');
   if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(args.thinking as string)) throw new Error('agent.subagent got an unknown thinking level');
-  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string, ...(args.machine !== undefined ? { machine: args.machine as string } : {}), ...(args.askUser !== undefined ? { askUser: args.askUser as boolean } : {}), ...(args.model !== undefined ? { model: args.model as string } : {}), ...(args.thinking !== undefined ? { thinking: args.thinking as string } : {}), ...(args.fallbackModel !== undefined ? { fallbackModel: args.fallbackModel as string | null } : {}) };
+  const input = { requestId: args.requestId as string, name: args.name as string, folder: args.folder as string, profile: args.profile as string, message: args.task as string, ...(args.machine !== undefined ? { machine: args.machine as string } : {}), ...(args.askUser !== undefined ? { askUser: args.askUser as boolean } : {}), ...(args.guest !== undefined ? { guest: args.guest as boolean } : {}), ...(args.model !== undefined ? { model: args.model as string } : {}), ...(args.thinking !== undefined ? { thinking: args.thinking as string } : {}), ...(args.fallbackModel !== undefined ? { fallbackModel: args.fallbackModel as string | null } : {}) };
   try { return await service.create(input, undefined, undefined, { depth }); }
   catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -118,6 +119,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.registerFlag('herdr-workflow-thinking', { type: 'string', description: 'Exact thinking level requested by a Herdr workflow launch' });
   pi.registerFlag('herdr-workflow-recovery', { type: 'boolean', description: 'Herdr recovered a workflow Pi that had not completed startup' });
   pi.registerFlag('herdr-depth', { type: 'string', description: 'Nesting depth of a Herdr replica or sub-agent; set by the launch' });
+  pi.registerFlag('herdr-guest', { type: 'boolean', description: 'This session is a guest in its caller’s folder' });
   pi.registerFlag('herdr-shell-hosted', { type: 'boolean', description: 'Herdr launched Pi in a shell that stays open after Pi exits' });
   pi.registerFlag(PROMPT_FLAG, { type: 'string', description: 'Opaque Herdr workflow system prompt snapshot' });
   // The env is set by the launch; the Core label is the fallback for a Pi restarted without it.
@@ -227,7 +229,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     followContext = ctx;
     try {
       const tracker = await (resume ??= loadResume());
-      const flags = Object.fromEntries(HERDR_SESSION_FLAGS.map(name => [name, name === PROMPT_FLAG ? promptReference : pi.getFlag(name)]));
+      const flags = Object.fromEntries([...HERDR_SESSION_FLAGS, 'herdr-guest'].map(name => [name, name === PROMPT_FLAG ? promptReference : pi.getFlag(name)]));
       await tracker.update({
         sessionFile: ctx.sessionManager.getSessionFile(), flags, started: hasStarted(ctx),
         // What the recovered Pi must be: the same model, thinking level and folder it has now.
