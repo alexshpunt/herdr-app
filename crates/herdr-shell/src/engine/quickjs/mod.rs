@@ -4533,6 +4533,34 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
+    /// Deliver the list's own user movement synchronously in the input event.
+    pub(crate) fn dispatch_user_scroll(
+        self: &Rc<Self>, id: CallbackId, offset: [f64; 2], window: &mut Window, cx: &mut App,
+    ) {
+        let Some(entry) = self.callbacks.borrow().get(id) else { return };
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
+            return;
+        }
+        let Some(view) = entry.live_view() else { return };
+        let policy = view.as_ref().map(|view| view.read(cx).policy())
+            .unwrap_or_else(crate::policy::default);
+        tracing::trace!(target: "herdr_virtual_follow", kind = "user", x = offset[0], y = offset[1], "virtual list user movement");
+        let (_guard, generation) = scope::enter_with_application(
+            self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
+        );
+        let result = self.with_js(|ctx| {
+            let handler = entry.value.clone().restore(ctx)?;
+            let payload = Object::new(ctx.clone())?;
+            payload.set("x", offset[0])?;
+            payload.set("y", offset[1])?;
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
+        });
+        if let Err(error) = result {
+            tracing::error!("error in user scroll handler: {error}");
+        }
+        scheduler::drain_runtime_jobs(self, window, cx);
+    }
+
     /// Deliver an after-layout position only while its application and view live.
     /// A false return leaves the observer free to report the value to a newer callback.
     pub(crate) fn dispatch_scroll_change(
@@ -7171,6 +7199,7 @@ globalThis.__gpui = (() => {
       __virtual_scroll_to_offset(handle, offset);
     },
     scroll_to_bottom: () => __virtual_scroll_to_bottom(handle),
+    cancel_pending_scroll: () => __virtual_scroll_cancel_pending(handle),
     ...scrollPosition(handle),
     release: () => __virtual_scroll_release(handle),
   });
@@ -7913,6 +7942,7 @@ impl ShellRuntime {
                 "on_resize",
                 "on_size_change",
                 "on_scroll_change",
+                "on_user_scroll",
                 "set_position",
                 "pressed",
                 "start",
@@ -8897,6 +8927,7 @@ impl ShellRuntime {
             | "on_resize"
             | "on_size_change"
             | "on_scroll_change"
+            | "on_user_scroll"
             | "on_change"
             | "token"
             | "on_token_click"
@@ -11238,6 +11269,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
         "on_scroll_change" => "on_scroll_change",
+        "on_user_scroll" => "on_user_scroll",
         "tab_bar" => "tab_bar",
         "empty_group" => "empty_group",
         "drop_indicator" => "drop_indicator",

@@ -1431,6 +1431,11 @@ const ELEMENT_METHODS: &str = r#"    /**
      * Scrollbars and virtual lists are not supported.
      */
     on_scroll_change<Self extends Element>(this: Self, handler: (position: { offset: Point; content_size: Size; viewport_size: Size }, cx: Context) => void): Self;
+    /** Virtual lists only: called synchronously after the list moves from user input,
+     * before the next prepaint. Offset is non-negative, in script pixels. Programmatic
+     * scrolling and movement of nested scroll areas do not fire this callback.
+     * Also enables keyboard scrolling when the list is clicked and focused. */
+    on_user_scroll<Self extends Element>(this: Self, handler: (offset: Point, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_hover`; reports both pointer entry and exit. */
     on_hover<Self extends Element>(this: Self, handler: (hovered: boolean, cx: Context) => void): Self;
     /**
@@ -3324,6 +3329,9 @@ const BASE: &str = r#"  /** Whether scroll_to_item reveals a scroll area nested 
      * that frame draws, so it can be called in `init()` or right after adding items.
      */
     scroll_to_bottom(): void;
+    /** Cancel the pending item, offset or bottom request before it is applied.
+     * No effect when no request is pending. */
+    cancel_pending_scroll(): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -4338,6 +4346,7 @@ mod tests {
         "on_drop",
         "on_size_change",
         "on_scroll_change",
+        "on_user_scroll",
         "drag_paths",
         "on_scroll_wheel",
         "on_pinch",

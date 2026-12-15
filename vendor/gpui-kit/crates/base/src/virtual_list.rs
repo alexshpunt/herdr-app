@@ -18,7 +18,7 @@ use std::{
 
 use gpui::{
     Along, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, Context,
-    DeferredScrollToItem, Div, Element, ElementId, Entity, GlobalElementId, Half, Hitbox,
+    DeferredScrollToItem, Div, Element, ElementId, Entity, FocusHandle, GlobalElementId, Half, Hitbox,
     InteractiveElement, IntoElement, IsZero as _, ListSizingBehavior, Pixels, Point, Render,
     ScrollHandle, ScrollStrategy, Size, Stateful, StatefulInteractiveElement, StyleRefinement,
     Styled, Window, div, point, px, size,
@@ -51,9 +51,7 @@ pub struct VirtualListScrollHandle {
 
 impl From<ScrollHandle> for VirtualListScrollHandle {
     fn from(handle: ScrollHandle) -> Self {
-        let mut this = VirtualListScrollHandle::new();
-        this.base_handle = handle;
-        this
+        Self::with_base_handle(handle)
     }
 }
 
@@ -76,6 +74,13 @@ impl crate::ScrollbarHandle for VirtualListScrollHandle {
         self.base_handle.set_offset(offset);
     }
 
+    fn set_user_offset(&self, offset: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        if self.base_handle.offset() != offset {
+            self.base_handle.set_offset(offset);
+            self.base_handle.notify_user_scroll(window, cx);
+        }
+    }
+
     fn content_size(&self) -> Size<Pixels> {
         self.base_handle.content_size()
     }
@@ -92,6 +97,10 @@ impl Deref for VirtualListScrollHandle {
 impl VirtualListScrollHandle {
     /// Create a new VirtualListScrollHandle.
     pub fn new() -> Self {
+        Self::with_base_handle(ScrollHandle::default())
+    }
+
+    fn with_base_handle(base_handle: ScrollHandle) -> Self {
         VirtualListScrollHandle {
             state: Rc::new(RefCell::new(VirtualListScrollHandleState {
                 axis: Axis::Vertical,
@@ -102,8 +111,27 @@ impl VirtualListScrollHandle {
                 deferred_scroll_to_offset: None,
                 scroll_offset_scale: 1.0,
             })),
-            base_handle: ScrollHandle::default(),
+            base_handle,
         }
+    }
+
+    /// Replace the callback for effective wheel, touch or scrollbar movement.
+    /// Programmatic scrolling and gestures at the edge do not invoke it.
+    pub fn on_user_scroll(&self, callback: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) {
+        self.base_handle.on_user_scroll(callback);
+    }
+
+    /// Remove the user scroll callback.
+    pub fn clear_user_scroll(&self) {
+        self.base_handle.clear_user_scroll();
+    }
+
+    /// Cancel deferred programmatic scrolling, for example when user input takes priority.
+    pub fn cancel_deferred_scroll(&self) {
+        let mut state = self.state.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.deferred_scroll_to_bottom = false;
+        state.deferred_scroll_to_offset = None;
     }
 
     /// Get the base scroll handle.
@@ -346,6 +374,45 @@ impl VirtualList {
     pub fn track_scroll(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
         self.base = self.base.track_scroll(&scroll_handle);
         self.scroll_handle = scroll_handle.clone();
+        self
+    }
+
+    /// Enable keyboard scrolling while this list's focus handle has focus.
+    /// Call after `track_scroll` so keyboard input uses the tracked handle.
+    pub fn keyboard_scroll(mut self, focus: &FocusHandle) -> Self {
+        let handle = self.scroll_handle.clone();
+        let focus = focus.clone();
+        let axis = self.axis;
+        self.base = self.base.track_focus(&focus).on_key_down(move |event, window, cx| {
+            if !focus.is_focused(window) || event.keystroke.modifiers.modified() {
+                return;
+            }
+            let viewport = handle.bounds().size.along(axis);
+            let max = handle.max_offset().along(axis);
+            let current = handle.offset();
+            let position = current.along(axis);
+            let line = window.line_height();
+            let next = match (axis, event.keystroke.key.as_str()) {
+                (Axis::Vertical, "up") | (Axis::Horizontal, "left") => position + line,
+                (Axis::Vertical, "down") | (Axis::Horizontal, "right") => position - line,
+                (_, "pageup") => position + viewport,
+                (_, "pagedown") => position - viewport,
+                (_, "home") => px(0.),
+                (_, "end") => -max,
+                _ => return,
+            }.clamp(-max, px(0.));
+            if next != position {
+                let mut offset = current;
+                match axis {
+                    Axis::Horizontal => offset.x = next,
+                    Axis::Vertical => offset.y = next,
+                }
+                handle.set_offset(offset);
+                handle.base_handle.notify_user_scroll(window, cx);
+                window.refresh();
+                cx.stop_propagation();
+            }
+        });
         self
     }
 
@@ -820,6 +887,16 @@ impl Element for VirtualList {
                         }
                     }
 
+                    // Opt-in diagnostic trace: the offset actually used by this prepaint,
+                    // after all deferred targets and clamps have been applied.
+                    if tracing::enabled!(target: "herdr_virtual_follow", tracing::Level::TRACE) {
+                        static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let frame = FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::trace!(target: "herdr_virtual_follow", kind = "prepaint", frame,
+                            list = ?global_id, offset = f32::from(-scroll_offset.along(self.axis)),
+                            max = f32::from((-min_scroll_offset).max(px(0.))), "virtual list prepaint");
+                    }
+
                     // The viewport in content space: the scroll offset is
                     // negative, and the leading padding is admitted at the
                     // start so an item under it is still drawn.
@@ -987,6 +1064,140 @@ mod tests {
             Axis::Horizontal => assert!(scroll_handle.offset().x < px(0.)),
             Axis::Vertical => assert!(scroll_handle.offset().y < px(0.)),
         }
+    }
+
+    #[gpui::test]
+    fn user_scroll_notifies_only_for_movement_and_cancels_pending_targets(cx: &mut TestAppContext) {
+        let handle = VirtualListScrollHandle::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let owner = Rc::new(handle.clone());
+        handle.on_user_scroll({
+            let events = events.clone();
+            let owner = Rc::downgrade(&owner);
+            move |offset, _, _| {
+                owner.upgrade().unwrap().cancel_deferred_scroll();
+                events.borrow_mut().push(offset);
+            }
+        });
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| VirtualListHarness {
+                axis: Axis::Vertical,
+                item_sizes: Rc::new(vec![size(px(10.), px(20.)); 20]),
+                scroll_handle: handle,
+                visible_ranges: Rc::new(RefCell::new(Vec::new())),
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let wheel = |cx: &mut gpui::VisualTestContext, dy| {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: point(px(10.), px(10.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), dy)),
+                ..Default::default()
+            });
+        };
+
+        // The list is already at the top: an outward gesture is not movement.
+        wheel(cx, px(20.));
+        assert!(events.borrow().is_empty());
+
+        for target in 0..3 {
+            match target {
+                0 => handle.scroll_to_item(15, ScrollStrategy::Top),
+                1 => handle.scroll_to_bottom(),
+                _ => handle.scroll_to_offset(250.),
+            }
+            wheel(cx, px(-20.));
+            let offset = handle.offset();
+            assert_eq!(events.borrow().last(), Some(&offset));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(handle.offset(), offset);
+        }
+        assert_eq!(events.borrow().len(), 3);
+
+        handle.set_offset(point(px(0.), px(-5.)));
+        assert_eq!(events.borrow().len(), 3);
+    }
+
+    #[gpui::test]
+    fn scrollbar_user_offset_notifies_only_when_it_changes(cx: &mut TestAppContext) {
+        use crate::ScrollbarHandle as _;
+
+        let handle = VirtualListScrollHandle::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        handle.on_user_scroll({
+            let events = events.clone();
+            move |offset, _, _| events.borrow_mut().push(offset)
+        });
+        let (_, cx) = cx.add_window_view(|_, _| VirtualListHarness {
+            axis: Axis::Vertical,
+            item_sizes: Rc::new(Vec::new()),
+            scroll_handle: VirtualListScrollHandle::new(),
+            visible_ranges: Rc::new(RefCell::new(Vec::new())),
+        });
+        cx.update(|window, cx| {
+            handle.scroll_to_bottom();
+            handle.set_user_offset(point(px(0.), px(-10.)), window, cx);
+            handle.set_user_offset(point(px(0.), px(-10.)), window, cx);
+        });
+        assert_eq!(&*events.borrow(), &[point(px(0.), px(-10.))]);
+        assert!(handle.state.borrow().deferred_scroll_to_bottom);
+        handle.cancel_deferred_scroll();
+        assert!(!handle.state.borrow().deferred_scroll_to_bottom);
+        handle.clear_user_scroll();
+        cx.update(|window, cx| {
+            handle.set_user_offset(point(px(0.), px(-20.)), window, cx);
+        });
+        assert_eq!(events.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn focused_keyboard_scroll_reports_actual_movement(cx: &mut TestAppContext) {
+        struct KeyboardList {
+            handle: VirtualListScrollHandle,
+            focus: FocusHandle,
+        }
+        impl Render for KeyboardList {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_virtual_list(
+                    cx.entity(),
+                    "keyboard-list",
+                    Rc::new(vec![size(px(10.), px(20.)); 20]),
+                    |_, range, _, _| range.map(|_| div().h(px(20.))).collect::<Vec<_>>(),
+                )
+                .track_scroll(&self.handle)
+                .keyboard_scroll(&self.focus)
+                .w(px(60.))
+                .h(px(60.))
+            }
+        }
+        let handle = VirtualListScrollHandle::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        handle.on_user_scroll({
+            let events = events.clone();
+            move |offset, _, _| events.borrow_mut().push(offset)
+        });
+        let focus = cx.update(|cx| cx.focus_handle());
+        let (_, cx) = cx.add_window_view({
+            let focus = focus.clone();
+            let handle = handle.clone();
+            move |_, _| KeyboardList { handle, focus }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("up");
+        assert!(events.borrow().is_empty());
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(events.borrow().len(), 1);
+        let offset = handle.offset();
+        assert!(offset.y < px(0.));
+        assert_eq!(events.borrow()[0], offset);
+        cx.simulate_keystrokes("down");
+        assert!(handle.offset().y < offset.y);
+        assert_eq!(events.borrow().len(), 2);
     }
 
     fn layout(sizes: &[f32]) -> (Vec<Pixels>, Vec<Pixels>) {
