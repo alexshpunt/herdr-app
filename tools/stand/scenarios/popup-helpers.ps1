@@ -150,8 +150,10 @@ function Invoke-Scenario {
     # separate plugins change. Capture the GUI rather than assuming a text tree
     # can prove what the embedded chat rendered.
     $null = Invoke-AppDo 'terminal.peek' @{terminal=$popup.terminal}
-    $null = Wait-UiElement @{id='keep'} 'present' 15000
+    Start-Sleep -Seconds 2
     Save-Json 'peek-ui.json' (Invoke-AppDo 'ui.tree' @{})
+    $null = Save-StandShot 'peek-diagnostic'
+    $null = Wait-UiElement @{id='keep'} 'present' 3000
     $null = Save-StandShot 'peek-popup'
     Send-StandKeys 'escape' 300
     $null = Wait-For 'peek closed by Escape' { $null -eq (Get-UiElement @{id='keep'}) } 10
