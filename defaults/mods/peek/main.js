@@ -2,12 +2,13 @@
 // sub-agent, or a terminal address link): who it is and how it's doing, ↗ to
 // go to its pane (or, without one, keep it as a tab in a space on its machine:
 // the shown one, else its nearest ancestor's, else the first), ✕ to close.
-// Props: { terminal, overlay, flowId? }; flowId selects the ask header.
+// Props: { terminal, overlay, flowId?, peekMod?, name?, entry? }. The ask
+// flow and mod entry select the one-row waiting-item header.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { typography, agents, terminals, panes, spaces, run, theme, props, shared, closeOverlay, uiText, uiSize } from "herdr";
-import { waitingForm } from "./forms.js";
+import { waitingEntry, waitingForm, peekTarget } from "./forms.js";
 
 // Header spacing and icon sizes, in UI-scaled pixels.
 const HEADER_PADDING = 12;
@@ -65,6 +66,8 @@ export default class Peek extends View {
   button(t, id, label, onClick) {
     return div()
       .id(id)
+      .role("button")
+      .accessibility_label(label)
       .px(uiSize(8))
       .py(uiSize(2))
       .rounded(uiSize(5))
@@ -78,6 +81,7 @@ export default class Peek extends View {
   iconButton(t, id, label, content, onClick) {
     return div()
       .id(id)
+      .role("button")
       .size(uiSize(CONTROL_SIZE))
       .flex_none()
       .flex()
@@ -93,21 +97,27 @@ export default class Peek extends View {
       .child(content);
   }
 
-  askHeader(t, terminal, overlay, flowId, k, home, space) {
-    const form = waitingForm(shared(WAITING_FORMS), terminal, flowId);
+  waitingHeader(t, terminal, overlay, id, isMod, title, k, home, space) {
+    const findEntry = () => isMod
+      ? waitingEntry(shared(WAITING_FORMS), terminal, "review", id)
+      : waitingForm(shared(WAITING_FORMS), terminal, id);
+    const entry = findEntry();
     const pic = icon(k?.program, ICON_SIZE, t.foreground);
     const name = k?.name || k?.template || k?.program?.name || terminal || "";
     const shortId = terminal?.split("/").pop() ?? "";
     const go = (direction) => {
-      // Resolve again at click time in case a form was answered since the render.
-      const current = waitingForm(shared(WAITING_FORMS), terminal, flowId);
-      const target = current?.[direction];
-      if (target) run("terminal.peek", { terminal: target.terminal, view: "ask", flowId: target.flowId });
+      // Resolve again at click time in case an item was answered since render.
+      const target = findEntry()?.[direction];
+      if (target) {
+        const { command, args } = peekTarget(target);
+        run(command, args);
+      }
     };
     const arrow = (direction, label) => this.iconButton(t, `ask-${direction}`, label,
       svg(`mods/peek/chevron-${direction === "previous" ? "left" : "right"}.svg`)
         .w(uiSize(CHEVRON_WIDTH)).h(uiSize(CHEVRON_HEIGHT)),
       () => go(direction));
+    const itemTitle = entry?.title || title;
     return h_flex()
       .size_full()
       .px(uiSize(HEADER_PADDING))
@@ -121,12 +131,13 @@ export default class Peek extends View {
       .child(div().min_w(0).truncate().tooltip(name).font_weight(typography("weights").label).text_color(t.foreground).child(name))
       .child(div().flex_none().text_color(t.dim).child(shortId))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
-        .when(Boolean(form?.title), (el) => el.tooltip(form.title).child(`· ${form.title}`)))
-      .when(Boolean(form), (el) => el.child(h_flex().flex_none().items_center()
-        .child(arrow("previous", "Previous question"))
-        .child(div().text_color(t.muted).child(`${form.position}/${form.count}`))
-        .child(arrow("next", "Next question"))))
-      .when(home || Boolean(space), (el) => el.child(this.button(t, "ask-open-chat", "Open chat", () => {
+        .when(Boolean(itemTitle), (el) => el.tooltip(itemTitle).child(`· ${itemTitle}`)))
+      .when(Boolean(entry), (el) => el.child(h_flex().flex_none().items_center()
+        .child(arrow("previous", "Previous waiting item"))
+        .child(div().text_color(t.muted).child(`${entry.position}/${entry.count}`))
+        .child(arrow("next", "Next waiting item"))))
+      .when(isMod, (el) => el.child(this.button(t, "mod-open-tab", "Open as tab", () => run("mod.peek.keep", {})).flex_none()))
+      .when(!isMod && (home || Boolean(space)), (el) => el.child(this.button(t, "ask-open-chat", "Open chat", () => {
         if (space && !space.active) run("space.select", { id: space.id });
         run(home ? "pane.focus" : "terminal.keep", { terminal });
         closeOverlay(overlay);
@@ -136,14 +147,14 @@ export default class Peek extends View {
 
   render() {
     const t = theme();
-    const { terminal, overlay, flowId } = props() ?? {};
+    const { terminal, overlay, flowId, peekMod, name, entry } = props() ?? {};
     const k = this.term();
     const st = this.status();
     const pic = icon(k?.program, 14, t.foreground);
     const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);
-    if (flowId) return this.askHeader(t, terminal, overlay, flowId, k, home, space);
+    if (peekMod || flowId) return this.waitingHeader(t, terminal, overlay, peekMod ? entry : flowId, Boolean(peekMod), name, k, home, space);
     const glyph = st === "working" ? SPIN[0] : st === "idle" ? "○" : st ? "●" : "·";
     return h_flex()
       .size_full()

@@ -366,6 +366,22 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `pane` | no |
 | `target` | no |
 
+## `mod.peek`
+
+Open a new mod instance in a peek for a running terminal with a tab. `props` is an object; `name` is the tab title and `entry` identifies a review in `project-spaces.waiting-forms`. Open as tab moves the same instance into the owner's group. Invalid requests leave the current peek open.
+
+| Argument | Required |
+|---|---|
+| `mod` | yes |
+| `terminal` | yes |
+| `props` | yes |
+| `name` | no |
+| `entry` | no |
+
+## `mod.peek.keep`
+
+Move the open mod peek into a tab in its owner's group without reloading it.
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls. To open a specific ask form, pass view: "ask" and its non-empty flowId together. The terminal must have a GUI v2 route and Stereo View.

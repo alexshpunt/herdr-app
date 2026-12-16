@@ -515,6 +515,22 @@ enum PeekView {
     Ask,
 }
 
+#[derive(serde::Deserialize)]
+struct ModPeekRequest {
+    terminal: String,
+    #[serde(rename = "mod")]
+    module: String,
+    props: serde_json::Map<String, Value>,
+    name: Option<String>,
+    entry: Option<String>,
+}
+
+struct ModPeek {
+    pane: String,
+    terminal: String,
+    name: String,
+}
+
 struct TerminalPeek {
     pane: String,
     gui: bool,
@@ -535,6 +551,7 @@ struct Overlay {
     layout: Option<Node>,
     /// Native terminal.peek only; other terminal overlays remain TUI.
     peek: Option<TerminalPeek>,
+    mod_peek: Option<ModPeek>,
     /// `at: "top"`: centered, this far below the window's top.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
@@ -1728,7 +1745,13 @@ impl AppWindow {
             }
             if let Some(l) = &o.layout {
                 for n in l.visible_blocks() {
-                    visit(n, &mut terms, &mut mods);
+                    if o.mod_peek.as_ref().is_some_and(|p| p.pane == n.id)
+                        && let Some(Content::Mod { name, props }) = n.content()
+                    {
+                        mods.push((n.id.clone(), tab_mod(n, name, props)));
+                    } else {
+                        visit(n, &mut terms, &mut mods);
+                    }
                 }
             }
         }
@@ -1796,7 +1819,10 @@ impl AppWindow {
             if let Some(l) = &o.layout {
                 for n in l.visible_blocks() {
                     if let Some(Content::Mod { name, props }) = n.content() {
-                        out.insert(n.id.clone(), inst(name, props));
+                        let instance = if o.mod_peek.as_ref().is_some_and(|p| p.pane == n.id) {
+                            tab_mod(n, name, props)
+                        } else { inst(name, props) };
+                        out.insert(n.id.clone(), instance);
                     }
                 }
             }
@@ -5090,6 +5116,26 @@ impl AppWindow {
                 }
                 self.route_link(link, source, Self::owned(a, "space"), origin, Self::owned(a, "cwd"), "command", system, window, cx);
             }
+            "mod.peek" => {
+                let request: ModPeekRequest = match serde_json::from_value(a.clone()) {
+                    Ok(request) => request,
+                    Err(error) => return self.fail(format!("invalid mod peek request: {error}")),
+                };
+                if request.module.trim().is_empty() || self.view_mod(&request.module).is_none() {
+                    return self.fail(format!("no mod {:?} in mods/", request.module));
+                }
+                if !self.live.contains_key(&request.terminal) {
+                    return self.fail(format!("no running terminal {:?}", request.terminal));
+                }
+                if let Err(error) = self.mod_peek_destination(&request.terminal) { return self.fail(error); }
+                if self.rpc_modal_focus().is_some() {
+                    return self.fail("Finish or close the Pi recovery dialog before opening another dialog or menu.");
+                }
+                self.peek_mod(request, window, cx);
+            }
+            "mod.peek.keep" => {
+                if let Err(error) = self.keep_mod_peek(window, cx) { return self.fail(error); }
+            }
             "terminal.peek" => {
                 let request: PeekRequest = match serde_json::from_value(a.clone()) {
                     Ok(request) => request,
@@ -5722,12 +5768,22 @@ impl AppWindow {
             place = old.1.or(place);
             self.remove_overlay(&old.0, window, cx);
         }
-        let layout = spec.get("layout").filter(|_| kind != OverlayKind::Toast).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
+        let mut layout = spec.get("layout").filter(|_| kind != OverlayKind::Toast).and_then(|l| match serde_json::from_value::<Node>(l.clone()) {
             Ok(n) => Some(overlay_layout(n, &id)),
             Err(e) => {
                 tracing::warn!("overlay layout: {e}");
                 None
             }
+        });
+        let mod_peek = spec.get("modPeek").and_then(|value| {
+            let pane = format!("ov{id}/{}", value.get("pane")?.as_str()?);
+            let terminal = value.get("terminal")?.as_str()?.to_owned();
+            let name = value.get("name")?.as_str()?.to_owned();
+            let node = layout.as_mut()?.find_mut(&pane)?;
+            if let Kind::Block { content: Content::Mod { props, .. } } = &mut node.kind {
+                *props = value.get("props")?.clone();
+            } else { return None; }
+            Some(ModPeek { pane, terminal, name })
         });
         let (name, mut props) = if kind == OverlayKind::Toast {
             (self.toast_mod().to_owned(), spec.get("notification").cloned().unwrap_or(Value::Null))
@@ -5795,6 +5851,7 @@ impl AppWindow {
             focus,
             layout,
             peek,
+            mod_peek,
             top,
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
@@ -5907,6 +5964,43 @@ impl AppWindow {
             }
         }
         self.overlays[i].peek.as_mut().unwrap().gui = gui;
+    }
+
+    fn mod_peek_destination(&self, terminal: &str) -> Result<(String, Option<String>), String> {
+        let pane = self.model.pane_of(terminal).ok_or("the owner has no tab")?;
+        let space = self.model.space_of(&pane).ok_or("the owner has no space")?;
+        let tab = self.model.tab_of(&pane).ok_or("the owner has no tab")?;
+        self.require_document(space.machine.as_deref())?;
+        Ok((space.id.clone(), space.group_of(&tab.id).map(str::to_owned)))
+    }
+
+    fn peek_mod(&mut self, request: ModPeekRequest, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(TERMINAL_PEEK, window, cx);
+        let id = mods::new_overlay_id();
+        let name = request.name.unwrap_or_else(|| request.module.clone());
+        let header = json!({"terminal": request.terminal, "name": name, "entry": request.entry, "peekMod": true});
+        self.open_overlay(TERMINAL_PEEK.into(), json!({
+            "kind": "dialog", "width": 0.8, "height": 0.8,
+            "modPeek": {"pane":id, "terminal":request.terminal, "name":name, "props":request.props},
+            "layout": {"type":"column", "children":[
+                {"type":"block", "size":{"px":34}, "content":{"mod":"peek", "props":header}},
+                {"id":id, "type":"block", "content":{"mod":request.module, "props":request.props}}
+            ]}
+        }), window, cx);
+    }
+
+    fn keep_mod_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let peek = self.overlays.iter().find_map(|o| o.mod_peek.as_ref()).ok_or("no mod peek is open")?;
+        if !self.live.contains_key(&peek.terminal) { return Err("the owner is no longer running".into()); }
+        let (space, group) = self.mod_peek_destination(&peek.terminal)?;
+        let node = self.overlays.iter().find(|o| o.id == TERMINAL_PEEK)
+            .and_then(|o| o.layout.as_ref()).and_then(|l| l.find(&peek.pane)).cloned().ok_or("the peek pane is unavailable")?;
+        let name = peek.name.clone();
+        let machine = self.machine_of(&space);
+        let tab = self.model.fresh_id_on("tb", machine.as_deref());
+        self.add_new_tab_in_group(&space, Tab::with_pane(&tab, name.trim(), node), true, group.as_deref());
+        self.close_overlay(TERMINAL_PEEK, window, cx);
+        Ok(())
     }
 
     fn peek_terminal(&mut self, address: &str, ask_flow: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
