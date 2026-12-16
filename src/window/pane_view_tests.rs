@@ -24,7 +24,7 @@ fn sidebar_peek_gui_v2(cx: &mut gpui::TestAppContext) {
         this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
         let pane = open_sidebar_peek(this, terminal, window, cx);
         let slot = format!("{pane}#view");
-        assert_eq!(peek_header_props(this), json!({"terminal":terminal}));
+        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "overlay":"terminal-peek"}));
         let copy = &this.copies[&slot];
         assert!(copy.root.is_some(), "{:?}", copy.error);
         assert_eq!(copy.inst.props, json!({
@@ -119,7 +119,7 @@ fn ask_peek_target(cx: &mut gpui::TestAppContext) {
         let reply = this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx);
         assert!(reply.get("error").is_none(), "{reply}");
         let pane = this.peek().unwrap().1.pane.clone();
-        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-1"}));
+        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-1", "overlay":"terminal-peek"}));
         let slot = format!("{pane}#view");
         let props = &this.copies[&slot].inst.props;
         assert_eq!(props["terminal"], terminal);
