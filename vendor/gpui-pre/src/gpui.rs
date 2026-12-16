@@ -146,6 +146,9 @@ pub use style::*;
 pub use styled::*;
 pub use subscription::*;
 pub use svg_renderer::*;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use taffy::check_baseline_alignment_survives_device_pixel_snapping;
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::*;
 pub use util::{FutureExt, Timeout};

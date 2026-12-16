@@ -641,6 +641,7 @@ export default class KitchenSink extends View {
     // Window measurements legal during render
     void window.rem_size();
     void window.line_height();
+    void window.text_baselines("child-card");
     void window.viewport_size();
     void window.bounds();
     void window.mouse_position();

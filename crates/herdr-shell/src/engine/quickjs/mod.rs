@@ -7357,6 +7357,7 @@ globalThis.__gpui = (() => {
     font_metrics: (family) => __window_font_metrics(family),
     viewport_size: () => __window_viewport_size(),
     bounds: () => __window_bounds(),
+    text_baselines: (id) => __window_text_baselines(String(id)),
     mouse_position: () => __window_mouse_position(),
     appearance: () => __window_appearance(),
     is_window_active: () => __window_is_active(),

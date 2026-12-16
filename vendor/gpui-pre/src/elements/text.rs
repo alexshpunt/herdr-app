@@ -614,6 +614,13 @@ impl TextLayoutInner {
             .map_or(self.lines.as_slice(), |fit| fit.fitted.lines(&self.lines))
     }
 
+    fn first_baseline(&self) -> Option<Pixels> {
+        self.lines().first().map(|line| {
+            let layout = &line.unwrapped_layout;
+            (self.line_height - layout.ascent - layout.descent) / 2. + layout.ascent
+        })
+    }
+
     fn len(&self) -> usize {
         self.fit
             .as_ref()
@@ -653,7 +660,7 @@ impl TextLayout {
         } else {
             vec![text_style.to_run(text.len())]
         };
-        window.request_measured_layout(Default::default(), {
+        window.request_measured_layout_with_baseline(Default::default(), {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, cx| {
@@ -700,7 +707,7 @@ impl TextLayout {
                     && truncate_width.is_none()
                     && text_layout.truncate_width.is_none()
                 {
-                    return size;
+                    return (size, text_layout.first_baseline());
                 }
 
                 let (text, runs) = if let Some(truncate_width) = truncate_width {
@@ -769,7 +776,7 @@ impl TextLayout {
                         bounds: None,
                         fit: None,
                     });
-                    return Size::default();
+                    return (Size::default(), None);
                 };
 
                 let mut size: Size<Pixels> = Size::default();
@@ -779,6 +786,10 @@ impl TextLayout {
                     size.width = size.width.max(line_size.width).ceil();
                 }
 
+                let baseline = lines.first().map(|line| {
+                    let layout = &line.unwrapped_layout;
+                    (line_height - layout.ascent - layout.descent) / 2. + layout.ascent
+                });
                 element_state.0.borrow_mut().replace(TextLayoutInner {
                     lines,
                     len,
@@ -797,7 +808,7 @@ impl TextLayout {
                     }),
                 });
 
-                size
+                (size, baseline)
             }
         })
     }

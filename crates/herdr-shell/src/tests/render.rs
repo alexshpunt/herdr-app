@@ -733,6 +733,101 @@ export default class TypeRoles extends View {
 }
 
 #[gpui::test]
+fn baseline_alignment_survives_device_pixel_snapping(cx: &mut TestAppContext) {
+    cx.add_empty_window().update(|window, app| {
+        gpui::check_baseline_alignment_survives_device_pixel_snapping(window, app);
+    });
+}
+#[gpui::test]
+fn shaped_text_baselines_align_and_are_available_to_mods(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Baselines extends View {
+  render() {
+    const runs = window.text_baselines("small");
+    const missing = window.text_baselines("absent");
+    return v_flex().child(div().child(`diagnostic=${runs.length}:${missing.length}`))
+      .child(h_flex().id("row").items_baseline()
+        .child(div().id("small").text_size(12).font_family("Arial").child("Clock"))
+        .child(v_flex().id("nested").child(div().child(
+          TextView.markdown("prose", "*First line of text*\n\nSecond paragraph").text_size(22)
+        )))
+        .child(div().id("large").font_family("Georgia").text_size(28).child("Large")));
+  }
+}
+"#;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let small = window.text_baselines("small");
+        let nested = window.text_baselines("nested");
+        let large = window.text_baselines("large");
+        assert!(!small.is_empty() && !nested.is_empty() && !large.is_empty(),
+            "missing text runs: {small:?}, {nested:?}, {large:?}");
+        assert!(nested.len() >= 2, "multiline TextView: {nested:?}");
+        assert!(window.text_baselines("absent").is_empty());
+        let baselines = [small[0].baseline, nested[0].baseline, large[0].baseline];
+        let min = baselines.iter().map(|v| f32::from(*v)).fold(f32::INFINITY, f32::min);
+        let max = baselines.iter().map(|v| f32::from(*v)).fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min <= 0.5, "first-line baselines: {baselines:?}");
+        assert!(small.iter().all(|run| run.start < run.end && run.end <= 5));
+        view.update(cx, |view, cx| view.refresh(cx));
+        window.draw(cx).clear(cx);
+        let tree = view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
+        assert!(tree.contains("diagnostic=1:0"), "JS diagnostic did not read the previous frame: {tree}");
+    });
+}
+
+#[gpui::test]
+fn text_baseline_ranges_follow_visual_rtl_wraps(cx: &mut TestAppContext) {
+    struct PaintRtl(Rc<Cell<bool>>);
+    impl gpui::Render for PaintRtl {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let painted = self.0.clone();
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, app| {
+                    gpui::check_rtl_baseline_ranges(window, app);
+                    painted.set(true);
+                },
+            )
+        }
+    }
+
+    let painted = Rc::new(Cell::new(false));
+    let window = cx.add_window(|_, _| PaintRtl(painted.clone()));
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(painted.get(), "the RTL fixture must be painted");
+}
+
+#[gpui::test]
+fn text_baselines_cover_right_to_left_text(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+export default class Baselines extends View {
+  render() { return div().id("rtl").w(70).text_size(22).child("אבג דהו זחט יכל"); }
+}
+"#;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let runs = window.text_baselines("rtl");
+        let len = "אבג דהו זחט יכל".len();
+        assert!(!runs.is_empty());
+        assert!(runs.iter().all(|run| run.start < run.end && run.end <= len), "{runs:?}");
+        for byte in 0..len {
+            assert!(runs.iter().any(|run| run.start <= byte && byte < run.end), "byte {byte} missing: {runs:?}");
+        }
+    });
+}
+
+#[gpui::test]
 fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";
@@ -8679,7 +8774,7 @@ export default class Surface extends View {
     // because zooming a test window is not a breadth check.
     for (const name of [
       "rem_size", "line_height", "viewport_size", "bounds", "mouse_position",
-      "appearance", "is_window_active", "is_fullscreen", "is_maximized",
+      "appearance", "is_window_active", "is_fullscreen", "is_maximized", "text_baselines",
       "set_rem_size", "refresh", "focus_next", "focus_prev",
       "activate_window", "minimize_window", "zoom_window", "toggle_fullscreen",
       "dispatch_action",

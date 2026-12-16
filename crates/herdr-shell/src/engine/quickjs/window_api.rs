@@ -44,6 +44,7 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     globals.set("__window_font_metrics", Func::from(font_metrics))?;
     globals.set("__window_viewport_size", Func::from(viewport_size))?;
     globals.set("__window_bounds", Func::from(bounds))?;
+    globals.set("__window_text_baselines", Func::from(text_baselines))?;
     globals.set("__window_mouse_position", Func::from(mouse_position))?;
     globals.set(
         "__window_appearance",
@@ -318,6 +319,22 @@ fn bounds<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
     object.set("width", f32::from(bounds.size.width))?;
     object.set("height", f32::from(bounds.size.height))?;
     Ok(object)
+}
+
+fn text_baselines<'js>(ctx: Ctx<'js>, id: String) -> JsResult<rquickjs::Array<'js>> {
+    let records = read(&ctx, "window.text_baselines()", |window| {
+        window.text_baselines(&id)
+    })?;
+    let array = rquickjs::Array::new(ctx.clone())?;
+    for (index, record) in records.iter().enumerate() {
+        let object = Object::new(ctx.clone())?;
+        object.set("line", record.line as u32)?;
+        object.set("start", record.start as u32)?;
+        object.set("end", record.end as u32)?;
+        object.set("baselineDip", f32::from(record.baseline))?;
+        array.set(index, object)?;
+    }
+    Ok(array)
 }
 
 fn mouse_position<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
