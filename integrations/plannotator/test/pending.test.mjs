@@ -111,6 +111,15 @@ test('probe keeps HTTP failures and non-local URLs but recognises a stopped loca
   assert.equal(await probeReview('https://example.invalid/'), 'unknown');
 });
 
+test('a running server that resets a probe does not release the review hold', async () => {
+  const server = createServer((request) => { request.socket.destroy(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  try {
+    assert.equal(await probeReview(url), 'unknown');
+  } finally { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+});
+
 test('extension retains its pending review across reload and clears it on a real shutdown', async () => {
   const previous = process.env.HERDR_PLANNOTATOR_MODE;
   process.env.HERDR_PLANNOTATOR_MODE = 'disabled';

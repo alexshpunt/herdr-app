@@ -16,7 +16,9 @@ export function probeReview(url) {
       finish('unknown'); // Any HTTP response, including errors, is inconclusive.
     });
     request.setTimeout(3000, () => { finish('unknown'); request.destroy(); });
-    request.on('error', error => finish(['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code) ? 'gone' : 'unknown'));
+    // A reset or broken pipe can come from a live server; only a refused
+    // connection establishes that no listener was accepting on this port.
+    request.on('error', error => finish(error.code === 'ECONNREFUSED' ? 'gone' : 'unknown'));
   });
 }
 
