@@ -32,9 +32,10 @@ async function readEndpoint(url, endpoint, checkingAlive = false) {
         }
         return payload;
     } catch (error) {
-        // A refused connection is definitive; a timeout or malformed response
-        // can be transient and must not remove a still-open review.
-        if (checkingAlive && error?.cause?.code !== 'ECONNREFUSED') throw error;
+        // A server can close an existing connection while shutting down.
+        // Timeouts and malformed responses remain inconclusive.
+        const disconnected = ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(error?.cause?.code);
+        if (checkingAlive && !disconnected) throw error;
         return null;
     }
 }

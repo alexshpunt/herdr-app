@@ -86,3 +86,12 @@ test('a temporary server error does not mark a review as gone', async () => {
     await assert.rejects(checkReviewAlive(url, { endpoint: '/api/plan', serverSession: 'one' }));
   } finally { await new Promise(resolve => http.close(resolve)); }
 });
+
+test('a server closing its connection during shutdown is no longer live', async () => {
+  const http = createServer(request => request.socket.destroy());
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${http.address().port}/`;
+    assert.equal(await checkReviewAlive(url, { endpoint: '/api/plan', serverSession: 'one' }), false);
+  } finally { await new Promise(resolve => http.close(resolve)); }
+});
