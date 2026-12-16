@@ -323,6 +323,7 @@ function Prepare-Home([string]$phase) {
     Save-Json "$homeName/layouts/personal.json" $layout
     Save-Json "$homeName/settings.json" $settings
     Save-Json "$homeName/machines.json" @{}
+    Save-Json "$homeName/quota-profiles.json" @{profiles=@()}
     Save-Json "$homeName/update-notes.json" @{last_run='0.1.20'; presented=@('0.1.20')}
     Save-Json "$homeName/window.json" @{state='windowed'; bounds=@(20,20,1860,1020)}
     $shared = @{layout='personal'; 'frame.welcomed'='skipped'; 'sidebar.view'='collection'}

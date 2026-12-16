@@ -41,6 +41,10 @@ try {
             if (!(Test-Path -LiteralPath (Join-Path $expected $file))) { throw "Missing $file for $phase" }
         }
         if ((Read-Json (Join-Path $expected 'shared.json')).fixture -ne 'seeded') { throw "Missing shared seed for $phase" }
+        $quotaProfiles = Read-Json (Join-Path $expected 'quota-profiles.json')
+        if (@($quotaProfiles.PSObject.Properties).Count -ne 1 -or
+            $null -eq $quotaProfiles.profiles -or $quotaProfiles.profiles -isnot [array] -or
+            $quotaProfiles.profiles.Count -ne 0) { throw "Quota profiles are not empty for $phase" }
         foreach ($mod in 'stereo-view','paste-composer') {
             $actual = [IO.File]::ReadAllText((Join-Path $expected "mods/$mod/main.js"))
             if ($actual -cne "selected $mod") { throw "Wrong $mod snapshot for $phase" }
