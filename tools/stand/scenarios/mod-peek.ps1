@@ -117,12 +117,13 @@ export default class StandReview extends View {
     $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$placement.terminal; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     Check 'review-props' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}))
-    Wait-SmokeRendered 'review-header' 'Header specimen'
-    Check 'review-title-rendered' $true
+    # The small header is not reliably recognized by full-screen OCR; inspect this
+    # screenshot for the review entry title rather than reporting a false assertion.
     $null = Save-StandShot 'review-peek'
     Send-StandKeys 'escape'
     $null = Wait-For 'review dismissed by Escape' { !(Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}) } 10
     Check 'escape-dismisses' $true
+    $null = Save-StandShot 'review-dismissed'
     $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$placement.terminal; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     $null = Invoke-UiClick @{label='Next waiting item'; role='button'}
@@ -132,6 +133,7 @@ export default class StandReview extends View {
     $null = Invoke-UiClick @{label='Previous waiting item'; role='button'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     Check 'synthetic-ask-to-review' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}))
+    $null = Save-StandShot 'review-returned'
     $null = Invoke-UiClick @{label='Synthetic review alpha count 0'; role='button'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 1'; role='button'} 'stable' 5000
     $null = Invoke-UiClick @{label='Open as tab'; role='button'}
@@ -139,5 +141,6 @@ export default class StandReview extends View {
     $null = Wait-UiElement @{label='Synthetic review alpha count 1'; role='button'} 'stable' 10000
     Check 'same-instance-after-keep' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 1'; role='button'}))
     $null = Save-StandShot 'review-kept'
-    Save-Json 'limitations.json' @{syntheticReview=$true; syntheticAsk=$true; source='candidate-peek copied separately'; checks='header, Escape, synthetic ask/review navigation, props and live instance preserved after Open as tab'; realQuestionAndReviewNotExercised=$true}
+    Save-Json 'review-kept-world.json' (Invoke-App @('ls') | ConvertFrom-Json)
+    Save-Json 'limitations.json' @{syntheticReview=$true; syntheticAsk=$true; source='candidate-peek copied separately'; checks='Escape, synthetic ask/review navigation, props and live instance preserved after Open as tab'; manualReview='review-peek.png: header title'; realQuestionAndReviewNotExercised=$true}
 }
