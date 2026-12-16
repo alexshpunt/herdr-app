@@ -2664,6 +2664,9 @@ impl Interactivity {
                 self.paint_hover_group_handler(window, cx);
 
                 if style.visibility == Visibility::Hidden {
+                    if let Some(global_id) = global_id {
+                        window.discard_hidden_element_bounds(global_id, bounds);
+                    }
                     return ((), element_state);
                 }
 

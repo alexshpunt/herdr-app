@@ -544,6 +544,10 @@ impl<E: Element> Drawable<E> {
                     debug_assert_eq!(&**global_id.as_ref().unwrap(), &*window.element_id_stack);
                 }
 
+                if let Some(ElementId::Name(name)) = self.element.id() {
+                    window.record_element_bounds(name, bounds);
+                }
+
                 window.next_frame.dispatch_tree.set_active_node(node_id);
                 self.element.paint(
                     global_id.as_ref(),

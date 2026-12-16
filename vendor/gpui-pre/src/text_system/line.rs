@@ -595,6 +595,33 @@ pub fn check_rtl_baseline_ranges(window: &mut Window, cx: &mut App) {
     )
     .unwrap();
     assert_eq!(window.pending_text_baseline_ranges(), vec![6..13, 0..6]);
+    assert_eq!(
+        window.pending_text_baseline_extents(),
+        vec![(px(-10000.), px(-9960.)), (px(-10000.), px(-9970.))]
+    );
+
+    let mut ltr = layout;
+    for (index, glyph) in ltr.runs[0].glyphs.iter_mut().enumerate() {
+        glyph.index = index;
+    }
+    ltr.len = 7;
+    paint_line(
+        point(px(-10000.), px(-10000.)),
+        &ltr,
+        px(20.),
+        TextAlign::Left,
+        None,
+        &[],
+        &[],
+        window,
+        cx,
+        &mut |_, _, _, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(
+        window.pending_text_baseline_extents().last(),
+        Some(&(px(-10000.), px(-9930.)))
+    );
 }
 
 fn record_baseline_segment(
@@ -602,6 +629,8 @@ fn record_baseline_segment(
     cluster_starts: &[usize],
     text_len: usize,
     baseline: Pixels,
+    left: Pixels,
+    right: Pixels,
     window: &mut Window,
 ) {
     let Some(start) = glyphs.iter().map(|glyph| glyph.index).min() else {
@@ -616,7 +645,7 @@ fn record_baseline_segment(
         .get(cluster_starts.partition_point(|index| *index <= end_cluster))
         .copied()
         .unwrap_or(text_len);
-    window.record_text_baseline(start, end, baseline);
+    window.record_text_baseline(start, end, baseline, left, right);
 }
 
 fn paint_line(
@@ -650,31 +679,53 @@ fn paint_line(
         cluster_starts.sort_unstable();
         cluster_starts.dedup();
         let mut visual_line = 0usize;
+        let mut line_start_x = px(0.);
         let mut wraps_for_diagnostics = wrap_boundaries.iter().peekable();
         for (run_ix, run) in layout.runs.iter().enumerate() {
             let mut segment_start = 0;
-            while let Some(boundary) = wraps_for_diagnostics
-                .peek()
-                .filter(|boundary| boundary.run_ix == run_ix)
-            {
-                record_baseline_segment(
-                    &run.glyphs[segment_start..boundary.glyph_ix],
-                    &cluster_starts,
-                    layout.len,
-                    origin.y + baseline_offset.y + line_height * visual_line as f32,
-                    window,
-                );
-                segment_start = boundary.glyph_ix;
+            loop {
+                let boundary = wraps_for_diagnostics.peek().copied();
+                let segment_end = boundary
+                    .filter(|boundary| boundary.run_ix == run_ix)
+                    .map_or(run.glyphs.len(), |boundary| boundary.glyph_ix);
+                let segment = &run.glyphs[segment_start..segment_end];
+                if let Some(first) = segment.first() {
+                    let end_x =
+                        run.glyphs
+                            .get(segment_end)
+                            .map(|glyph| glyph.position.x)
+                            .or_else(|| {
+                                layout.runs.iter().skip(run_ix + 1).find_map(|next| {
+                                    next.glyphs.first().map(|glyph| glyph.position.x)
+                                })
+                            })
+                            .unwrap_or(layout.width);
+                    let line_origin = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        line_start_x,
+                        &align,
+                        layout,
+                        wraps_for_diagnostics.peek(),
+                    );
+                    record_baseline_segment(
+                        segment,
+                        &cluster_starts,
+                        layout.len,
+                        origin.y + baseline_offset.y + line_height * visual_line as f32,
+                        line_origin + first.position.x - line_start_x,
+                        line_origin + end_x - line_start_x,
+                        window,
+                    );
+                }
+                if segment_end == run.glyphs.len() {
+                    break;
+                }
+                line_start_x = run.glyphs[segment_end].position.x;
+                segment_start = segment_end;
                 visual_line += 1;
                 wraps_for_diagnostics.next();
             }
-            record_baseline_segment(
-                &run.glyphs[segment_start..],
-                &cluster_starts,
-                layout.len,
-                origin.y + baseline_offset.y + line_height * visual_line as f32,
-                window,
-            );
         }
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
