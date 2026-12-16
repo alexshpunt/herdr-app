@@ -928,7 +928,7 @@ fn restore_transport_follows_the_current_owner_not_the_bookmark() {
     let prepared = restore(&world, None, json!({"id":id,"requestId":"user"})).unwrap();
     assert!(!prepared.gui_v2_transport);
     assert!(!prepared.headless);
-    assert!(launch_owner(&prepared).is_none());
+    assert_eq!(launch_owner(&prepared), Some(json!({"userFocus": true})));
 }
 
 #[test]
@@ -1375,7 +1375,7 @@ fn restore_refuses_a_missing_file_folder_or_machine_and_keeps_the_bookmark() {
 fn a_user_restore_is_user_owned_and_marks_the_item_for_its_owner() {
     let (world, id) = parked_world();
     let prepared = restore(&world, None, json!({"id": id})).unwrap();
-    assert!(launch_owner(&prepared).is_none());
+    assert_eq!(launch_owner(&prepared), Some(json!({"userFocus": true})));
     assert!(prepared.request_id.starts_with("user-"));
     let done = finish_restore(
         &world.core,
@@ -1417,7 +1417,7 @@ fn the_user_lists_every_owner_and_marks_bookmarks_whose_owner_has_no_live_pi() {
     assert_eq!(listed["items"][0]["owner"]["name"], "Sprint coordinator");
     // The user restores an orphaned bookmark by id alone.
     let prepared = restore(&world, None, json!({"id": listed["items"][0]["id"]})).unwrap();
-    assert!(launch_owner(&prepared).is_none());
+    assert_eq!(launch_owner(&prepared), Some(json!({"userFocus": true})));
     // A Pi may not ask for another owner's list.
     assert_eq!(
         code(list(
