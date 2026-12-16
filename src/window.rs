@@ -6174,11 +6174,8 @@ impl AppWindow {
                                             return;
                                         }
                                         // Headless is decided here, from the launching terminal's own label, not by the caller.
-                                        let popup = helper_opens_paneless(settings::get().agents.helpers,
-                                            owner["relation"].as_str().unwrap_or_default(), owner["askUser"] == true,
-                                            this.live.get(&address).is_some_and(crate::helper_relations::is_headless));
-                                        let user_focus = owner["relation"] == "subagent" && owner["askUser"] == true
-                                            && !this.live.get(&address).is_some_and(crate::helper_relations::is_headless);
+                                        let user_focus = helper_can_ask(&owner, this.live.get(&address).is_some_and(crate::helper_relations::is_headless));
+                                        let popup = helper_opens_paneless(settings::get().agents.helpers, user_focus);
                                         crate::helper_relations::bind_headless(&mut owner, this.live.get(&address));
                                         if user_focus { owner["userFocus"] = json!(true); }
                                         if popup { owner["popup"] = json!(true); }
@@ -6187,6 +6184,17 @@ impl AppWindow {
                                         let name = wire["do"].as_str().unwrap_or_default();
                                         let args = &wire["args"];
                                         if let Some((name, args, machine)) = this.pi_launch(name, args, false) {
+                                            if user_focus && name == "tab.new" {
+                                                let group_valid = Self::arg(&args, "group").is_none_or(|group| {
+                                                    Self::arg(&args, "space").and_then(|id| this.model.space(id))
+                                                        .is_some_and(|space| space.group_ids().any(|id| id == group))
+                                                });
+                                                if !group_valid || !args["mod"].is_null() || !args["props"].is_null() {
+                                                    let _ = reply.send(json!({"error":"Invalid helper tab target or mod arguments."}));
+                                                    return;
+                                                }
+                                            }
+                                            let (name, args) = helper_launch_placement(name, args, machine.as_deref(), user_focus);
                                             this.launch_pi_request(name, args, machine, false, false, Some(owner), Some(reply), window, cx);
                                         } else {
                                             let _ = reply.send(json!({"error":"A helper launch needs valid Pi space.new or tab.new arguments."}));
@@ -6505,7 +6513,7 @@ impl AppWindow {
                                         return json!({"error":"The Core connection changed before restore; try again."});
                                     }
                                     if owner.as_ref().is_some_and(|owner| owner["terminal"].is_string())
-                                        && helper_opens_paneless(settings::get().agents.helpers, &prepared.relation, prepared.user_focus, prepared.headless) {
+                                        && helper_opens_paneless(settings::get().agents.helpers, prepared.user_focus && !prepared.headless) {
                                         this.new_paneless_helper(&launch_args, prepared.machine.as_deref(), owner.as_ref().expect("owned restore"), window)
                                             .unwrap_or_else(|error| json!({"error":error}))
                                     } else {
@@ -8784,8 +8792,22 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
     Ok((address, folder))
 }
 
-fn helper_opens_paneless(placement: settings::HelperPlacement, relation: &str, user_focus: bool, owner_headless: bool) -> bool {
-    placement == settings::HelperPlacement::Popup && (relation == "replica" || !user_focus || owner_headless)
+fn helper_can_ask(owner: &Value, owner_headless: bool) -> bool {
+    !owner_headless && (owner["relation"] == "replica" || (owner["relation"] == "subagent" && owner["askUser"] == true))
+}
+
+fn helper_opens_paneless(placement: settings::HelperPlacement, user_focus: bool) -> bool {
+    placement == settings::HelperPlacement::Popup && !user_focus
+}
+
+// Translate only after the original tab request has been validated and its machine pinned.
+fn helper_launch_placement(name: String, args: Value, machine: Option<&str>, user_focus: bool) -> (String, Value) {
+    if !user_focus || name != "tab.new" { return (name, args); }
+    let mut space = json!({"name": args["name"], "tab": args["name"], "machine": machine.unwrap_or("")});
+    for key in ["folder", "argv", "task", "focus"] {
+        if let Some(value) = args.get(key) { space[key] = value.clone(); }
+    }
+    ("space.new".into(), space)
 }
 
 fn new_space_machine(args: &Value, person: bool, model: &Model) -> Option<String> {
@@ -9469,20 +9491,33 @@ mod tests {
         assert!(restart_confirmation(address, &live).is_none());
     }
     #[test]
-    fn helper_placement_follows_setting_and_user_focus() {
+    fn helper_placement_follows_capability_and_owner() {
         use crate::settings::HelperPlacement::{Popup, Space};
-        use super::helper_opens_paneless;
-        assert!(helper_opens_paneless(Popup, "subagent", false, false));
-        assert!(!helper_opens_paneless(Popup, "subagent", true, false));
-        assert!(helper_opens_paneless(Popup, "subagent", true, true));
-        assert!(helper_opens_paneless(Popup, "replica", true, false));
+        use serde_json::json;
         for relation in ["subagent", "replica"] {
-            for focused in [false, true] {
+            for ask in [None, Some(false), Some(true)] {
                 for headless in [false, true] {
-                    assert!(!helper_opens_paneless(Space, relation, focused, headless));
+                    let mut owner = json!({"relation": relation});
+                    if let Some(ask) = ask { owner["askUser"] = json!(ask); }
+                    let can_ask = !headless && (relation == "replica" || ask == Some(true));
+                    assert_eq!(super::helper_can_ask(&owner, headless), can_ask);
+                    for placement in [Popup, Space] {
+                        assert_eq!(super::helper_opens_paneless(placement, can_ask), placement == Popup && !can_ask);
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn asking_helper_tab_request_becomes_a_new_space_on_the_same_machine() {
+        use serde_json::json;
+        let tab = json!({"name":"helper", "space":"s1", "group":"g1", "folder":"/work", "argv":["pi"], "task":"hello", "focus":false});
+        let (name, args) = super::helper_launch_placement("tab.new".into(), tab.clone(), Some("peer"), true);
+        assert_eq!(name, "space.new");
+        assert_eq!(args, json!({"name":"helper", "tab":"helper", "machine":"peer", "folder":"/work", "argv":["pi"], "task":"hello", "focus":false}));
+        assert!(crate::commands::validate_args(crate::commands::find(&name).unwrap(), &args).is_ok());
+        assert_eq!(super::helper_launch_placement("tab.new".into(), tab.clone(), None, false), ("tab.new".into(), tab));
     }
 
     #[test]
@@ -9542,6 +9577,7 @@ mod tests {
         }
         // A visible replica of a visible agent stays visible.
         assert!(!marked(&launch(Some(&manager), "replica", Some(true))));
+        assert!(!marked(&launch(Some(&manager), "replica", Some(false))));
     }
     #[test]
     fn chat_launch_labels_tell_pi_whether_it_was_opened_over_ssh() {

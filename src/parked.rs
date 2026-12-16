@@ -2097,8 +2097,8 @@ pub fn launch_owner(prepared: &Prepared) -> Option<Value> {
         Some((terminal, session)) => {
             json!({"terminal": terminal, "session": session, "relation": prepared.relation, "assignment": prepared.task})
         }
-        // The user's restore of a headless agent has a mark but no owner.
-        None if prepared.headless => json!({}),
+        // A user restore carries launch marks without an ownership binding.
+        None if prepared.headless || prepared.user_focus => json!({}),
         None => return None,
     };
     if prepared.headless {
