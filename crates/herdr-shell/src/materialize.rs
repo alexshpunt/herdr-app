@@ -136,6 +136,7 @@ use gpui_base::{
 };
 
 pub(crate) mod ansi_rows;
+mod virtual_text;
 mod components;
 mod text_view;
 
@@ -1140,7 +1141,7 @@ fn materialize_component(
         }
         Component::AnsiRows(spec) => materialize_ansi_rows_component(runtime, snapshot, id, spec, parts, window, cx),
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
+        Component::TextView(spec) => materialize_text_view(runtime, spec, id, parts, window, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),
@@ -1300,9 +1301,12 @@ fn apply_font_role(style: &mut StyleRefinement, role: &crate::spec::FontRole, le
 fn materialize_text_view(
     runtime: &Rc<ShellRuntime>,
     spec: crate::spec::TextViewSpec,
+    id: SpecId,
     parts: Box<MaterializeParts>,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let retained = virtual_text::state(id, &spec, window, cx);
     let MaterializeParts {
         mut refinement,
         behavior,
@@ -1333,6 +1337,9 @@ fn materialize_text_view(
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
         crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
     };
+    if let Some(state) = retained {
+        view = view.with_retained_state(state);
+    }
     let block_code = typography.and_then(|roles| roles.block_code.as_ref());
     let mut code_style = StyleRefinement::default();
     if let Some(mode) = behavior.static_code {

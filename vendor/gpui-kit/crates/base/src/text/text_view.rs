@@ -438,6 +438,13 @@ impl TextView {
         }
     }
 
+    /// Retain the document state separately from this element's position in the tree.
+    /// The caller must provide a state belonging to this document and format.
+    pub fn with_retained_state(mut self, state: Entity<TextViewState>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
     /// Create a new markdown text view.
     pub fn markdown(id: impl Into<ElementId>, markdown: impl Into<SharedString>) -> Self {
         Self {
