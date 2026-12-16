@@ -2047,19 +2047,23 @@ pub fn prepare_restore(ctx: &Context, caller: Option<&Caller>, args: &Value) -> 
         }
         None => text,
     });
+    // Old paneless placement was independent of Pi's user-facing capability.
+    // Missing capability data defaults to visible so questions remain discoverable.
+    let headless = item["headless"] == true
+        || item["recover"]["env"][crate::helper_relations::HEADLESS_ENV] == "1"
+        || caller.is_some_and(|caller| {
+            ctx.live.get(caller.terminal).is_some_and(crate::helper_relations::is_headless)
+        });
+    let user_focus = !headless && (item["userFocus"] == true
+        || matches!(text(&item, "relation"), "subagent" | "replica"));
     Ok(Prepared {
         doc: name,
         id: id.to_owned(),
         request_id,
         name: text(&item, "name").to_owned(),
         relation: text(&item, "relation").to_owned(),
-        headless: item["headless"] == true
-            || caller.is_some_and(|caller| {
-                ctx.live
-                    .get(caller.terminal)
-                    .is_some_and(crate::helper_relations::is_headless)
-            }),
-        user_focus: item["userFocus"] == true,
+        headless,
+        user_focus,
         gui_v2_transport: caller.is_some_and(|caller| {
             ctx.live.get(caller.terminal).is_some_and(crate::helper_relations::uses_gui_v2)
         }),

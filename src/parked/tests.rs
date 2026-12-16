@@ -1229,8 +1229,9 @@ fn user_focus_survives_park_and_restore() {
         assert_eq!(world.items("owner-s")[0]["userFocus"], marked);
         world.state.lock().unwrap().terminals.remove("t5");
         let prepared = restore(&world, Some(&OWNER), json!({"id":id, "requestId":"r1"})).unwrap();
-        assert_eq!(prepared.user_focus, marked);
-        assert_eq!(launch_owner(&prepared).unwrap()["userFocus"] == true, marked);
+        // Replicas inherit the owner's ability to ask, including old unmarked replicas.
+        assert!(prepared.user_focus);
+        assert_eq!(launch_owner(&prepared).unwrap()["userFocus"], true);
     }
     let world = world();
     world.edit("t5", |record| record["labels"]["herdr.helper-user-focus"] = json!("true"));
@@ -1238,6 +1239,37 @@ fn user_focus_survives_park_and_restore() {
     world.state.lock().unwrap().terminals.remove("t5");
     let prepared = restore(&world, None, json!({"id":id, "requestId":"u1"})).unwrap();
     assert_eq!(launch_owner(&prepared).unwrap()["userFocus"], true);
+}
+
+#[test]
+fn legacy_restore_uses_pi_capability_not_old_paneless_placement() {
+    for (relation, mark, env, owner_headless, expected_headless, expected_focus) in [
+        ("subagent", Some(false), None, false, false, true),
+        ("subagent", Some(true), None, false, true, false),
+        ("subagent", None, Some("1"), false, true, false),
+        ("subagent", None, None, false, false, true),
+        ("replica", Some(false), None, false, false, true),
+        ("replica", Some(false), None, true, true, false),
+    ] {
+        let (world, id) = parked_world();
+        {
+            let mut fake = world.state.lock().unwrap();
+            let item = &mut fake.docs.get_mut(&doc_name("owner-s")).unwrap().0["items"][&id];
+            item["relation"] = json!(relation);
+            item["userFocus"] = json!(false);
+            if let Some(mark) = mark { item["headless"] = json!(mark); }
+            else { item.as_object_mut().unwrap().remove("headless"); }
+            if let Some(env) = env { item["recover"]["env"]["HERDR_HEADLESS"] = json!(env); }
+        }
+        if owner_headless {
+            world.edit("t1", |record| record["labels"][crate::helper_relations::HEADLESS_LABEL] = json!("true"));
+        }
+        let prepared = restore(&world, Some(&OWNER), json!({"id":id, "requestId":"r1"})).unwrap();
+        assert_eq!((prepared.headless, prepared.user_focus), (expected_headless, expected_focus), "{relation}, {mark:?}, {env:?}, owner={owner_headless}");
+        let launch = launch_owner(&prepared).unwrap();
+        assert_eq!(launch["headless"] == true, expected_headless);
+        assert_eq!(launch["userFocus"] == true, expected_focus);
+    }
 }
 
 #[test]
