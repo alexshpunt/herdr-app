@@ -1107,7 +1107,10 @@ The main ones:
   `terminal.restart {terminal, confirmed?}` (keeps the terminal and session;
   pass `confirmed: true` when the agent is working or has live helpers),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
-  `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
+  `terminal.peek {terminal, view?, flowId?}` (peek over the tab, with keep-as-tab and close;
+  use `view: "ask"` with `flowId` for a specific ask form),
+  `terminal.peek.fit {terminal, flowId, height}` (report the ask form's natural
+  height in DIP without the header; stale or invalid reports are ignored),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
