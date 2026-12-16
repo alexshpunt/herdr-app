@@ -3599,6 +3599,11 @@ impl Window {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_text_baseline_ranges(&self) -> Vec<Range<usize>> {
+        self.next_frame.text_baselines.iter().map(|record| record.start..record.end).collect()
+    }
+
     /// The scale factor of the display associated with the window. For example, it could
     /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
     /// be rendered as two pixels on screen.

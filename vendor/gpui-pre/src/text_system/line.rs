@@ -1063,6 +1063,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn baseline_ranges_follow_visual_rtl_wraps(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let line = make_shaped_line(
+                "אבג דהו",
+                &[
+                    (11, 0.),
+                    (9, 10.),
+                    (7, 20.),
+                    (6, 30.),
+                    (4, 40.),
+                    (2, 50.),
+                    (0, 60.),
+                ],
+                70.,
+                &[],
+            );
+            paint_line(
+                point(px(0.), px(0.)),
+                &line.layout,
+                px(20.),
+                TextAlign::Left,
+                None,
+                &[],
+                &[WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 4,
+                }],
+                window,
+                cx,
+                &mut |_, _, _, _, _| {},
+            )
+            .unwrap();
+            assert_eq!(window.pending_text_baseline_ranges(), vec![6..13, 0..6]);
+        });
+    }
+
+    #[gpui::test]
     fn test_underline_handler_matches_default_paint(cx: &mut TestAppContext) {
         test_underline_handler_at_scales(cx, |window, cx| {
             let first_style = UnderlineStyle {
