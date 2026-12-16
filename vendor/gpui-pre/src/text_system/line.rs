@@ -571,20 +571,24 @@ fn paint_line(
         let mut visual_line = 0usize;
         let mut wraps_for_diagnostics = wrap_boundaries.iter().peekable();
         for (run_ix, run) in layout.runs.iter().enumerate() {
-            let mut segment_start = None;
-            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                if wraps_for_diagnostics.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
-                    if let Some(start) = segment_start.take() {
+            let mut segment_start = run.glyphs.first().map(|glyph| glyph.index);
+            while let Some(boundary) = wraps_for_diagnostics
+                .peek()
+                .filter(|boundary| boundary.run_ix == run_ix)
+            {
+                let glyph = &run.glyphs[boundary.glyph_ix];
+                if boundary.glyph_ix > 0 {
+                    if let Some(start) = segment_start {
                         window.record_text_baseline(
                             start,
                             glyph.index,
                             origin.y + baseline_offset.y + line_height * visual_line as f32,
                         );
                     }
-                    visual_line += 1;
-                    wraps_for_diagnostics.next();
                 }
-                segment_start.get_or_insert(glyph.index);
+                segment_start = Some(glyph.index);
+                visual_line += 1;
+                wraps_for_diagnostics.next();
             }
             if let Some(start) = segment_start {
                 let end = layout
