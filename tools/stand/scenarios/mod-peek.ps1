@@ -99,7 +99,16 @@ export default class StandReview extends View {
     $null = Start-FixtureApp 'smoke-restart'
     Select-Fixture
     $null = Wait-SmokeView 'gui-v2'
-    $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$created.address; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
+    # The restored pane can render before the restarted App receives Core's live records.
+    $null = Wait-For 'App reconnects the live Pi terminal' {
+        try {
+            $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$created.address; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
+            $true
+        } catch {
+            if ($_.Exception.Message -notmatch 'no running terminal') { throw }
+            $false
+        }
+    } 30
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     Check 'review-props' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}))
     Wait-SmokeRendered 'review-header' 'Header specimen'
