@@ -79,7 +79,7 @@ use self::a11y::A11y;
 #[cfg(not(target_family = "wasm"))]
 use self::a11y::ROOT_NODE_ID;
 use crate::util::{
-    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
+    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_baseline, round_half_toward_zero,
     round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
 };
 pub use prompts::*;
@@ -3592,7 +3592,7 @@ impl Window {
 
     pub(crate) fn record_text_baseline(&mut self, start: usize, end: usize, baseline: Pixels) {
         let scale = self.scale_factor();
-        let snapped = round_half_toward_zero(f32::from(baseline) * scale * SUBPIXEL_VARIANTS_Y as f32)
+        let snapped = round_baseline(f32::from(baseline) * scale * SUBPIXEL_VARIANTS_Y as f32)
             / SUBPIXEL_VARIANTS_Y as f32 / scale;
         self.next_frame.text_baselines.push(TextBaselineRecord {
             ids: self.element_id_stack.to_vec(), start, end, baseline: px(snapped),
@@ -5541,7 +5541,7 @@ impl Window {
         let quantized_origin = Point::new(
             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
                 / SUBPIXEL_VARIANTS_X as f32,
-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+            round_baseline(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
                 / SUBPIXEL_VARIANTS_Y as f32,
         );
         let subpixel_variant = Point::new(

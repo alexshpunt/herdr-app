@@ -2,7 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+        ceil_to_device_pixel, round_baseline, round_half_toward_zero, round_stroke_to_device_pixel,
         round_to_device_pixel,
     },
 };
@@ -300,7 +300,7 @@ impl TaffyLayoutEngine {
                             // Layout origins and glyph baselines are snapped separately during
                             // painting, so align the same device-pixel baseline in Taffy.
                             baseline = measured_baseline
-                                .map(|value| round_half_toward_zero(value.0 * scale_factor));
+                                .map(|value| round_baseline(value.0 * scale_factor));
                             snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                         },
                     );
@@ -826,7 +826,7 @@ pub fn check_baseline_alignment_survives_device_pixel_snapping(window: &mut Wind
             engine.compute_layout(row, size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, app);
             let painted_baselines: Vec<_> = leaves.into_iter().zip(baselines).map(|(leaf, baseline)| {
                 let origin = engine.layout_bounds(leaf, scale).origin.y.0;
-                round_half_toward_zero((origin + baseline) * scale + device_offset)
+                round_baseline((origin + baseline) * scale + device_offset)
             }).collect();
             assert_eq!(painted_baselines[0], painted_baselines[1], "scale={scale}, nested={nested}, offset={device_offset}");
             }
