@@ -20,7 +20,7 @@ function Invoke-Scenario {
         throw 'Stage defaults/mods/peek from the exact candidate commit at candidate-peek'
     }
     $peek = Join-Path $appHome 'mods/peek'
-    Remove-Item -LiteralPath $peek -Recurse -Force
+    if (Test-Path -LiteralPath $peek) { Remove-Item -LiteralPath $peek -Recurse -Force }
     Copy-Item -LiteralPath $candidate -Destination $peek -Recurse
     Save-Json 'candidate-peek-hashes.json' @{
         main=(Get-FileHash (Join-Path $peek 'main.js') -Algorithm SHA256).Hash;
