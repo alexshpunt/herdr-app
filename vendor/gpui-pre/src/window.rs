@@ -1065,6 +1065,10 @@ pub struct TextBaseline {
     pub end: usize,
     /// Window-relative, device-snapped baseline in logical pixels.
     pub baseline: Pixels,
+    /// Window-relative horizontal advance extent, after glyph snapping.
+    pub left: Pixels,
+    /// Window-relative exclusive right edge of the advance extent.
+    pub right: Pixels,
 }
 
 #[derive(Clone)]
@@ -1073,6 +1077,8 @@ struct TextBaselineRecord {
     start: usize,
     end: usize,
     baseline: Pixels,
+    left: Pixels,
+    right: Pixels,
 }
 
 pub(crate) struct Frame {
@@ -1085,6 +1091,7 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     text_baselines: Vec<TextBaselineRecord>,
+    element_bounds: Vec<(SharedString, Bounds<Pixels>)>,
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
@@ -1116,6 +1123,7 @@ pub(crate) struct PrepaintStateIndex {
 pub(crate) struct PaintIndex {
     scene_index: usize,
     text_baselines_index: usize,
+    element_bounds_index: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
@@ -1145,6 +1153,7 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             text_baselines: Vec::new(),
+            element_bounds: Vec::new(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
@@ -1174,6 +1183,7 @@ impl Frame {
         self.dispatch_tree.clear();
         self.scene.clear();
         self.text_baselines.clear();
+        self.element_bounds.clear();
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
@@ -3574,6 +3584,33 @@ impl Window {
         self.platform_window.show_character_palette();
     }
 
+    /// Returns the full layout bounds of the last painted element with this name
+    /// in the last completed frame, in window-relative logical pixels. An element
+    /// entirely outside its content mask, or not painted, has no bounds.
+    pub fn element_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.rendered_frame.element_bounds.iter().rev()
+            .find_map(|(name, bounds)| (name.as_ref() == id).then_some(*bounds))
+    }
+
+    pub(crate) fn record_element_bounds(&mut self, name: SharedString, bounds: Bounds<Pixels>) {
+        if !bounds.intersect(&self.content_mask().bounds).is_empty() {
+            self.next_frame.element_bounds.push((name, bounds));
+        }
+    }
+
+    pub(crate) fn discard_hidden_element_bounds(
+        &mut self,
+        id: &GlobalElementId,
+        bounds: Bounds<Pixels>,
+    ) {
+        if !bounds.intersect(&self.content_mask().bounds).is_empty()
+            && let Some(ElementId::Name(name)) = id.last()
+            && self.next_frame.element_bounds.last().is_some_and(|(recorded, _)| recorded == name)
+        {
+            self.next_frame.element_bounds.pop();
+        }
+    }
+
     /// Returns shaped runs beneath a named element in the last completed frame.
     /// Duplicate IDs select all matching subtrees. Line numbers are ordered by
     /// baseline position in the window, and offsets are local to a shaped line.
@@ -3587,22 +3624,30 @@ impl Window {
         records.into_iter().map(|record| {
             if last.is_some_and(|baseline| baseline != record.baseline) { line += 1; }
             last = Some(record.baseline);
-            TextBaseline { line, start: record.start, end: record.end, baseline: record.baseline }
+            TextBaseline { line, start: record.start, end: record.end, baseline: record.baseline, left: record.left, right: record.right }
         }).collect()
     }
 
-    pub(crate) fn record_text_baseline(&mut self, start: usize, end: usize, baseline: Pixels) {
+    pub(crate) fn record_text_baseline(&mut self, start: usize, end: usize, baseline: Pixels, left: Pixels, right: Pixels) {
         let scale = self.scale_factor();
         let snapped = round_baseline(f32::from(baseline) * scale * SUBPIXEL_VARIANTS_Y as f32)
             / SUBPIXEL_VARIANTS_Y as f32 / scale;
+        let snap_x = |x: Pixels| px(round_half_toward_zero(f32::from(x) * scale * SUBPIXEL_VARIANTS_X as f32)
+            / SUBPIXEL_VARIANTS_X as f32 / scale);
         self.next_frame.text_baselines.push(TextBaselineRecord {
             ids: self.element_id_stack.to_vec(), start, end, baseline: px(snapped),
+            left: snap_x(left), right: snap_x(right),
         });
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn pending_text_baseline_ranges(&self) -> Vec<Range<usize>> {
         self.next_frame.text_baselines.iter().map(|record| record.start..record.end).collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn pending_text_baseline_extents(&self) -> Vec<(Pixels, Pixels)> {
+        self.next_frame.text_baselines.iter().map(|record| (record.left, record.right)).collect()
     }
 
     /// The scale factor of the display associated with the window. For example, it could
@@ -4673,6 +4718,7 @@ impl Window {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
             text_baselines_index: self.next_frame.text_baselines.len(),
+            element_bounds_index: self.next_frame.element_bounds.len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -4688,6 +4734,9 @@ impl Window {
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         self.next_frame.text_baselines.extend_from_slice(
             &self.rendered_frame.text_baselines[range.start.text_baselines_index..range.end.text_baselines_index],
+        );
+        self.next_frame.element_bounds.extend_from_slice(
+            &self.rendered_frame.element_bounds[range.start.element_bounds_index..range.end.element_bounds_index],
         );
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]

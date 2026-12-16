@@ -747,7 +747,8 @@ export default class Baselines extends View {
   render() {
     const runs = window.text_baselines("small");
     const missing = window.text_baselines("absent");
-    return v_flex().child(div().child(`diagnostic=${runs.length}:${missing.length}`))
+    const extent = runs.length === 0 || (typeof runs[0].left === "number" && runs[0].right > runs[0].left);
+    return v_flex().child(div().child(`diagnostic=${runs.length}:${missing.length}:${extent}`))
       .child(h_flex().id("row").items_baseline()
         .child(div().id("small").text_size(12).font_family("Arial").child("Clock"))
         .child(v_flex().id("nested").child(div().child(
@@ -771,11 +772,11 @@ export default class Baselines extends View {
         let min = baselines.iter().map(|v| f32::from(*v)).fold(f32::INFINITY, f32::min);
         let max = baselines.iter().map(|v| f32::from(*v)).fold(f32::NEG_INFINITY, f32::max);
         assert!(max - min <= 0.5, "first-line baselines: {baselines:?}");
-        assert!(small.iter().all(|run| run.start < run.end && run.end <= 5));
+        assert!(small.iter().all(|run| run.start < run.end && run.end <= 5 && run.left < run.right));
         view.update(cx, |view, cx| view.refresh(cx));
         window.draw(cx).clear(cx);
         let tree = view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
-        assert!(tree.contains("diagnostic=1:0"), "JS diagnostic did not read the previous frame: {tree}");
+        assert!(tree.contains("diagnostic=1:0:true"), "JS diagnostic did not read the previous frame: {tree}");
     });
 }
 
@@ -820,10 +821,58 @@ export default class Baselines extends View {
         let runs = window.text_baselines("rtl");
         let len = "אבג דהו זחט יכל".len();
         assert!(!runs.is_empty());
-        assert!(runs.iter().all(|run| run.start < run.end && run.end <= len), "{runs:?}");
+        assert!(runs.iter().all(|run| run.start < run.end && run.end <= len && run.left < run.right), "{runs:?}");
         for byte in 0..len {
             assert!(runs.iter().any(|run| run.start <= byte && byte < run.end), "byte {byte} missing: {runs:?}");
         }
+    });
+}
+
+#[gpui::test]
+fn element_bounds_track_paint_clipping_overlay_and_hover(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+export default class Bounds extends View {
+  init() { this.hovered = false; }
+  render() {
+    const overlay = window.element_bounds("overlay");
+    const missing = window.element_bounds("missing");
+    return div().relative().w(200).h(100)
+      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
+      .child(div().id("visible").absolute().left(10).top(10).w(30).h(20))
+      .child(div().absolute().left(50).top(10).w(20).h(20).overflow_hidden()
+        .child(div().id("clipped").absolute().left(10).top(0).w(30).h(20)))
+      .child(div().absolute().left(80).top(10).w(20).h(20).overflow_hidden()
+        .child(div().id("outside").absolute().left(30).top(0).w(10).h(10)))
+      .child(this.hovered ? div().id("overlay").absolute().left(120).top(30).w(25).h(15) : div())
+      .child(div().absolute().top(70).child(`bounds=${overlay ? `${overlay.x},${overlay.y},${overlay.w},${overlay.h}` : "null"}:${missing === null}`));
+  }
+}
+"#;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    context.simulate_mouse_move(point(px(300.), px(300.)), None, Modifiers::default());
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let visible = window.element_bounds("visible").expect("visible element");
+        assert_eq!((f32::from(visible.origin.x), f32::from(visible.origin.y), f32::from(visible.size.width), f32::from(visible.size.height)), (10., 10., 30., 20.));
+        let clipped = window.element_bounds("clipped").expect("partially clipped element");
+        assert_eq!((f32::from(clipped.origin.x), f32::from(clipped.size.width)), (60., 30.));
+        assert!(window.element_bounds("outside").is_none());
+        assert!(window.element_bounds("missing").is_none());
+        assert!(window.element_bounds("overlay").is_none());
+        window.draw(cx).clear(cx);
+        assert_eq!(window.element_bounds("visible"), Some(visible));
+    });
+    context.simulate_mouse_move(point(px(15.), px(15.)), None, Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let overlay = window.element_bounds("overlay").expect("hover overlay");
+        assert_eq!((f32::from(overlay.origin.x), f32::from(overlay.origin.y), f32::from(overlay.size.width), f32::from(overlay.size.height)), (120., 30., 25., 15.));
+        view.update(cx, |view, cx| view.refresh(cx));
+        window.draw(cx).clear(cx);
+        let tree = view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
+        assert!(tree.contains("bounds=120,30,25,15:true"), "JS bounds: {tree}");
     });
 }
 
@@ -8774,7 +8823,7 @@ export default class Surface extends View {
     // because zooming a test window is not a breadth check.
     for (const name of [
       "rem_size", "line_height", "viewport_size", "bounds", "mouse_position",
-      "appearance", "is_window_active", "is_fullscreen", "is_maximized", "text_baselines",
+      "appearance", "is_window_active", "is_fullscreen", "is_maximized", "text_baselines", "element_bounds",
       "set_rem_size", "refresh", "focus_next", "focus_prev",
       "activate_window", "minimize_window", "zoom_window", "toggle_fullscreen",
       "dispatch_action",

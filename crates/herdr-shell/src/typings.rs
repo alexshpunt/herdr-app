@@ -2397,12 +2397,20 @@ const WINDOW: &str = r#"
     bounds(): import("gpui-shell").ElementBounds;
     /**
      * Shaped runs from the last completed frame under the named element.
-     * Baselines are window-relative DIP after glyph snapping. `line` indexes
-     * distinct baseline positions from top to bottom; start/end are UTF-8 byte
-     * offsets within the shaped text line. Includes runs clipped by the content
-     * mask; returns [] when the element is absent or not processed for paint.
+     * Baselines and horizontal advance extents are window-relative DIP after
+     * glyph snapping. `line` indexes distinct baselines from top to bottom;
+     * start/end are UTF-8 byte offsets within the shaped text line. Includes
+     * clipped runs; returns [] when absent or not processed for paint.
      */
-    text_baselines(id: string): { line: number; start: number; end: number; baselineDip: number }[];
+    text_baselines(id: string): { line: number; start: number; end: number; baselineDip: number; left: number; right: number }[];
+    /**
+     * Full layout bounds in window-relative DIP from the last completed frame,
+     * even if partially clipped; null when absent or not painted. In a visual
+     * test, use the test surface's `ui.hover` on the item (or send `ui.pointer`
+     * with `action: "move"` inside it), wait for the hover frame, then read the
+     * control's bounds from the completed frame.
+     */
+    element_bounds(id: string): { x: number; y: number; w: number; h: number } | null;
     /** `Window::mouse_position`, in window coordinates. */
     mouse_position(): Point;
     /**
