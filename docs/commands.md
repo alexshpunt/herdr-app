@@ -394,6 +394,16 @@ Peek at a running terminal over the tab, with keep-as-tab and close controls. To
 | `view` | no |
 | `flowId` | no |
 
+## `terminal.peek.fit`
+
+Report the natural ask-form height in DIP, excluding the peek header. Only a report for the currently open terminal and flow changes its height; invalid or stale reports are ignored.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `flowId` | yes |
+| `height` | yes |
+
 ## `terminal.show`
 
 Show a terminal in a pane for now, in place of its own (no terminal: back).
