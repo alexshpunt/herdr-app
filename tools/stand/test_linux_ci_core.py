@@ -30,6 +30,29 @@ class Response:
 
 
 class CoreDownloadTests(unittest.TestCase):
+    def test_archive_uses_api_without_fallback_on_success(self):
+        with patch.object(core, "get", return_value=b"archive") as get, contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(core.download_archive(42, 123), b"archive")
+        get.assert_called_once_with(f"{core.API}/actions/artifacts/123/zip")
+        self.assertIn("GitHub API", log.getvalue())
+
+    def test_archive_falls_back_to_mirror_after_api_failure(self):
+        error = HTTPError("https://api.github.com/", 403, "Forbidden", {}, None)
+        with patch.object(core, "get", side_effect=[error, b"archive"]) as get, contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(core.download_archive(42, 123), b"archive")
+        self.assertEqual([call.args[0] for call in get.call_args_list], [
+            f"{core.API}/actions/artifacts/123/zip",
+            f"https://nightly.link/{core.REPO}/actions/runs/42/linux-build.zip",
+        ])
+        self.assertIn("HTTP 403", log.getvalue())
+        self.assertIn("nightly.link", log.getvalue())
+
+    def test_archive_reports_both_failures(self):
+        errors = [HTTPError("api", 403, "Forbidden", {}, None), HTTPError("mirror", 500, "Error", {}, None)]
+        with patch.object(core, "get", side_effect=errors), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, r"GitHub API: HTTP 403.*nightly.link: HTTP 500"):
+                core.download_archive(42, 123)
+
     def test_api_is_authenticated_but_mirror_is_not(self):
         requests = []
 
