@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import test from 'node:test';
-import { createPendingReviews } from '../pending.mjs';
+import { createPendingReviews, probeReview } from '../pending.mjs';
 import herdrPlannotator from '../index.ts';
 import { collectPending, hasPendingWork, paneHandoffBlocker } from '../../orchestration/pending.mjs';
 
@@ -65,6 +66,75 @@ test('malformed events and unknown close events do not affect pending work', () 
   assert.equal(hasPendingWork(events), true);
 });
 
+test('reload keeps open reviews, drops a lost close only when its server is gone, and keeps inconclusive results', async () => {
+  const reviews = new Map(), oldEvents = new EventEmitter();
+  const old = createPendingReviews(oldEvents, { reviews });
+  old.session('a');
+  for (const id of ['open', 'closed', 'uncertain']) open(oldEvents, review('a', id, `http://localhost/${id}`));
+  old.shutdown('reload');
+  const events = new EventEmitter();
+  const next = createPendingReviews(events, { reviews, probe: async url => url.endsWith('/closed') ? 'gone' : 'unknown' });
+  next.session('a');
+  assert.equal(collectPending(events).items.length, 3);
+  await next.reconcile();
+  assert.equal(collectPending(events).items.length, 2);
+  close(events, review('a', 'open', 'http://localhost/open'));
+  assert.equal(collectPending(events).items.length, 1);
+  next.shutdown('quit');
+  assert.equal(reviews.size, 0);
+});
+
+test('new, resume and fork retain reviews through runtime replacement', () => {
+  for (const reason of ['new', 'resume', 'fork']) {
+    const reviews = new Map(), oldEvents = new EventEmitter();
+    const old = createPendingReviews(oldEvents, { reviews });
+    old.session('old'); open(oldEvents, review('old', reason)); old.shutdown(reason);
+    const events = new EventEmitter(), next = createPendingReviews(events, { reviews });
+    next.session('new');
+    assert.equal(hasPendingWork(events), true, reason);
+    close(events, review('old', reason));
+    assert.equal(hasPendingWork(events), false, reason);
+    next.shutdown('quit');
+  }
+});
+
+test('probe keeps HTTP failures and non-local URLs but recognises a stopped local server', async () => {
+  const server = createServer((_request, response) => { response.writeHead(503); response.end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  try {
+    assert.equal(await probeReview(url), 'unknown');
+    // The real server binds IPv4 even if localhost resolves to IPv6 first.
+    assert.equal(await probeReview(url.replace('127.0.0.1', 'localhost')), 'unknown');
+  } finally { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+  assert.equal(await probeReview(url), 'gone');
+  assert.equal(await probeReview('https://example.invalid/'), 'unknown');
+});
+
+test('extension retains its pending review across reload and clears it on a real shutdown', async () => {
+  const previous = process.env.HERDR_PLANNOTATOR_MODE;
+  process.env.HERDR_PLANNOTATOR_MODE = 'disabled';
+  const make = () => {
+    const events = new EventEmitter(), hooks = new Map();
+    herdrPlannotator({ events, on(name, handler) { hooks.set(name, handler); } });
+    return { events, hooks };
+  };
+  try {
+    const first = make(), ctx = { sessionManager: { getSessionId: () => 'a' } };
+    await first.hooks.get('session_start')({ reason: 'startup' }, ctx);
+    open(first.events, review('a', 'one', 'https://example.invalid/review'));
+    await first.hooks.get('session_shutdown')({ reason: 'reload' });
+    const second = make();
+    await second.hooks.get('session_start')({ reason: 'reload' }, ctx);
+    assert.equal(hasPendingWork(second.events), true);
+    await second.hooks.get('session_shutdown')({ reason: 'quit' });
+    assert.equal(hasPendingWork(second.events), false);
+  } finally {
+    if (previous === undefined) delete process.env.HERDR_PLANNOTATOR_MODE;
+    else process.env.HERDR_PLANNOTATOR_MODE = previous;
+  }
+});
+
 test('extension wires lifecycle even when the browser hook is disabled', async () => {
   const previous = process.env.HERDR_PLANNOTATOR_MODE;
   process.env.HERDR_PLANNOTATOR_MODE = 'disabled';
@@ -79,7 +149,7 @@ test('extension wires lifecycle even when the browser hook is disabled', async (
     assert.equal(collectPending(events).items.length, 2);
     close(events, review('a', 'one'));
     assert.equal(hasPendingWork(events), true);
-    await hooks.get('session_shutdown')();
+    await hooks.get('session_shutdown')({ reason: 'quit' });
     assert.equal(hasPendingWork(events), false);
   } finally {
     if (previous === undefined) delete process.env.HERDR_PLANNOTATOR_MODE;
