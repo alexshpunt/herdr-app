@@ -792,9 +792,10 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 pub fn check_baseline_alignment_survives_device_pixel_snapping(window: &mut Window, app: &mut App) {
     for scale in [1.0, 1.25, 1.5, 2.0] {
         for nested in [false, true] {
+            for (device_baselines, device_offset) in [([8.49, 8.51], 0.0), ([8.49, 8.5], -9.0)] {
             window.set_scale_factor(scale);
             let mut engine = TaffyLayoutEngine::new();
-            let baselines = [8.49 / scale, 8.51 / scale];
+            let baselines = device_baselines.map(|baseline| baseline / scale);
             let mut leaves = Vec::new();
             let mut children = Vec::new();
             for baseline in baselines {
@@ -825,9 +826,10 @@ pub fn check_baseline_alignment_survives_device_pixel_snapping(window: &mut Wind
             engine.compute_layout(row, size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, app);
             let painted_baselines: Vec<_> = leaves.into_iter().zip(baselines).map(|(leaf, baseline)| {
                 let origin = engine.layout_bounds(leaf, scale).origin.y.0;
-                round_half_toward_zero((origin + baseline) * scale)
+                round_half_toward_zero((origin + baseline) * scale + device_offset)
             }).collect();
-            assert_eq!(painted_baselines[0], painted_baselines[1], "scale={scale}, nested={nested}");
+            assert_eq!(painted_baselines[0], painted_baselines[1], "scale={scale}, nested={nested}, offset={device_offset}");
+            }
         }
     }
 }
