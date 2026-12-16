@@ -356,8 +356,9 @@ pub fn host_command() -> Command {
     c
 }
 
-// Keep the process handle rather than finding clients by their command line:
-// another App can use the same distro and Windows login session.
+// A retained child handle identifies this App's client even if Windows reuses
+// a PID. Never discover other clients by command line: another App can use the
+// same distro and Windows login session.
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper(None));
 
 struct Keeper(Option<std::process::Child>);
@@ -390,7 +391,12 @@ pub fn keep_awake(start: bool) {
     let mut keeper = KEEPER.lock().unwrap_or_else(|e| e.into_inner());
     let result = if start {
         let mut command = host_command();
-        command.args(["-d", distro, "--exec", "sh", "-c", "exec tail -f /dev/null", "herdr-app-keep-awake"])
+        static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let owner = OWNER.get_or_init(|| {
+            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            format!("herdr-app-owner-{}-{started}", std::process::id())
+        });
+        command.args(["-d", distro, "--exec", "sh", "-c", "exec tail -f /dev/null", "herdr-app-keep-awake", owner.as_str()])
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         keeper.start(&mut command)
     } else {
@@ -792,7 +798,14 @@ mod tests {
         first.stop().unwrap();
         assert!(first.0.is_none());
         assert!(second.0.as_mut().unwrap().try_wait().unwrap().is_none());
+        // A later App can start and close without leaving a keeper behind or
+        // disturbing the still-running App.
+        first.start(&mut make_command()).unwrap();
+        first.stop().unwrap();
+        assert!(first.0.is_none());
+        assert!(second.0.as_mut().unwrap().try_wait().unwrap().is_none());
         second.stop().unwrap();
+        assert!(second.0.is_none());
     }
 
     #[cfg(target_os = "linux")]
