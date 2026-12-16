@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fetch the latest successful develop Core artifact.
 
-GitHub's API authenticates artifact metadata; the public mirror supplies only
-archive bytes, checked against the GitHub-published digest.
+Download from GitHub first, falling back to the public mirror. Archive bytes
+are checked against the GitHub-published digest in either case.
 """
 
 import hashlib
@@ -60,6 +60,31 @@ def get(url: str) -> bytes:
         raise
 
 
+def download_error(error: OSError) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}"
+    return type(error).__name__
+
+
+def download_archive(run_id: int, artifact_id: int) -> bytes:
+    try:
+        archive = get(f"{API}/actions/artifacts/{artifact_id}/zip")
+    except OSError as api_error:
+        api_failure = download_error(api_error)
+        print(f"GitHub API artifact download failed: {api_failure}; trying nightly.link", file=sys.stderr)
+        try:
+            archive = get(f"https://nightly.link/{REPO}/actions/runs/{run_id}/linux-build.zip")
+        except OSError as mirror_error:
+            raise RuntimeError(
+                f"Core artifact download failed: GitHub API: {api_failure}; "
+                + f"nightly.link: {download_error(mirror_error)}"
+            ) from mirror_error
+        print("Core artifact fetched via nightly.link", file=sys.stderr)
+    else:
+        print("Core artifact fetched via GitHub API", file=sys.stderr)
+    return archive
+
+
 def main() -> None:
     root = Path(os.environ["CORE_DIR"])
     evidence = Path(os.environ["EVIDENCE"])
@@ -78,7 +103,7 @@ def main() -> None:
     digest = artifact.get("digest", "")
     if not digest.startswith("sha256:") or len(digest) != 71:
         raise RuntimeError("GitHub did not publish an artifact SHA-256")
-    archive = get(f"https://nightly.link/{REPO}/actions/runs/{run['id']}/linux-build.zip")
+    archive = download_archive(run["id"], artifact["id"])
     if hashlib.sha256(archive).hexdigest() != digest.removeprefix("sha256:"):
         raise RuntimeError("Core archive differs from GitHub artifact digest")
     archive_path = root / "core.zip"
