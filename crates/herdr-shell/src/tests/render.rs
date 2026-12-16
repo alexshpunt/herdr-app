@@ -780,6 +780,13 @@ export default class Baselines extends View {
 }
 
 #[gpui::test]
+fn text_baseline_ranges_follow_visual_rtl_wraps(cx: &mut TestAppContext) {
+    cx.add_empty_window().update(|window, app| {
+        gpui::check_rtl_baseline_ranges(window, app);
+    });
+}
+
+#[gpui::test]
 fn text_baselines_cover_right_to_left_text(cx: &mut TestAppContext) {
     let source = r#"
 import { View, div } from "gpui-kit";

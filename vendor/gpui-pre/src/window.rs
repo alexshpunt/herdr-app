@@ -3599,7 +3599,7 @@ impl Window {
         });
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn pending_text_baseline_ranges(&self) -> Vec<Range<usize>> {
         self.next_frame.text_baselines.iter().map(|record| record.start..record.end).collect()
     }

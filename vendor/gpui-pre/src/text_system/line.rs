@@ -545,6 +545,79 @@ impl WrappedLine {
     }
 }
 
+/// Exercises diagnostics with a shaped RTL line in visual glyph order.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn check_rtl_baseline_ranges(window: &mut Window, cx: &mut App) {
+    let glyphs = [
+        (11, 0.),
+        (9, 10.),
+        (7, 20.),
+        (6, 30.),
+        (4, 40.),
+        (2, 50.),
+        (0, 60.),
+    ]
+    .into_iter()
+    .map(|(index, x)| crate::ShapedGlyph {
+        id: crate::GlyphId(0),
+        position: point(px(x), px(0.)),
+        index,
+        is_emoji: false,
+    })
+    .collect();
+    let layout = LineLayout {
+        font_size: px(16.),
+        width: px(70.),
+        ascent: px(12.),
+        descent: px(4.),
+        runs: vec![crate::ShapedRun {
+            font_id: crate::FontId(0),
+            glyphs,
+        }],
+        len: "אבג דהו".len(),
+    };
+    paint_line(
+        point(px(0.), px(0.)),
+        &layout,
+        px(20.),
+        TextAlign::Left,
+        None,
+        &[],
+        &[WrapBoundary {
+            run_ix: 0,
+            glyph_ix: 4,
+        }],
+        window,
+        cx,
+        &mut |_, _, _, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(window.pending_text_baseline_ranges(), vec![6..13, 0..6]);
+}
+
+fn record_baseline_segment(
+    glyphs: &[crate::ShapedGlyph],
+    cluster_starts: &[usize],
+    text_len: usize,
+    baseline: Pixels,
+    window: &mut Window,
+) {
+    let Some(start) = glyphs.iter().map(|glyph| glyph.index).min() else {
+        return;
+    };
+    let end_cluster = glyphs
+        .iter()
+        .map(|glyph| glyph.index)
+        .max()
+        .expect("segment is nonempty");
+    let end = cluster_starts
+        .get(cluster_starts.partition_point(|index| *index <= end_cluster))
+        .copied()
+        .unwrap_or(text_len);
+    window.record_text_baseline(start, end, baseline);
+}
+
 fn paint_line(
     origin: Point<Pixels>,
     layout: &LineLayout,
@@ -568,40 +641,39 @@ fn paint_line(
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
         // Keep the diagnostic on the same shaped runs and visual wrap boundaries
         // that are used to paint glyphs, rather than estimating from font metrics.
+        let mut cluster_starts: Vec<_> = layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+            .collect();
+        cluster_starts.sort_unstable();
+        cluster_starts.dedup();
         let mut visual_line = 0usize;
         let mut wraps_for_diagnostics = wrap_boundaries.iter().peekable();
         for (run_ix, run) in layout.runs.iter().enumerate() {
-            let mut segment_start = run.glyphs.first().map(|glyph| glyph.index);
+            let mut segment_start = 0;
             while let Some(boundary) = wraps_for_diagnostics
                 .peek()
                 .filter(|boundary| boundary.run_ix == run_ix)
             {
-                let glyph = &run.glyphs[boundary.glyph_ix];
-                if boundary.glyph_ix > 0 {
-                    if let Some(start) = segment_start {
-                        window.record_text_baseline(
-                            start,
-                            glyph.index,
-                            origin.y + baseline_offset.y + line_height * visual_line as f32,
-                        );
-                    }
-                }
-                segment_start = Some(glyph.index);
+                record_baseline_segment(
+                    &run.glyphs[segment_start..boundary.glyph_ix],
+                    &cluster_starts,
+                    layout.len,
+                    origin.y + baseline_offset.y + line_height * visual_line as f32,
+                    window,
+                );
+                segment_start = boundary.glyph_ix;
                 visual_line += 1;
                 wraps_for_diagnostics.next();
             }
-            if let Some(start) = segment_start {
-                let end = layout
-                    .runs
-                    .get(run_ix + 1)
-                    .and_then(|next| next.glyphs.first())
-                    .map_or(layout.len, |glyph| glyph.index);
-                window.record_text_baseline(
-                    start,
-                    end,
-                    origin.y + baseline_offset.y + line_height * visual_line as f32,
-                );
-            }
+            record_baseline_segment(
+                &run.glyphs[segment_start..],
+                &cluster_starts,
+                layout.len,
+                origin.y + baseline_offset.y + line_height * visual_line as f32,
+                window,
+            );
         }
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
@@ -1060,43 +1132,6 @@ mod tests {
             text: SharedString::new(text),
             decoration_runs: SmallVec::from(decorations.to_vec()),
         }
-    }
-
-    #[gpui::test]
-    fn baseline_ranges_follow_visual_rtl_wraps(cx: &mut TestAppContext) {
-        cx.add_empty_window().update(|window, cx| {
-            let line = make_shaped_line(
-                "אבג דהו",
-                &[
-                    (11, 0.),
-                    (9, 10.),
-                    (7, 20.),
-                    (6, 30.),
-                    (4, 40.),
-                    (2, 50.),
-                    (0, 60.),
-                ],
-                70.,
-                &[],
-            );
-            paint_line(
-                point(px(0.), px(0.)),
-                &line.layout,
-                px(20.),
-                TextAlign::Left,
-                None,
-                &[],
-                &[WrapBoundary {
-                    run_ix: 0,
-                    glyph_ix: 4,
-                }],
-                window,
-                cx,
-                &mut |_, _, _, _, _| {},
-            )
-            .unwrap();
-            assert_eq!(window.pending_text_baseline_ranges(), vec![6..13, 0..6]);
-        });
     }
 
     #[gpui::test]
