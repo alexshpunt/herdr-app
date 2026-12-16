@@ -20583,6 +20583,14 @@ declare module "gpui-kit" {
     viewport_size(): Size;
     /** `Window::bounds`: where the window is on screen, and how big. */
     bounds(): import("gpui-shell").ElementBounds;
+    /**
+     * Shaped runs from the last completed frame under the named element.
+     * Baselines are window-relative DIP after glyph snapping. `line` indexes
+     * distinct baseline positions from top to bottom; start/end are UTF-8 byte
+     * offsets within the shaped text line. Includes runs clipped by the content
+     * mask; returns [] when the element is absent or not processed for paint.
+     */
+    text_baselines(id: string): { line: number; start: number; end: number; baselineDip: number }[];
     /** `Window::mouse_position`, in window coordinates. */
     mouse_position(): Point;
     /**
