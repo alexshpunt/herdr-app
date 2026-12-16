@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, uiText, uiSize } from "herdr";
+import { spaces, agents, terminals, theme, run, window, keys, uiText, uiSize } from "herdr";
+import { agentCounts, agentCountsDetail } from "./agent-counts.js";
 
 function formatShortcut(keys, mac) {
   const labels = mac
@@ -62,12 +63,13 @@ export default class WorkspaceStatus extends View {
     const t = theme();
     const space = spaces().find(s => s.active);
     const list = agents();
+    const counts = agentCounts(terminals(), list);
     const needs = list.filter(a => a.status === "blocked").length;
     const label = (icon, text) => h_flex().gap(uiSize(6)).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(uiSize(13))).child(text);
     return h_flex().size_full().px(uiSize(14)).gap(uiSize(16)).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(uiText.secondary).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
-      .child(h_flex().gap(uiSize(6)).items_center().child(div().size(uiSize(6)).rounded(uiSize(3)).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
+      .child(h_flex().gap(uiSize(6)).items_center().tooltip(agentCountsDetail(counts)).child(div().size(uiSize(6)).rounded(uiSize(3)).bg(t.dim)).child(`${counts.total} ${counts.total === 1 ? "agent" : "agents"}`)
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
