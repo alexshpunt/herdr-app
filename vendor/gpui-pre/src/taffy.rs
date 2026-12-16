@@ -297,7 +297,10 @@ impl TaffyLayoutEngine {
                                 window,
                                 cx,
                             );
-                            baseline = measured_baseline.map(|value| value.0 * scale_factor);
+                            // Layout origins and glyph baselines are snapped separately during
+                            // painting, so align the same device-pixel baseline in Taffy.
+                            baseline = measured_baseline
+                                .map(|value| round_half_toward_zero(value.0 * scale_factor));
                             snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                         },
                     );
