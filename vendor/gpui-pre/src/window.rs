@@ -79,7 +79,7 @@ use self::a11y::A11y;
 #[cfg(not(target_family = "wasm"))]
 use self::a11y::ROOT_NODE_ID;
 use crate::util::{
-    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
+    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_baseline, round_half_toward_zero,
     round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
 };
 pub use prompts::*;
@@ -1053,6 +1053,27 @@ pub(crate) struct DeferredDraw {
     accessed_entities: FxHashSet<EntityId>,
 }
 
+/// A shaped text run's baseline in the last completed frame.
+#[derive(Clone, Debug)]
+pub struct TextBaseline {
+    /// Visual line index among the queried element's runs.
+    pub line: usize,
+    /// UTF-8 byte range within the shaped text line.
+    pub start: usize,
+    /// Exclusive end of the UTF-8 byte range.
+    pub end: usize,
+    /// Window-relative, device-snapped baseline in logical pixels.
+    pub baseline: Pixels,
+}
+
+#[derive(Clone)]
+struct TextBaselineRecord {
+    ids: Vec<ElementId>,
+    start: usize,
+    end: usize,
+    baseline: Pixels,
+}
+
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
@@ -1062,6 +1083,7 @@ pub(crate) struct Frame {
     mouse_observers: Vec<Option<AnyMouseObserver>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
+    text_baselines: Vec<TextBaselineRecord>,
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
@@ -1092,6 +1114,7 @@ pub(crate) struct PrepaintStateIndex {
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
     scene_index: usize,
+    text_baselines_index: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
@@ -1120,6 +1143,7 @@ impl Frame {
             mouse_observers: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
+            text_baselines: Vec::new(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
@@ -1148,6 +1172,7 @@ impl Frame {
         self.mouse_observers.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
+        self.text_baselines.clear();
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
@@ -3548,6 +3573,37 @@ impl Window {
         self.platform_window.show_character_palette();
     }
 
+    /// Returns shaped runs beneath a named element in the last completed frame.
+    /// Duplicate IDs select all matching subtrees. Line numbers are ordered by
+    /// baseline position in the window, and offsets are local to a shaped line.
+    pub fn text_baselines(&self, id: &str) -> Vec<TextBaseline> {
+        let mut records: Vec<_> = self.rendered_frame.text_baselines.iter()
+            .filter(|record| record.ids.iter().any(|element| matches!(element, ElementId::Name(name) if name.as_ref() == id)))
+            .collect();
+        records.sort_by(|a, b| f32::from(a.baseline).total_cmp(&f32::from(b.baseline)));
+        let mut last = None;
+        let mut line = 0;
+        records.into_iter().map(|record| {
+            if last.is_some_and(|baseline| baseline != record.baseline) { line += 1; }
+            last = Some(record.baseline);
+            TextBaseline { line, start: record.start, end: record.end, baseline: record.baseline }
+        }).collect()
+    }
+
+    pub(crate) fn record_text_baseline(&mut self, start: usize, end: usize, baseline: Pixels) {
+        let scale = self.scale_factor();
+        let snapped = round_baseline(f32::from(baseline) * scale * SUBPIXEL_VARIANTS_Y as f32)
+            / SUBPIXEL_VARIANTS_Y as f32 / scale;
+        self.next_frame.text_baselines.push(TextBaselineRecord {
+            ids: self.element_id_stack.to_vec(), start, end, baseline: px(snapped),
+        });
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn pending_text_baseline_ranges(&self) -> Vec<Range<usize>> {
+        self.next_frame.text_baselines.iter().map(|record| record.start..record.end).collect()
+    }
+
     /// The scale factor of the display associated with the window. For example, it could
     /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
     /// be rendered as two pixels on screen.
@@ -4615,6 +4671,7 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
+            text_baselines_index: self.next_frame.text_baselines.len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -4628,6 +4685,9 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        self.next_frame.text_baselines.extend_from_slice(
+            &self.rendered_frame.text_baselines[range.start.text_baselines_index..range.end.text_baselines_index],
+        );
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
@@ -5486,7 +5546,7 @@ impl Window {
         let quantized_origin = Point::new(
             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
                 / SUBPIXEL_VARIANTS_X as f32,
-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+            round_baseline(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
                 / SUBPIXEL_VARIANTS_Y as f32,
         );
         let subpixel_variant = Point::new(
@@ -5980,6 +6040,30 @@ impl Window {
             .as_mut()
             .unwrap()
             .request_measured_layout(style, rem_size, scale_factor, measure)
+    }
+
+    /// Measure a text leaf and return its first baseline from the top of its content box.
+    pub(crate) fn request_measured_layout_with_baseline<F>(
+        &mut self,
+        style: Style,
+        measure: F,
+    ) -> LayoutId
+    where
+        F: Fn(
+                Size<Option<Pixels>>,
+                Size<AvailableSpace>,
+                &mut Window,
+                &mut App,
+            ) -> (Size<Pixels>, Option<Pixels>)
+            + 'static,
+    {
+        self.invalidator.debug_assert_prepaint();
+        let rem_size = self.rem_size();
+        let scale_factor = self.scale_factor();
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .request_measured_layout_with_baseline(style, rem_size, scale_factor, measure)
     }
 
     /// Compute the layout for the given id within the given available space.

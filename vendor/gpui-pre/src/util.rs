@@ -131,6 +131,12 @@ pub(crate) fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
+/// Rounds glyph baselines with ties toward negative infinity, preserving integer translations.
+#[inline]
+pub(crate) fn round_baseline(value: f32) -> f32 {
+    (value - 0.5).ceil()
+}
+
 #[inline]
 pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
     (value.abs() - 0.5).ceil().copysign(value)

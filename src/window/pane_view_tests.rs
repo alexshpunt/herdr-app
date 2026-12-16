@@ -265,6 +265,118 @@ fn ask_peek_target(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn ask_peek_height_is_form_plus_header_capped_by_the_window() {
+    let scaled = |value| f32::from(crate::settings::z(value));
+    let height = |form, window| f32::from(super::ask_peek_height(form, crate::settings::z(window)));
+    let close = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.01, "expected {expected}, got {actual}");
+    close(height(200.0, 1000.0), scaled(234.0));
+    close(height(900.0, 1000.0), scaled(800.0));
+    close(height(900.0, 400.0), scaled(320.0));
+    close(height(900.0, 1200.0), scaled(934.0));
+}
+
+#[test]
+fn ask_peek_fits_reported_form_height() {
+    in_own_process("ask_peek_fit_geometry");
+}
+
+#[gpui::test]
+fn ask_peek_fit_geometry(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::{json, Value};
+    if !running_alone("ask_peek_fit_geometry") { return; }
+
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let other = "machine/other";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(other.into(), parked_rpc_terminal(other));
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+
+    // Test-mode GPUI draws during the command's update; read that frame before
+    // advancing the executor or requesting another draw.
+    let frame = |cx: &mut VisualTestContext, expected_height: f32| {
+        let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let close = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.1, "expected {expected}, got {actual}");
+        close(f32::from(bounds.size.width), f32::from(viewport.width) * 0.8);
+        close(f32::from(bounds.size.height), expected_height);
+        close(f32::from(bounds.origin.x), f32::from(viewport.width) * 0.1);
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - expected_height) / 2.0);
+    };
+    let report = |cx: &mut VisualTestContext, args: Value| {
+        view.update_in(cx, |this, window, cx| this.run_as("terminal.peek.fit", args, false, window, cx));
+    };
+    frame(cx, 640.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
+    frame(cx, 234.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":350}));
+    frame(cx, 384.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
+    frame(cx, 234.0);
+
+    for invalid in [
+        json!({"terminal":terminal, "flowId":"flow-1", "height":-1}),
+        json!({"terminal":terminal, "flowId":"flow-1", "height":"200"}),
+        json!({"terminal":terminal, "flowId":"flow-1", "height":null}),
+        json!({"terminal":other, "flowId":"flow-1", "height":300}),
+        json!({"terminal":terminal, "flowId":"flow-2", "height":300}),
+    ] {
+        report(cx, invalid);
+        frame(cx, 234.0);
+    }
+
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-2"}), false, window, cx), json!({"ok":true}));
+    });
+    frame(cx, 640.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":100}));
+    frame(cx, 640.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-2", "height":900}));
+    frame(cx, 640.0);
+
+    cx.simulate_resize(size(px(1000.0), px(400.0)));
+    frame(cx, 320.0);
+    cx.simulate_resize(size(px(1000.0), px(1200.0)));
+    frame(cx, 934.0);
+
+    // Returning to a flow restores its last accepted height, not a stale report.
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+    frame(cx, 234.0);
+    view.update_in(cx, |this, window, cx| this.close_overlay("terminal-peek", window, cx));
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":300}));
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+    frame(cx, 234.0);
+
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":other, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+    frame(cx, 960.0);
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal}), false, window, cx), json!({"ok":true}));
+    });
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
+    frame(cx, 960.0);
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"stereo-view", "props":{}}), false, window, cx), json!({"ok":true}));
+    });
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
+    frame(cx, 960.0);
+}
+
+#[test]
 fn sidebar_peek_reports_broker_loss_without_switching_the_tab() {
     in_own_process("sidebar_peek_broker_loss");
 }

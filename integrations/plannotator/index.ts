@@ -6,10 +6,16 @@ import { randomUUID } from "node:crypto";
 import { importFresh } from "./fresh-import.mjs";
 import { createReviewRouter } from "./router.mjs";
 import { createRequestNamer } from "./requested.mjs";
+import { createPendingReviews } from "./pending.mjs";
 import type { startBrowserIpc } from "./ipc.mjs";
 
 /** Route Plannotator's supported browser hook without changing its Ask AI bridge. */
 export default function herdrPlannotator(pi: ExtensionAPI): void {
+  // Native module loaders can replace the extension on /reload while the
+  // review server stays in this process. Keep only the review identities.
+  const processState = globalThis as typeof globalThis & { __herdrPlannotatorReviews_v1?: Map<string, { url: string; startedAt: number }> };
+  const reviews = processState.__herdrPlannotatorReviews_v1 ??= new Map();
+  const pendingReviews = createPendingReviews(pi.events, { reviews });
   let context: ExtensionContext | undefined;
   let router: ReturnType<typeof createReviewRouter> | undefined;
   let ipc: Awaited<ReturnType<typeof startBrowserIpc>> | undefined;
@@ -58,6 +64,8 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
   };
 
   const start = async (ctx: ExtensionContext) => {
+    pendingReviews.session(ctx.sessionManager.getSessionId());
+    void pendingReviews.reconcile();
     const browser = prior.get("PLANNOTATOR_BROWSER");
     const ownHook = browser === helper && prior.get("HERDR_PLANNOTATOR_SOCKET") !== undefined;
     if (process.env.HERDR_PLANNOTATOR_MODE === "disabled" || (browser !== undefined && !ownHook)) return;
@@ -125,5 +133,8 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
   const onSessionSwitch = pi.on as unknown as (event: "session_switch", handler: (event: unknown, ctx: ExtensionContext) => Promise<void>) => void;
   try { onSessionSwitch.call(pi, "session_switch", async (_event, ctx) => { await stop(); await start(ctx); }); }
   catch { /* Older Pi versions still clean up on session_start and shutdown. */ }
-  pi.on("session_shutdown", stop);
+  pi.on("session_shutdown", async event => {
+    pendingReviews.shutdown(event.reason);
+    await stop();
+  });
 }

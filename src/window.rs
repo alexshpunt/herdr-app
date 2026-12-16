@@ -501,12 +501,26 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
     }
 }
 
+const PEEK_HEADER_HEIGHT: f32 = 34.0;
+
+fn ask_peek_height(form_height: f32, window_height: Pixels) -> Pixels {
+    (settings::z(PEEK_HEADER_HEIGHT) + settings::z(form_height)).min(window_height * 0.8)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PeekRequest {
     terminal: String,
     view: Option<PeekView>,
     flow_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeekFitRequest {
+    terminal: String,
+    flow_id: String,
+    height: f32,
 }
 
 #[derive(serde::Deserialize)]
@@ -654,6 +668,8 @@ pub struct AppWindow {
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
+    /// Natural ask-form height by terminal and flow, retained for reopening.
+    peek_heights: HashMap<(String, String), f32>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -835,6 +851,7 @@ impl AppWindow {
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
+            peek_heights: HashMap::new(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -4415,6 +4432,11 @@ impl AppWindow {
 
     /// A frame mod's height request belongs to its own slot, including a footer.
     fn run_from_copy(&mut self, copy: u64, generation: Option<u64>, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "terminal.peek.fit" {
+            // Reports are fire-and-forget: malformed or stale measurements are silent.
+            let _ = self.run_as(name, args, false, window, cx);
+            return;
+        }
         if name == "pane.view_result" {
             if let Some(generation) = generation {
                 self.rpc_view_result(copy, generation, &args, window, cx);
@@ -5154,6 +5176,11 @@ impl AppWindow {
                 }
                 self.peek_terminal(&request.terminal, flow, window, cx);
             }
+            "terminal.peek.fit" => {
+                if let Ok(request) = serde_json::from_value::<PeekFitRequest>(a.clone()) {
+                    self.fit_ask_peek(request, cx);
+                }
+            }
             "pane.view" => return self.switch_pane_view(a, person, None, window, cx),
             "terminal.show" => {
                 let pane = Self::owned(a, "pane").or_else(|| self.model.focused_pane());
@@ -5891,6 +5918,27 @@ impl AppWindow {
         self.overlays.iter().find_map(|o| o.peek.as_ref().map(|peek| (o, peek)))
     }
 
+    fn fit_ask_peek(&mut self, request: PeekFitRequest, cx: &mut Context<Self>) {
+        if !request.height.is_finite() || request.height < 0.0 || !self.live.contains_key(&request.terminal) { return; }
+        let current = self.peek().is_some_and(|(_, peek)| {
+            peek.ask_flow.as_deref() == Some(request.flow_id.as_str())
+                && self.pane_view_address(&peek.pane).as_deref() == Some(request.terminal.as_str())
+        });
+        if !current { return; }
+        let key = (request.terminal, request.flow_id);
+        if self.peek_heights.get(&key) != Some(&request.height) {
+            self.peek_heights.insert(key, request.height);
+            cx.notify();
+        }
+    }
+
+    fn reported_ask_height(&self, overlay: &Overlay) -> Option<f32> {
+        let peek = overlay.peek.as_ref()?;
+        let flow = peek.ask_flow.as_ref()?;
+        let terminal = self.pane_view_address(&peek.pane)?;
+        self.peek_heights.get(&(terminal, flow.clone())).copied()
+    }
+
     fn is_peek_pane(&self, pane: &str) -> bool {
         self.peek().is_some_and(|(_, peek)| peek.pane == pane)
     }
@@ -6019,7 +6067,7 @@ impl AppWindow {
             "layout": {
                 "type": "column",
                 "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": header_props } },
+                    { "type": "block", "size": { "px": PEEK_HEADER_HEIGHT }, "content": { "mod": "peek", "props": header_props } },
                     { "id": pane, "type": "block", "content": { "terminal": address } }
                 ]
             }
@@ -8187,6 +8235,7 @@ impl AppWindow {
                 w = (viewport.width - inset * 2.0).max(px(1.0));
             }
             let h = if o.fonts_page { (viewport.height - inset * 2.0).max(px(1.0)) }
+                else if let Some(height) = self.reported_ask_height(o) { ask_peek_height(height, viewport.height) }
                 else { overlay_span(o.size.height, viewport.height, text_chrome) };
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
@@ -8196,6 +8245,7 @@ impl AppWindow {
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
             let body = div()
                 .id(SharedString::from(format!("ov-{}", o.id)))
+                .when(o.id == TERMINAL_PEEK, |d| d.debug_selector(|| "terminal-peek-overlay".into()))
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
