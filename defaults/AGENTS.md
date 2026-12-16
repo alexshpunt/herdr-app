@@ -1096,6 +1096,10 @@ The main ones:
   and history, but Force can discard the unsent GUI v2 draft and pending
   attachments and interrupt a running turn. If the App cannot verify that Force
   completed, inspect the pane. Do not retry while the request may still take effect.
+- Mod peek: `mod.peek {mod, terminal, props, name?, entry?}` opens a mod over the
+  tab for a live terminal. `props` is an object; `entry` identifies a waiting item.
+  Escape closes the peek unless its content handles the key. `mod.peek.keep` moves
+  the same mod instance to a tab in the terminal's space.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
