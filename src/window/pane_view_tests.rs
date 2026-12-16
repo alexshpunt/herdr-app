@@ -93,7 +93,7 @@ export default class Probe extends View {
             this.model.add_space("space", "test", "/", super::Tab::new("owner-tab", "", "owner-pane", terminal));
             this.documents.entry(String::new()).or_default().available = true;
             this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
-            assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"review"}), false, window, cx), json!({"ok":true}));
+            assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"review", "props":{}}), false, window, cx), json!({"ok":true}));
         });
     });
     let settle = |cx: &mut gpui::VisualTestContext| {
