@@ -733,6 +733,12 @@ export default class TypeRoles extends View {
 }
 
 #[gpui::test]
+fn baseline_alignment_survives_device_pixel_snapping(cx: &mut TestAppContext) {
+    cx.add_empty_window().update(|window, app| {
+        gpui::check_baseline_alignment_survives_device_pixel_snapping(window, app);
+    });
+}
+#[gpui::test]
 fn shaped_text_baselines_align_and_are_available_to_mods(cx: &mut TestAppContext) {
     let source = r#"
 import { View, div } from "gpui-kit";
