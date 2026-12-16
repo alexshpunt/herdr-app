@@ -78,8 +78,8 @@ export default class StandReview extends View {
     $null = Stop-StandApp
     $sharedState = Read-Json (Join-Path $appHome 'shared.json')
     $snapshot = @{version=1; forms=@(
-        @{kind='review'; terminal=$created.address; id='review-1'; title='Header specimen'; mod='stand-review'; props=@{token='alpha'}; name='Synthetic review'},
-        @{kind='ask'; terminal=$created.address; flowId='fixture-flow'; title='Synthetic question'}
+        @{kind='review'; terminal=$placement.terminal; id='review-1'; title='Header specimen'; mod='stand-review'; props=@{token='alpha'}; name='Synthetic review'},
+        @{kind='ask'; terminal=$placement.terminal; flowId='fixture-flow'; title='Synthetic question'}
     )}
     $sharedState | Add-Member -NotePropertyName 'project-spaces.waiting-forms' -NotePropertyValue $snapshot -Force
     Save-Json 'profile/home/app-smoke/shared.json' $sharedState
@@ -99,16 +99,22 @@ export default class StandReview extends View {
     $null = Start-FixtureApp 'smoke-restart'
     Select-Fixture
     $null = Wait-SmokeView 'gui-v2'
-    # The restored pane can render before the restarted App receives Core's live records.
-    $null = Wait-For 'App reconnects the live Pi terminal' {
-        try {
-            $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$created.address; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
-            $true
-        } catch {
-            if ($_.Exception.Message -notmatch 'no running terminal') { throw }
-            $false
-        }
-    } 30
+    # A restored pane can render before its live Core record reaches the App.
+    try {
+        $null = Wait-For 'App reconnects the live Pi terminal' {
+            $world = Invoke-App @('ls') | ConvertFrom-Json
+            $items = @($world.spaces | ForEach-Object { $_.tabs } | ForEach-Object { $_.terminals } |
+                Where-Object { $_.terminal -ceq $placement.terminal -and $null -ne $_.name })
+            $items.Count -eq 1
+        } 30
+    } catch {
+        $failure = $_
+        try { Save-Json 'reconnect-app-world.json' (Invoke-App @('ls') | ConvertFrom-Json) } catch { Save-Json 'reconnect-app-error.json' @{error="$($_.Exception.Message)"} }
+        try { Save-Json 'reconnect-core-machines.json' (Core-Rpc 'machine.list' @{}) } catch { Save-Json 'reconnect-core-machines-error.json' @{error="$($_.Exception.Message)"} }
+        try { Save-Json 'reconnect-core-terminals.json' (Core-Rpc 'terminal.list' @{all=$true}) } catch { Save-Json 'reconnect-core-terminals-error.json' @{error="$($_.Exception.Message)"} }
+        throw $failure
+    }
+    $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$placement.terminal; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     Check 'review-props' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}))
     Wait-SmokeRendered 'review-header' 'Header specimen'
@@ -117,7 +123,7 @@ export default class StandReview extends View {
     Send-StandKeys 'escape'
     $null = Wait-For 'review dismissed by Escape' { !(Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}) } 10
     Check 'escape-dismisses' $true
-    $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$created.address; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
+    $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$placement.terminal; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
     $null = Invoke-UiClick @{label='Next waiting item'; role='button'}
     $null = Wait-UiElement @{label='Open chat'; role='button'} 'stable' 10000
