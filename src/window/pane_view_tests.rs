@@ -6,6 +6,67 @@ export default class Stereo extends View {
 "#;
 
 #[test]
+fn mod_peek_native_surface_respects_overlay_order() {
+    in_own_process("mod_peek_surface_order");
+}
+
+#[gpui::test]
+fn mod_peek_surface_order(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_peek_surface_order") { return; }
+    let script = r#"
+import { View, div } from "gpui-kit";
+import { props } from "herdr";
+import { BrowserState, Browser } from "herdr-browser";
+export default class Probe extends View {
+    init() { this.browser = BrowserState(props().url); }
+    render() { return div().size_full().child(Browser(this.browser).size_full()); }
+}
+"#;
+    let under = "https://surface-test.invalid/under";
+    let peek = "https://surface-test.invalid/peek";
+    let (view, cx) = open_window(cx, "review", script, json!({
+        "id":"under", "type":"block", "content":{"mod":"review", "props":{"url":under}}
+    }));
+    let terminal = "machine/owner";
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("owner-tab", "", "owner-pane", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"review", "props":{"url":peek}}), false, window, cx), json!({"ok":true}));
+    });
+    let frame = |cx: &mut gpui::VisualTestContext| {
+        crate::browser::clear_test_surfaces();
+        cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+        cx.run_until_parked();
+    };
+    // Repeat without invalidation: native hitboxes must survive cached views.
+    for _ in 0..3 {
+        frame(cx);
+        let (_, under_holes) = crate::browser::test_surface(under).expect("underlying browser was rendered");
+        let (peek_visible, peek_holes) = crate::browser::test_surface(peek).expect("peek browser was rendered");
+        assert!(!under_holes.is_empty(), "the peek must cover the native surface behind it");
+        assert!(peek_visible && peek_holes.is_empty(), "the peek must not cover its own native surface");
+    }
+    view.update_in(cx, |this, window, cx| {
+        this.open_overlay("above-peek".into(), json!({
+            "kind":"dialog", "width":1.0, "height":1.0,
+            "layout":{"id":"above", "type":"block", "content":{"mod":"missing"}}
+        }), window, cx);
+    });
+    for _ in 0..3 {
+        frame(cx);
+        let (_, holes) = crate::browser::test_surface(peek).expect("peek browser remains rendered");
+        assert!(!holes.is_empty(), "a later overlay must cover the peek surface");
+    }
+    view.update_in(cx, |this, window, cx| this.close_overlay("above-peek", window, cx));
+    frame(cx);
+    let (visible, holes) = crate::browser::test_surface(peek).expect("peek browser remains rendered");
+    assert!(visible && holes.is_empty(), "the peek surface returns when the later overlay closes");
+}
+
+#[test]
 fn mod_peek_keeps_its_instance_and_rejects_invalid_replacements() {
     in_own_process("mod_peek_request");
 }

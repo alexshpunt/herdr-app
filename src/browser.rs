@@ -29,6 +29,19 @@ use std::{cell::RefCell, rc::{Rc, Weak}, sync::{Arc, Mutex}};
 type State = Rc<RefCell<Browser>>;
 // Only the pane id crosses the native new-window callback's Send + Sync boundary.
 type LinkPane = Arc<Mutex<Option<String>>>;
+#[cfg(test)]
+thread_local! {
+    static TEST_SURFACES: RefCell<std::collections::HashMap<String, (bool, Vec<[i32; 4]>)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(test)]
+pub(crate) fn test_surface(url: &str) -> Option<(bool, Vec<[i32; 4]>)> {
+    TEST_SURFACES.with_borrow(|surfaces| surfaces.get(url).cloned())
+}
+#[cfg(test)]
+pub(crate) fn clear_test_surfaces() {
+    TEST_SURFACES.with_borrow_mut(|surfaces| surfaces.clear());
+}
 thread_local! {
     static VIEWS: RefCell<Vec<Weak<RefCell<Browser>>>> = const { RefCell::new(Vec::new()) };
     /// What overlays cover this frame, collected by `cover()` during prepaint.
@@ -240,6 +253,11 @@ impl Browser {
             }
         });
         let show = policy::should_show(hitbox.is_some(), unclipped, overlay) && self.error.is_none();
+        #[cfg(test)]
+        if self.url.starts_with("https://surface-test.invalid/") {
+            let holes = hitbox.map(|hitbox| policy::holes(&hitbox.bounds, covers, 1.)).unwrap_or_default();
+            TEST_SURFACES.with_borrow_mut(|surfaces| { surfaces.insert(self.url.clone(), (show, holes)); });
+        }
         if show && let Some(hitbox) = hitbox {
             // Clicking a child HWND need not focus its GPUI pane. Bind links to
             // the pane that is actually drawing this browser, even in a split.
@@ -473,6 +491,8 @@ impl ComponentMaterializer for BrowserElement {
         let argument = request.payload().downcast_ref::<ComponentArgument>().unwrap().clone();
         let state = request.with_state::<State, _>(&argument, Clone::clone)?;
         request.with_window_app(|window, cx| {
+            #[cfg(test)]
+            if state.borrow().url.starts_with("https://surface-test.invalid/") { return Ok(()); }
             create(&state, window, cx);
             Ok(())
         })?;
