@@ -17,19 +17,24 @@ function endpointUrl(url, endpoint) {
     }
 }
 
-async function readEndpoint(url, endpoint) {
+async function readEndpoint(url, endpoint, checkingAlive = false) {
     const target = endpointUrl(url, endpoint);
     if (!target) return null;
     try {
         const response = await fetch(target, { redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')) return null;
+        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+            throw new Error('Review server returned an invalid response');
+        }
         const payload = await response.json();
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-            || typeof payload.serverSession !== 'string' || !payload.serverSession) return null;
+            || typeof payload.serverSession !== 'string' || !payload.serverSession) {
+            throw new Error('Review server returned invalid identity');
+        }
         return payload;
-    } catch {
-        // A stopped server, timeout, invalid response or refused redirect means
-        // that this URL cannot currently identify a live review.
+    } catch (error) {
+        // A refused connection is definitive; a timeout or malformed response
+        // can be transient and must not remove a still-open review.
+        if (checkingAlive && error?.cause?.code !== 'ECONNREFUSED') throw error;
         return null;
     }
 }
@@ -95,6 +100,6 @@ export async function readReviewMetadata(url, action) {
 /** A port can be reused: only the nonce of the original review counts as live. */
 export async function checkReviewAlive(url, review) {
     if (review.endpoint !== '/api/plan' && review.endpoint !== '/api/diff') return false;
-    const payload = await readEndpoint(url, review.endpoint);
+    const payload = await readEndpoint(url, review.endpoint, true);
     return payload !== null && payload.serverSession === review.serverSession;
 }

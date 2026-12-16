@@ -77,3 +77,12 @@ test('archive, unrelated servers, unsafe URLs and stopped servers are not review
     assert.equal(await checkReviewAlive(host.url, { endpoint: '/api/plan', serverSession: 'archive' }), false);
   } finally { if (!closed) await host.close(); }
 });
+
+test('a temporary server error does not mark a review as gone', async () => {
+  const http = createServer((_request, reply) => { reply.writeHead(503); reply.end(); });
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${http.address().port}/`;
+    await assert.rejects(checkReviewAlive(url, { endpoint: '/api/plan', serverSession: 'one' }));
+  } finally { await new Promise(resolve => http.close(resolve)); }
+});

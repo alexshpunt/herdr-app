@@ -27,3 +27,24 @@ test('a failed publication does not leave a phantom review', async () => {
   assert.deepEqual(snapshots.at(-1).map(item => item.id), ['two']);
   await registry.stop();
 });
+
+test('retries a failed removal until the terminal snapshot is cleared', async () => {
+  let failRemoval = false;
+  let cleared;
+  const publishedEmpty = new Promise(resolve => { cleared = resolve; });
+  const registry = createReviewRegistry({
+    publish: async value => {
+      if (failRemoval) { failRemoval = false; throw Error('unavailable'); }
+      if (!value.length) cleared();
+    },
+    inspect: async () => true,
+    report: () => {},
+    interval: 10,
+  });
+  try {
+    await registry.add(review('one'));
+    failRemoval = true;
+    await assert.rejects(registry.remove('one'));
+    await Promise.race([publishedEmpty, new Promise((_, reject) => setTimeout(() => reject(Error('snapshot was not retried')), 1000))]);
+  } finally { await registry.stop(); }
+});
