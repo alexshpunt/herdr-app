@@ -53,6 +53,77 @@ fn mod_peek_request(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn mod_peek_escape_respects_focused_input() {
+    in_own_process("mod_peek_escape");
+}
+
+#[gpui::test]
+fn mod_peek_escape(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_peek_escape") { return; }
+    let probe = r#"
+import { View, div } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
+import { nextCommand, setShared } from "herdr";
+export default class Probe extends View {
+    init(_, cx) {
+        this.field = InputState.new({ value: "search" });
+        this.field.on("focus", () => setShared("peek-test.focused", true));
+        cx.spawn(async () => { for (;;) if (await nextCommand() === "focus") this.field.focus(); });
+    }
+    render() {
+        return div().size_full().on_key_down((event, cx) => {
+            if (event.key === "escape") {
+                this.field.blur();
+                setShared("peek-test.consumed", true);
+                cx.stop_propagation();
+            }
+        }).child(Input.new(this.field));
+    }
+}
+"#;
+    let (view, cx) = open_window(cx, "review", probe, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/owner";
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |this, cx| {
+            this.model = crate::model::Model::default();
+            this.model.add_space("space", "test", "/", super::Tab::new("owner-tab", "", "owner-pane", terminal));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+            assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"review"}), false, window, cx), json!({"ok":true}));
+        });
+    });
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+        }
+    };
+    settle(cx);
+    view.read_with(cx, |this, _| {
+        let pane = &this.overlays.iter().find_map(|o| o.mod_peek.as_ref()).unwrap().pane;
+        crate::mods::send_command_to(this.copies[pane].id, "focus");
+    });
+    settle(cx);
+    assert_eq!(crate::mods::shared("peek-test.focused"), Some(json!(true)));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert_eq!(crate::mods::shared("peek-test.consumed"), Some(json!(true)));
+    view.read_with(cx, |this, _| assert!(this.overlays.iter().any(|o| o.mod_peek.is_some())));
+    // Focus the overlay body, not the input that consumed the first Escape.
+    cx.update(|window, cx| view.update(cx, |this, cx| {
+        this.overlays.iter().find(|o| o.mod_peek.is_some()).unwrap().focus.focus(window, cx);
+    }));
+    settle(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    view.read_with(cx, |this, _| assert!(this.overlays.iter().all(|o| o.mod_peek.is_none())));
+}
+
+#[test]
 fn sidebar_peek_mounts_only_a_validated_gui_v2_route_and_drops_it_on_close() {
     in_own_process("sidebar_peek_gui_v2");
 }
