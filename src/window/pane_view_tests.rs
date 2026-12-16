@@ -265,14 +265,41 @@ fn ask_peek_target(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn ask_peek_height_is_form_plus_header_capped_by_the_window() {
-    let scaled = |value| f32::from(crate::settings::z(value));
-    let height = |form, window| f32::from(super::ask_peek_height(form, crate::settings::z(window)));
-    let close = |actual: f32, expected: f32| assert!((actual - expected).abs() < 0.01, "expected {expected}, got {actual}");
-    close(height(200.0, 1000.0), scaled(234.0));
-    close(height(900.0, 1000.0), scaled(800.0));
-    close(height(900.0, 400.0), scaled(320.0));
-    close(height(900.0, 1200.0), scaled(934.0));
+fn ask_peek_content_fits_at_display_scales() {
+    in_own_process("ask_peek_content_geometry");
+}
+
+#[gpui::test]
+fn ask_peek_content_geometry(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    if !running_alone("ask_peek_content_geometry") { return; }
+
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    cx.simulate_resize(size(px(1000.0), px(1000.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+
+    for (scale, height) in [(1.0, 200.0), (1.5, 200.0), (1.5, 200.333_33)] {
+        cx.simulate_scale_factor_change(scale);
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.run_as("terminal.peek.fit", json!({"terminal":terminal, "flowId":"flow-1", "height":height}), false, window, cx), json!({"ok":true}));
+        });
+        let actual = view.read_with(cx, |this, _| {
+            let pane = &this.peek().unwrap().1.pane;
+            f32::from(this.bounds.borrow().get(pane).expect("ask pane is drawn").size.height)
+        });
+        let expected = f32::from(crate::settings::z(height));
+        assert!((actual - expected).abs() * scale <= 0.5 + 0.001,
+            "scale {scale}, reported {height}: content {actual}, expected {expected}");
+    }
 }
 
 #[test]
@@ -317,11 +344,11 @@ fn ask_peek_fit_geometry(cx: &mut gpui::TestAppContext) {
     };
     frame(cx, 640.0);
     report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
-    frame(cx, 234.0);
+    frame(cx, 236.0);
     report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":350}));
-    frame(cx, 384.0);
+    frame(cx, 386.0);
     report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
-    frame(cx, 234.0);
+    frame(cx, 236.0);
 
     for invalid in [
         json!({"terminal":terminal, "flowId":"flow-1", "height":-1}),
@@ -331,7 +358,7 @@ fn ask_peek_fit_geometry(cx: &mut gpui::TestAppContext) {
         json!({"terminal":terminal, "flowId":"flow-2", "height":300}),
     ] {
         report(cx, invalid);
-        frame(cx, 234.0);
+        frame(cx, 236.0);
     }
 
     view.update_in(cx, |this, window, cx| {
@@ -346,19 +373,19 @@ fn ask_peek_fit_geometry(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(size(px(1000.0), px(400.0)));
     frame(cx, 320.0);
     cx.simulate_resize(size(px(1000.0), px(1200.0)));
-    frame(cx, 934.0);
+    frame(cx, 936.0);
 
     // Returning to a flow restores its last accepted height, not a stale report.
     view.update_in(cx, |this, window, cx| {
         assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
     });
-    frame(cx, 234.0);
+    frame(cx, 236.0);
     view.update_in(cx, |this, window, cx| this.close_overlay("terminal-peek", window, cx));
     report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":300}));
     view.update_in(cx, |this, window, cx| {
         assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
     });
-    frame(cx, 234.0);
+    frame(cx, 236.0);
 
     view.update_in(cx, |this, window, cx| {
         assert_eq!(this.run_as("terminal.peek", json!({"terminal":other, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));

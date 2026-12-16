@@ -503,8 +503,12 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
 
 const PEEK_HEADER_HEIGHT: f32 = 34.0;
 
-fn ask_peek_height(form_height: f32, window_height: Pixels) -> Pixels {
-    (settings::z(PEEK_HEADER_HEIGHT) + settings::z(form_height)).min(window_height * 0.8)
+fn ask_peek_height(form_height: f32, window: &Window) -> Pixels {
+    // GPUI snaps each border as a stroke, independently of the header and form.
+    let border = window.pixel_snap(px(1.0)).max(px(1.0 / window.scale_factor()));
+    let header = window.pixel_snap(settings::z(PEEK_HEADER_HEIGHT));
+    let form = window.pixel_snap(settings::z(form_height));
+    (header + form + border * 2.0).min(window.viewport_size().height * 0.8)
 }
 
 #[derive(serde::Deserialize)]
@@ -8214,7 +8218,8 @@ impl AppWindow {
         }).collect()
     }
 
-    fn render_overlays(&self, viewport: Size<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_overlays(&self, window: &Window, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let viewport = window.viewport_size();
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
         let mut toasts = Vec::new();
@@ -8235,7 +8240,7 @@ impl AppWindow {
                 w = (viewport.width - inset * 2.0).max(px(1.0));
             }
             let h = if o.fonts_page { (viewport.height - inset * 2.0).max(px(1.0)) }
-                else if let Some(height) = self.reported_ask_height(o) { ask_peek_height(height, viewport.height) }
+                else if let Some(height) = self.reported_ask_height(o) { ask_peek_height(height, window) }
                 else { overlay_span(o.size.height, viewport.height, text_chrome) };
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
@@ -9402,7 +9407,7 @@ impl Render for AppWindow {
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = if self.dock_host().is_none() { self.render_workspace(tree, cx) } else { tree };
         let tree = self.window_frame(tree, window, cx);
-        let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let overlays = self.render_overlays(window, &mut rendered_dividers, cx);
         let rpc_dialog = self.render_rpc_dialog(window.viewport_size(), cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
