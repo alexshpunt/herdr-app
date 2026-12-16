@@ -1659,7 +1659,6 @@ fn default_bounds(
     window_bounds_ctor(Bounds::new(final_origin, base_size))
 }
 
-static LPT2885_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 impl Window {
     pub(crate) fn new(
         handle: AnyWindowHandle,
@@ -3896,9 +3895,6 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
-        if std::env::var_os("HERDR_TRACE_THOUGHT_GEOMETRY").is_some() {
-            LPT2885_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4957,27 +4953,10 @@ impl Window {
         let current_view = self.current_view();
         self.with_global_id(key.into(), |global_id, window| {
             window.with_element_state(global_id, |state: Option<Entity<S>>, window| {
-                if std::env::var_os("HERDR_TRACE_THOUGHT_GEOMETRY").is_some() {
-                    let path = global_id.to_string();
-                    if path.contains("rpc-thought-markdown-") && path.ends_with("/state") {
-                        log::info!(target: "herdr_text_geometry", "keyed state frame={} path={:?} entity={:?} event={}",
-                            LPT2885_FRAME.load(std::sync::atomic::Ordering::Relaxed), path,
-                            state.as_ref().map(|state| state.entity_id()),
-                            if state.is_some() { "reuse" } else { "create" });
-                    }
-                }
                 if let Some(state) = state {
                     (state.clone(), state)
                 } else {
                     let new_state = cx.new(|cx| init(window, cx));
-                    if std::env::var_os("HERDR_TRACE_THOUGHT_GEOMETRY").is_some() {
-                        let path = global_id.to_string();
-                        if path.contains("rpc-thought-markdown-") && path.ends_with("/state") {
-                            log::info!(target: "herdr_text_geometry", "keyed state created frame={} path={:?} entity={:?} view={:?}",
-                                LPT2885_FRAME.load(std::sync::atomic::Ordering::Relaxed), path,
-                                new_state.entity_id(), current_view);
-                        }
-                    }
                     Self::observe_keyed_state(&new_state, current_view, cx);
                     (new_state.clone(), new_state)
                 }

@@ -336,6 +336,7 @@ struct RangeCache {
     runtime: Weak<ShellRuntime>,
     content: Option<String>,
     owner: Option<(Option<gpui::EntityId>, Option<usize>)>,
+    text_generation: u64,
     axis: Option<Axis>,
     entries: Vec<(RangeKey, Rc<ItemSpecs>)>,
     items: ItemCache,
@@ -358,6 +359,9 @@ impl RangeCache {
             && self.owner == owner
             && self.axis == Some(axis)
             && Weak::ptr_eq(&self.runtime, &Rc::downgrade(runtime));
+        if !same_list {
+            self.text_generation = self.text_generation.wrapping_add(1);
+        }
         if !same_list || empty {
             self.presentation = None;
             self.measurement = None;
@@ -618,7 +622,7 @@ pub(in crate::materialize) fn render_range(
             return Vec::new();
         };
         check_item_count(&range, &items);
-        materialize_items(&runtime, &items, handlers, window, cx).collect()
+        materialize_items(&runtime, &items, handlers, None, window, cx).collect()
     })
 }
 
@@ -687,6 +691,10 @@ fn present_range(
     cx: &mut App,
 ) -> VirtualListRows {
     let visible = geometry.zip(cross_size);
+    let text_generation = {
+        let cache = cache.borrow();
+        cache.owner.map(|_| cache.text_generation)
+    };
     let mut materialize = |batches: &Batches, stale: bool| {
         let mut rows = Vec::with_capacity(batches.iter().map(|batch| batch.roots().len()).sum());
         for batch in batches {
@@ -696,7 +704,19 @@ fn present_range(
                 handlers
             };
             rows.extend(
-                materialize_items(runtime, batch, handlers, window, cx).map(|item| {
+                materialize_items(
+                    runtime,
+                    batch,
+                    handlers,
+                    if stale {
+                        None
+                    } else {
+                        text_generation.map(|generation| (list_id, generation))
+                    },
+                    window,
+                    cx,
+                )
+                .map(|item| {
                     if stale {
                         // Show the old content but don't let a pointer activate an
                         // action for a row the new snapshot may no longer contain.
@@ -772,6 +792,7 @@ fn materialize_items<'a>(
     runtime: &'a Rc<ShellRuntime>,
     described: &'a ItemSpecs,
     handlers: ItemHandlers,
+    text_scope: Option<(&'a str, u64)>,
     window: &'a mut Window,
     cx: &'a mut App,
 ) -> impl Iterator<Item = AnyElement> + 'a {
@@ -780,7 +801,18 @@ fn materialize_items<'a>(
         .iter()
         .zip(described.keys())
         .map(move |(root, key)| {
-            let item = materialize_subtree(runtime, described.arena(), *root, window, cx);
+            let item = if let Some((list, generation)) = text_scope {
+                super::super::virtual_text::with_row(
+                    described.arena(),
+                    *root,
+                    list,
+                    generation,
+                    key,
+                    || materialize_subtree(runtime, described.arena(), *root, window, cx),
+                )
+            } else {
+                materialize_subtree(runtime, described.arena(), *root, window, cx)
+            };
             let item = if handlers.is_empty() {
                 item
             } else {

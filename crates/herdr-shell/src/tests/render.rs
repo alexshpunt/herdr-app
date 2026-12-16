@@ -12239,6 +12239,7 @@ export default class History extends View {
         if (!bodyHeights.length || bodyHeights[bodyHeights.length - 1] <= 400)
           throw new Error('initial body was not measured at a scrollable height');
         globalThis.initialHeight = bodyHeights[bodyHeights.length - 1];
+        globalThis.lastBodyHeight = initialHeight;
         history.scroll_to_offset(initialHeight / 2);
     "#).expect("initial measured body");
     redraw_and_read(&mut context, &view);
@@ -12262,8 +12263,12 @@ export default class History extends View {
             context.run_until_parked();
             runtime.eval_for_benchmark(r#"
                 {
-                  if (bodyHeights.some(height => height < initialHeight - 1))
-                    throw new Error(`streaming body collapsed: ${bodyHeights}`);
+                  for (const height of bodyHeights) {
+                    if (height < lastBodyHeight - 1)
+                      throw new Error(`streaming body shrank from ${lastBodyHeight}: ${bodyHeights}`);
+                    lastBodyHeight = Math.max(lastBodyHeight, height);
+                  }
+                  bodyHeights.length = 0;
                   const max = history.content_size().height - history.viewport_size().height;
                   const offset = history.offset().y;
                   if (max < userOffset - 1 || Math.abs(offset - userOffset) > 1)
@@ -12273,7 +12278,7 @@ export default class History extends View {
         }
     }
     runtime.eval_for_benchmark(r#"
-        if (!bodyHeights.some(height => height > initialHeight + 1))
+        if (lastBodyHeight <= initialHeight + 1)
           throw new Error('updated text was never laid out');
     "#).expect("streaming updates reached layout");
 }

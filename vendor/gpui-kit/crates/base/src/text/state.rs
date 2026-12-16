@@ -345,23 +345,6 @@ impl TextViewState {
         this
     }
 
-    pub(super) fn trace_geometry(&self, path_hash: u64, bounds: Bounds<Pixels>) {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut input_hash = DefaultHasher::new();
-        self.text.hash(&mut input_hash);
-        let parsed = &self.parsed_content.document;
-        let mut parsed_hash = DefaultHasher::new();
-        parsed.source.hash(&mut parsed_hash);
-        tracing::info!(target: "herdr_text_geometry",
-            path_hash, entity = ?self.entity_id, input_len = self.text.len(),
-            input_hash = input_hash.finish(), parsed_len = parsed.source.len(),
-            parsed_hash = parsed_hash.finish(), blocks = parsed.blocks.len(),
-            revision = self.revision, committed = self.committed_revision,
-            width = f32::from(bounds.size.width), height = f32::from(bounds.size.height),
-            "text view geometry");
-    }
-
     /// Get the text content.
     pub(crate) fn source(&self) -> SharedString {
         self.parsed_content.document.source.clone()
