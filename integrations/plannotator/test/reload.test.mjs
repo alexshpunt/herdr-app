@@ -37,7 +37,7 @@ test('Pi reload uses updated browser and core helpers and republishes its bindin
   const prior = new Map(keys.map(key => [key, process.env[key]]));
   let session;
   try {
-    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'ipc.mjs', 'fresh-import.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
+    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'pending.mjs', 'ipc.mjs', 'fresh-import.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
     const modulePath = path.join(root, 'open.mjs');
     const corePath = path.join(root, 'hc.mjs');
     const coreReceipt = path.join(root, 'core-version');
