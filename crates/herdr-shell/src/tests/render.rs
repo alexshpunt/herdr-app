@@ -766,6 +766,8 @@ export default class Baselines extends View {
         let max = baselines.iter().map(|v| f32::from(*v)).fold(f32::NEG_INFINITY, f32::max);
         assert!(max - min <= 0.5, "first-line baselines: {baselines:?}");
         assert!(small.iter().all(|run| run.start < run.end && run.end <= 5));
+        view.update(cx, |view, cx| view.refresh(cx));
+        window.draw(cx).clear(cx);
         let tree = view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
         assert!(tree.contains("diagnostic=1:0"), "JS diagnostic did not read the previous frame: {tree}");
     });
