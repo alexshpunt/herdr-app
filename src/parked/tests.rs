@@ -1221,6 +1221,26 @@ fn the_headless_mark_survives_park_and_restore_and_a_headless_restorer_passes_it
 }
 
 #[test]
+fn user_focus_survives_park_and_restore() {
+    for marked in [false, true] {
+        let world = world();
+        if marked { world.edit("t5", |record| record["labels"]["herdr.helper-user-focus"] = json!("true")); }
+        let id = world.park(args()).unwrap()["bookmark"].as_str().unwrap().to_owned();
+        assert_eq!(world.items("owner-s")[0]["userFocus"], marked);
+        world.state.lock().unwrap().terminals.remove("t5");
+        let prepared = restore(&world, Some(&OWNER), json!({"id":id, "requestId":"r1"})).unwrap();
+        assert_eq!(prepared.user_focus, marked);
+        assert_eq!(launch_owner(&prepared).unwrap()["userFocus"] == true, marked);
+    }
+    let world = world();
+    world.edit("t5", |record| record["labels"]["herdr.helper-user-focus"] = json!("true"));
+    let id = world.park(args()).unwrap()["bookmark"].as_str().unwrap().to_owned();
+    world.state.lock().unwrap().terminals.remove("t5");
+    let prepared = restore(&world, None, json!({"id":id, "requestId":"u1"})).unwrap();
+    assert_eq!(launch_owner(&prepared).unwrap()["userFocus"], true);
+}
+
+#[test]
 fn user_restore_retry_returns_the_recorded_launch_without_starting_again() {
     let (world, id) = parked_world();
     let input = json!({"id": id, "requestId": "user-restore"});
