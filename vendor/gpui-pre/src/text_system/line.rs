@@ -572,13 +572,14 @@ pub fn check_rtl_baseline_ranges(window: &mut Window, cx: &mut App) {
         ascent: px(12.),
         descent: px(4.),
         runs: vec![crate::ShapedRun {
-            font_id: crate::FontId(0),
+            font_id: cx.text_system().resolve_font(&crate::font(".ZedMono")),
             glyphs,
         }],
         len: "אבג דהו".len(),
     };
+    // Keep synthetic glyph IDs outside the content mask; only their ranges matter.
     paint_line(
-        point(px(0.), px(0.)),
+        point(px(-10000.), px(-10000.)),
         &layout,
         px(20.),
         TextAlign::Left,

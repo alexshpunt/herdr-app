@@ -781,9 +781,29 @@ export default class Baselines extends View {
 
 #[gpui::test]
 fn text_baseline_ranges_follow_visual_rtl_wraps(cx: &mut TestAppContext) {
-    cx.add_empty_window().update(|window, app| {
-        gpui::check_rtl_baseline_ranges(window, app);
-    });
+    struct PaintRtl(Rc<Cell<bool>>);
+    impl gpui::Render for PaintRtl {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let painted = self.0.clone();
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, app| {
+                    gpui::check_rtl_baseline_ranges(window, app);
+                    painted.set(true);
+                },
+            )
+        }
+    }
+
+    let painted = Rc::new(Cell::new(false));
+    let window = cx.add_window(|_, _| PaintRtl(painted.clone()));
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(painted.get(), "the RTL fixture must be painted");
 }
 
 #[gpui::test]
