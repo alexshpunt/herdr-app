@@ -780,6 +780,27 @@ export default class Baselines extends View {
 }
 
 #[gpui::test]
+fn text_baselines_cover_right_to_left_text(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+export default class Baselines extends View {
+  render() { return div().id("rtl").w(70).text_size(22).child("אבג דהו זחט יכל"); }
+}
+"#;
+    let (_, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let runs = window.text_baselines("rtl");
+        let len = "אבג דהו זחט יכל".len();
+        assert!(!runs.is_empty());
+        assert!(runs.iter().all(|run| run.start < run.end && run.end <= len), "{runs:?}");
+        for byte in 0..len {
+            assert!(runs.iter().any(|run| run.start <= byte && byte < run.end), "byte {byte} missing: {runs:?}");
+        }
+    });
+}
+
+#[gpui::test]
 fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";
