@@ -2395,6 +2395,13 @@ const WINDOW: &str = r#"
     viewport_size(): Size;
     /** `Window::bounds`: where the window is on screen, and how big. */
     bounds(): import("gpui-shell").ElementBounds;
+    /**
+     * Shaped runs from the last completed frame under the named element.
+     * Baselines are window-relative DIP after glyph snapping. `line` is the
+     * visual line index in this result; start/end are UTF-8 byte offsets within
+     * the shaped text line. Returns [] when the element is absent or unpainted.
+     */
+    text_baselines(id: string): { line: number; start: number; end: number; baselineDip: number }[];
     /** `Window::mouse_position`, in window coordinates. */
     mouse_position(): Point;
     /**

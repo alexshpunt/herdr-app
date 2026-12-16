@@ -21,8 +21,12 @@ type StackSafe<T> = stacksafe::StackSafe<T>;
 #[cfg(not(feature = "stacker"))]
 type StackSafe<T> = T;
 
-type MeasureFn =
-    dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
+type MeasureFn = dyn FnMut(
+    Size<Option<Pixels>>,
+    Size<AvailableSpace>,
+    &mut Window,
+    &mut App,
+) -> (Size<Pixels>, Option<Pixels>);
 type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 
 struct NodeContext {
@@ -93,6 +97,28 @@ impl TaffyLayoutEngine {
             &mut Window,
             &mut App,
         ) -> Size<Pixels>
+        + 'static,
+    ) -> LayoutId {
+        let mut measure = measure;
+        self.request_measured_layout_with_baseline(
+            style,
+            rem_size,
+            scale_factor,
+            move |known, available, window, cx| (measure(known, available, window, cx), None),
+        )
+    }
+
+    pub(crate) fn request_measured_layout_with_baseline(
+        &mut self,
+        style: Style,
+        rem_size: Pixels,
+        scale_factor: f32,
+        measure: impl FnMut(
+            Size<Option<Pixels>>,
+            Size<AvailableSpace>,
+            &mut Window,
+            &mut App,
+        ) -> (Size<Pixels>, Option<Pixels>)
         + 'static,
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
@@ -237,7 +263,8 @@ impl TaffyLayoutEngine {
                 id.into(),
                 available_space.into(),
                 |input, _id, node_context, style| {
-                    taffy::compute_leaf_layout(
+                    let mut baseline = None;
+                    let mut output = taffy::compute_leaf_layout(
                         input,
                         style,
                         |_, _| 0.0,
@@ -264,15 +291,18 @@ impl TaffyLayoutEngine {
                                 untransform(available_space.height),
                             );
 
-                            let measured_size: Size<Pixels> = (node_context.measure)(
+                            let (measured_size, measured_baseline) = (node_context.measure)(
                                 known_dimensions,
                                 available_space,
                                 window,
                                 cx,
                             );
+                            baseline = measured_baseline.map(|value| value.0 * scale_factor);
                             snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                         },
-                    )
+                    );
+                    output.baselines = taffy::tree::Baselines::from_first(baseline);
+                    output
                 },
             )
             .expect(EXPECT_MESSAGE);

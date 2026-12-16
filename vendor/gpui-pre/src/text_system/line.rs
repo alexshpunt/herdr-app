@@ -566,6 +566,39 @@ fn paint_line(
     window.paint_layer(|window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+        // Keep the diagnostic on the same shaped runs and visual wrap boundaries
+        // that are used to paint glyphs, rather than estimating from font metrics.
+        let mut visual_line = 0usize;
+        let mut wraps_for_diagnostics = wrap_boundaries.iter().peekable();
+        for (run_ix, run) in layout.runs.iter().enumerate() {
+            let mut segment_start = None;
+            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                if wraps_for_diagnostics.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                    if let Some(start) = segment_start.take() {
+                        window.record_text_baseline(
+                            start,
+                            glyph.index,
+                            origin.y + baseline_offset.y + line_height * visual_line as f32,
+                        );
+                    }
+                    visual_line += 1;
+                    wraps_for_diagnostics.next();
+                }
+                segment_start.get_or_insert(glyph.index);
+            }
+            if let Some(start) = segment_start {
+                let end = layout
+                    .runs
+                    .get(run_ix + 1)
+                    .and_then(|next| next.glyphs.first())
+                    .map_or(layout.len, |glyph| glyph.index);
+                window.record_text_baseline(
+                    start,
+                    end,
+                    origin.y + baseline_offset.y + line_height * visual_line as f32,
+                );
+            }
+        }
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();

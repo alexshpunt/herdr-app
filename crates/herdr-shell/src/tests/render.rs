@@ -733,6 +733,45 @@ export default class TypeRoles extends View {
 }
 
 #[gpui::test]
+fn shaped_text_baselines_align_and_are_available_to_mods(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { TextView, h_flex, v_flex } from "gpui-base";
+export default class Baselines extends View {
+  render() {
+    const runs = window.text_baselines("small");
+    const missing = window.text_baselines("absent");
+    return v_flex().child(div().child(`diagnostic=${runs.length}:${missing.length}`))
+      .child(h_flex().id("row").items_baseline()
+        .child(div().id("small").text_size(12).font_family("Arial").child("Clock"))
+        .child(v_flex().id("nested").child(div().child(
+          TextView.markdown("prose", "*First line of text*\n\nSecond paragraph").text_size(22)
+        )))
+        .child(div().id("large").font_family("Georgia").text_size(28).child("Large")));
+  }
+}
+"#;
+    let (view, mut context) = mount_text_view_link(cx, source);
+    context.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let small = window.text_baselines("small");
+        let nested = window.text_baselines("nested");
+        let large = window.text_baselines("large");
+        assert!(!small.is_empty() && !nested.is_empty() && !large.is_empty(),
+            "missing text runs: {small:?}, {nested:?}, {large:?}");
+        assert!(nested.len() >= 2, "multiline TextView: {nested:?}");
+        assert!(window.text_baselines("absent").is_empty());
+        let baselines = [small[0].baseline, nested[0].baseline, large[0].baseline];
+        let min = baselines.iter().map(|v| f32::from(*v)).fold(f32::INFINITY, f32::min);
+        let max = baselines.iter().map(|v| f32::from(*v)).fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min <= 0.5, "first-line baselines: {baselines:?}");
+        assert!(small.iter().all(|run| run.start < run.end && run.end <= 5));
+        let tree = view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
+        assert!(tree.contains("diagnostic=1:0"), "JS diagnostic did not read the previous frame: {tree}");
+    });
+}
+
+#[gpui::test]
 fn text_view_unified_typography_is_per_view(cx: &mut TestAppContext) {
     let source = r##"
 import { View } from "gpui-kit";
