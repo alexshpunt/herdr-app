@@ -116,7 +116,7 @@ impl Staged {
     fn wrapper(&self, entry: &str, setup: &str) -> PathBuf {
         let dir = self.0.clone();
         std::fs::write(dir.join("main.js"), format!(
-            "import Real from './{entry}/main.js'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"
+            "import Real from './{entry}/main.js'; import {{ setShared }} from 'herdr'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"
         )).unwrap();
         dir
     }
@@ -797,6 +797,29 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
         entries.len(),
         start.elapsed()
     );
+}
+
+#[gpui::test]
+fn peek_header_distinguishes_ask_from_ordinary(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let setup = r#"setShared('project-spaces.waiting-forms', {version:1, forms:[
+      {kind:'ask', terminal:'t1', flowId:'flow-1', title:'Fixture form', createdAt:'2026-01-01T00:00:00Z'},
+      {kind:'ask', terminal:'t2', flowId:'flow-2', title:'Other form', createdAt:'2026-01-01T00:00:01Z'}
+    ]});"#;
+    let ask = describe(cx, &staged, "mods/peek", true,
+        json!({"terminal":"t1", "overlay":"o1", "flowId":"flow-1"}), updates("current", "current"), Some(setup)).unwrap();
+    for expected in ["Fixture form", "1/2", "ask-previous", "ask-next", "ask-open-chat"] {
+        assert!(ask.contains(expected), "missing {expected}: {ask}");
+    }
+    assert!(!ask.contains("↗ keep"), "{ask}");
+    let ordinary = describe(cx, &staged, "mods/peek", true,
+        json!({"terminal":"t1", "overlay":"o1"}), updates("current", "current"), Some(setup)).unwrap();
+    assert!(!ordinary.contains("ask-next") && !ordinary.contains("Fixture form"), "{ordinary}");
+    assert!(ordinary.contains("keep") || ordinary.contains("go to"), "{ordinary}");
+    let missing = describe(cx, &staged, "mods/peek", true,
+        json!({"terminal":"t1", "overlay":"o1", "flowId":"missing"}), updates("current", "current"), Some(setup)).unwrap();
+    assert!(!missing.contains("ask-next") && !missing.contains("ask-previous"), "{missing}");
 }
 
 #[gpui::test]

@@ -2,11 +2,23 @@
 // sub-agent, or a terminal address link): who it is and how it's doing, ↗ to
 // go to its pane (or, without one, keep it as a tab in a space on its machine:
 // the shown one, else its nearest ancestor's, else the first), ✕ to close.
-// Props: { terminal, overlay }.
+// Props: { terminal, overlay, flowId? }; flowId selects the ask header.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { typography, agents, terminals, panes, spaces, run, theme, props, closeOverlay, uiText, uiSize } from "herdr";
+import { typography, agents, terminals, panes, spaces, run, theme, props, shared, closeOverlay, uiText, uiSize } from "herdr";
+import { waitingForm } from "./forms.js";
+
+// Header spacing and icon sizes, in UI-scaled pixels.
+const HEADER_PADDING = 12;
+const GROUP_GAP = 8;
+const ICON_SIZE = 14;
+const CONTROL_SIZE = 24;
+const CHEVRON_WIDTH = 8;
+const CHEVRON_HEIGHT = 12;
+const CLOSE_SIZE = 12;
+const CONTROL_RADIUS = 5;
+const WAITING_FORMS = "project-spaces.waiting-forms";
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
@@ -63,15 +75,75 @@ export default class Peek extends View {
       .child(label);
   }
 
+  iconButton(t, id, label, content, onClick) {
+    return div()
+      .id(id)
+      .size(uiSize(CONTROL_SIZE))
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(uiSize(CONTROL_RADIUS))
+      .text_color(t.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(label)
+      .tooltip(label)
+      .on_click(onClick)
+      .child(content);
+  }
+
+  askHeader(t, terminal, overlay, flowId, k, home, space) {
+    const form = waitingForm(shared(WAITING_FORMS), terminal, flowId);
+    const pic = icon(k?.program, ICON_SIZE, t.foreground);
+    const name = k?.name || k?.template || k?.program?.name || terminal || "";
+    const shortId = terminal?.split("/").pop() ?? "";
+    const go = (direction) => {
+      // Resolve again at click time in case a form was answered since the render.
+      const current = waitingForm(shared(WAITING_FORMS), terminal, flowId);
+      const target = current?.[direction];
+      if (target) run("terminal.peek", { terminal: target.terminal, view: "ask", flowId: target.flowId });
+    };
+    const arrow = (direction, label) => this.iconButton(t, `ask-${direction}`, label,
+      svg(`mods/peek/chevron-${direction === "previous" ? "left" : "right"}.svg`)
+        .w(uiSize(CHEVRON_WIDTH)).h(uiSize(CHEVRON_HEIGHT)),
+      () => go(direction));
+    return h_flex()
+      .size_full()
+      .px(uiSize(HEADER_PADDING))
+      .gap(uiSize(GROUP_GAP))
+      .items_center()
+      .bg(t.surface)
+      .border_b(1)
+      .border_color(t.border)
+      .text_size(uiText.secondary)
+      .when(Boolean(pic), (el) => el.child(pic))
+      .child(div().min_w(0).truncate().tooltip(name).font_weight(typography("weights").label).text_color(t.foreground).child(name))
+      .child(div().flex_none().text_color(t.dim).child(shortId))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
+        .when(Boolean(form?.title), (el) => el.tooltip(form.title).child(`· ${form.title}`)))
+      .when(Boolean(form), (el) => el.child(h_flex().flex_none().items_center()
+        .child(arrow("previous", "Previous question"))
+        .child(div().text_color(t.muted).child(`${form.position}/${form.count}`))
+        .child(arrow("next", "Next question"))))
+      .when(home || Boolean(space), (el) => el.child(this.button(t, "ask-open-chat", "Open chat", () => {
+        if (space && !space.active) run("space.select", { id: space.id });
+        run(home ? "pane.focus" : "terminal.keep", { terminal });
+        closeOverlay(overlay);
+      }).flex_none()))
+      .child(this.iconButton(t, "close", "Close peek", svg("mods/peek/close.svg").size(uiSize(CLOSE_SIZE)), () => closeOverlay(overlay)));
+  }
+
   render() {
     const t = theme();
-    const { terminal, overlay } = props() ?? {};
+    const { terminal, overlay, flowId } = props() ?? {};
     const k = this.term();
     const st = this.status();
     const pic = icon(k?.program, 14, t.foreground);
     const parent = k?.parent ? terminals().find((p) => p.address === k.parent) : null;
     const home = panes().some((p) => p.terminal === terminal);
     const space = home ? null : this.keepSpace(terminal, k?.parent);
+    if (flowId) return this.askHeader(t, terminal, overlay, flowId, k, home, space);
     const glyph = st === "working" ? SPIN[0] : st === "idle" ? "○" : st ? "●" : "·";
     return h_flex()
       .size_full()

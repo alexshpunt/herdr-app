@@ -5868,6 +5868,7 @@ impl AppWindow {
         let mut instance = self.pane_view_instance(&peek.pane)?;
         if let Some(flow) = &peek.ask_flow {
             instance.props["peekView"] = json!("ask");
+            instance.props["peekHeader"] = json!("ask");
             instance.props["flowId"] = json!(flow);
             // Ask ownership is separate from the composer writer, even without a tab.
             instance.props["rpcReadOnly"] = json!(true);
@@ -5899,6 +5900,10 @@ impl AppWindow {
         self.close_overlay(TERMINAL_PEEK, window, cx);
         // A reopened peek must not accept recovery from the previous mount.
         let pane = mods::new_overlay_id();
+        let mut header_props = json!({ "terminal": address });
+        if let Some(flow) = &ask_flow {
+            header_props["flowId"] = json!(flow);
+        }
         self.open_overlay(TERMINAL_PEEK.into(), json!({
             "kind": "dialog",
             "width": 0.8,
@@ -5907,7 +5912,7 @@ impl AppWindow {
             "layout": {
                 "type": "column",
                 "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
+                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": header_props } },
                     { "id": pane, "type": "block", "content": { "terminal": address } }
                 ]
             }
