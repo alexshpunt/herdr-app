@@ -8210,7 +8210,7 @@ impl AppWindow {
                 .when(!o.bare, |d| d.bg(c("popover")).border_l_1().border_color(c("border")))
                 .overflow_hidden().occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(content).child(crate::browser::cover()).into_any_element()
+                .child(crate::browser::cover()).child(content).into_any_element()
         }).collect()
     }
 
@@ -8283,9 +8283,9 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .child(content)
-                // Native browser and app views leave this area to the overlay.
-                .child(crate::browser::cover());
+                // Cover native views behind the overlay, not its own content.
+                .child(crate::browser::cover())
+                .child(content);
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
                 OverlayKind::Dock => {}

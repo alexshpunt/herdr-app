@@ -44,7 +44,7 @@ pub(crate) fn clear_test_surfaces() {
 }
 thread_local! {
     static VIEWS: RefCell<Vec<Weak<RefCell<Browser>>>> = const { RefCell::new(Vec::new()) };
-    /// What overlays cover this frame, collected by `cover()` during prepaint.
+    /// Topmost canvas regions painted over native views in this frame.
     static COVERS: RefCell<Vec<(WindowId, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -52,7 +52,7 @@ thread_local! {
 /// a menu, a dialog's backdrop. Native views leave that area to GPUI.
 pub fn cover() -> impl IntoElement {
     canvas(
-        |bounds, window, _| cover_bounds(bounds, window),
+        |bounds, window, _| window.insert_native_view_cover(bounds),
         |_, _, _, _| {},
     )
     .absolute()
@@ -223,6 +223,9 @@ impl Browser {
         // Windows cuts overlays and the parts outside the pane's clip mask out
         // of the native view; elsewhere either hides it.
         let mut covers = covers.to_vec();
+        if let Some(id) = self.hitbox {
+            covers.extend(window.native_view_covers_after(id));
+        }
         if cfg!(windows) && let Some(hitbox) = hitbox.as_ref() {
             covers.extend(policy::outside_mask(&hitbox.bounds, &hitbox.content_mask.bounds, window.scale_factor()));
         }

@@ -223,6 +223,9 @@ impl NativeApp {
         let scale = window.scale_factor();
         // The parts outside the pane's clip mask are cut out like overlays.
         let mut covers = covers.to_vec();
+        if let Some(id) = self.hitbox {
+            covers.extend(window.native_view_covers_after(id));
+        }
         if let Some(hitbox) = hitbox.as_ref() {
             covers.extend(policy::outside_mask(&hitbox.bounds, &hitbox.content_mask.bounds, scale));
         }

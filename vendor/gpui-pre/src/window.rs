@@ -855,6 +855,7 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    native_view_cover: bool,
 }
 
 impl Hitbox {
@@ -6119,6 +6120,7 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            native_view_cover: false,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
@@ -6129,6 +6131,26 @@ impl Window {
     pub fn prepainted_hitbox(&self, id: HitboxId) -> Option<&Hitbox> {
         self.invalidator.debug_assert_paint();
         self.next_frame.hitboxes.iter().find(|hitbox| hitbox.id == id)
+    }
+
+    /// Register a GPUI region that covers native child views behind it. Like
+    /// hitboxes, the marker survives reuse of cached prepainted subtrees.
+    pub fn insert_native_view_cover(&mut self, bounds: Bounds<Pixels>) {
+        self.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.next_frame.hitboxes.last_mut().expect("the cover hitbox was just inserted").native_view_cover = true;
+    }
+
+    /// Regions in front of this frame's native child, clipped to their masks.
+    /// Call during paint with the child's prepainted hitbox id.
+    pub fn native_view_covers_after(&self, id: HitboxId) -> Vec<Bounds<Pixels>> {
+        self.invalidator.debug_assert_paint();
+        let Some(index) = self.next_frame.hitboxes.iter().position(|hitbox| hitbox.id == id) else {
+            return Vec::new();
+        };
+        self.next_frame.hitboxes[index + 1..].iter()
+            .filter(|hitbox| hitbox.native_view_cover)
+            .map(|hitbox| hitbox.bounds.intersect(&hitbox.content_mask.bounds))
+            .collect()
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
