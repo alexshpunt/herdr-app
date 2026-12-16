@@ -31,13 +31,21 @@ function Invoke-Scenario {
     Save-Json 'profile/home/app-smoke/mods/stand-review/mod.json' @{place='none'}
     $source = @'
 import { View, div } from "gpui-kit";
+import { Input, InputState } from "gpui-base";
 import { props } from "herdr";
 export default class StandReview extends View {
-  init() { this.count = 0; this.token = props()?.token ?? "missing"; }
+  init() { this.count = 0; this.token = props()?.token ?? "missing"; this.input = InputState.new({ value: "test input" }); this.consumed = false; }
   render() {
     const label = `Synthetic review ${this.token} count ${this.count}`;
-    return div().id("stand-review-counter").role("button").accessibility_label(label)
-      .size_full().on_click((_e, cx) => { this.count++; cx.notify(); }).child(label);
+    const focusLabel = this.consumed ? "Input consumed Escape" : "Focus synthetic input";
+    return div().size_full().flex().flex_col()
+      .child(div().id("stand-review-counter").role("button").accessibility_label(label)
+        .on_click((_e, cx) => { this.count++; cx.notify(); }).child(label))
+      .child(div().id("stand-review-focus").role("button").accessibility_label(focusLabel)
+        .on_click(() => this.input.focus()).child(focusLabel))
+      .child(div().on_key_down((event, cx) => {
+        if (event.key === "escape") { this.input.blur(); this.consumed = true; cx.stop_propagation(); cx.notify(); }
+      }).child(Input.new(this.input)));
   }
 }
 '@
@@ -126,6 +134,12 @@ export default class StandReview extends View {
     $null = Save-StandShot 'review-dismissed'
     $null = Invoke-AppDo 'mod.peek' @{mod='stand-review'; terminal=$placement.terminal; props=@{token='alpha'}; name='Synthetic review'; entry='review-1'}
     $null = Wait-UiElement @{label='Synthetic review alpha count 0'; role='button'} 'stable' 10000
+    $null = Invoke-UiClick @{label='Focus synthetic input'; role='button'}
+    $null = Save-StandShot 'review-input-focused'
+    Send-StandKeys 'escape'
+    $null = Wait-UiElement @{label='Input consumed Escape'; role='button'} 'stable' 10000
+    Check 'input-consumes-escape' ($null -ne (Get-UiElement @{label='Synthetic review alpha count 0'; role='button'}))
+    $null = Save-StandShot 'review-input-consumed-escape'
     $null = Invoke-UiClick @{label='Next waiting item'; role='button'}
     $null = Wait-UiElement @{label='Open chat'; role='button'} 'stable' 10000
     Check 'review-to-synthetic-ask' ($null -ne (Get-UiElement @{label='Open chat'; role='button'}))
