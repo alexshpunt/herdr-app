@@ -787,6 +787,78 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn baseline_alignment_survives_device_pixel_snapping(cx: &mut crate::TestAppContext) {
+        let cx = cx.add_empty_window();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for nested in [false, true] {
+                cx.update(|window, app| {
+                    window.set_scale_factor(scale);
+                    let mut engine = TaffyLayoutEngine::new();
+                    let baselines = [8.49 / scale, 8.51 / scale];
+                    let mut leaves = Vec::new();
+                    let mut children = Vec::new();
+                    for baseline in baselines {
+                        let leaf = engine.request_measured_layout_with_baseline(
+                            Style::default(),
+                            Pixels(16.0),
+                            scale,
+                            move |_, _, _, _| {
+                                (
+                                    size(Pixels(16.0 / scale), Pixels(16.0 / scale)),
+                                    Some(Pixels(baseline)),
+                                )
+                            },
+                        );
+                        leaves.push(leaf);
+                        let child = if nested {
+                            engine.request_layout(
+                                Style {
+                                    display: crate::Display::Flex,
+                                    ..Style::default()
+                                },
+                                Pixels(16.0),
+                                scale,
+                                &[leaf],
+                            )
+                        } else {
+                            leaf
+                        };
+                        children.push(child);
+                    }
+                    let row = engine.request_layout(
+                        Style {
+                            display: crate::Display::Flex,
+                            align_items: Some(crate::AlignItems::Baseline),
+                            ..Style::default()
+                        },
+                        Pixels(16.0),
+                        scale,
+                        &children,
+                    );
+                    engine.compute_layout(
+                        row,
+                        size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                        window,
+                        app,
+                    );
+                    let painted_baselines: Vec<_> = leaves
+                        .into_iter()
+                        .zip(baselines)
+                        .map(|(leaf, baseline)| {
+                            let origin = engine.layout_bounds(leaf, scale).origin.y.0;
+                            round_half_toward_zero((origin + baseline) * scale)
+                        })
+                        .collect();
+                    assert_eq!(
+                        painted_baselines[0], painted_baselines[1],
+                        "scale={scale}, nested={nested}"
+                    );
+                });
+            }
+        }
+    }
+
     #[test]
     fn border_widths_to_taffy_use_stroke_snapping() {
         let border_widths = Edges {
