@@ -368,7 +368,7 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `mod.peek`
 
-Open a new mod instance in a peek for a running terminal with a tab. `props` is an object; `name` is the tab title and `entry` identifies a review in `project-spaces.waiting-forms`. Open as tab moves the same instance into the owner's group. Invalid requests leave the current peek open.
+Open a new mod instance in a peek for a running terminal with a tab. props is an object; name is the tab title and entry identifies a review in project-spaces.waiting-forms. Open as tab moves the same instance into the owner’s group. Invalid requests leave the current peek open.
 
 | Argument | Required |
 |---|---|
@@ -380,7 +380,9 @@ Open a new mod instance in a peek for a running terminal with a tab. `props` is 
 
 ## `mod.peek.keep`
 
-Move the open mod peek into a tab in its owner's group without reloading it.
+Move the open mod peek into a tab in its owner’s group without reloading it.
+
+No arguments.
 
 ## `terminal.peek`
 
