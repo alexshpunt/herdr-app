@@ -13,6 +13,7 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
   let router: ReturnType<typeof createReviewRouter> | undefined;
   let ipc: Awaited<ReturnType<typeof startBrowserIpc>> | undefined;
+  let producer: ReturnType<typeof import("./producer.mjs").createReviewProducer> | undefined;
   const keys = ["PLANNOTATOR_BROWSER", "PLANNOTATOR_REMOTE", "HERDR_PLANNOTATOR_SESSION_ID", "HERDR_PLANNOTATOR_NODE", "HERDR_PLANNOTATOR_SOCKET", "HERDR_PLANNOTATOR_TOKEN"];
   const prior = new Map(keys.map(key => [key, process.env[key]]));
   const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), process.platform === "win32" ? "open.cmd" : "open.mjs");
@@ -56,22 +57,42 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
     }
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  const start = async (ctx: ExtensionContext) => {
     const browser = prior.get("PLANNOTATOR_BROWSER");
     const ownHook = browser === helper && prior.get("HERDR_PLANNOTATOR_SOCKET") !== undefined;
     if (process.env.HERDR_PLANNOTATOR_MODE === "disabled" || (browser !== undefined && !ownHook)) return;
     // Node retains native ESM imports across Pi reloads; load the current browser hook.
     const module = new URL("./open.mjs", import.meta.url);
     module.searchParams.set("load", randomUUID());
-    const { closeReview, openReview, resolveApp, runJson } = await importFresh(module.href) as typeof import("./open.mjs");
+    const { resolveApp, runJson } = await importFresh(module.href) as typeof import("./open.mjs");
     const ipcModule = new URL("./ipc.mjs", import.meta.url);
     ipcModule.searchParams.set("load", randomUUID());
     const { startBrowserIpc } = await importFresh(ipcModule.href) as typeof import("./ipc.mjs");
     context = ctx;
     const session = ctx.sessionManager.getSessionId();
-    router = createReviewRouter(session, { open: openReview, close: closeReview });
+    const { ownsTerminal, resolveHc } = await importFresh(new URL(`./hc.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./hc.mjs");
+    const { createReviewProducer } = await importFresh(new URL(`./producer.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./producer.mjs");
+    const { readReviewMetadata, checkReviewAlive } = await importFresh(new URL(`./review-metadata.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./review-metadata.mjs");
+    const terminal = process.env.HC_TERMINAL_ID;
+    const hc = resolveHc();
+    let enabled = false;
+    if (terminal && process.env.HC_TERMINAL_SOCKET && process.env.HERDR_PLANNOTATOR_MODE !== "external") {
+      try { enabled = ownsTerminal(await runJson(hc, ["get", terminal, "--json"]), process.pid); }
+      catch (error) { report(error); }
+    }
+    const publishReviews = async (reviews: unknown[]) => {
+      if (!terminal) return;
+      // A replacement process must not have its reviews cleared by the old one.
+      if (!ownsTerminal(await runJson(hc, ["get", terminal, "--json"]), process.pid)) throw new Error("This Pi no longer owns the terminal");
+      const value = reviews.length ? JSON.stringify({ version: 1, reviews }) : "";
+      const result = await pi.exec(hc, ["label", terminal, `herdr.plannotator.reviews=${value}`], { timeout: 3000 });
+      if (result.code !== 0) throw new Error(result.stderr.trim() || "hc label failed");
+    };
+    producer = createReviewProducer({ session, enabled, publish: publishReviews, metadata: readReviewMetadata, alive: checkReviewAlive, report });
+    try { await producer.start(); } catch (error) { report(error); }
+    router = createReviewRouter(session, { open: producer.open, close: producer.close, standalone: producer.standalone });
     ipc = await startBrowserIpc(session, router, report, runCommand);
-    void publish(session, ipc);
+    await publish(session, ipc);
     process.env.HERDR_PLANNOTATOR_SESSION_ID = session;
     process.env.HERDR_PLANNOTATOR_NODE = process.execPath;
     process.env.HERDR_PLANNOTATOR_SOCKET = ipc.socket;
@@ -85,22 +106,24 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
         if (api.version === 1) process.env.PLANNOTATOR_REMOTE = "0";
       } catch { /* An unmodified/missing app keeps Plannotator's remote policy. */ }
     }
-  });
+  };
+
+  pi.on("session_start", async (_event, ctx) => { await stop(); await start(ctx); });
 
   pi.events.on("plannotator:session-opened", event => router?.opened(requests.name(event)));
   pi.events.on("plannotator:session-closed", event => { void router?.closed(event).catch(report); });
-  pi.on("session_shutdown", async () => {
-    if (!ipc) return;
-    try { await router?.shutdown(); }
-    catch (error) { report(error); }
-    finally {
-      try { await ipc.stop(); }
-      finally {
-        for (const [key, value] of prior) {
-          if (value === undefined) delete process.env[key]; else process.env[key] = value;
-        }
-        router = undefined; ipc = undefined; context = undefined;
-      }
+  const stop = async () => {
+    try { await router?.shutdown(); } catch (error) { report(error); }
+    try { await producer?.stop(); } catch (error) { report(error); }
+    try { await ipc?.stop(); } catch (error) { report(error); }
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-  });
+    router = undefined; ipc = undefined; producer = undefined; context = undefined;
+  };
+  // The runtime supports session_switch; the pinned Pi 1.5 types predate it.
+  const onSessionSwitch = pi.on as unknown as (event: "session_switch", handler: (event: unknown, ctx: ExtensionContext) => Promise<void>) => void;
+  try { onSessionSwitch.call(pi, "session_switch", async (_event, ctx) => { await stop(); await start(ctx); }); }
+  catch { /* Older Pi versions still clean up on session_start and shutdown. */ }
+  pi.on("session_shutdown", stop);
 }
