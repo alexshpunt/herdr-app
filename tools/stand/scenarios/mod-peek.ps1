@@ -76,13 +76,13 @@ export default class StandReview extends View {
     # Snapshot injection is deliberately synthetic. The fake ask flow tests
     # routing/header only; it is not evidence that an ask form is answerable.
     $null = Stop-StandApp
-    $home = Read-Json (Join-Path $appHome 'shared.json')
+    $sharedState = Read-Json (Join-Path $appHome 'shared.json')
     $snapshot = @{version=1; forms=@(
         @{kind='review'; terminal=$created.address; id='review-1'; title='Header specimen'; mod='stand-review'; props=@{token='alpha'}; name='Synthetic review'},
         @{kind='ask'; terminal=$created.address; flowId='fixture-flow'; title='Synthetic question'}
     )}
-    $home | Add-Member -NotePropertyName 'project-spaces.waiting-forms' -NotePropertyValue $snapshot -Force
-    Save-Json 'profile/home/app-smoke/shared.json' $home
+    $sharedState | Add-Member -NotePropertyName 'project-spaces.waiting-forms' -NotePropertyValue $snapshot -Force
+    Save-Json 'profile/home/app-smoke/shared.json' $sharedState
     # Prevent the real sidebar publisher from replacing the synthetic snapshot.
     $layout = Read-Json (Join-Path $appHome 'layouts/personal.json')
     function Remove-Publisher($node) {
