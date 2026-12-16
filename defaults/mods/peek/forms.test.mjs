@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { waitingForm } from "./forms.js";
+import { waitingEntry, waitingForm, peekTarget } from "./forms.js";
 
 const forms = [
   { kind: "ask", terminal: "pc/one", flowId: "first", title: "First", createdAt: 1 },
@@ -29,5 +29,28 @@ describe("waiting forms in tree order", () => {
     for (const data of [undefined, null, {}, { version: 2, forms }, { version: 1, forms: [] }, { version: 1, forms: null }]) {
       expect(waitingForm(data, "pc/one", "first")).toBeNull();
     }
+  });
+});
+
+describe("questions and reviews in tree order", () => {
+  const ask = forms[0];
+  const review = { kind: "review", terminal: "pc/two", id: "review-1", title: "Review title", mod: "project-plannotator", props: { url: "http://example.test" }, name: "Review" };
+  const mixed = { version: 1, forms: [ask, review] };
+
+  test("moves from an ask to a review and back, retaining each target", () => {
+    const fromAsk = waitingForm(mixed, ask.terminal, ask.flowId);
+    expect(fromAsk.position).toBe(1);
+    expect(fromAsk.count).toBe(2);
+    expect(peekTarget(fromAsk.next)).toEqual({ command: "mod.peek", args: { terminal: review.terminal, mod: review.mod, props: review.props, name: review.name, entry: review.id } });
+    const fromReview = waitingEntry(mixed, review.terminal, "review", review.id);
+    expect(fromReview).toEqual({ title: review.title, position: 2, count: 2, previous: ask, next: ask });
+    expect(peekTarget(fromReview.next)).toEqual({ command: "terminal.peek", args: { terminal: ask.terminal, view: "ask", flowId: ask.flowId } });
+  });
+
+  test("does not offer navigation for unknown review or malformed entries", () => {
+    expect(waitingEntry(mixed, "pc/one", "review", review.id)).toBeNull();
+    expect(waitingEntry(mixed, review.terminal, "review", "missing")).toBeNull();
+    const invalid = { ...review, mod: null };
+    expect(waitingForm({ version: 1, forms: [ask, invalid] }, ask.terminal, ask.flowId).count).toBe(1);
   });
 });
