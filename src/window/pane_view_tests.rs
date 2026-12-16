@@ -1944,6 +1944,10 @@ export default class Probe extends View {
         assert_eq!(this.pane_view_mode("a"), "gui");
         assert!(!this.pane_view_preparing("a"));
     });
+    // Reopen halfway through the first gate's timeout. Its old timer must not
+    // expire the new gate, which has its own full timeout.
+    cx.executor().advance_clock(std::time::Duration::from_millis(2500));
+    cx.run_until_parked();
     // Every switch to the view waits again.
     set_view(cx, "tui");
     view.update(cx, |this, _| {
@@ -1952,8 +1956,11 @@ export default class Probe extends View {
     });
     set_view(cx, "gui");
     view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "tui", "a second entry waits for ready() again"));
-    // A mod that never answers is shown after its timeout.
-    cx.executor().advance_clock(std::time::Duration::from_millis(4900));
+    cx.executor().advance_clock(std::time::Duration::from_millis(2500));
+    cx.run_until_parked();
+    view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "tui", "the previous gate's timer must not expire the new gate"));
+    // A mod that never answers is shown after its own timeout.
+    cx.executor().advance_clock(std::time::Duration::from_millis(2400));
     cx.run_until_parked();
     view.update(cx, |this, _| assert_eq!(this.pane_view_mode("a"), "tui"));
     cx.executor().advance_clock(std::time::Duration::from_millis(200));

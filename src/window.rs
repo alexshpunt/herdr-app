@@ -413,6 +413,7 @@ const VIEW_HOLD_BANNER_PADDING: f32 = 10.0;
 struct ViewGate {
     since: Instant,
     timeout: Duration,
+    identity: Rc<()>,
     ready: bool,
     /// The deadline passed (the timer that wakes the window ran).
     expired: bool,
@@ -434,12 +435,12 @@ enum ViewState {
 }
 
 impl ViewGate {
-    fn new(timeout: Duration) -> Self {
-        Self { since: Instant::now(), timeout, ready: false, expired: false, timer: false, announced: false }
+    fn new(timeout: Duration, now: Instant) -> Self {
+        Self { since: now, timeout, identity: Rc::new(()), ready: false, expired: false, timer: false, announced: false }
     }
 
-    fn open(&self) -> bool {
-        self.ready || self.expired || self.since.elapsed() >= self.timeout
+    fn open(&self, now: Instant) -> bool {
+        self.ready || self.expired || now.saturating_duration_since(self.since) >= self.timeout
     }
 }
 
@@ -597,6 +598,8 @@ pub struct AppWindow {
     /// Pane views waiting for their mod's `ready()` (pane → gate). Interior
     /// mutability: `pane_view_mode` is asked from `&self` paths and starts a gate.
     view_gates: RefCell<HashMap<String, ViewGate>>,
+    /// The same clock used by gate wakeup timers (also virtual in GPUI tests).
+    view_gate_clock: gpui::BackgroundExecutor,
     view_writes_in_flight: HashSet<String>,
     rpc_recovery: HashMap<String, rpc_recovery::Recovery>,
     rpc_overlay: Option<rpc_recovery::Overlay>,
@@ -785,6 +788,7 @@ impl AppWindow {
             swapped: HashMap::new(),
             written_views: HashMap::new(),
             view_gates: RefCell::new(HashMap::new()),
+            view_gate_clock: cx.background_executor().clone(),
             view_writes_in_flight: HashSet::new(),
             rpc_recovery: HashMap::new(),
             rpc_overlay: None,
@@ -2456,7 +2460,8 @@ impl AppWindow {
                 // pane in a space nobody has shown yet would run out unseen, and the first
                 // show would draw the view at once, before its mod has anything to show.
                 if !gates.contains_key(pane) && !self.pane_in_shown_tab(pane) { return ViewState::Shown; }
-                if gates.entry(pane.to_owned()).or_insert_with(|| ViewGate::new(timeout)).open() { ViewState::Shown } else { ViewState::Preparing }
+                let now = self.view_gate_clock.now();
+                if gates.entry(pane.to_owned()).or_insert_with(|| ViewGate::new(timeout, now)).open(now) { ViewState::Shown } else { ViewState::Preparing }
             }
         }
     }
@@ -2480,19 +2485,26 @@ impl AppWindow {
             let Some(gate) = gates.get_mut(&pane) else { continue };
             // Tell the view's mod each time it is about to be shown, so it can refresh
             // and call `ready()`; a copy that is not loaded yet gets it once it is.
-            if !gate.announced && !gate.open() && let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|c| c.root.is_some() && c.id != 0) {
+            let now = self.view_gate_clock.now();
+            if !gate.announced && !gate.open(now) && let Some(copy) = self.copies.get(&format!("{pane}#view")).filter(|c| c.root.is_some() && c.id != 0) {
                 gate.announced = crate::mods::queue_command_to(copy.id, "prepare");
             }
-            if gate.open() || gate.timer { continue; }
+            if gate.open(now) || gate.timer { continue; }
             gate.timer = true;
-            let wait = gate.timeout.saturating_sub(gate.since.elapsed());
+            let wait = gate.timeout.saturating_sub(now.saturating_duration_since(gate.since));
+            let identity = gate.identity.clone();
             drop(gates);
             let key = pane.clone();
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if let Some(gate) = this.view_gates.borrow_mut().get_mut(&key) { gate.expired = true; gate.timer = false; }
-                    this.sync(window, cx);
+                    let current = this.view_gates.borrow_mut().get_mut(&key).is_some_and(|gate| {
+                        if !Rc::ptr_eq(&gate.identity, &identity) { return false; }
+                        gate.expired = true;
+                        gate.timer = false;
+                        true
+                    });
+                    if current { this.sync(window, cx); }
                 });
             }).detach();
         }
@@ -2500,7 +2512,8 @@ impl AppWindow {
 
     /// The pane's view says its first full frame is laid out: show it.
     fn pane_view_ready(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(); gate.ready = true; waiting });
+        let now = self.view_gate_clock.now();
+        let preparing = self.view_gates.borrow_mut().get_mut(pane).is_some_and(|gate| { let waiting = !gate.open(now); gate.ready = true; waiting });
         if preparing { self.sync(window, cx); }
         self.observe_view_attempts(window, cx);
     }
