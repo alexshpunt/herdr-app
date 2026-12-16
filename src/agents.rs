@@ -2148,8 +2148,11 @@ mod tests {
         let socket = dir.join("s");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
+        // Leave room for Node startup on a loaded runner without changing the production deadline cap.
+        const TEST_DEADLINE_SECS: u64 = 50;
+        const BROKER_TIMEOUT_SECS: u64 = 60;
         let broker = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + Duration::from_secs(BROKER_TIMEOUT_SECS);
             let mut requests = Vec::new();
             while requests.len() < 2 && Instant::now() < until {
                 let (mut stream, _) = match listener.accept() {
@@ -2157,7 +2160,7 @@ mod tests {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => { std::thread::sleep(Duration::from_millis(5)); continue; }
                     Err(error) => panic!("broker accept: {error}"),
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(BROKER_TIMEOUT_SECS))).unwrap();
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
@@ -2188,7 +2191,7 @@ mod tests {
             }
             method => panic!("unexpected method {method}"),
         });
-        let deadline = now_ms() + 4_000;
+        let deadline = now_ms() + TEST_DEADLINE_SECS * 1_000;
         let result = request(&core, "agent.send", &json!({"terminal":"remote/t1","pid":7,"session":"s1","message":"!ls\nplain text"}), None, Some(deadline), ClosedBy::User, &Value::Null);
         let seen = broker.join().unwrap();
         std::fs::remove_file(&socket).unwrap();
