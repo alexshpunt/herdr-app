@@ -37,12 +37,11 @@ pub(crate) fn uses_gui_v2(record: &Value) -> bool {
         && crate::agents::rpc_pane(record).is_some()
 }
 
-/// Settle a helper launch's mark from its owner binding (the caller's `askUser`, which is spent here)
-/// and the launching terminal's record. The App decides at launch: the caller said `askUser: false`,
-/// or the launching terminal is itself headless, whatever the caller said. A missing `askUser` and
-/// `askUser: true` leave a visible caller's helper visible.
+/// Bind the headless mark from the owner and the subagent request. Replicas inherit
+/// their owner’s capability regardless of the request’s `askUser` value.
 pub(crate) fn bind_headless(owner: &mut Value, caller: Option<&Value>) {
-    let headless = owner["askUser"] == false || owner["headless"] == true || caller.is_some_and(is_headless);
+    let headless = (owner["relation"] != "replica" && owner["askUser"] == false)
+        || owner["headless"] == true || caller.is_some_and(is_headless);
     if let Some(fields) = owner.as_object_mut() {
         fields.remove("askUser");
         if headless { fields.insert("headless".into(), json!(true)); }

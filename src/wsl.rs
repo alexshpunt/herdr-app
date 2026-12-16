@@ -138,7 +138,9 @@ fn env() -> Option<Env> {
 fn query_env(distro: &str) -> Result<Env, String> {
     let script = r#"s=${SHELL:-/bin/sh}; printf '%s\n%s\n' "$HOME" "$s"; "$s" -lic 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || "$s" -lc 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || printf '\nherdr-path:%s\n' "$PATH""#;
     let mut command = host_command();
-    command.args(["-d", distro, "--cd", "~", "-e", "sh", "-c", script]);
+    command.args(["-d", distro, "--cd", "~", "-e", "env", "--"]);
+    append_guest_environment(&mut command, guest_environment());
+    command.args(["sh", "-c", script]);
     let out = run_wsl_timed(command, WSL_TIMEOUT)?;
     require_success(&out, &format!("Cannot reach WSL ({distro})"))?;
     let text = decode_output(&out.stdout);
@@ -354,49 +356,53 @@ pub fn host_command() -> Command {
     c
 }
 
-pub fn keep_awake(start: bool) {
-    use base64::Engine as _;
+// A retained child handle identifies this App's client even if Windows reuses
+// a PID. Never discover other clients by command line: another App can use the
+// same distro and Windows login session.
+static KEEPER: Mutex<Keeper> = Mutex::new(Keeper(None));
 
-    let Some(distro) = active() else { return };
-    // Match the full marked argument list in this Windows login session.
-    // The launcher exits immediately, leaving only the WSL client.
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$lock = [Threading.Mutex]::new($false, 'Local\HerdrAppWslKeepAwake')
-if (!$lock.WaitOne(5000)) { return }
-try {
-    $distro = $env:HERDR_WSL_DISTRO
-    if ($distro -match '[\s"]') {
-        $distro = '"' + ($distro -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
-    }
-    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" herdr-app-keep-awake'
-    $session = (Get-Process -Id $PID).SessionId
-    $keepers = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe' AND SessionId = $session" |
-        Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith(" $arguments", [StringComparison]::OrdinalIgnoreCase) }
-    if ($env:HERDR_WSL_AWAKE -eq '1') {
-        if (!$keepers) {
-            Start-Process "$env:SystemRoot\System32\wsl.exe" -ArgumentList $arguments -WindowStyle Hidden
+struct Keeper(Option<std::process::Child>);
+
+impl Keeper {
+    fn start(&mut self, command: &mut Command) -> std::io::Result<()> {
+        if let Some(child) = &mut self.0 {
+            if child.try_wait()?.is_none() {
+                return Ok(());
+            }
         }
-    } else {
-        $keepers | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+        self.0 = Some(command.spawn()?);
+        Ok(())
     }
-} finally {
-    $lock.ReleaseMutex()
-    $lock.Dispose()
+
+    fn stop(&mut self) -> std::io::Result<()> {
+        if let Some(child) = &mut self.0 {
+            if child.try_wait()?.is_none() {
+                child.kill()?;
+                child.wait()?;
+            }
+        }
+        self.0 = None;
+        Ok(())
+    }
 }
-"#;
-    let script = base64::engine::general_purpose::STANDARD
-        .encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
-    if let Err(error) = crate::spawn::command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
-        .env("HERDR_WSL_DISTRO", distro)
-        .env("HERDR_WSL_AWAKE", if start { "1" } else { "0" })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
+
+pub fn keep_awake(start: bool) {
+    let Some(distro) = active() else { return };
+    let mut keeper = KEEPER.lock().unwrap_or_else(|e| e.into_inner());
+    let result = if start {
+        let mut command = host_command();
+        static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let owner = OWNER.get_or_init(|| {
+            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            format!("herdr-app-owner-{}-{started}", std::process::id())
+        });
+        command.args(["-d", distro, "--exec", "sh", "-c", "exec tail -f /dev/null", "herdr-app-keep-awake", owner.as_str()])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        keeper.start(&mut command)
+    } else {
+        keeper.stop()
+    };
+    if let Err(error) = result {
         tracing::warn!("cannot manage the WSL keep-awake client: {error}");
     }
 }
@@ -437,9 +443,8 @@ pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
         };
         c.arg(format!("PATH={path}"));
     }
-    // WSL does not inherit arbitrary host variables. Preserve the core session
-    // explicitly, without replacing the guest's HOME or other Linux settings.
-    append_session(&mut c, std::env::var_os("HC_SESSION"));
+    // Pass each value as an argument, not as shell source.
+    append_guest_environment(&mut c, guest_environment());
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         let dir = guest_path(Path::new(dir), distro).unwrap_or_else(|| dir.to_owned());
         c.args(["/bin/sh", "-c", EXEC_IN_DIR, "sh", &dir]);
@@ -448,11 +453,24 @@ pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     c
 }
 
-fn append_session(command: &mut Command, session: Option<std::ffi::OsString>) {
-    if let Some(session) = session {
-        let mut assignment = std::ffi::OsString::from("HC_SESSION=");
-        assignment.push(session);
-        command.arg(assignment);
+fn guest_environment() -> [(&'static str, Option<std::ffi::OsString>); 3] {
+    // A Windows HOME is not meaningful in the guest; keep its login HOME instead.
+    let home = std::env::var_os("HOME").filter(|home| home.to_string_lossy().starts_with('/'));
+    [
+        ("HOME", home),
+        ("HC_SOCKET", std::env::var_os("HC_SOCKET")),
+        ("HC_SESSION", std::env::var_os("HC_SESSION")),
+    ]
+}
+
+fn append_guest_environment(command: &mut Command, values: [(&str, Option<std::ffi::OsString>); 3]) {
+    for (name, value) in values {
+        if let Some(value) = value {
+            let mut assignment = std::ffi::OsString::from(name);
+            assignment.push("=");
+            assignment.push(value);
+            command.arg(assignment);
+        }
     }
 }
 
@@ -736,12 +754,58 @@ mod tests {
     }
 
     #[test]
-    fn session_is_a_literal_environment_assignment() {
+    fn guest_environment_is_forwarded_as_literal_assignments() {
         let mut cmd = Command::new("env");
-        append_session(&mut cmd, None);
-        assert_eq!(cmd.get_args().count(), 0);
-        append_session(&mut cmd, Some("session 日本語 $HOME; x".into()));
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["HC_SESSION=session 日本語 $HOME; x"]);
+        append_guest_environment(&mut cmd, [
+            ("HOME", Some("/private home/日本語".into())),
+            ("HC_SOCKET", Some("/private/socket $x; 'quoted'".into())),
+            ("HC_SESSION", Some("session 日本語 $HOME; x".into())),
+        ]);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [
+            "HOME=/private home/日本語", "HC_SOCKET=/private/socket $x; 'quoted'",
+            "HC_SESSION=session 日本語 $HOME; x",
+        ]);
+        let mut absent = Command::new("env");
+        append_guest_environment(&mut absent, [("HOME", None), ("HC_SOCKET", None), ("HC_SESSION", None)]);
+        assert_eq!(absent.get_args().count(), 0);
+    }
+
+    // Run the same test binary as a stand-in for a WSL client on both CI platforms.
+    #[test]
+    fn keeper_test_process() {
+        if std::env::var_os("HERDR_TEST_KEEPER_CHILD").is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn stopping_one_app_leaves_the_other_apps_keeper_running() {
+        let make_command = || {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "wsl::tests::keeper_test_process"])
+                .env("HERDR_TEST_KEEPER_CHILD", "1")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        let mut first = Keeper(None);
+        let mut second = Keeper(None);
+        first.start(&mut make_command()).unwrap();
+        second.start(&mut make_command()).unwrap();
+        let first_id = first.0.as_ref().unwrap().id();
+        first.start(&mut make_command()).unwrap();
+        assert_eq!(first.0.as_ref().unwrap().id(), first_id);
+        assert_ne!(first_id, second.0.as_ref().unwrap().id());
+        first.stop().unwrap();
+        assert!(first.0.is_none());
+        assert!(second.0.as_mut().unwrap().try_wait().unwrap().is_none());
+        // A later App can start and close without leaving a keeper behind or
+        // disturbing the still-running App.
+        first.start(&mut make_command()).unwrap();
+        first.stop().unwrap();
+        assert!(first.0.is_none());
+        assert!(second.0.as_mut().unwrap().try_wait().unwrap().is_none());
+        second.stop().unwrap();
+        assert!(second.0.is_none());
     }
 
     #[cfg(target_os = "linux")]
