@@ -19,16 +19,23 @@ pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
-        Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
-        Some("agent.send") => 60,
-        Some("terminal.restart") => 20,
+    if cmd.get("shot").is_some() {
+        return Duration::from_secs(30);
+    }
+    let Some(raw) = cmd.get("do").and_then(Value::as_str) else {
+        return Duration::from_secs(5);
+    };
+    let name = crate::keys::current(raw);
+    let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+    let seconds = match action {
+        "space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot" => 90,
+        "agent.send" => 60,
+        "terminal.restart" => 20,
         // Test input waits a frame per event and up to its own settle time.
-        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
+        "ui.pointer" | "ui.key" | "window.resize" | "app.test_scale" => 30,
         // Restoring starts a Pi and waits for it to publish its session, like a launch.
-        Some("agent.restore") => 90,
-        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
-        _ if cmd.get("shot").is_some() => 30,
+        "agent.restore" => 90,
+        "agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget" => 30,
         _ => 5,
     };
     Duration::from_secs(seconds)

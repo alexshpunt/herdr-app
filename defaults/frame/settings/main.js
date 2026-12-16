@@ -11,6 +11,12 @@ import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.j
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 import { FontsPage } from "./fonts-page.js";
+import { palette } from "./ui.js";
+import { keyboardPage } from "./pages/keyboard.js";
+import { herdEnabled, herdPage } from "./pages/herd.js";
+import { alertsPage } from "./pages/alerts.js";
+import { updatesPage } from "./pages/updates.js";
+import { privacyPage } from "./pages/privacy.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -135,6 +141,12 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    this.machineLoad = null;
+    this.stack = [];
+    this.herdErrors = {};
+    this.herdConfirm = null;
+    this.herdBusy = false;
+    this.copied = null;
     this.sleep = Object.create(null); // machine name (empty for local) -> loading, value, or error
     this.sleepNumbers = new Map();
     this.numberEdit = null;
@@ -229,16 +241,23 @@ export default class Settings extends View {
       if (isSettingsObject(parsed)) person = parsed;
     } catch {}
     this.person = person ?? {};
+    this.broken = person === null;
+    this.readError = null;
     return { raw, person };
   }
 
   // Changes settings.json the way an agent would: read, change, write back
   // only if nobody changed it meanwhile (else read again and redo). Says so
   // when it couldn't.
-  change(edit, cx) {
+  change(edit, cx, control) {
+    if (control) delete (this.settingsErrors ??= {})[control];
     cx.spawn(async (cx) => {
-      const failed = await this.save(edit);
-      if (failed) notify({ ...failed, level: "error" });
+      const pending = (this.pendingSave ?? Promise.resolve()).then(() => this.save(edit));
+      this.pendingSave = pending;
+      const failed = await pending;
+      if (this.pendingSave === pending) this.pendingSave = null;
+      if (failed && control) this.settingsErrors[control] = [failed.title, failed.body].filter(Boolean).join(". ");
+      else if (failed) notify({ ...failed, level: "error" });
       cx.notify();
     });
   }
@@ -266,6 +285,8 @@ export default class Settings extends View {
       try {
         if (text !== null) await writeTextFile(this.file(), text, raw);
         this.person = next;
+        this.broken = false;
+        this.readError = null;
         return null;
       } catch (e) {
         error = e;
@@ -283,10 +304,13 @@ export default class Settings extends View {
 
   hostCommand(command, cx) {
     if (command === "settings.close") return this.close(cx);
-    if (!command.startsWith("settings.section:")) return;
+    if (command === "focus") return this.handle.focus();
     let section;
-    try { section = JSON.parse(command.slice("settings.section:".length)); }
-    catch { return; }
+    if (command.startsWith("settings.section:")) {
+      try { section = JSON.parse(command.slice("settings.section:".length)); } catch { return; }
+    } else if (command.startsWith("section:")) {
+      section = command.slice(8);
+    } else return;
     if (typeof section !== "string") return;
     const valid = SECTIONS.some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
       (isAccountSection(section) && hasAccountPages());
@@ -302,14 +326,54 @@ export default class Settings extends View {
     close();
   }
 
+  closeWindow() {
+    closeOverlay(props().overlay);
+  }
+
+  selectSection(section, cx) {
+    this.showSection(section, cx);
+  }
+
+  dismiss(cx) {
+    if (this.picking) this.picking = null;
+    else if (this.cancelHerdEdit?.()) {}
+    else if (this.stack?.length) {
+      this.stack.pop();
+      this.cancelHerdEdit?.();
+      this.handle?.focus();
+      cx.notify();
+      return;
+    } else return this.closeWindow();
+    this.handle?.focus();
+    cx.notify();
+  }
+
+  pushDevice(member, cx) {
+    this.cancelHerdEdit?.();
+    (this.stack ??= []).push({ key: member.key, name: member.name });
+    this.detailScroll?.release?.();
+    this.detailScroll = ScrollHandle.new();
+    this.handle?.focus();
+    cx.notify();
+  }
+
+  popPage(cx) {
+    this.stack?.pop();
+    this.cancelHerdEdit?.();
+    this.handle?.focus();
+    cx.notify();
+  }
+
   // Pieces ---------------------------------------------------------------
 
   heading(t, text, count) {
     const role = typography("settings.heading");
-    return h_flex().items_center().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8))
-      .text_size(role.sizeDip).font_weight(role.weight).line_height(role.lineHeight).text_color(t.foreground)
-      .child(text)
-      .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_weight(typography("weights").medium).child(String(count))));
+    const hint = typeof count === "string" ? count : undefined;
+    return h_flex().items_center().justify_between().gap(uiSize(6)).px(uiSize(2)).pb(uiSize(8))
+      .text_size(role?.sizeDip).font_weight(role?.weight).line_height(role?.lineHeight).text_color(t.foreground)
+      .when(hint !== undefined || (count !== undefined && typeof count === "number"),
+        (el) => el.child(div().text_color(t.muted).font_weight(typography("weights").medium).child(String(hint ?? count))))
+      .child(text);
   }
 
   caption(t, text) {
@@ -337,16 +401,16 @@ export default class Settings extends View {
       .child(i ? row.border_t(1).border_color(t.border) : row));
   }
 
-  group(t, title, rows, caption) {
+  group(t, title, rows, caption, hint) {
     return v_flex().w_full()
-      .child(this.heading(t, title))
+      .child(this.heading(t, title, hint))
       .child(this.card(t, rows))
       .when(Boolean(caption), (el) => el.child(this.caption(t, caption)));
   }
 
   // One setting: what it is on the left, the control on the right.
   row(t, title, about, control, numberEditor) {
-    const rejection = numberEditor?.rejected;
+    const rejection = typeof numberEditor === "string" ? this.settingsErrors?.[numberEditor] : numberEditor?.rejected;
     const detail = rejection ?? about;
     return h_flex()
       .w_full()
@@ -370,18 +434,25 @@ export default class Settings extends View {
       .child(div().flex_none().max_w_full().child(control));
   }
 
-  button(t, id, label, onClick) {
+  button(t, id, label, onClick, kind = "secondary") {
+    const primary = kind === "primary";
+    const danger = kind === "danger";
+    const confirm = kind === "confirm";
     return div()
       .id(id)
       .px(uiSize(12))
       .py(uiSize(5))
       .rounded(uiSize(7))
-      .border_1()
-      .border_color(t.border)
-      .bg(t.raised)
       .text_size(uiText.body)
-      .text_color(onClick ? t.foreground : t.dim)
-      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+      .font_weight(typography("weights").medium)
+      .when(primary, (el) => el.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground))
+      .when(confirm, (el) => el.bg(t.dangerFill ?? t.blocked).text_color("#ffffff").font_weight(typography("weights").label))
+      .when(danger, (el) => el.text_color(t.danger ?? t.blocked))
+      .when(kind === "secondary", (el) => el.border_1().border_color(t.border).bg(t.control ?? t.raised).text_color(t.foreground))
+      .when(!onClick, (el) => el.opacity(0.6))
+      .when(Boolean(onClick), (el) => el.cursor_pointer()
+        .hover((s) => s.bg(t.controlHover ?? t.hover))
+        .on_click(onClick))
       .child(label);
   }
 
@@ -527,12 +598,54 @@ export default class Settings extends View {
       .h(uiSize(20))
       .rounded(uiSize(10))
       .p(uiSize(2))
-      .cursor_pointer()
-      .bg(on ? t.accent : t.hover)
+      .bg(on ? t.accent : (t.switchOff ?? t.hover))
       .flex()
       .when(on, (el) => el.justify_end())
-      .on_click(onClick)
-      .child(div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted));
+      .when(Boolean(onClick), (el) => el.cursor_pointer().on_click(onClick))
+      .when(!onClick, (el) => el.opacity(0.55))
+      .child(div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : (t.muted ?? "#ffffff")));
+  }
+
+  notice(t, message) {
+    return div().text_size(uiSize(12.5)).text_color(t.danger ?? t.blocked).child(message);
+  }
+
+  confirmStrip(t, id, message, cancel, confirm) {
+    return h_flex().id(id).w_full().gap(uiSize(12)).justify_between().items_center().flex_wrap()
+      .child(message ? div().flex_grow(1).flex_basis(uiSize(185)).min_w(0)
+        .text_size(uiSize(12)).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(message) : div().flex_grow(1))
+      .child(h_flex().flex_none().gap(uiSize(8)).items_center()
+        .child(this.button(t, id + "-cancel", "Cancel", cancel))
+        .child(this.button(t, id + "-confirm", "Confirm", confirm, "confirm")));
+  }
+
+  pill(t, label, tone = "muted") {
+    const color = tone === "accent" ? t.accent : tone === "warn" ? t.working : t.muted;
+    const bg = tone === "warn" ? t.working + "1a" : tone === "accent" ? t.accent + "1a" : (t.control ?? t.raised);
+    return div().flex_none().px(uiSize(6)).py(uiSize(1)).rounded(uiSize(4)).bg(bg)
+      .text_size(uiSize(10.5)).font_weight(typography("weights").medium).text_color(color).child(label);
+  }
+
+  iconBox(t, name) {
+    const dir = name === "smartphone" ? "frame/settings/" : "mods/workspace-chrome/";
+    return div().size(uiSize(20)).flex_none().flex().items_center().justify_center()
+      .child(svg(dir + name + ".svg").size(uiSize(15)).text_color(t.dim));
+  }
+
+  primaryButton(t, id, label, onClick) {
+    return this.button(t, id, label, onClick, "primary");
+  }
+
+  segmented(t, id, options, current, select) {
+    return h_flex().p(uiSize(2)).gap(uiSize(2)).rounded(uiSize(8)).border_1().border_color(t.subtleBorder ?? t.border).bg(t.rail ?? t.surface)
+      .children(options.map(([value, label]) => {
+        const selected = current === value;
+        return div().id(`${id}-${label}`).px(uiSize(10)).h(uiSize(24)).flex().items_center().rounded(uiSize(6))
+          .text_size(uiText.secondary).font_weight(typography("weights").medium).text_color(selected ? t.foreground : t.muted).cursor_pointer()
+          .when(selected, (el) => el.bg(t.control ?? t.raised).border_1().border_color(t.border))
+          .hover((s) => s.bg(t.controlHover ?? t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => select(value, cx)).child(label);
+      }));
   }
 
   // Look -----------------------------------------------------------------
@@ -989,40 +1102,38 @@ export default class Settings extends View {
   // Machines -------------------------------------------------------------
 
   async loadMachines(cx) {
-    if (this.machineLoading) return;
+    if (this.machineLoading) return this.machineLoad;
     this.machineLoading = true;
-    if (!this.sleep[""]) this.readSleep("", cx);
-    if (window()?.platform === "windows") {
+    this.machineLoad = (async () => {
       try {
-        const w = await exec("wsl.exe", ["--list", "--quiet"]);
-        if (w.code !== 0) throw new Error(w.stderr || w.stdout || `wsl.exe exited with ${w.code}`);
-        this.wslListError = null;
-        this.wslDistros = w.stdout
-          .split(/\r?\n/)
-          .map((s) => s.replace(/\0/g, "").trim())
-          .filter((s, i, all) => s && !["docker-desktop", "docker-desktop-data"].includes(s.toLowerCase()) && all.findIndex((d) => d.toLowerCase() === s.toLowerCase()) === i);
-      } catch (e) { this.wslListError = `Couldn't list WSL distros: ${String(e)}`; }
-    }
-    try {
-      const r = await hc(["machine", "ls", "--json"]);
-      if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
-      const list = JSON.parse(r.stdout).machines;
-      if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
-      this.machineList = list.filter((m) => !m.temporary);
-      for (const machine of ["", ...this.machineList.map((m) => m.name)]) {
-        if (!this.sleep[machine]) this.readSleep(machine, cx);
+        if (!this.sleep[""] && cx) this.readSleep("", cx);
+        if (window()?.platform === "windows" && typeof this.loadWsl === "function") await this.loadWsl();
+        if (typeof this.readMachines === "function") await this.readMachines();
+        else {
+          const r = await hc(["machine", "ls", "--json"]);
+          if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
+          const list = JSON.parse(r.stdout).machines;
+          if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
+          this.machineList = list.filter((m) => !m.temporary);
+          this.machineError = null;
+        }
+        for (const machine of ["", ...(this.machineList ?? []).map((m) => m.name)]) {
+          if (!this.sleep[machine] && cx) this.readSleep(machine, cx);
+        }
+      } catch (e) {
+        this.machineError = String(e);
+      } finally {
+        this.machineLoading = false;
+        this.machineLoad = null;
       }
-      this.machineError = null;
-    } catch (e) {
-      this.machineError = String(e);
-    } finally {
-      this.machineLoading = false;
-    }
+    })();
+    return this.machineLoad;
   }
 
   readSleep(machine, cx, value) {
-    if (this.sleep[machine]?.busy) return;
-    this.sleep[machine] = { ...this.sleep[machine], busy: true, error: null };
+    const sleep = (this.sleep ??= Object.create(null));
+    if (sleep[machine]?.busy) return;
+    sleep[machine] = { ...sleep[machine], busy: true, error: null };
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -1031,7 +1142,8 @@ export default class Settings extends View {
         const result = await sleepSettings(options);
         if (!Number.isSafeInteger(result.sleep_after) || result.sleep_after < 0) throw new Error("Invalid timeout returned by core");
         this.sleep[machine] = { value: result.sleep_after };
-        if (!this.sleepNumbers.has(machine)) this.sleepNumbers.set(machine, this.numberEditor(
+        const sleepNumbers = (this.sleepNumbers ??= new Map());
+        if (!sleepNumbers.has(machine)) sleepNumbers.set(machine, this.numberEditor(
           () => sleepNumber(this.sleep[machine].value),
           (value, cx) => this.readSleep(machine, cx, value),
         ));
@@ -1043,13 +1155,14 @@ export default class Settings extends View {
   }
 
   sleepRow(t, machine) {
-    const entry = this.sleep[machine];
+    const sleep = (this.sleep ??= Object.create(null));
+    const entry = sleep[machine];
     let control;
     if (!entry || entry.busy) control = div().text_size(uiText.body).text_color(t.dim).child("Loading…");
     else if (entry.error) control = this.button(t, `st-sleep-retry-${machine || "local"}`, "Retry", (_e, cx) => this.readSleep(machine, cx));
     else {
       const seconds = entry.value;
-      const editor = this.sleepNumbers.get(machine);
+      const editor = (this.sleepNumbers ??= new Map()).get(machine);
       control = this.numberArea(h_flex().gap(uiSize(6)).items_center()
         .child(this.button(t, `st-sleep-off-${machine || "local"}`, "Turn off",
           seconds > 0 ? this.numberButton(editor, (_e, cx) => this.readSleep(machine, cx, 0)) : undefined))
@@ -1057,7 +1170,7 @@ export default class Settings extends View {
           (_e, cx) => this.readSleep(machine, cx, Math.max(0, seconds - 60)),
           (_e, cx) => this.readSleep(machine, cx, Math.min(Number.MAX_SAFE_INTEGER, seconds + 60)))), editor);
     }
-    return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control, this.sleepNumbers.get(machine));
+    return this.row(t, "Sleep after", entry?.error ?? "Sleep frees memory when agents are idle. Off keeps them awake.", control, (this.sleepNumbers ??= new Map()).get(machine));
   }
 
   machineAction(machine, action, cx, name) {
@@ -1110,65 +1223,7 @@ export default class Settings extends View {
   }
 
   machineRow(t, m, localVersion) {
-    const busy = this.machineBusy[m.name];
-    const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
-    const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
-    const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
-    const result = this.machineResults[m.name];
-    const controls = h_flex().max_w_full().flex_wrap().gap(uiSize(6)).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).text_color(t.working).spin(900)).child(div().text_size(uiText.secondary).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
-    else {
-      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
-      for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
-        controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
-          this.machineEdit = { machine: m.name, action, name: m.name };
-          if (action === "rename") {
-            this.renameInput.set_value(m.name);
-            this.renameInput.set_selected_range({ start: 0, end: encodeURIComponent(m.name).replace(/%[0-9A-F]{2}/g, "_").length });
-            this.renameFocused = true;
-            this.renameInput.focus();
-          }
-          cx.notify();
-        }));
-      }
-    }
-    const row = v_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(12)).gap(uiSize(8))
-      .child(h_flex().gap(uiSize(10)).items_center().flex_wrap()
-        .child(div().w(uiSize(7)).h(uiSize(7)).flex_none().rounded(uiSize(4)).bg(color))
-        .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(uiSize(3))
-          .child(div().text_size(uiText.body).text_color(t.foreground).child(m.name))
-          .child(div().text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
-        .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
-          .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
-        .child(controls.flex_none()));
-    row.child(this.sleepRow(t, m.name));
-    if (m.state === "needs_login") {
-      const command = `hc machine login ${m.name}`;
-      row.child(v_flex().gap(uiSize(5))
-        .child(div().text_size(uiText.body).text_color(t.blocked).child("needs a login: run"))
-        .child(h_flex().gap(uiSize(8)).items_center()
-          .child(div().flex_1().min_w(0).text_size(uiText.body).text_color(t.foreground).child(command))
-          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? "Copied" : "Copy", (_e, cx) => {
-            cx.write_to_clipboard(command);
-            this.copiedLogin = command;
-            cx.notify();
-          }))));
-    }
-    if (busy === "update") row.child(div().text_size(uiText.body).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
-    if (edit && !busy) {
-      const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
-      if (edit.action === "rm") row.child(v_flex().gap(uiSize(8))
-        .child(div().text_size(uiText.body).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
-        .child(h_flex().gap(uiSize(6)).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
-      else row.child(v_flex().gap(uiSize(6))
-        .child(div().text_size(uiText.secondary).text_color(t.dim).child("New name (addresses using the old name stop working)"))
-        .child(h_flex().gap(uiSize(6)).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(uiSize(32)).px(uiSize(10)).rounded(uiSize(7)).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(uiText.body).text_color(t.foreground))
-          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
-    }
-    if (result) row.child(div().text_size(uiText.body).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
-    return row;
+    return herdPage.machineRow.call(this, t, m, localVersion).child(this.sleepRow(t, m.name));
   }
 
   selectWsl(value, cx) {
@@ -1184,7 +1239,7 @@ export default class Settings extends View {
       if (Boolean(p.wsl) !== Boolean(value)) delete p.core;
       if (value === null) delete p.wsl;
       else p.wsl = value;
-    }, cx);
+    }, cx, "wsl");
   }
 
   wslButton(t) {
@@ -1258,52 +1313,73 @@ export default class Settings extends View {
     const connected = Boolean(version);
     const pendingRestart = hasWsl && selectedWsl !== activeWsl;
     const localAbout = `${activeWsl ? `WSL (${activeWsl}) · ` : ""}${connected || !hasWsl ? "Connected · " : ""}${version ? `hc ${version}` : "hc version unknown"}${pendingRestart ? ` · Restart to switch to ${selectedWsl ?? "Windows"}` : ""}`;
-    const restartBtn = div()
-      .id("st-wsl-restart")
-      .px(uiSize(12))
-      .py(uiSize(5))
-      .rounded(uiSize(7))
-      .cursor_pointer()
-      .bg(t.accent)
-      .text_color(t.accent_foreground)
-      .text_size(uiText.body)
-      .font_weight(typography("weights").label)
-      .hover((s) => s.opacity(0.9))
-      .on_click(() => run("app.restart"))
-      .child("Restart");
-    const statusDot = div().w(uiSize(7)).h(uiSize(7)).rounded(uiSize(4)).bg(t.ansi2);
+    const restartBtn = this.button(t, "st-wsl-restart", "Restart", () => run("app.restart"));
+    const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
     const localControl = hasWsl
       ? h_flex()
-          .gap(uiSize(8))
+          .gap(8)
           .items_center()
           .child(this.wslButton(t))
           .when(pendingRestart, (el) => el.child(restartBtn))
           .when(connected, (el) => el.child(statusDot))
       : statusDot;
+    const allMachines = this.machineList ?? [];
+    const remote = allMachines.filter(m => !m.temporary && (herdEnabled() || !m.network));
+    if (!herdEnabled()) {
+      const plainRows = [
+        this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+        this.sleepRow(t, ""),
+        ...((hasWsl && this.wslListError) || this.settingsErrors?.wsl ? [this.row(t, "WSL", this.wslListError, div(), "wsl")] : []),
+        ...remote.map(m => this.machineRow(t, m, version)),
+      ];
+      const needsFooter = !this.machineList || remote.length === 0 || this.machineError || this.machineNotice;
+      const plainFooter = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
+        .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
+        .when(this.machineList && remote.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
+        .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.machineError)))
+        .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)));
+      return this.group(t, "Machines", needsFooter ? [...plainRows, plainFooter] : plainRows);
+    }
+    const members = this.herd?.members ?? [];
+    const hidden = new Set(allMachines.filter(m => m.temporary).map(m => m.key));
+    const ssh = remote.filter(m => !m.network);
+    const localRow = h_flex().id("st-local-machine").w_full().min_h(44).px(14).py(9).gap(10).items_center()
+      .child(this.iconBox(t, "monitor"))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(13).font_medium().text_color(t.foreground).child(this.herd?.own_name ?? "This computer"))
+          .when(Boolean(this.herd?.own_name), el => el.child(this.pill(t, "This computer"))))
+        .child(h_flex().gap(6).items_center().flex_wrap().text_size(11.5).text_color(t.muted)
+          .when(Boolean(activeWsl), el => el.child("WSL (" + activeWsl + ") ·"))
+          .when(connected || !hasWsl, el => el.child("Connected ·"))
+          .child(div().font_family(MONO).child(version ? "hc " + version : "hc version unknown"))
+          .when(pendingRestart, el => el.child("· Restart to switch to " + (selectedWsl ?? "Windows")))))
+      .child(div().flex_none().child(localControl));
     const rows = [
-      this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+      localRow,
       this.sleepRow(t, ""),
-      ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
-      ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
+      ...((hasWsl && this.wslListError) || this.settingsErrors?.wsl ? [this.row(t, "WSL", this.wslListError, div(), "wsl")] : []),
+      ...remote.filter(m => m.network && !members.some(member => member.key === m.key)).map(m => this.row(t, m.name, "Your herd", div())),
+      ...members.filter(m => !m.is_self && m.inbound !== "nobody" && !m.blocked && !hidden.has(m.key)
+        && !ssh.some(s => s.shadows_network === m.name)).map(m => this.memberRow(t, m, remote)),
+      ...ssh.map(m => this.machineRow(t, m, version)),
     ];
-    const footer = v_flex().w_full().min_h(uiSize(52)).px(uiSize(16)).py(uiSize(12)).gap(uiSize(8)).justify_center()
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(uiSize(8)).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(uiSize(12)).text_color(t.working).spin(900)).child(div().text_size(uiText.secondary).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(uiText.secondary).text_color(t.muted).child("No other machines yet.")))
-      .when(Boolean(this.machineError), (el) => el.child(div().text_size(uiText.secondary).text_color(t.blocked).child(this.machineError)))
-      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(uiText.secondary).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
-    const localSleep = this.sleepNumbers.get("");
-    if (localSleep) localSleep.scrollIndex = 2;
-    const remoteStart = rows.length - (this.machineList?.length ?? 0) + 1;
-    this.machineList?.forEach((machine, index) => {
-      const editor = this.sleepNumbers.get(machine.name);
-      if (editor) editor.scrollIndex = remoteStart + index;
-    });
-    return [
-      this.heading(t, "Machines"),
-      ...this.scrollCardRows(t, [...rows, footer]),
-      this.caption(t, "Your computers, reached over ssh. Their terminals keep running when you disconnect."),
-    ];
+    const showFooter = (this.machineList === null && !this.machineError)
+      || (this.machineList && remote.length === 0)
+      || Boolean(this.machineError)
+      || Boolean(this.machineNotice);
+    const footer = showFooter ? [v_flex().w_full().min_h(44).px(16).py(10).gap(6).justify_center()
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
+      .when(this.machineList && remote.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
+      .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.machineError)))
+      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))] : [];
+    const devices = members.filter(m => !m.is_self && m.inbound === "nobody");
+    return v_flex().gap(20).child(this.herdStatus(t))
+      .child(this.group(t, "Machines", [...rows, ...footer], null, "Shown in your sidebar"))
+      .when(devices.length > 0, el => el.child(this.group(t, "Other devices",
+        devices.map(m => this.memberRow(t, m, allMachines, true)), null, "Not shown in sidebar")))
+      .when(this.herd?.joined, el => el.child(this.herdDanger(t, "Leave this herd",
+        "This computer will lose access to your herd and need a new invite to rejoin.", ["network", "leave"])));
   }
 
   // Alerts ---------------------------------------------------------------
@@ -1488,7 +1564,7 @@ export default class Settings extends View {
 
   /** The source of schema pages that owns a section, or undefined for a built-in section. */
   owner(section) {
-    return this.providers.find((source) => source.owns(section));
+    return (this.providers ?? []).find((source) => source.owns(section));
   }
 
   focusSection(cx) {
@@ -1501,7 +1577,7 @@ export default class Settings extends View {
   }
 
   navigation(t, waiting, compact, narrow, modal) {
-    const entries = [...SECTIONS, ...this.providers.flatMap(source => source.navGroups().flatMap(group => [
+    const entries = [...SECTIONS.map(s => s.id === "machines" && herdEnabled() ? { ...s, title: "Your herd" } : s), ...(this.providers ?? []).flatMap(source => source.navGroups().flatMap(group => [
       ...(group.heading ? [{ heading: group.heading }] : []), ...group.entries,
     ]))];
     const nav = narrow ? h_flex().items_center().p(uiSize(6)).gap(uiSize(2)) : v_flex().min_h_full().p(uiSize(10)).gap(uiSize(2));
@@ -1543,12 +1619,13 @@ export default class Settings extends View {
   }
 
   render(cx) {
-    const t = theme();
-    if (this.fontsPage.open) return this.fontsPage.render(t);
-    const fontsToast = this.section === "look" ? this.fontsPage.lookToast(t) : null;
+    const colors = theme();
+    const t = colors && colors.background ? { ...colors, ...palette(colors) } : colors;
+    if (this.fontsPage?.open) return this.fontsPage.render(t);
+    const fontsToast = this.section === "look" ? this.fontsPage?.lookToast(t) : null;
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
-    const viewport = globalThis.window.viewport_size();
+    const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
+    const viewport = globalThis.window?.viewport_size?.() ?? { width: 1280, height: 820 };
     const zoom = settings().zoom;
     const available = viewport.width / zoom / uiPixels(1);
     const expectedWidth = Math.min(SETTINGS_WIDTH, available - (available <= HORIZONTAL_NAV_BELOW + 16 ? 16 : 32));
@@ -1557,25 +1634,31 @@ export default class Settings extends View {
     const narrow = width <= HORIZONTAL_NAV_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
     const owner = this.owner(this.section);
-    const chrome = this.pi.chrome;
-    const feedback = this.pi.feedback;
-    const accountModal = isAccountSection(this.section) && this.account.pageSheetOpen;
+    const chrome = this.pi?.chrome ?? { title: () => div().child("Settings"), overlay: () => null, keyDown: () => false, escapable: false };
+    const feedback = this.pi?.feedback;
+    const accountModal = isAccountSection(this.section) && this.account?.pageSheetOpen;
     const title = chrome.title(t, { width, compact, narrow, accountModal });
-    const page = this.section === "look" ? this.look(t, cx)
+    const sectionPage = this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
-      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
+      : this.section === "workflow" && this.workflow ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
       : owner ? owner.render(t, this.section, cx)
       : [this.section === "keyboard" ? this.keyboard(t)
         : this.section === "integrations" ? this.integrations(t)
         : this.section === "alerts" ? this.alerts(t)
         : this.section === "privacy" ? this.privacy(t)
         : this.updates(t)];
-    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account.overlay(t, cx) : null);
+    const detail = this.stack?.at(-1);
+    const member = detail && this.herd?.members?.find(({ key }) => key === detail.key);
+    const rawPage = detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available.")) : sectionPage;
+    const page = Array.isArray(rawPage) ? rawPage : [rawPage];
+    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account?.overlay(t, cx) : null);
     const body = (narrow ? v_flex() : h_flex()).flex_1().min_h(0).min_w(0).w_full()
       .child(this.navigation(t, waiting, compact, narrow, Boolean(sheet)))
       .child(v_flex().flex_1().min_h(0).min_w(0).when(!narrow, el => el.h_full()).when(narrow, el => el.w_full())
         .child(div().relative().flex_1().min_h(0).w_full()
           .child(v_flex().id("st-body").size_full().overflow_y_scroll().track_scroll(this.bodyScroll)
+            .when(Boolean(this.broken || this.readError), (el) => el.child(div().flex_none().px(uiSize(compact ? 14 : 28)).pt(uiSize(compact ? 16 : 22))
+              .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))
             // Padding scrolls with the content.
             .children(page.map((item, index) => div().flex_none().px(uiSize(compact ? 14 : 28))
               .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
@@ -1645,5 +1728,20 @@ export default class Settings extends View {
         cx.notify();
       })
       .child(title).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
+  }
+}
+
+// New upstream Settings pages share the shell, while the fork keeps its raw-patch
+// store, typography, fonts, workflow, Pi, account, and mod pages above.
+for (const name of [
+  "cancelHerdEdit", "copyHerdText", "openMachineAdd", "readMachines", "refreshMachines",
+  "loadWsl", "machineAction", "olderCore", "machineHeaderAction", "herdStatus", "herdAction",
+  "memberRow", "deviceDetail", "herdDanger", "wslButton", "wslList",
+]) {
+  if (herdPage?.[name]) Settings.prototype[name] = herdPage[name];
+}
+for (const source of [keyboardPage, alertsPage, updatesPage, privacyPage]) {
+  for (const [name, method] of Object.entries(source ?? {})) {
+    if (typeof method === "function") Settings.prototype[name] = method;
   }
 }
