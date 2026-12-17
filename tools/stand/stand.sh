@@ -171,6 +171,20 @@ cmd_stop() {
     return 98
 }
 
+# private-desktop returns the canonical name, even when called with a bare name.
+worker_join_confirmed() {
+    local desktop=$1 response=$2 receipt=$3 run_id=$4 owner=$5
+    [[ $desktop == pd-* ]] || desktop="pd-$desktop"
+    jq -e --arg desktop "$desktop" --arg run "$run_id" --arg owner "$owner" --slurpfile worker "$receipt" '
+        ($worker | length) == 1 and
+        .ok == true and .desktop == $desktop and .owner == $owner and
+        .timedOut == false and .exitCode == 0 and
+        (.pid | type == "number" and . > 0 and floor == .) and
+        .pid == $worker[0].pid and $worker[0].id == $run and $worker[0].desktop == $desktop and
+        $worker[0].stage == "complete" and $worker[0].jobActiveProcesses == 1
+    ' <<<"$response" >/dev/null
+}
+
 cmd_run() {
     run=${1:?run ID required}   # global: the EXIT trap reads it
     local scenario=${2:?scenario required} plugins=${3:?plugins name required}
@@ -272,9 +286,7 @@ cmd_run() {
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
         -AppBuild "$(wslpath -w "$app_build")" -CoreBuild "$(wslpath -w "$core_windows")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
-    if (( status == 0 )) && jq -e --arg desktop "$desktop" \
-        '.ok == true and .desktop == $desktop and .timedOut == false and .exitCode == 0' <<<"$out" >/dev/null &&
-       jq -e '.stage == "complete" and .jobActiveProcesses == 1' "$runs/$run.worker.json" >/dev/null; then
+    if (( status == 0 )) && worker_join_confirmed "$desktop" "$out" "$runs/$run.worker.json" "$run" "${PI_WORKER_OWNER:?native owner required}"; then
         RUN_WORKER_IN_FLIGHT=0
     fi
     printf '%s\n' "$out"
