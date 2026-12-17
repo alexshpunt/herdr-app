@@ -2202,7 +2202,7 @@ impl AppWindow {
             }
         }
         self.sync_rpc_probe(window, cx);
-        self.prune_rpc_recovery(window, cx);
+        self.prune_rpc_recovery_inner(window, cx, false);
         self.sync_peek_focus(window, cx);
         // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
         // that starts it (on the first show of its pane there is no copy before).
@@ -2847,6 +2847,7 @@ impl AppWindow {
                         "focused": focused, "zoomed": zoomed, "movable": false,
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id, cx),
                         "view_refusal": self.pane_view_refusal(&p.id), "pending_view": self.pending_pane_view(&p.id),
+                        "rpc_startup_loading": self.startup_visible(&p.id),
                     }));
                     if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
@@ -2876,7 +2877,8 @@ impl AppWindow {
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.focused_agent(), "cwd": cwd,
                 "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane, cx),
-                "view_refusal": self.pane_view_refusal(&pane), "pending_view": self.pending_pane_view(&pane) }))
+                "view_refusal": self.pane_view_refusal(&pane), "pending_view": self.pending_pane_view(&pane),
+                "rpc_startup_loading": self.startup_visible(&pane) }))
         });
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),

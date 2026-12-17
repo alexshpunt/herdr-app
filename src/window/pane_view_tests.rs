@@ -42,6 +42,143 @@ fn startup_reservation_blocks_gui_commit(cx: &mut gpui::TestAppContext) {
     assert_eq!(result.try_recv(), Err(TryRecvError::Disconnected));
 }
 
+#[test]
+fn startup_loading_is_published_for_the_exact_pane() {
+    in_own_process("startup_loading_snapshots");
+}
+
+#[gpui::test]
+fn startup_loading_snapshots(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("startup_loading_snapshots") { return; }
+    let (view, cx) = open_window(cx, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        let mut tab = super::Tab::new("tab", "", "pane", "t1");
+        tab.root.split("pane", super::Axis::Row, crate::model::pane("other", "t2"), "split".into());
+        this.model.add_space("local", "local", "/", tab);
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "keep":true, "pid":17,
+            "recover":["/usr/bin/node", "/package/rpc-pane-runtime.ts", "recover",
+                "/plans/t1-abcdefab-cdef-4abc-8def-abcdefabcdef.json", "tui", ""],
+            "labels":{"herdr.view":"gui-v2"}}));
+        this.live.insert("t2".into(), json!({"address":"t2", "state":"live", "pid":18, "labels":{}}));
+        this.sync(window, cx);
+        let (panes, focused) = crate::mods::pane_snapshots_for_test();
+        let pane = panes.as_array().unwrap().iter().find(|p| p["pane"] == "pane").unwrap();
+        let other = panes.as_array().unwrap().iter().find(|p| p["pane"] == "other").unwrap();
+        assert_eq!(pane["rpc_startup_loading"], true);
+        assert_eq!(pane["pending_view"], serde_json::Value::Null);
+        assert_eq!(other["rpc_startup_loading"], false);
+        assert_eq!(focused["pane"], "pane");
+        assert_eq!(focused["rpc_startup_loading"], true);
+        assert_eq!(focused["pending_view"], serde_json::Value::Null);
+
+        this.live.get_mut("t1").unwrap()["labels"] = json!({"herdr.view":"tui",
+            "herdr.pi":json!({"version":1,"pid":17,"session":"session"}).to_string()});
+        this.observe_view_attempts(window, cx);
+        let (panes, focused) = crate::mods::pane_snapshots_for_test();
+        let pane = panes.as_array().unwrap().iter().find(|p| p["pane"] == "pane").unwrap();
+        let other = panes.as_array().unwrap().iter().find(|p| p["pane"] == "other").unwrap();
+        assert_eq!(pane["rpc_startup_loading"], false);
+        assert_eq!(other["rpc_startup_loading"], false);
+        assert_eq!(focused["rpc_startup_loading"], false);
+        assert_eq!(pane["pending_view"], serde_json::Value::Null);
+    });
+}
+
+#[test]
+fn startup_stale_activation_is_fenced_before_socket_dispatch() {
+    in_own_process("startup_fresh_read_fences_dispatch");
+}
+
+#[gpui::test]
+fn startup_fresh_read_fences_dispatch(cx: &mut gpui::TestAppContext) {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if !running_alone("startup_fresh_read_fences_dispatch") { return; }
+    let session = "12345678-1234-4234-8234-123456789abc";
+    let address = "peer/t1";
+    let descriptor = json!({"version":2,"owner":17,"session":session,
+        "plan":"abcdefab-cdef-4abc-8def-abcdefabcdef", "escape":"/tmp/pi-rpc-preview-Abc123/e",
+        "attempt":"01234567-89ab-4cde-8abc-0123456789ab"});
+    let record = json!({"address":"t1", "state":"live", "keep":true,"pid":17,
+        "recovery":{"revision":1,"last_attempt_ms":null,"state":"running",
+            "command":["/usr/bin/node","/pkg/rpc-pane-runtime.ts","recover",
+                "/tmp/herdr-orchestration/pane-recovery/t1-abcdefab-cdef-4abc-8def-abcdefabcdef.json","tui",""]},
+        "labels":{"herdr.rpc.startup":descriptor.to_string(),
+            "herdr.pi":json!({"version":1,"pid":17,"session":session}).to_string()}});
+    let mut replacement = record.clone();
+    let mut next = descriptor.clone();
+    next["attempt"] = json!("11234567-89ab-4cde-8abc-0123456789ab");
+    replacement["labels"]["herdr.rpc.startup"] = json!(next.to_string());
+    let mut route = record.clone();
+    route["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":18,"rpcOwner":17,"session":session}).to_string());
+    route["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":17,"pid":18,"session":session,"socket":"/tmp/pi-rpc-preview-Abc123/s"}).to_string());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let sends = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (fresh_tx, fresh_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let counts = reads.clone();
+    let calls = sends.clone();
+    let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
+        Some("terminal.get") => {
+            assert_eq!(request["params"]["terminal"], "peer/t1");
+            if counts.fetch_add(1, Ordering::SeqCst) == 0 {
+                fresh_tx.send(()).unwrap();
+                release_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                Ok(replacement.clone())
+            } else { Ok(route.clone()) }
+        }
+        Some("machine.exec") => {
+            let argv = &request["params"]["argv"];
+            if argv[2].as_str().is_some_and(|script| script.contains("net.createConnection")) {
+                calls.lock().unwrap().push(request["params"].clone());
+                Ok(json!({"code":0,"stdout":"eyJvdXRjb21lIjoic3dpdGNoaW5nIn0K"}))
+            } else { Ok(json!({"code":0})) }
+        }
+        _ => Ok(json!({})),
+    });
+    let (view, cx) = open_window_on(cx, core, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    crate::pi_install::set_recovery_node_for_test(Some("peer"), "/usr/bin/node");
+    let attempt = view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("peer", "peer", "/", super::Tab::new("tab", "", "pane", address));
+        this.live.insert(address.into(), record.clone());
+        let attempt = this.begin_view_attempt("pane", address, "gui-v2", super::pane_view_attempt::Correlation {
+            exact:true, followup_id:None, person:false,
+        }, window, cx).unwrap();
+        this.activate_startup_for_test("pane", address, attempt.clone(), descriptor.to_string(),
+            crate::agents::startup::test_target(address, session), window, cx);
+        assert!(this.startup_blocks_completion("pane", &attempt));
+        attempt
+    });
+    // The test controller releases the held fresh read only after the actual request arrives.
+    let controller = std::thread::spawn(move || {
+        fresh_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        release_tx.send(()).unwrap();
+    });
+    cx.run_until_parked();
+    controller.join().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "fresh Core read was not reached");
+    assert!(sends.lock().unwrap().is_empty(), "stale activation sent to a socket");
+    // Matching route publication is not a replacement and must reach exactly one socket dispatch.
+    view.update_in(cx, |this, window, cx| {
+        this.activate_startup_for_test("pane", address, attempt.clone(), descriptor.to_string(),
+            crate::agents::startup::test_target(address, session), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    let sent = sends.lock().unwrap();
+    assert_eq!(sent.len(), 1, "positive control must dispatch exactly once");
+    assert_eq!(sent[0]["on"], "peer");
+    assert_eq!(sent[0]["argv"][4], "/tmp/pi-rpc-preview-Abc123/e");
+    let payload: Value = serde_json::from_str(sent[0]["argv"][5].as_str().unwrap()).unwrap();
+    assert_eq!(payload["attempt"], descriptor["attempt"]);
+    assert_eq!(payload["terminal"], "t1");
+}
 const PEEK_STEREO: &str = r#"
 import { View, div } from "gpui-kit";
 export default class Stereo extends View {

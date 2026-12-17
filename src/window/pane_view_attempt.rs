@@ -1452,7 +1452,20 @@ impl AppWindow {
     }
 
     pub(super) fn observe_view_attempts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.observe_view_attempts_inner(window, cx, true);
+    }
+
+    pub(super) fn observe_view_attempts_inner(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        publish_loading: bool,
+    ) {
+        let before = publish_loading.then(|| self.visible_startup_panes());
         self.sync_startup_loading(window, cx);
+        if before.is_some_and(|panes| panes != self.visible_startup_panes()) {
+            self.publish_model(cx);
+        }
         self.pane_view_recent_returns
             .retain(|_, recent| recent.at.elapsed() < CAPABILITY_WAIT);
         self.observe_capability_waits(window, cx);

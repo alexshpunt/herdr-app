@@ -168,6 +168,45 @@ impl AppWindow {
             .expect("loading surface")
             .stage = Stage::Cancelling(target);
     }
+    #[cfg(test)]
+    pub(super) fn activate_startup_for_test(
+        &mut self,
+        pane: &str,
+        address: &str,
+        attempt: String,
+        descriptor: String,
+        target: StartupTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.startup_loading.insert(
+            pane.to_owned(),
+            Loading {
+                address: address.to_owned(),
+                generation: self.core_generation,
+                root: 17,
+                attempt: Some(attempt),
+                expected_session: Some(target.session().to_owned()),
+                descriptor,
+                verified_session: Some(target.session().to_owned()),
+                saw_start: true,
+                since: Instant::now(),
+                focus: cx.focus_handle(),
+                timer: false,
+                identity: Rc::new(()),
+                stage: Stage::Ready(target),
+            },
+        );
+        self.start_tui_from_loading(pane, window, cx);
+    }
+
+    pub(super) fn visible_startup_panes(&self) -> std::collections::HashSet<String> {
+        self.startup_loading
+            .iter()
+            .filter(|(_, state)| state.visible())
+            .map(|(pane, _)| pane.clone())
+            .collect()
+    }
 
     pub(super) fn startup_visible(&self, pane: &str) -> bool {
         self.startup_loading.get(pane).is_some_and(Loading::visible)
