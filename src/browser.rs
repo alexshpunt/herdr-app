@@ -148,6 +148,34 @@ fn create(state: &State, window: &mut Window, cx: &mut App) {
     if let Err(error) = browser.create(window, cx) { browser.error = Some(error.to_string()); }
 }
 
+#[cfg(any(windows, test))]
+fn windows_bounds(bounds: Bounds<Pixels>, scale: f32) -> wry::Rect {
+    let scale = f64::from(scale);
+    let x = f64::from(f32::from(bounds.origin.x)) * scale;
+    let y = f64::from(f32::from(bounds.origin.y)) * scale;
+    let width = f64::from(f32::from(bounds.size.width)) * scale;
+    let height = f64::from(f32::from(bounds.size.height)) * scale;
+    // Wry converts logical bounds using the HWND DPI, which may differ from GPUI's scale.
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(x, y).into(),
+        size: wry::dpi::PhysicalSize::new(width, height).into(),
+    }
+}
+#[cfg(test)]
+#[test]
+fn windows_browser_bounds_follow_gpui_scale_not_hwnd_dpi() {
+    let content = Bounds::new(gpui::point(gpui::px(192.), gpui::px(153.)), gpui::size(gpui::px(1200.), gpui::px(800.)));
+    let hwnd_scale = 1.5;
+    for gpui_scale in [1.0, 1.5] {
+        let published = windows_bounds(content, gpui_scale);
+        let position = published.position.to_physical::<i32>(hwnd_scale);
+        let size = published.size.to_physical::<i32>(hwnd_scale);
+        assert_eq!((position.x, position.y, size.width, size.height), (
+            (192. * gpui_scale) as i32, (153. * gpui_scale).round() as i32,
+            (1200. * gpui_scale) as i32, (800. * gpui_scale) as i32,
+        ));
+    }
+}
 impl Browser {
     fn builder<'a>(url: &str, context: &'a mut wry::WebContext, link_pane: LinkPane) -> wry::WebViewBuilder<'a> {
         wry::WebViewBuilder::new_with_web_context(context)
@@ -188,21 +216,26 @@ impl Browser {
 
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         self.hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal).id);
-        // GTK expects physical pixels. WebView2 and WKWebView use logical coordinates.
-        let x = f64::from(f32::from(bounds.origin.x));
-        let y = f64::from(f32::from(bounds.origin.y));
-        let width = f64::from(f32::from(bounds.size.width));
-        let height = f64::from(f32::from(bounds.size.height));
-        let rect = if cfg!(target_os = "linux") {
-            let scale = f64::from(window.scale_factor());
-            wry::Rect {
-                position: wry::dpi::PhysicalPosition::new(x * scale, y * scale).into(),
-                size: wry::dpi::PhysicalSize::new(width * scale, height * scale).into(),
-            }
-        } else {
-            wry::Rect {
-                position: wry::dpi::LogicalPosition::new(x, y).into(),
-                size: wry::dpi::LogicalSize::new(width, height).into(),
+        // Wry must not substitute the HWND DPI for GPUI's scale on Windows.
+        #[cfg(windows)]
+        let rect = windows_bounds(bounds, window.scale_factor());
+        #[cfg(not(windows))]
+        let rect = {
+            let x = f64::from(f32::from(bounds.origin.x));
+            let y = f64::from(f32::from(bounds.origin.y));
+            let width = f64::from(f32::from(bounds.size.width));
+            let height = f64::from(f32::from(bounds.size.height));
+            if cfg!(target_os = "linux") {
+                let scale = f64::from(window.scale_factor());
+                wry::Rect {
+                    position: wry::dpi::PhysicalPosition::new(x * scale, y * scale).into(),
+                    size: wry::dpi::PhysicalSize::new(width * scale, height * scale).into(),
+                }
+            } else {
+                wry::Rect {
+                    position: wry::dpi::LogicalPosition::new(x, y).into(),
+                    size: wry::dpi::LogicalSize::new(width, height).into(),
+                }
             }
         };
         // Creation may still be pending on Windows. Keep the latest requested
