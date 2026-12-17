@@ -1,3 +1,47 @@
+#[test]
+fn startup_reservation_holds_the_original_gui_caller_until_same_tui() {
+    in_own_process("startup_reservation_blocks_gui_commit");
+}
+
+#[gpui::test]
+fn startup_reservation_blocks_gui_commit(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::sync::mpsc::{self, TryRecvError};
+    if !running_alone("startup_reservation_blocks_gui_commit") { return; }
+    let (view, cx) = open_window(cx, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    let session = "12345678-1234-4234-8234-123456789abc";
+    let (reply, result) = mpsc::channel();
+    let id = view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "labels":{"herdr.view":"tui", "herdr.pi":json!({"version":1,"pid":17,"session":session}).to_string()}}));
+        let id = this.begin_view_attempt("pane", "t1", "gui-v2", super::pane_view_attempt::Correlation {
+            exact:true, followup_id:None, person:false,
+        }, window, cx).unwrap();
+        this.reply_to_pane_view(json!({"outcome":"switching", "attemptId":id}), reply);
+        this.sync_startup_loading(window, cx);
+        this.reserve_startup_for_test("pane", crate::agents::startup::test_target("t1", session));
+        assert!(this.startup_blocks_completion("pane", &id));
+        assert!(this.finish_view_attempt("pane", &id, "committed", None, window, cx).is_none());
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":17,"session":"another"}).to_string());
+        this.sync_startup_loading(window, cx);
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+        id
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.live.get_mut("t1").unwrap()["labels"]["herdr.pi"] = json!(json!({"version":1,"pid":17,"session":session}).to_string());
+        this.sync_startup_loading(window, cx);
+        assert!(!this.startup_visible("pane"));
+    });
+    let terminal = result.try_recv().expect("same-session TUI completes the caller");
+    assert_eq!(terminal["attemptId"], id);
+    assert_eq!(terminal["outcome"], "cancelled");
+    assert_eq!(result.try_recv(), Err(TryRecvError::Disconnected));
+}
+
 const PEEK_STEREO: &str = r#"
 import { View, div } from "gpui-kit";
 export default class Stereo extends View {

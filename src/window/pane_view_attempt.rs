@@ -404,7 +404,9 @@ impl AppWindow {
         // A confirmation or dispatched Force reserves the pane independently
         // of the ordinary pending-intent queue. Never replay a competing view
         // request after the user has been asked to consent.
-        if self.rpc_view_slot_reserved(&pane, &address, cx) {
+        if self.rpc_view_slot_reserved(&pane, &address, cx)
+            || self.startup_address_reserved(&address)
+        {
             let view = match requested {
                 Some("gui-v2") => "gui-v2",
                 Some("gui") => "gui",
@@ -885,6 +887,11 @@ impl AppWindow {
         })
     }
 
+    pub(super) fn startup_gui_attempt(&self, pane: &str) -> Option<(String, String)> {
+        let attempt = self.pane_view_attempts.get(pane)?;
+        (attempt.view == "gui-v2" && self.view_identity(pane, attempt))
+            .then(|| (attempt.id.clone(), attempt.session.clone()))
+    }
     pub(super) fn pending_pane_view(&self, pane: &str) -> Option<&'static str> {
         self.pane_view_intents
             .get(pane)
@@ -984,8 +991,9 @@ impl AppWindow {
         else {
             return;
         };
-        // An unknown outcome may still cross the input fence: never start a second request.
-        let expected = (outcome != "unknown")
+        // An unknown outcome may still cross the input fence. A deliberate startup
+        // cancellation also invalidates follow-ups: do not reopen GUI after TUI wins.
+        let expected = (!matches!(outcome, "unknown" | "cancelled"))
             .then(|| self.queued_writer(pane, attempt, &queued.writer, cx))
             .flatten();
         let pane = pane.to_owned();
@@ -1313,6 +1321,11 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
+        // Once the loading action wins, no asynchronous GUI result may settle
+        // this caller until the reserved cancellation is resolved.
+        if self.startup_blocks_completion(pane, id) {
+            return None;
+        }
         if self
             .pane_view_attempts
             .get(pane)
@@ -1439,6 +1452,7 @@ impl AppWindow {
     }
 
     pub(super) fn observe_view_attempts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_startup_loading(window, cx);
         self.pane_view_recent_returns
             .retain(|_, recent| recent.at.elapsed() < CAPABILITY_WAIT);
         self.observe_capability_waits(window, cx);
