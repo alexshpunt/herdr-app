@@ -1,12 +1,12 @@
 // Review identity comes from Plannotator, not its reusable listening address.
-export function createReviewRouter(session, { open, close, missingDelay = 1000 }) {
+export function createReviewRouter(session, { open, close, standalone, missingDelay = 1000 }) {
     const records = new Map(), queues = new Map(), waiting = new Map();
     let stopped = false;
     const owns = event => event?.piSessionId === session && typeof event.id === 'string' && typeof event.url === 'string';
     const forget = record => { clearTimeout(record.expiry); records.delete(record.event.id); };
     async function dispose(record) {
         if (record.opening) await record.opening;
-        if (record.receipt?.kind === 'embedded') record.closing ??= Promise.resolve().then(() => close(record.receipt));
+        if (record.receipt?.kind === 'embedded' || record.receipt?.kind === 'published') record.closing ??= Promise.resolve().then(() => close(record.receipt));
         await record.closing;
         if (record.consumed) forget(record);
     }
@@ -57,7 +57,7 @@ export function createReviewRouter(session, { open, close, missingDelay = 1000 }
                 list.push(finish); waiting.set(url, list);
             });
             if (stopped) return { kind: 'closed' };
-            if (!record) return { kind: 'external' }; // Archive and other non-review URLs.
+            if (!record) return standalone ? await standalone(url, () => stopped) : { kind: 'external' }; // Archive and other non-review URLs stay external.
             record.consumed = true;
             clearTimeout(record.expiry);
             if (!record.closed) {

@@ -8,11 +8,12 @@ import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManag
 import { requestBrowser } from '../ipc.mjs';
 
 const integration = fileURLToPath(new URL('..', import.meta.url));
-const browserModule = version => `
+const browserModule = (version, receipt) => `
+import { writeFileSync } from 'node:fs';
 export async function openReview() { return { kind: 'embedded', pane: ${JSON.stringify(version)} }; }
 export async function closeReview() {}
 export async function resolveApp() { return ''; }
-export async function runJson() { return {}; }
+export async function runJson() { writeFileSync(${JSON.stringify(receipt)}, ${JSON.stringify(version)}); return {}; }
 `;
 const coreModule = (version, receipt) => `
 import { writeFileSync } from 'node:fs';
@@ -37,15 +38,16 @@ test('Pi reload uses updated browser and core helpers and republishes its bindin
   const prior = new Map(keys.map(key => [key, process.env[key]]));
   let session;
   try {
-    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'pending.mjs', 'ipc.mjs', 'fresh-import.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
+    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'pending.mjs', 'ipc.mjs', 'fresh-import.mjs', 'producer.mjs', 'reviews.mjs', 'review-metadata.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
     const modulePath = path.join(root, 'open.mjs');
     const corePath = path.join(root, 'hc.mjs');
     const coreReceipt = path.join(root, 'core-version');
+    const browserReceipt = path.join(root, 'browser-version');
     const labelReceipt = path.join(root, 'binding');
     // Node runs the two external core stand-ins identically on Windows and Unix.
     await writeFile(path.join(root, 'get'), 'console.log(JSON.stringify({state:"live",pid:process.ppid}));');
     await writeFile(path.join(root, 'label'), `require('node:fs').writeFileSync(${JSON.stringify(labelReceipt)}, process.argv[3]);`);
-    await writeFile(modulePath, browserModule('first'));
+    await writeFile(modulePath, browserModule('first', browserReceipt));
     await writeFile(corePath, coreModule('first', coreReceipt));
     for (const key of keys) delete process.env[key];
     process.env.HC_TERMINAL_ID = 'reload-fixture';
@@ -68,17 +70,19 @@ test('Pi reload uses updated browser and core helpers and republishes its bindin
     assert.equal(first.pid, process.pid);
     assert.equal(first.session, session.sessionId);
     assert.equal(await readFile(coreReceipt, 'utf8'), 'first');
-    assert.equal((await request('pn-first')).pane, 'first');
+    assert.equal(await readFile(browserReceipt, 'utf8'), 'first');
+    assert.equal((await request('pn-first')).kind, 'external');
     await rm(labelReceipt);
     await rm(coreReceipt);
-    await writeFile(modulePath, browserModule('second'));
+    await writeFile(modulePath, browserModule('second', browserReceipt));
     await writeFile(corePath, coreModule('second', coreReceipt));
     await session.reload();
     const second = await binding();
     assert.notEqual(second.socket, first.socket);
     assert.equal(second.pid, process.pid);
     assert.equal(await readFile(coreReceipt, 'utf8'), 'second');
-    assert.equal((await request('pn-second')).pane, 'second');
+    assert.equal(await readFile(browserReceipt, 'utf8'), 'second');
+    assert.equal((await request('pn-second')).kind, 'external');
   } finally {
     if (session) {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
