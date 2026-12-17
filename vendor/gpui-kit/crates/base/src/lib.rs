@@ -97,7 +97,7 @@ pub use alert_dialog::{
 };
 pub use auto_scroll::AutoScroll;
 pub use avatar::{Avatar, AvatarFallback, AvatarImage};
-pub use button::{Button, ButtonStyles};
+pub use button::{Button, ButtonStyles, IconButton};
 pub use calendar::{
     Calendar, CalendarEvent, CalendarItem, CalendarItemKind, CalendarItemState, CalendarState,
     CalendarView, Date, IntervalMatcher, Matcher, RangeMatcher,
