@@ -3,8 +3,8 @@ import { createReviewRegistry } from './reviews.mjs';
 
 // Owns the reviews of one Pi session. The caller supplies owner-checked label
 // writes and server inspection so that no second process writes this snapshot.
-export function createReviewProducer({ session, enabled, publish, metadata, alive, report }) {
-    const registry = createReviewRegistry({ publish, inspect: alive, report });
+export function createReviewProducer({ session, enabled, publish, metadata, alive, report, registryFactory = createReviewRegistry }) {
+    const registry = registryFactory({ publish, inspect: alive, report });
     async function open(event, isClosed = () => false, standalone = false) {
         if (!enabled) {
             if (standalone) return { kind: 'external' };

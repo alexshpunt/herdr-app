@@ -4,6 +4,55 @@ import test from 'node:test';
 import { createReviewProducer } from '../producer.mjs';
 import { createReviewRouter } from '../router.mjs';
 import { readReviewMetadata, checkReviewAlive } from '../review-metadata.mjs';
+import { ownsTerminal, reviewOwnership } from '../hc.mjs';
+
+test('managed producer publishes and removes reviews only while its route owns them', { skip: process.platform !== 'linux' }, async () => {
+  const session = 'session', pid = process.pid, parent = process.ppid;
+  const previous = { terminal: process.env.HC_TERMINAL_ID, owner: process.env.PI_HERDR_RPC_OWNER };
+  process.env.HC_TERMINAL_ID = 't1'; process.env.PI_HERDR_RPC_OWNER = String(parent);
+  const pi = { version: 1, pid, session, rpcOwner: parent, inspect: 1 };
+  const route = { version: 1, pid, session, owner: parent, socket: '/tmp/pi-rpc-preview-aBc012/s' };
+  let record = { address: 't1', state: 'live', keep: true, pid: parent, labels: { 'herdr.rpc.transition': 'Opening GUI v2…' } };
+  const snapshots = [], errors = [];
+  let published;
+  const ready = new Promise(resolve => { published = resolve; });
+  let routeSeen = false;
+  const producer = createReviewProducer({ session,
+    enabled: ownsTerminal(record, pid, { session, managed: true, startup: true }),
+    publish: async value => {
+      const ownership = reviewOwnership(record, pid, { session, managed: true, routeSeen });
+      if (ownership === 'pending') return false;
+      if (ownership !== 'owned') throw new Error('not owner');
+      routeSeen = true;
+      snapshots.push(value);
+      if (value.some(review => review.id === 'one')) published();
+    }, metadata: async () => ({ title: 'plan.md', fileCount: 1, waitsFor: 'approval' }),
+    alive: async () => true, report: error => errors.push(error),
+  });
+  try {
+    await producer.start();
+    const receipt = await producer.open({ id: 'one', url: 'http://localhost:1234', action: 'annotate' });
+    assert.equal(receipt.kind, 'published');
+    assert.deepEqual(snapshots, []);
+    assert.deepEqual(errors, []);
+    record.labels = { 'herdr.view': 'gui-v2', 'herdr.pi': JSON.stringify(pi), 'herdr.rpc': JSON.stringify(route) };
+    await Promise.race([ready, new Promise((_, reject) => setTimeout(() => reject(new Error('deferred snapshot was not published')), 2000))]);
+    assert.equal(snapshots.at(-1)[0].id, 'one');
+    assert.deepEqual(errors, []);
+    await producer.close(receipt);
+    assert.deepEqual(snapshots.at(-1), []);
+    const second = await producer.open({ id: 'two', url: 'http://localhost:1234', action: 'annotate' });
+    record.labels['herdr.rpc'] = JSON.stringify({ ...route, pid: pid + 1 });
+    const before = snapshots.length;
+    await assert.rejects(producer.close(second), /not owner/);
+    await assert.rejects(producer.stop(), /not owner/);
+    assert.equal(snapshots.length, before);
+  } finally {
+    for (const [key, value] of Object.entries({ HC_TERMINAL_ID: previous.terminal, PI_HERDR_RPC_OWNER: previous.owner })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
 
 test('Pi and standalone reviews share a terminal snapshot, without opening a browser', async () => {
   const server = createServer((_req, res) => {
