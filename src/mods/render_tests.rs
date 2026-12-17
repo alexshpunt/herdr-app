@@ -716,6 +716,58 @@ export default class Panel extends View {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn ask_capability_declaration_belongs_to_the_loaded_generation(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let entry = staged.0.join("main.js");
+    let source = |tail: &str| format!(r#"
+import {{ View, div }} from 'gpui-kit';
+import * as host from 'capability';
+export default class Panel extends View {{
+  init() {{ host.declare?.(); {tail} }}
+  render() {{ return div(); }}
+}}
+"#);
+    std::fs::write(&entry, source("")).unwrap();
+    let declared = Rc::new(Cell::new(None));
+    let observed = declared.clone();
+    let host = HostModule::new("capability").function("declare", move |_| {
+        observed.set(herdr_shell::current_application_generation_id());
+        Ok(HostValue::Null)
+    });
+    herdr_shell::policy::set_default(Policy::new().with_host_module(host).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    window.update(cx, |_, window, cx| {
+        let root = runtime.try_load(&staged.0, window, cx).unwrap();
+        let generation = |root: &gpui::Entity<herdr_shell::ShellRoot>, cx: &gpui::App| {
+            root.read(cx).script_view().unwrap().read(cx).application_generation_id()
+        };
+        let first = generation(&root, cx).expect("loaded copy has a generation");
+        assert_eq!(declared.get(), Some(first));
+
+        declared.set(None);
+        std::fs::write(&entry, source("throw new Error('failed init');")).unwrap();
+        assert!(runtime.reload_now(&root, window, cx).is_err());
+        assert_ne!(declared.get(), Some(first));
+        assert_eq!(generation(&root, cx), Some(first));
+
+        declared.set(None);
+        std::fs::write(&entry, source("this.ready = true;")).unwrap();
+        runtime.reload_now(&root, window, cx).unwrap();
+        let second = generation(&root, cx).expect("reloaded copy has a generation");
+        assert_ne!(first, second);
+        assert_eq!(declared.get(), Some(second));
+
+        let old_host = HostModule::new("capability").function("other", |_| Ok(HostValue::Null));
+        herdr_shell::policy::set_default(Policy::new().with_host_module(old_host).unwrap());
+        assert!(runtime.try_load(&staged.0, window, cx).is_ok(), "a missing optional host export must remain usable");
+    }).unwrap();
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
 struct Empty;
 impl gpui::Render for Empty {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
