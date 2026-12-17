@@ -94,9 +94,15 @@ enum Stage {
     Settled,
 }
 
+impl Stage {
+    fn reserved(&self) -> bool {
+        matches!(self, Self::Cancelling(_) | Self::Unknown(_))
+    }
+}
+
 impl Loading {
     fn reserved(&self) -> bool {
-        matches!(self.stage, Stage::Cancelling(_) | Stage::Unknown(_))
+        self.stage.reserved()
     }
     fn visible(&self) -> bool {
         !matches!(self.stage, Stage::Committed(_) | Stage::Settled)
@@ -638,20 +644,14 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Stage, cold_tui_settled, saved_gui_starting, startup};
+    use serde_json::{Value, json};
     #[test]
-    fn reservation_immediately_reports_cooperative_wait() {
+    fn uncertain_or_accepted_cancellation_keeps_reservation() {
         let target = startup::test_target("t1", "12345678-1234-4234-8234-123456789abc");
-        let elapsed = Duration::from_secs(12);
-        assert_eq!(loading_message(&Stage::Waiting, elapsed), "Loading… 12 s");
-        assert_eq!(
-            loading_message(&Stage::Cancelling(target.clone()), elapsed),
-            "Opening TUI when Pi finishes starting…"
-        );
-        assert_eq!(
-            loading_message(&Stage::Unknown(target), elapsed),
-            "Loading… 12 s"
-        );
+        assert!(!Stage::Waiting.reserved());
+        assert!(Stage::Cancelling(target.clone()).reserved());
+        assert!(Stage::Unknown(target).reserved());
     }
 
     #[test]
