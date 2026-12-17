@@ -251,7 +251,15 @@ cmd_run() {
     write_teardown_receipt starting 98 'null' || die 'cannot write native ownership receipt'
     start_fixture "$scenario"
     for _ in {1..40}; do [[ -S "$root/runtime/core.sock" ]] && break; sleep .25; done
-    bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
+    local core_status core_pid core_observation stage
+    core_status=$(bash "$wslhome/scripts/fixture-wsl.sh" "$run" status)
+    core_pid=$(jq -er '.pid | select(type == "number" and . > 0 and floor == .)' <<<"$core_status")
+    core_observation=$(python3 "$src/profile/owned-process.py" observe-core "$core_pid" "$RUN_FIXTURE_PID" "$RUN_CGROUP" \
+        "$root/core/herdr-core" "$root/runtime/core.sock" "$root/runtime")
+    jq -e '.guard | all(. == true)' <<<"$core_observation" >/dev/null || die 'WSL Core guard mismatch'
+    stage="$PI_NATIVE_RESULT_DIR/stand"
+    printf '%s\n' "$core_observation" > "$stage/wsl-core.json.tmp"
+    mv -f -- "$stage/wsl-core.json.tmp" "$stage/wsl-core.json"
     local desktop=$PI_NATIVE_DESKTOP
     local pdexe worker status=0 out
     local worker_log_args=()

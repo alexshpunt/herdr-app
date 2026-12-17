@@ -156,6 +156,41 @@ while :; do /bin/sleep .05; done
                     proc.terminate()
                     _ = proc.communicate(timeout=5)
 
+    def test_observer_accepts_only_owned_child_and_returns_guard_booleans(self):
+        env = dict(os.environ, HC_NO_AUTOSTART='1', HC_SOCKET='/private/core.sock', XDG_RUNTIME_DIR='/private',
+                   PRIVATE_SENTINEL='never-print-this')
+        proc = subprocess.Popen(['/bin/sleep', '60'], env=env)
+        try:
+            identity = cast(ProcessIdentity, json.loads(subprocess.check_output(
+                ['/usr/bin/python3', str(PROCESS), 'identity', str(proc.pid)])))
+            args = ['/usr/bin/python3', str(PROCESS), 'observe-core', str(proc.pid), str(os.getpid()),
+                    identity['cgroup'], '/usr/bin/sleep', '/private/core.sock', '/private']
+            result = subprocess.run(args, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = cast(dict[str, object], json.loads(result.stdout))
+            self.assertEqual(receipt['pid'], proc.pid)
+            self.assertEqual(receipt['guard'], {'HC_NO_AUTOSTART': True, 'HC_SOCKET': True, 'XDG_RUNTIME_DIR': True})
+            self.assertNotIn(b'never-print-this', result.stdout)
+            args[4] = str(os.getpid() + 1)
+            refused = subprocess.run(args, capture_output=True, timeout=5)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn(b'never-print-this', refused.stderr)
+            args[4] = str(os.getpid())
+            args[5] = identity['cgroup'] + '-other'
+            self.assertNotEqual(subprocess.run(args, capture_output=True, timeout=5).returncode, 0)
+            args[5] = identity['cgroup']
+            args[6] = '/wrong/executable'
+            self.assertNotEqual(subprocess.run(args, capture_output=True, timeout=5).returncode, 0)
+            args[6] = '/usr/bin/sleep'
+            args[7] = '/wrong/socket'
+            mismatched = subprocess.run(args, capture_output=True, timeout=5)
+            self.assertEqual(mismatched.returncode, 0, mismatched.stderr)
+            mismatch_receipt = cast(dict[str, object], json.loads(mismatched.stdout))
+            self.assertFalse(cast(dict[str, bool], mismatch_receipt['guard'])['HC_SOCKET'])
+        finally:
+            proc.terminate()
+            _ = proc.wait(timeout=5)
+
     def test_clients_use_existing_only_and_private_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

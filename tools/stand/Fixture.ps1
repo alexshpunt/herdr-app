@@ -425,6 +425,13 @@ function Invoke-Fixture {
     try {
         Seed-Fixture
         Save-Json 'targets.json' $script:targets
+        $winStatus = Core-Json @('server','status')
+        $wslStatus = Wsl-Fixture 'status' | ConvertFrom-Json
+        Save-Json 'fixture-identity.json' @{
+            windows=@{pid=$winStatus.pid; holders=@($winStatus.holders | ForEach-Object { @{pid=$_.pid; instance=$_.instance} })}
+            wsl=@{pid=$wslStatus.pid; holders=@($wslStatus.holders | ForEach-Object { @{pid=$_.pid; instance=$_.instance} })}
+            targets=$script:targets
+        }
         Invoke-Scenario
     } finally {
         try {

@@ -58,8 +58,16 @@ public static class StandWorkerJob {
     static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool QueryInformationJobObject(IntPtr job, int type, out Accounting info, uint length, out uint returnedLength);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     static IntPtr job;
+    public static uint PipeServerPid(IntPtr pipe) {
+        uint pid;
+        if (!GetNamedPipeServerProcessId(pipe, out pid))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return pid;
+    }
     public static uint ActiveProcesses() {
         Accounting info;
         uint returned;
@@ -111,6 +119,23 @@ try {
     $receipt.stage = 'start-core'
     Save-Receipt
     Start-FixtureCore
+    $winStatus = Core-Json @('server','status')
+    if ([int]$winStatus.pid -ne $script:coreProcess.Id) { throw 'Windows Core status PID does not match the owned process' }
+    $pipeName = 'herdr-core-{0}-{1}.sock' -f ($envMap.USERNAME -creplace '[^a-zA-Z0-9]', ''), $session
+    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
+    try {
+        $pipe.Connect(0)
+        $pipePid = [StandWorkerJob]::PipeServerPid($pipe.SafePipeHandle.DangerousGetHandle())
+    } finally { $pipe.Dispose() }
+    if ($pipePid -ne $script:coreProcess.Id) { throw 'Windows named pipe server does not match the owned Core' }
+    $receipt.windowsProcess = @{pid=$script:coreProcess.Id; startTimeUtc=$script:coreProcess.StartTime.ToUniversalTime().ToString('o');
+        pipeName=$pipeName; pipeServerPid=$pipePid; configuredGuard=($envMap.HC_NO_AUTOSTART -ceq '1')}
+    if (!$receipt.windowsProcess.configuredGuard) { throw 'Windows Core guard not configured' }
+    $guardProbe = Invoke-Private $ps @('-NoProfile','-NonInteractive','-Command',
+        'if ($env:HC_NO_AUTOSTART -ceq "1") { "true" } else { "false" }')
+    $receipt.windowsProcess.clientProbeGuard = $guardProbe.Trim() -ceq 'true'
+    if (!$receipt.windowsProcess.clientProbeGuard) { throw 'Windows client probe did not inherit the guard' }
+    Save-Receipt
     $coreManifest = Read-Json (Join-Path $CoreBuild 'manifest.json')
     $winVersion = (Invoke-Private $core @('--version')).Trim()
     $linux = Wsl-Fixture identity | ConvertFrom-Json
