@@ -151,6 +151,8 @@ impl AppWindow {
                 div().id(SharedString::from(format!("editor-tab-{tab_id}")))
                     .debug_selector({ let id = tab.id.clone(); move || format!("editor-tab-{id}") })
                     .relative().flex_none().flex().items_center().gap(crate::ui_scale::length(6.)).px(crate::ui_scale::length(8.)).h(crate::ui_scale::length(27.))
+                    // The expanded close target extends one design pixel past the old padding.
+                    .when(selected, |d| d.pr(crate::ui_scale::length(9.)))
                     .rounded(crate::ui_scale::length(5.)).type_role("chrome.tab")
                     .text_color(if selected { c("foreground") } else { c("muted") })
                     .when(selected, |d| d.bg(c("raised")))
