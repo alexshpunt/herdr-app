@@ -219,6 +219,9 @@ impl AppWindow {
         }
         let address = self.pane_view_address(pane)?;
         let record = self.live.get(&address)?;
+        if self.startup_visible(pane) || self.startup_address_reserved(&address) {
+            return None;
+        }
         (crate::agents::rpc_pane(record).is_some()
             || (self.view_mod("stereo-view").is_some()
                 && self.pane_view_mode(pane) == "tui"
