@@ -5050,18 +5050,6 @@ mod tests {
         }
         assert_eq!(down.left() - up.right(), px(4.0));
         assert_eq!(close.left() - down.right(), px(4.0));
-        settings.zoom = 3.0;
-        crate::settings::set(settings);
-        root.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        // Zoomed label typography can change bar height, so use bar-relative coordinates.
-        let bar = cx.debug_bounds("find-bar").expect("find bar is laid out");
-        for (selector, before) in [("find-up", up), ("find-down", down), ("find-close", close)] {
-            let after = cx.debug_bounds(selector).expect("control remains laid out");
-            assert_eq!(after.size, before.size, "zoom must not resize the control");
-            assert_eq!(after.left(), before.left(), "zoom must not shift the control horizontally");
-            assert_eq!(after.center().y, bar.center().y, "control stays vertically centered in the bar");
-        }
 
         let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is laid out")).center();
@@ -5086,6 +5074,18 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+        settings.zoom = 3.0;
+        crate::settings::set(settings);
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        // Zoomed label typography can change bar height, so use bar-relative coordinates.
+        let bar = cx.debug_bounds("find-bar").expect("find bar is laid out");
+        for (selector, before) in [("find-up", up), ("find-down", down), ("find-close", close)] {
+            let after = cx.debug_bounds(selector).expect("control remains laid out");
+            assert_eq!(after.size, before.size, "zoom must not resize the control");
+            assert_eq!(after.left(), before.left(), "zoom must not shift the control horizontally");
+            assert_eq!(after.center().y, bar.center().y, "control stays vertically centered in the bar");
+        }
         crate::settings::set((*saved).clone());
         crate::ui_scale::publish_typography(&saved);
     }
