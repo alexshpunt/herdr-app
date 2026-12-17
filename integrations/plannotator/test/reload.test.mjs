@@ -18,6 +18,7 @@ export async function runJson() { writeFileSync(${JSON.stringify(receipt)}, ${JS
 const coreModule = (version, receipt) => `
 import { writeFileSync } from 'node:fs';
 export function resolveHc() { return process.execPath; }
+export function reviewOwnership(terminal, pid) { return ownsTerminal(terminal, pid) ? 'owned' : 'lost'; }
 export function ownsTerminal(terminal, pid) {
   writeFileSync(${JSON.stringify(receipt)}, ${JSON.stringify(version)});
   return terminal.pid === pid;

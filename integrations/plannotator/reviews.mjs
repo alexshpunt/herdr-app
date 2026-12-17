@@ -2,7 +2,7 @@
 // Serialize mutations so concurrent opens and closes cannot overwrite one another.
 export function createReviewRegistry({ publish, inspect, report = console.error, interval = 2000 }) {
     const reviews = new Map();
-    let stopped = false, dirty = false, chain = Promise.resolve(), timer;
+    let stopped = false, dirty = false, deferred = false, chain = Promise.resolve(), timer;
     const serialize = operation => {
         const result = chain.then(operation);
         chain = result.catch(error => { report(error); });
@@ -11,8 +11,9 @@ export function createReviewRegistry({ publish, inspect, report = console.error,
     const snapshot = () => [...reviews.values()].map(({ review }) => review);
     const flush = async () => {
         dirty = true;
-        await publish(snapshot());
-        dirty = false;
+        deferred = false;
+        if (await publish(snapshot()) === false) deferred = true;
+        else dirty = false;
     };
     async function check() {
         let changed = false;
@@ -29,7 +30,7 @@ export function createReviewRegistry({ publish, inspect, report = console.error,
         timer = setTimeout(() => {
             timer = undefined;
             void serialize(check).catch(() => {}).finally(schedule);
-        }, interval);
+        }, deferred ? Math.min(interval, 250) : interval);
         timer.unref();
     }
     return {

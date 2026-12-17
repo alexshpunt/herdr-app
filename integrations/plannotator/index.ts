@@ -78,20 +78,27 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
     const { startBrowserIpc } = await importFresh(ipcModule.href) as typeof import("./ipc.mjs");
     context = ctx;
     const session = ctx.sessionManager.getSessionId();
-    const { ownsTerminal, resolveHc } = await importFresh(new URL(`./hc.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./hc.mjs");
+    const { ownsTerminal, reviewOwnership, resolveHc } = await importFresh(new URL(`./hc.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./hc.mjs");
     const { createReviewProducer } = await importFresh(new URL(`./producer.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./producer.mjs");
     const { readReviewMetadata, checkReviewAlive } = await importFresh(new URL(`./review-metadata.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./review-metadata.mjs");
     const terminal = process.env.HC_TERMINAL_ID;
     const hc = resolveHc();
+    const managed = ctx.mode === "rpc" && Boolean(process.env.PI_HERDR_RPC_OWNER);
     let enabled = false;
     if (terminal && process.env.HC_TERMINAL_SOCKET && process.env.HERDR_PLANNOTATOR_MODE !== "external") {
-      try { enabled = ownsTerminal(await runJson(hc, ["get", terminal, "--json"]), process.pid); }
+      try { enabled = ownsTerminal(await runJson(hc, ["get", terminal, "--json"]), process.pid, { session, managed, startup: true }); }
       catch (error) { report(error); }
     }
+    let routeSeen = false;
     const publishReviews = async (reviews: unknown[]) => {
       if (!terminal) return;
-      // A replacement process must not have its reviews cleared by the old one.
-      if (!ownsTerminal(await runJson(hc, ["get", terminal, "--json"]), process.pid)) throw new Error("This Pi no longer owns the terminal");
+      const record = await runJson(hc, ["get", terminal, "--json"]);
+      // session_start precedes the broker route. Retry a pending snapshot silently;
+      // a known replacement must never receive this process's snapshot.
+      const ownership = reviewOwnership(record, process.pid, { session, managed, routeSeen });
+      if (ownership === "pending") return false;
+      if (ownership !== "owned") throw new Error("This Pi no longer owns the terminal or its GUI route is not ready");
+      routeSeen = true;
       const value = reviews.length ? JSON.stringify({ version: 1, reviews }) : "";
       const result = await pi.exec(hc, ["label", terminal, `herdr.plannotator.reviews=${value}`], { timeout: 3000 });
       if (result.code !== 0) throw new Error(result.stderr.trim() || "hc label failed");
