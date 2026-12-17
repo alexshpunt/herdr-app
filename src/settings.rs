@@ -225,7 +225,11 @@ pub fn install_themes() {
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
     let is_previous = std::fs::read_to_string(path)
         .ok()
-        .is_some_and(|content| PREVIOUS_THEMES.iter().any(|(n, previous)| *n == name && *previous == content));
+        .is_some_and(|content| {
+            PREVIOUS_THEMES.iter().any(|(n, previous)| {
+                *n == name && (*previous == content || previous.replace('\n', "\r\n") == content)
+            })
+        });
     if !path.exists() || is_previous {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
@@ -272,20 +276,51 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
 
 #[test]
 fn shipped_theme_upgrades_preserve_personal_edits() {
+    use sha2::{Digest, Sha256};
+
     let root = std::env::temp_dir().join(format!("herdr-theme-upgrades-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    for (name, previous) in PREVIOUS_THEMES {
+    for (index, (name, previous)) in PREVIOUS_THEMES.iter().enumerate() {
         let path = root.join(format!("{name}.json"));
         let current = THEMES.iter().find(|(n, _)| n == name).unwrap().1;
+        assert!(previous.contains('\n') && !previous.contains('\r'));
+        let windows_previous = previous.replace('\n', "\r\n");
+        // These are the bytes embedded in the previous Windows build.
+        if index < 2 {
+            let expected = match *name {
+                "atom-one-dark" => "649a9531994492779ee14e1e40a9e709bd1337c1de27530425dbdc197762f380",
+                "win98" => "e275f57bafce5bbba1724d566a753758926bf355f62bba366f59ef4d2ecf9d77",
+                _ => unreachable!(),
+            };
+            assert_eq!(format!("{:x}", Sha256::digest(windows_previous.as_bytes())), expected);
+        }
+
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        std::fs::write(&path, previous).unwrap();
-        install_theme(&path, name, current);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
-        std::fs::write(&path, &edited).unwrap();
-        install_theme(&path, name, current);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        for stock in [*previous, windows_previous.as_str()] {
+            std::fs::write(&path, stock).unwrap();
+            install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), current, "{name}: stock upgrade");
+        }
+
+        let other = PREVIOUS_THEMES.iter().find(|(n, _)| n != name).unwrap().1;
+        let current_lf = current.replace("\r\n", "\n");
+        let edits = [
+            previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef"),
+            windows_previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef"),
+            previous.replacen("  ", "   ", 1),
+            previous.strip_suffix('\n').unwrap().to_owned(),
+            previous.replacen('\n', "\r\n", 1),
+            previous.replacen('\n', "\r", 1),
+            other.to_owned(),
+            current_lf.clone(),
+            current_lf.replace('\n', "\r\n"),
+        ];
+        for edited in edits {
+            std::fs::write(&path, &edited).unwrap();
+            install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), edited, "{name}: preserve non-stock bytes");
+        }
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::remove_dir(root).unwrap();
