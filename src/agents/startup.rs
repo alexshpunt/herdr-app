@@ -44,6 +44,28 @@ fn uuid(s: &str) -> bool {
         })
 }
 
+/// Validate the public route shape without contacting or trusting its socket.
+fn route_owner(raw: &str) -> Option<u64> {
+    let route: Value = serde_json::from_str(raw).ok()?;
+    let safe_pid = |value: &Value| {
+        value
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
+    };
+    let owner = safe_pid(&route["owner"])?;
+    let pid = safe_pid(&route["pid"])?;
+    let session = route["session"].as_str()?;
+    let directory = route["socket"]
+        .as_str()?
+        .strip_prefix("/tmp/pi-rpc-preview-")?
+        .strip_suffix("/s")?;
+    (route["version"] == 1
+        && owner != pid
+        && uuid(session)
+        && directory.len() == 6
+        && directory.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then_some(owner)
+}
 /// Accept only the complete bare command or the Core-authorized managed login
 /// envelope, never a matching subsequence of an arbitrary command.
 fn recover_tail<'a>(record: &'a Value) -> Option<&'a [Value]> {
@@ -146,17 +168,17 @@ fn capture(address: &str, session: &str, record: &Value) -> Option<StartupTarget
     {
         return None;
     }
-    // Any published route must authenticate the same owner, session and socket.
-    if record["labels"]["herdr.rpc"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty())
-    {
-        let route = rpc_pane(record)?;
-        if route["owner"] != owner
-            || route["session"] != session
-            || route["socket"] != format!("{}/s", escape.strip_suffix("/e")?)
-        {
-            return None;
+    // A previous root's well-formed route cannot authorize this startup. Ignore
+    // it without using its socket; the current root's route must authenticate.
+    if let Some(value) = record["labels"].get("herdr.rpc") {
+        let raw = value.as_str()?;
+        if !raw.is_empty() && route_owner(raw)? == owner {
+            let route = rpc_pane(record)?;
+            if route["session"] != session
+                || route["socket"] != format!("{}/s", escape.strip_suffix("/e")?)
+            {
+                return None;
+            }
         }
     }
     let transition = record["labels"]["herdr.rpc.transition"]
@@ -462,6 +484,67 @@ mod tests {
         r["labels"]["herdr.pi"] =
             json!(json!({"version":1,"pid":123,"session":"another"}).to_string());
         assert!(!target.returned_pi(&r));
+    }
+    #[test]
+    fn fresh_recovery_ignores_only_well_formed_foreign_owner_routes() {
+        let mut r = record();
+        let expected = capture("host/t1", SESSION, &r).unwrap();
+        let foreign = json!({"version":1,"owner":122,"pid":455,"session":SESSION,"socket":"/tmp/pi-rpc-preview-old123/s"});
+        r["labels"]["herdr.rpc"] = json!(foreign.to_string());
+        assert_eq!(capture("host/t1", SESSION, &r), Some(expected.clone()));
+        // Activation repeats capture after verifying the private plan.
+        let mut other_session = foreign.clone();
+        other_session["session"] = json!("87654321-4321-4321-8321-cba987654321");
+        r["labels"]["herdr.rpc"] = json!(other_session.to_string());
+        assert_eq!(capture("host/t1", SESSION, &r), Some(expected.clone()));
+        assert_eq!(capture("host/t1", SESSION, &r), Some(expected.clone()));
+        for (field, invalid) in [
+            ("version", json!(2)),
+            ("owner", json!(0)),
+            ("owner", json!(9007199254740992_u64)),
+            ("pid", json!(0)),
+            ("pid", json!(9007199254740992_u64)),
+            ("pid", json!(122)),
+            ("session", json!("not-a-uuid")),
+            ("socket", json!("/tmp/not-private/s")),
+        ] {
+            let mut bad = foreign.clone();
+            bad[field] = invalid;
+            r["labels"]["herdr.rpc"] = json!(bad.to_string());
+            assert!(capture("host/t1", SESSION, &r).is_none(), "invalid {field}");
+        }
+        r["labels"]["herdr.rpc"] = json!("not-json");
+        assert!(capture("host/t1", SESSION, &r).is_none());
+        for malformed in [json!(null), json!(42), json!("null"), json!(" ")] {
+            r["labels"]["herdr.rpc"] = malformed;
+            assert!(capture("host/t1", SESSION, &r).is_none());
+        }
+        r["labels"]["herdr.rpc"] = json!("");
+        assert_eq!(capture("host/t1", SESSION, &r), Some(expected));
+        let mut replaced = record();
+        replaced["pid"] = json!(124);
+        assert!(capture("host/t1", SESSION, &replaced).is_none());
+    }
+    #[test]
+    fn foreign_route_is_rechecked_before_preparing_only_current_socket() {
+        let address = "foreign-recovery-peer/t1";
+        let target = capture(address, SESSION, &record()).unwrap();
+        let mut current = record();
+        current["labels"]["herdr.rpc"] = json!(json!({"version":1,"owner":122,"pid":455,"session":SESSION,"socket":"/tmp/pi-rpc-preview-old123/s"}).to_string());
+        crate::pi_install::set_recovery_node_for_test(
+            Some("foreign-recovery-peer"),
+            "/usr/bin/node",
+        );
+        let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
+            Some("terminal.get") => Ok(current.clone()),
+            Some("machine.exec") => Ok(json!({"code":0})),
+            _ => panic!("Unexpected Core method"),
+        });
+        let prepared = prepare_startup(&core, &target).expect("fresh owner remains authorized");
+        assert_eq!(prepared.escape, "/tmp/pi-rpc-preview-abc123/e");
+        let request: Value = serde_json::from_str(&prepared.input).unwrap();
+        assert_eq!(request["owner"], 123);
+        assert_eq!(request["attempt"], ATTEMPT);
     }
     #[test]
     fn refuses_unmatched_or_unauthenticated_route() {
