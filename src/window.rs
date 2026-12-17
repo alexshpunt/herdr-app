@@ -13301,24 +13301,24 @@ export default class Stereo extends View {
         use gpui::{Modifiers, MouseButton, point, px};
         if !running_alone("native_tab_close_targets") { return; }
         let saved = crate::settings::get();
-        let (view, cx) = open_window(cx, "unused", "", serde_json::json!({
-            "id": "area", "type": "block", "content": { "tab": "active", "pane": {"gap": 8} }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            window.activate_window();
-            this.documents.entry(String::new()).or_default().available = true;
-            this.model.add_space("s", "Space", ".", Tab::new("a", "Alpha", "pa", "t1"));
-            this.model.add_tab_unselected("s", Tab::new("b", "Bravo", "pb", "t2"));
-            assert!(this.model.split_as_group("pa", Edge::Right, Tab::new("other", "Other", "pc", "t3")));
-            this.model.select_tab("a");
-            this.sync(window, cx);
-        }));
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
         let mods = Modifiers::default();
         for zoom in [0.5, 1.0] {
+            let (view, cx) = open_window(cx, "unused", "", serde_json::json!({
+                "id": "area", "type": "block", "content": { "tab": "active", "pane": {"gap": 8} }
+            }));
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                window.activate_window();
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s", "Space", ".", Tab::new("a", "Alpha", "pa", "t1"));
+                this.model.add_tab_unselected("s", Tab::new("b", "Bravo", "pb", "t2"));
+                assert!(this.model.split_as_group("pa", Edge::Right, Tab::new("other", "Other", "pc", "t3")));
+                this.model.select_tab("a");
+                this.sync(window, cx);
+            }));
             let mut s = (*saved).clone();
             s.zoom = zoom;
             crate::settings::set(s.clone());
@@ -13351,13 +13351,9 @@ export default class Stereo extends View {
             assert!(expanded.x >= close.center().x - px(12. * zoom));
             cx.simulate_mouse_down(expanded, MouseButton::Left, mods);
             assert!(view.read_with(cx, |this, _| this.pane_drag.is_none()), "close must not initiate tab drag");
-            if zoom == 1.0 {
-                cx.simulate_mouse_up(expanded, MouseButton::Left, mods);
-                draw(cx);
-                assert!(view.read_with(cx, |this, _| this.model.tab("a").is_none()), "the enlarged close target closes the tab");
-            } else {
-                cx.simulate_mouse_up(tab_body, MouseButton::Left, mods);
-            }
+            cx.simulate_mouse_up(expanded, MouseButton::Left, mods);
+            draw(cx);
+            assert!(view.read_with(cx, |this, _| this.model.tab("a").is_none()), "zoom {zoom}: the enlarged close target closes the tab");
         }
         crate::settings::set((*saved).clone());
         crate::ui_scale::publish_typography(&saved);

@@ -2523,24 +2523,28 @@ impl Interactivity {
                 }
 
                 window.with_text_style(style.text_style().cloned(), |window| {
-                    // HERDR: an element's own overflow clips its contents, not its
-                    // pointer target. Ancestor masks still apply.
-                    let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                        let hit_bounds = if let Some(minimum) = self.minimum_hit_size {
-                            Bounds::centered_at(bounds.center(), size(
+                    // HERDR: expanded targets are clipped by ancestors, not by the
+                    // control's own content mask. Ordinary divs retain their original mask.
+                    let expanded_hitbox = self.minimum_hit_size.and_then(|minimum| {
+                        self.should_insert_hitbox(&style, window, cx).then(|| {
+                            let hit_bounds = Bounds::centered_at(bounds.center(), size(
                                 bounds.size.width.max(minimum.width),
                                 bounds.size.height.max(minimum.height),
-                            ))
-                        } else {
-                            bounds
-                        };
-                        Some(window.insert_hitbox(hit_bounds, self.hitbox_behavior))
-                    } else {
-                        None
-                    };
+                            ));
+                            window.insert_hitbox(hit_bounds, self.hitbox_behavior)
+                        })
+                    });
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
+                            let hitbox = if self.minimum_hit_size.is_some() {
+                                expanded_hitbox
+                            } else if self.should_insert_hitbox(&style, window, cx) {
+                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                            } else {
+                                None
+                            };
+
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let result = window.with_element_opacity(style.opacity, |window| {

@@ -578,6 +578,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn ordinary_clipped_div_keeps_its_border_outside_the_hit_target(cx: &mut TestAppContext) {
+        struct Probe(Rc<Cell<usize>>);
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.0.clone();
+                div()
+                    .id("clipped")
+                    .absolute()
+                    .left(px(20.))
+                    .top(px(20.))
+                    .size(px(40.))
+                    .overflow_hidden()
+                    .border_4()
+                    .border_color(gpui::red())
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| Probe(clicks)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(21.), px(40.)), Modifiers::default());
+        assert_eq!(clicks.get(), 0, "the content mask excludes the border");
+        cx.simulate_click(point(px(40.), px(40.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1, "the content remains clickable");
+    }
+
+    #[gpui::test]
     fn icon_button_expands_pointer_target_without_changing_visual_bounds(cx: &mut TestAppContext) {
         struct IconProbe {
             width: f32,
