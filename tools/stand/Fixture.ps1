@@ -46,6 +46,7 @@ function Initialize-Fixture {
     $envMap.HERDR_APP_ID = $Id
     $envMap.HERDR_APP_HOME = Join-Path $envMap.HOME 'app'
     $envMap.HC_SESSION = $session
+    $envMap.HC_NO_AUTOSTART = '1'
     $envMap.HC_NO_REGISTRY_ENV = '1'
     $envMap.PI_OFFLINE = '1'
     $envMap.HERDR_CORE_DIRS = Split-Path -Parent $core
@@ -429,7 +430,9 @@ function Invoke-Fixture {
         try {
             if ($script:Stand.Process) { $null = Stop-StandApp }
             Remove-OwnTerminals
-            Save-Json '99-terminals-after.json' @{terminals=@(Terminals)}
+            $remaining = @(Terminals)
+            Save-Json '99-terminals-after.json' @{terminals=$remaining}
+            if ($remaining.Count -ne 0) { throw 'Fixture terminals remain after cleanup' }
         } finally { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
     }
 }

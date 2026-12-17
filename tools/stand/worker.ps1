@@ -38,6 +38,10 @@ public static class StandWorkerJob {
         public UIntPtr Affinity;
         public uint PriorityClass, SchedulingClass;
     }
+    [StructLayout(LayoutKind.Sequential)] struct Accounting {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
     [StructLayout(LayoutKind.Sequential)] struct IoCounters {
         public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
     }
@@ -52,8 +56,17 @@ public static class StandWorkerJob {
     static extern bool SetInformationJobObject(IntPtr job, int type, ref ExtendedLimits limits, uint length);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int type, out Accounting info, uint length, out uint returnedLength);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     static IntPtr job;
+    public static uint ActiveProcesses() {
+        Accounting info;
+        uint returned;
+        if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf(typeof(Accounting)), out returned))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.ActiveProcesses;
+    }
     public static void Start() {
         job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -72,9 +85,12 @@ public static class StandWorkerJob {
     [StandWorkerJob]::Start()
 }
 
+$exitCode = 1
+$fixtureJobStarted = $false
 try {
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $log))
     Start-FixtureJob
+    $fixtureJobStarted = $true
     if (!(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.ps1") -PathType Leaf) -or
         !(Test-Path -LiteralPath (Join-Path $workspace "scenarios/$Scenario.provider.json") -PathType Leaf)) {
         throw "Scenario or provider missing: $Scenario"
@@ -115,19 +131,30 @@ try {
             $receipt.core.linux = Wsl-Fixture identity | ConvertFrom-Json
         } catch { $receipt.coreIdentityError = "$_" }
     }
-    $receipt.stage = 'complete'
+    $receipt.stage = 'cleanup'
     Save-Receipt
-    exit 0
+    $exitCode = 0
 } catch {
     $receipt.error = "$($_ | Out-String)$($_.ScriptStackTrace)"
     Save-Receipt
-    exit 1
 } finally {
-    if ($provider -and !$provider.HasExited) { $provider.Kill(); $provider.WaitForExit() }
-    if ($script:coreProcess) {
-        if (!$script:coreProcess.HasExited -and !$script:coreProcess.WaitForExit(5000)) {
-            $script:coreProcess.Kill(); $script:coreProcess.WaitForExit()
+    try {
+        if ($provider -and !$provider.HasExited) { $provider.Kill(); $provider.WaitForExit() }
+        if ($script:coreProcess) {
+            if (!$script:coreProcess.HasExited -and !$script:coreProcess.WaitForExit(5000)) {
+                $script:coreProcess.Kill(); $script:coreProcess.WaitForExit()
+            }
+            Finish-StandLog $script:coreProcess
         }
-        Finish-StandLog $script:coreProcess
+        if ($fixtureJobStarted) {
+            $receipt.jobActiveProcesses = [StandWorkerJob]::ActiveProcesses()
+            if ($receipt.jobActiveProcesses -ne 1) { throw 'Fixture job still contains other processes' }
+            if ($exitCode -eq 0) { $receipt.stage = 'complete' }
+        }
+    } catch {
+        $exitCode = 1
+        $receipt.cleanupError = "$($_ | Out-String)$($_.ScriptStackTrace)"
     }
+    Save-Receipt
 }
+exit $exitCode

@@ -8,7 +8,7 @@
 #   stand.sh plugins NAME COMMIT [REPO]           pin a herdr-app-plugins commit as plugins/NAME.tar.gz + .archive.json
 #   stand.sh run RUN_ID SCENARIO PLUGINS_NAME     run a discovered scenario; RUN_ID is lowercase letters,
 #                                                 digits and dashes, 6-32 characters, "-light" in it picks the light theme
-#   stand.sh stop RUN_ID                          stop the run's desktop and fixture Core (for a run that was cut off)
+#   stand.sh stop RUN_ID                          refuse unsafe recovery; identify the native job and its result archive
 #
 # Run folders: Windows C:\Users\user\.tmp\herdr-stand\runs\run-RUN_ID (frames, JSON) and WSL
 # /home/user/.tmp/herdr-stand/runs/run-RUN_ID (the WSL Core's world); <run>.worker.json and <run>.result.json sit in
@@ -99,16 +99,77 @@ cmd_plugins() {
     cat "$win/plugins/$name.archive.json"; echo
 }
 
-core_unit() { echo "stand-$1.service"; }
-
-stop_run() {
-    local run=$1 unit
-    unit=$(core_unit "$run")
-    if [[ -z ${PI_NATIVE_DESKTOP:-} ]]; then "$pd" stop --desktop "$run" >/dev/null 2>&1 || true; fi
-    if systemctl --user is-active --quiet "$unit" 2>/dev/null; then systemctl --user stop "$unit" || true; fi
+claim_run() {
+    mkdir -p -- "$wslhome/runs"
+    exec {RUN_CLAIM_FD}>"$wslhome/runs/.$1.claim"
+    /usr/bin/flock -n "$RUN_CLAIM_FD" || die "run ID already in progress"
 }
 
-cmd_stop() { check_run_id "${1:?run ID required}"; stop_run "$1"; echo "stopped $1"; }
+write_teardown_receipt() {
+    local phase=$1 code=$2 remaining=$3
+    local stage="${PI_NATIVE_RESULT_DIR:?native result directory required}/stand" tmp
+    mkdir -p -- "$stage" || return 1
+    tmp=$(mktemp "$stage/.teardown.XXXXXXXX") || return 1
+    if ! jq -n --arg id "$run" --arg nativeRunId "$PI_NATIVE_RUN_ID" \
+        --arg nativeJobUnit "${RUN_CGROUP##*/}" --arg nativeDesktop "$PI_NATIVE_DESKTOP" --arg root "$wslhome/runs/run-$run" \
+        --arg cgroup "$RUN_CGROUP" --argjson owner "$RUN_OWNER" \
+        --arg pid "${RUN_FIXTURE_PID:-}" --arg start "${RUN_FIXTURE_START:-}" \
+        --arg worker "${RUN_WORKER_IN_FLIGHT:-1}" --arg phase "$phase" --argjson code "$code" \
+        --argjson remaining "$remaining" \
+        '{runId:$id, nativeRunId:$nativeRunId, nativeJobUnit:$nativeJobUnit, nativeDesktop:$nativeDesktop, root:$root,
+          cgroup:$cgroup, owner:$owner, fixturePid:$pid, fixtureStartTicks:$start,
+          workerExitUnconfirmed:($worker == "1"), remaining:$remaining, phase:$phase, cleanupCode:$code}' > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    mv -f -- "$tmp" "$stage/teardown.json"
+}
+
+start_fixture() {
+    local scenario=$1 interrupted=0 identity='{}'
+    # Do not let a signal arrive between fork and recording the child PID.
+    trap 'interrupted=143' TERM
+    trap 'interrupted=130' INT
+    set +m
+    started_core=1
+    setsid bash "$wslhome/scripts/fixture-wsl.sh" "$run" serve "$scenario" >"$wslhome/runs/run-$run/core-wsl.log" 2>&1 &
+    RUN_FIXTURE_PID=$!
+    while [[ ! -f $wslhome/runs/run-$run/runtime/serve-ready ]]; do
+        if ! kill -0 "$RUN_FIXTURE_PID" 2>/dev/null; then
+            wait "$RUN_FIXTURE_PID" || true
+            trap 'exit 143' TERM
+            trap 'exit 130' INT
+            return 98
+        fi
+        (( interrupted == 0 )) || break
+        sleep .05
+    done
+    if [[ -f $wslhome/runs/run-$run/runtime/serve-ready ]] &&
+       [[ $(<"$wslhome/runs/run-$run/runtime/serve-ready") == "$RUN_FIXTURE_PID" ]] &&
+       identity=$(python3 "$src/profile/owned-process.py" identity "$RUN_FIXTURE_PID") &&
+       [[ $(jq -r '.cgroup' <<<"$identity") == "$RUN_CGROUP" && $(jq -r '.pgid' <<<"$identity") == "$RUN_FIXTURE_PID" && $(jq -r '.ppid' <<<"$identity") == "$BASHPID" ]]; then
+        RUN_FIXTURE_START=$(jq -er '.startTicks' <<<"$identity")
+        write_teardown_receipt running 98 'null' || interrupted=98
+        if (( interrupted == 0 )); then
+            : > "$wslhome/runs/run-$run/runtime/serve-go"
+        fi
+    else
+        interrupted=98
+    fi
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    (( interrupted == 0 )) || return "$interrupted"
+}
+
+cmd_stop() {
+    check_run_id "${1:?run ID required}"
+    echo "stand: cannot safely stop $1 from its run ID alone" >&2
+    echo 'stand: find the native-check launch receipt and its stand/teardown.json result; match their owner, job, desktop and cgroup' >&2
+    echo 'stand: the job owner may cancel that exact pi-job-JOB_ID using the native runner procedure; do not infer JOB_ID from RUN_ID' >&2
+    echo 'stand: after the job ends, inspect that exact desktop and fixture executable; absence of the desktop alone does not prove process exit' >&2
+    echo 'stand: if identity, result archive or process absence is uncertain, retain the evidence and escalate; do not signal a guessed PID' >&2
+    return 98
+}
 
 cmd_run() {
     run=${1:?run ID required}   # global: the EXIT trap reads it
@@ -117,16 +178,19 @@ cmd_run() {
     [[ $scenario =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "invalid scenario name"
     [[ " ${scenarios[*]} " == *" $scenario "* ]] || die "unknown scenario"
     [[ $(hostname) == ZinPC && $(id -un) == user ]] || die 'the stand is pinned to ZinPC'
-    [[ -n ${PI_NATIVE_DESKTOP:-} && -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
+    [[ -n ${PI_NATIVE_RUN_ID:-} && -n ${PI_NATIVE_RESULT_DIR:-} && -n ${PI_NATIVE_DESKTOP:-} && -n ${PI_NATIVE_WSL_TMP:-} && -n ${PI_SNAPSHOT_CACHE:-} && -n ${HERDR_STAND_APP_COMMIT:-} && -n ${HERDR_STAND_CORE_COMMIT:-} ]] || die 'run inside native-check with HERDR_STAND_APP_COMMIT and HERDR_STAND_CORE_COMMIT'
+    [[ $PI_NATIVE_DESKTOP =~ ^[a-z0-9][a-z0-9-]{1,56}$ ]] || die 'invalid native desktop identity'
     [[ $plugins =~ ^[a-z0-9-]{1,32}$ ]] || die "invalid plugins name"
-    local runs="$win/runs" root="$wslhome/runs/run-$run" unit
-    unit=$(core_unit "$run")
+    local runs="$win/runs" root="$wslhome/runs/run-$run" owner_pid=$BASHPID
+    claim_run "$run"
+    RUN_OWNER=$(python3 "$src/profile/owned-process.py" identity "$owner_pid")
+    RUN_CGROUP=$(jq -er '.cgroup' <<<"$RUN_OWNER")
+    [[ $RUN_CGROUP =~ /pi-job-[a-z0-9-]+\.service$ ]] || die 'native job cgroup not identified'
     # Never overwrite an earlier run's result, even if a run ID is reused.
     local f
     for f in "$runs/$run.result.json" "$runs/$run.worker.json" "$runs/run-$run" "$root"; do
         [[ ! -e $f ]] || die "run ID already used"
     done
-    [[ $(systemctl --user show "$unit" --property=LoadState --value) == not-found ]] || die "run unit already exists"
     mkdir -p -- "$runs"
     RUN_STARTED=$SECONDS
     RUN_SCENARIO=$scenario
@@ -183,9 +247,9 @@ cmd_run() {
         --session-size "${HERDR_STAND_SESSION_SIZE:-short}" --timing-file "$root/cache-timing.json" "${snapshot_args[@]}"
     RUN_CACHE_SECONDS=$(jq --argjson binary "$binary_cache_seconds" '.cacheSeconds + $binary' "$root/cache-timing.json")
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" init
-    started_core=1
-    systemd-run --user --unit="$unit" --property=RuntimeMaxSec=1380 --property=KillMode=control-group \
-        /bin/bash "$wslhome/scripts/fixture-wsl.sh" "$run" serve "$scenario"
+    RUN_WORKER_IN_FLIGHT=1
+    write_teardown_receipt starting 98 'null' || die 'cannot write native ownership receipt'
+    start_fixture "$scenario"
     for _ in {1..40}; do [[ -S "$root/runtime/core.sock" ]] && break; sleep .25; done
     bash "$wslhome/scripts/fixture-wsl.sh" "$run" status >/dev/null
     local desktop=$PI_NATIVE_DESKTOP
@@ -194,11 +258,17 @@ cmd_run() {
     if [[ -n ${HERDR_APP_LOG:-} ]]; then worker_log_args=(-AppLog "$HERDR_APP_LOG"); fi
     pdexe=$("$pd" exe)
     worker=$(wslpath -w "$win/scripts/worker.ps1")
+    RUN_WORKER_IN_FLIGHT=1
     out=$("$pd" run --desktop "$desktop" --join --timeout 22m --propagate-exit \
         --stdout "$(wslpath -w "$runs/$run.stdout.txt")" --stderr "$(wslpath -w "$runs/$run.stderr.txt")" -- \
         "$(wslpath -w "$ps")" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$worker" \
         -Id "$run" -Desktop "$desktop" -Scenario "$scenario" -PluginsName "$plugins" -PdExe "$pdexe" -WslHome "$wslhome" \
         -AppBuild "$(wslpath -w "$app_build")" -CoreBuild "$(wslpath -w "$core_windows")" -PdHome "${PRIVATE_DESKTOP_HOME:-}" "${worker_log_args[@]}") || status=$?
+    if (( status == 0 )) && jq -e --arg desktop "$desktop" \
+        '.ok == true and .desktop == $desktop and .timedOut == false and .exitCode == 0' <<<"$out" >/dev/null &&
+       jq -e '.stage == "complete" and .jobActiveProcesses == 1' "$runs/$run.worker.json" >/dev/null; then
+        RUN_WORKER_IN_FLIGHT=0
+    fi
     printf '%s\n' "$out"
     local identity='{}'
     if [[ -f $runs/$run.worker.json ]]; then
@@ -215,20 +285,43 @@ cmd_run() {
 }
 
 cleanup() {
-    local status=$? run=$1 unit
+    local status=$? run=$1 cleanup_failed=0 remaining='null' phase=complete code=0
     trap - EXIT
     trap '' TERM INT
     : > "$RUN_CONSOLE_DIR/cleanup-started"
-    unit=$(core_unit "$run")
     if [[ ${started_core:-0} == 1 ]]; then
-        until ! systemctl --user is-active --quiet "$unit" || systemctl --user stop "$unit"; do status=98; sleep 2; done
-        while systemctl --user is-active --quiet "$unit"; do sleep 1; done
+        write_teardown_receipt draining 98 'null' || cleanup_failed=1
+        [[ ${RUN_WORKER_IN_FLIGHT:-1} == 0 ]] || cleanup_failed=1
+        if [[ -n ${RUN_FIXTURE_PID:-} && -n ${RUN_FIXTURE_START:-} ]]; then
+            if python3 "$src/profile/owned-process.py" terminate "$RUN_FIXTURE_PID" "$RUN_FIXTURE_START" "$RUN_CGROUP" "$BASHPID" "$wslhome/scripts/fixture-wsl.sh"; then
+                wait "$RUN_FIXTURE_PID" || true
+            else
+                cleanup_failed=1
+            fi
+            [[ ! -e $wslhome/runs/run-$run/runtime/core-stop-failed ]] || cleanup_failed=1
+            remaining=$(python3 "$src/profile/owned-process.py" remaining "$RUN_FIXTURE_PID" "$wslhome/runs/run-$run/core/herdr-core") || { cleanup_failed=1; remaining=null; }
+            [[ $remaining != null && $(jq 'length' <<<"$remaining") == 0 ]] || cleanup_failed=1
+        else
+            cleanup_failed=1
+        fi
+        if (( cleanup_failed )); then
+            phase=uncertain code=98 status=98
+        fi
+        if ! write_teardown_receipt "$phase" "$code" "$remaining"; then
+            echo 'stand: cannot update native ownership receipt' >&2
+            cleanup_failed=1 status=98
+        fi
     fi
     if [[ ! -f $RUN_RESULTS/$run.result.json ]]; then
         local cache='[]'
         [[ ! -f ${PI_NATIVE_RESULT_DIR:-}/cache.json ]] || cache=$(cat "$PI_NATIVE_RESULT_DIR/cache.json")
         jq -n --arg id "$run" --arg scenario "$RUN_SCENARIO" --arg plugins "$RUN_PLUGINS" --arg app "$HERDR_STAND_APP_COMMIT" --arg core "$HERDR_STAND_CORE_COMMIT" --argjson cache "$cache" --argjson code "$status" --argjson totalSeconds "$((SECONDS-RUN_STARTED))" \
             '{id:$id, code:$code, scenario:$scenario, plugins:$plugins, app:{commit:$app}, core:{commit:$core}, cache:$cache, totalSeconds:$totalSeconds, stage:"prepare"}' > "$RUN_RESULTS/$run.result.json"
+    fi
+    if (( cleanup_failed )); then
+        local updated="$RUN_RESULTS/$run.result.json.tmp"
+        jq '.code = 98' "$RUN_RESULTS/$run.result.json" > "$updated"
+        mv -f -- "$updated" "$RUN_RESULTS/$run.result.json"
     fi
     python3 "$src/profile/result.py" "$RUN_RESULTS/$run.result.json" \
         "${HERDR_STAND_SNAPSHOT:-${HERDR_STAND_BUNDLES_DIR:-}/snapshot.json}" "$HERDR_STAND_APP_COMMIT" "$HERDR_STAND_CORE_COMMIT"
@@ -237,7 +330,10 @@ cleanup() {
         local state_wsl="$wslhome/runs/run-$run/home/.local/state/herdr-core/$run"
         local state_win="$RUN_RESULTS/run-$run/profile/localappdata/herdr-core/$run"
         mkdir -p -- "$stage"
-        journalctl --user --no-pager -u "$unit" -o short-iso > "$stage/core-wsl.log" 2>&1 || true
+        [[ ! -f $wslhome/runs/run-$run/core-wsl.log ]] || cp -- "$wslhome/runs/run-$run/core-wsl.log" "$stage/core-wsl.log"
+        for f in core-stop.json core-stop.log; do
+            [[ ! -f $wslhome/runs/run-$run/$f ]] || cp -- "$wslhome/runs/run-$run/$f" "$stage/$f"
+        done
         for f in core.log holder.log; do
             [[ ! -f $state_wsl/$f ]] || cp -- "$state_wsl/$f" "$stage/wsl-$f"
             [[ ! -f $state_win/$f ]] || cp -- "$state_win/$f" "$stage/windows-$f"
@@ -252,12 +348,15 @@ cleanup() {
         cp -- "$RUN_RESULTS/$run.result.json" "$stage/result.json"
         for f in "$RUN_RESULTS/run-$run"/*.png; do [[ ! -f $f ]] || cp -- "$f" "$stage/"; done
     fi
-    printf 'stand run %s cleared (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"
+    printf 'stand run %s finished (%s), exit %s\n' "$run" "$(date -u +%FT%TZ)" "$status"
     exit "$status"
 }
 
 run_private() {
-    local scratch status=0 child interrupted=0 monitor_was_set=0
+    local scratch status=0 child='' interrupted=0 monitor_was_set=0
+    # Install handlers before starting the child so cancellation cannot orphan it.
+    trap 'trap "" TERM INT; interrupted=143; [[ -z $child ]] || kill -TERM -- "-$child" 2>/dev/null || true' TERM
+    trap 'trap "" TERM INT; interrupted=130; [[ -z $child ]] || kill -INT -- "-$child" 2>/dev/null || true' INT
     # The native worker sets TMPDIR to its job scratch outside the source tree.
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/herdr-stand-console.XXXXXXXX") || return 98
     export RUN_CONSOLE_DIR=$scratch
@@ -265,15 +364,24 @@ run_private() {
     # foreground command; cmd_run's EXIT trap then stops the fixture Core.
     [[ $- != *m* ]] || monitor_was_set=1
     set -m
+    if (( interrupted )); then
+        trap - TERM INT
+        (( monitor_was_set )) || set +m
+        rm -rf -- "$scratch"
+        return "$interrupted"
+    fi
     ( cmd_run "$@" ) >"$scratch/stdout.log" 2>"$scratch/stderr.log" &
     child=$!
-    trap 'trap "" TERM INT; interrupted=143; kill -TERM -- "-$child" 2>/dev/null || true' TERM
-    trap 'trap "" TERM INT; interrupted=130; kill -INT -- "-$child" 2>/dev/null || true' INT
+    if (( interrupted )); then
+        if (( interrupted == 143 )); then kill -TERM -- "-$child" 2>/dev/null || true
+        else kill -INT -- "-$child" 2>/dev/null || true; fi
+    fi
     wait "$child" || status=$?
     # A trapped signal interrupts wait before the child has finished cleanup.
     if (( interrupted )); then
-        wait "$child" || true
-        status=$interrupted
+        local child_status=0
+        wait "$child" || child_status=$?
+        if (( child_status == 98 )); then status=98; else status=$interrupted; fi
     fi
     trap - TERM INT
     (( monitor_was_set )) || set +m
@@ -287,7 +395,11 @@ run_private() {
         fi
         cat -- "$scratch/stderr.log" >&2
     fi
-    rm -rf -- "$scratch"
+    if (( status == 98 )); then
+        printf 'stand: console evidence remains at %s until the enclosing job cleans its scratch\n' "$scratch" >&2
+    else
+        rm -rf -- "$scratch"
+    fi
     printf 'stand run finished with exit %s\n' "$status"
     return "$status"
 }
