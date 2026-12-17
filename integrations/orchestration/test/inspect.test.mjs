@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInspection, launchAssignmentLabel } from '../inspect.mjs';
+import { collectPending } from '../pending.mjs';
 
 const entry = (role, content, extra = {}, at = '2026-01-01T00:00:00Z') => ({ type: 'message', timestamp: at, message: { role, content, ...extra } });
 const text = value => ({ type: 'text', text: value });
@@ -146,6 +147,34 @@ test('a background question does not mark the agent as waiting, but an active fo
   assert.match(inspection.timeline().pendingQuestion, /foreground choice/);
   inspection.event({ type: 'tool_execution_end', toolCallId: 'fg' });
   assert.equal(inspection.timeline().pendingQuestion, undefined);
+});
+
+test('handoff attribution comes from the same timeline emission, without leaking into inspection', () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  let emissions = 0, unrelated = false;
+  const events = { emit(_event, request) {
+    emissions++;
+    const base = { summary: 'fixture', state: 'open', wakes: true, startedAt: 1 };
+    request.add({ ...base, kind: 'question' });
+    request.add({ ...base, kind: 'review', ...(request.purpose === 'pane-handoff' && { paneHandoffCause: { type: 'review', token: generation } }) });
+    if (unrelated) request.add({ ...base, kind: 'other' });
+  } };
+  const inspection = createInspection({ isIdle: () => false, sessionManager: { getBranch: () => [] } }, options => collectPending(events, options));
+  inspection.event({ type: 'tool_execution_start', toolCallId: 'foreground', toolName: 'ask_user', args: { questions: [{ prompt: 'Pick one' }] } });
+  let captured;
+  const timeline = inspection.timeline({ onHandoff: causes => { captured = causes; } });
+  assert.equal(emissions, 1);
+  assert.match(timeline.pendingQuestion, /Pick one/);
+  assert.deepEqual(captured, [{ type: 'question' }, { type: 'review', token: generation }]);
+  assert.doesNotMatch(JSON.stringify(timeline), new RegExp(generation));
+  unrelated = true;
+  captured = undefined;
+  assert.ok(inspection.timeline({ onHandoff: causes => { captured = causes; } }).pendingQuestion);
+  assert.equal(captured, undefined);
+  inspection.event({ type: 'tool_execution_end', toolCallId: 'foreground' });
+  unrelated = false;
+  assert.equal(inspection.timeline({ onHandoff: causes => { captured = causes; } }).pendingQuestion, undefined);
+  assert.equal(captured, undefined);
 });
 
 test('a foreground question remains a wait without a Pi prompt event', () => {

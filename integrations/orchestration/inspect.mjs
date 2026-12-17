@@ -97,7 +97,7 @@ function boundTimeline(value) {
   return value;
 }
 
-/** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number}} collectPending */
+/** @param {(options?: {handoff?: boolean}) => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number, handoff?: {code?: string, causes: {type: string, token?: string}[]}}} collectPending */
 export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
   let lastError, prompt, failed = false, aborted = false, startingTurn = false;
   const tools = new Map();
@@ -141,7 +141,7 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         case 'agent_settled': tools.clear(); startingTurn = false; break;
       }
     },
-    timeline({ assignment: includeAssignment = false } = {}) {
+    timeline({ assignment: includeAssignment = false, onHandoff = /** @type {((causes: {type: string, token?: string}[]) => void) | undefined} */ (undefined) } = {}) {
       const branch = ctx.sessionManager.getBranch();
       const results = new Map(branch.filter(entry => entry.type === 'message' && entry.message.role === 'toolResult').map(entry => [entry.message.toolCallId, entry.message.isError]));
       const reversed = [];
@@ -167,8 +167,10 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
           }
         }
       }
-      const { items: pending, omitted: pendingOmitted } = collectPending();
+      const { items: pending, omitted: pendingOmitted, handoff } = collectPending(onHandoff ? { handoff: true } : undefined);
       const pendingQuestion = currentQuestion(pending);
+      // Do not attribute a generic native dialog to unrelated background work.
+      if (pendingQuestion && handoff?.causes.some(cause => cause.type === 'question')) onHandoff?.(handoff.causes);
       const assignment = includeAssignment ? initialAssignment(branch) : undefined;
       const abortSource = startingTurn ? undefined : abortSourceOf(branch);
       return boundTimeline({ busy: !ctx.isIdle(), failed, aborted: aborted || !!abortSource, ...(abortSource && { abortSource }), pending, pendingOmitted, ...(assignment ? { assignment } : {}), ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });

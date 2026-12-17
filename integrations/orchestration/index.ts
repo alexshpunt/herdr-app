@@ -568,7 +568,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     } catch { /* An unrelated/malformed label cannot establish successful startup. */ }
     const currentClient = candidate;
     launchAssignment = inspectionModule.launchAssignmentLabel(session, owner.labels);
-    inspection = createInspection(ctx, () => collectPending(pi.events));
+    inspection = createInspection(ctx, options => collectPending(pi.events, options));
     const currentSession = () => {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
@@ -648,7 +648,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         const check = () => {
           currentSession();
           if (disconnected()) throw new Error('The pane stopped waiting for the mode switch.');
-          if (openPrompt || inspection?.timeline().pendingQuestion) throw new PaneHandoffRefusal('dialog');
+          if (openPrompt) throw new PaneHandoffRefusal('dialog');
+          let causes: Array<{type: string, token?: string}> = [];
+          if (inspection?.timeline({ onHandoff: snapshot => { causes = snapshot; } }).pendingQuestion) {
+            const refusal = new PaneHandoffRefusal('dialog');
+            refusal.causes = causes;
+            throw refusal;
+          }
           return preparePaneHandoff(pi, ctx, handoffSupport);
         };
         const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
@@ -733,7 +739,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('ui_prompt_end', publishDialog);
   pi.on('agent_settled', async event => { inspection?.event(event); });
   const restoreInspection = (_event: unknown, ctx: ExtensionContext) => {
-    if (inspection && createInspection) inspection = createInspection(ctx, () => collectPending(pi.events));
+    if (inspection && createInspection) inspection = createInspection(ctx, options => collectPending(pi.events, options));
   };
   pi.on('session_tree', restoreInspection);
   pi.on('session_compact', restoreInspection);
