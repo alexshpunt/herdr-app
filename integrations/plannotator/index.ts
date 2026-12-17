@@ -13,7 +13,7 @@ import type { startBrowserIpc } from "./ipc.mjs";
 export default function herdrPlannotator(pi: ExtensionAPI): void {
   // Native module loaders can replace the extension on /reload while the
   // review server stays in this process. Keep only the review identities.
-  const processState = globalThis as typeof globalThis & { __herdrPlannotatorReviews_v1?: Map<string, { url: string; startedAt: number }> };
+  const processState = globalThis as typeof globalThis & { __herdrPlannotatorReviews_v1?: Map<string, { url: string; startedAt: number; generation?: string }> };
   const reviews = processState.__herdrPlannotatorReviews_v1 ??= new Map();
   const pendingReviews = createPendingReviews(pi.events, { reviews });
   let context: ExtensionContext | undefined;
@@ -126,7 +126,10 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (_event, ctx) => { await stop(); await start(ctx); });
 
-  pi.events.on("plannotator:session-opened", event => router?.opened(requests.name(event)));
+  pi.events.on("plannotator:session-opened", event => {
+    const generation = pendingReviews.generation(event);
+    router?.opened({ ...requests.name(event), ...(generation && { generation }) });
+  });
   pi.events.on("plannotator:session-closed", event => { void router?.closed(event).catch(report); });
   const stop = async () => {
     try { await router?.shutdown(); } catch (error) { report(error); }

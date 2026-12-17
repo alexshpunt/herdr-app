@@ -34,6 +34,19 @@ export function createReviewRegistry({ publish, inspect, report = console.error,
         timer.unref();
     }
     return {
+        // Attribution is not authority: the caller also verifies the pending
+        // opening synchronously before and after the network identity probe.
+        resolve: async (generation, isCurrent) => {
+            const matches = () => [...reviews.values()].filter(entry => entry.review.generation === generation);
+            const found = matches();
+            if (stopped || typeof generation !== 'string' || found.length !== 1 || !isCurrent(found[0].review)) return;
+            const entry = found[0];
+            let alive;
+            try { alive = await inspect(entry.review.url, entry.identity); } catch { return; }
+            const after = matches();
+            if (alive !== true || stopped || after.length !== 1 || after[0] !== entry || !isCurrent(entry.review)) return;
+            return entry.review;
+        },
         start: () => serialize(async () => {
             try { await flush(); } finally { schedule(); }
         }), // Remove a stale label left by a previous process.
