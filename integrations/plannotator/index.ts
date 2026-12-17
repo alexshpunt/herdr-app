@@ -128,15 +128,19 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
 
   // Only the orchestration guard may ask about an already captured opening.
   // The pending opening and producer must remain current across the nonce probe.
-  pi.events.on("herdr:resolve-pane-review", (request: { session: string, generation: string, provide: (result: Promise<unknown>) => void }) => {
+  pi.events.on("herdr:resolve-pane-review", (event: unknown) => {
+    if (!event || typeof event !== "object") return;
+    const request = event as { session?: unknown, generation?: unknown, provide?: unknown };
+    if (typeof request.session !== "string" || typeof request.generation !== "string" || typeof request.provide !== "function") return;
+    const { session, generation, provide } = request as { session: string, generation: string, provide: (result: Promise<unknown>) => void };
     const source = producer;
     const sourceContext = context;
-    if (!source || !sourceContext || sourceContext.sessionManager.getSessionId() !== request.session) return;
+    if (!source || !sourceContext || sourceContext.sessionManager.getSessionId() !== session) return;
     const isCurrent = (review: { session: string, id: string, url: string }) =>
-      producer === source && context === sourceContext && sourceContext.sessionManager.getSessionId() === request.session &&
-      pendingReviews.generation({ piSessionId: review.session, id: review.id, url: review.url }) === request.generation;
-    request.provide(source.resolve(request.generation, isCurrent).then(review => review && ({
-      review, current: () => source.current(request.generation, review, isCurrent),
+      producer === source && context === sourceContext && sourceContext.sessionManager.getSessionId() === session &&
+      pendingReviews.generation({ piSessionId: review.session, id: review.id, url: review.url }) === generation;
+    provide(source.resolve(generation, isCurrent).then(review => review && ({
+      review, current: () => source.current(generation, review, isCurrent),
     })));
   });
 

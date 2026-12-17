@@ -74,7 +74,11 @@ fn switch_review_owned(record: &Value, session: &str, generation: &str) -> Optio
                 .as_u64()
                 .is_some_and(|count| count <= 9_007_199_254_740_991))
         || !matches!(row["waitsFor"].as_str(), Some("feedback" | "approve"))
-        || chrono::DateTime::parse_from_rfc3339(row["createdAt"].as_str()?).is_err()
+        || time::OffsetDateTime::parse(
+            row["createdAt"].as_str()?,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .is_err()
         || !matches!(parsed.scheme(), "http" | "https")
         || parsed.host().is_none()
         || !parsed.username().is_empty()
