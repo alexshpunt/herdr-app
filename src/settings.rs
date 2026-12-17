@@ -30,11 +30,14 @@ struct Palette {
     /// working, blocked, done: the presets pick their own; theme files take
     /// them from ansi (yellow, red, blue). Idle is grey: it needs nobody.
     status: Option<[u32; 3]>,
+    /// A preset's hand-tuned UI text color; file themes use derived colors or overrides.
+    muted: Option<u32>,
 }
 
 const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xf0705f, 0x76a8ff]);
 
 const GRAPHITE: Palette = Palette {
+    muted: Some(0x999a9c),
     background: 0x17191d,
     foreground: 0xd2d4d9,
     selection: 0x394454,
@@ -46,6 +49,7 @@ const GRAPHITE: Palette = Palette {
     ],
 };
 const INK: Palette = Palette {
+    muted: None,
     background: 0x111720,
     foreground: 0xcdd6e4,
     selection: 0x344861,
@@ -57,6 +61,7 @@ const INK: Palette = Palette {
     ],
 };
 const MOSS: Palette = Palette {
+    muted: Some(0x9a9c9c),
     background: 0x151c19,
     foreground: 0xcdd7ce,
     selection: 0x354a40,
@@ -71,6 +76,7 @@ const MOSS: Palette = Palette {
 /// Light: white paper, dark ink. Every ANSI color stays readable on white
 /// (bright white is ink, not white: programs write it as "strong" text).
 const PAPER: Palette = Palette {
+    muted: Some(0x636365),
     background: 0xffffff,
     foreground: 0x25272c,
     selection: 0xcfdcf5,
@@ -130,6 +136,48 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
   "selection": "#323844",
   "cursor": "#abb2bf",
   "ansi": [
+    "#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+    "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
+  ]
+}
+"##),
+    ("win98", r##"{
+  "background": "#ffffff",
+  "foreground": "#c0c0c0",
+  "selection": "#000080",
+  "cursor": "#c0c0c0",
+  "ansi": [
+    "#555555", "#aa0000", "#00aa00", "#aa5500", "#0000bb", "#aa00aa", "#00aaaa", "#aaaaaa",
+    "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff"
+  ],
+  "colors": {
+    "background": "#000000",
+    "foreground": "#000000",
+    "surface": "#c0c0c0",
+    "popover": "#c0c0c0",
+    "raised": "#dfdfdf",
+    "hover": "#dfdfdf",
+    "border": "#808080",
+    "input": "#ffffff",
+    "muted": "#404040",
+    "dim": "#808080",
+    "accent": "#000080",
+    "accent_foreground": "#ffffff",
+    "ring": "#000000",
+    "working": "#808000",
+    "blocked": "#ff0000",
+    "done": "#0000ff",
+    "idle": "#808080",
+    "unknown": "#808080"
+  }
+}
+"##),
+    ("atom-one-dark", r##"{
+  "background": "#21252b",
+  "foreground": "#abb2bf",
+  "selection": "#323844",
+  "cursor": "#abb2bf",
+  "ansi": [
     "#21252b", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
     "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
   ]
@@ -175,8 +223,14 @@ pub fn install_themes() {
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
-    let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    let is_previous = std::fs::read_to_string(path)
+        .ok()
+        .is_some_and(|content| {
+            PREVIOUS_THEMES.iter().any(|(n, previous)| {
+                *n == name && (*previous == content || previous.replace('\n', "\r\n") == content)
+            })
+        });
+    if !path.exists() || is_previous {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }
@@ -209,6 +263,7 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
     let p = Palette {
+        muted: None,
         background: c("background", &f.background)?,
         foreground: c("foreground", &f.foreground)?,
         selection: c("selection", &f.selection)?,
@@ -221,20 +276,51 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
 
 #[test]
 fn shipped_theme_upgrades_preserve_personal_edits() {
+    use sha2::{Digest, Sha256};
+
     let root = std::env::temp_dir().join(format!("herdr-theme-upgrades-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    for (name, previous) in PREVIOUS_THEMES {
+    for (index, (name, previous)) in PREVIOUS_THEMES.iter().enumerate() {
         let path = root.join(format!("{name}.json"));
         let current = THEMES.iter().find(|(n, _)| n == name).unwrap().1;
+        assert!(previous.contains('\n') && !previous.contains('\r'));
+        let windows_previous = previous.replace('\n', "\r\n");
+        // These are the bytes embedded in the previous Windows build.
+        if index < 2 {
+            let expected = match *name {
+                "atom-one-dark" => "649a9531994492779ee14e1e40a9e709bd1337c1de27530425dbdc197762f380",
+                "win98" => "e275f57bafce5bbba1724d566a753758926bf355f62bba366f59ef4d2ecf9d77",
+                _ => unreachable!(),
+            };
+            assert_eq!(format!("{:x}", Sha256::digest(windows_previous.as_bytes())), expected);
+        }
+
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        std::fs::write(&path, previous).unwrap();
-        install_theme(&path, name, current);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
-        std::fs::write(&path, &edited).unwrap();
-        install_theme(&path, name, current);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        for stock in [*previous, windows_previous.as_str()] {
+            std::fs::write(&path, stock).unwrap();
+            install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), current, "{name}: stock upgrade");
+        }
+
+        let other = PREVIOUS_THEMES.iter().find(|(n, _)| n != name).unwrap().1;
+        let current_lf = current.replace("\r\n", "\n");
+        let edits = [
+            previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef"),
+            windows_previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef"),
+            previous.replacen("  ", "   ", 1),
+            previous.strip_suffix('\n').unwrap().to_owned(),
+            previous.replacen('\n', "\r\n", 1),
+            previous.replacen('\n', "\r", 1),
+            other.to_owned(),
+            current_lf.clone(),
+            current_lf.replace('\n', "\r\n"),
+        ];
+        for edited in edits {
+            std::fs::write(&path, &edited).unwrap();
+            install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), edited, "{name}: preserve non-stock bytes");
+        }
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::remove_dir(root).unwrap();
@@ -342,7 +428,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("selected", selected),
         ("border", border),
         ("input", input),
-        ("muted", hex(mix(bg, fg, if light { 0.66 } else { 0.6 }))),
+        ("muted", hex(p.muted.unwrap_or_else(|| mix(bg, fg, if light { 0.66 } else { 0.6 })))),
         ("dim", hex(mix(bg, fg, if light { 0.56 } else { 0.38 }))),
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
@@ -1184,6 +1270,9 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 
 /// Terminals' font unless a layout or settings.json picks another.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
+
+#[cfg(test)]
+mod contrast_tests;
 
 #[cfg(test)]
 mod tests {
