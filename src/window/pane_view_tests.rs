@@ -461,6 +461,25 @@ export default class Probe extends View {
 }
 
 #[test]
+fn switch_review_unknown_reference_does_not_open_a_peek() {
+    in_own_process("switch_review_unknown_reference");
+}
+
+#[gpui::test]
+fn switch_review_unknown_reference(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("switch_review_unknown_reference") { return; }
+    let (view, cx) = open_window(cx, "review", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    view.update_in(cx, |this, window, cx| {
+        let result = this.run_as("pane.open_switch_review", json!({"ref":"11111111-1111-4111-8111-111111111111"}), false, window, cx);
+        assert!(result.get("error").is_some());
+        assert!(this.overlays.iter().all(|overlay| overlay.mod_peek.is_none()));
+    });
+}
+
+#[test]
 fn mod_peek_keeps_its_instance_and_rejects_invalid_replacements() {
     in_own_process("mod_peek_request");
 }

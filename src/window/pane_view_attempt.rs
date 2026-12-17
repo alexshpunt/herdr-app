@@ -277,6 +277,24 @@ mod diagnostic_tests {
             Some(row.clone())
         );
         assert!(switch_review_owned(&record(vec![row.clone()]), "other", token).is_none());
+        let mut duplicate_id = row.clone();
+        duplicate_id["generation"] = json!("22222222-2222-4222-8222-222222222222");
+        assert!(
+            switch_review_owned(&record(vec![row.clone(), duplicate_id]), "s", token).is_none()
+        );
+        for (field, invalid) in [
+            ("createdAt", json!("not-a-date")),
+            ("waitsFor", json!("unknown")),
+            ("url", json!("file:///tmp/other")),
+            ("fileCount", json!(-1)),
+        ] {
+            let mut malformed = row.clone();
+            malformed[field] = invalid;
+            assert!(
+                switch_review_owned(&record(vec![malformed]), "s", token).is_none(),
+                "{field}"
+            );
+        }
         assert!(switch_review_owned(&record(vec![row.clone(), row]), "s", token).is_none());
     }
 
