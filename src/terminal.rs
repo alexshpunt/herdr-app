@@ -3959,8 +3959,9 @@ impl Render for TerminalView {
                             )
                         })
                         .child(
-                            div()
-                                .id(SharedString::from(format!("find-next-{address}")))
+                            crate::ui_scale::icon_button(SharedString::from(format!("find-next-{address}")))
+                                .hit_target_scale(1.0)
+                                .focusable(false)
                                 .debug_selector(|| "find-up".to_owned())
                                 .flex_none()
                                 .ml_1()
@@ -3979,8 +3980,9 @@ impl Render for TerminalView {
                                 .child("↑"),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!("find-prev-{address}")))
+                            crate::ui_scale::icon_button(SharedString::from(format!("find-prev-{address}")))
+                                .hit_target_scale(1.0)
+                                .focusable(false)
                                 .debug_selector(|| "find-down".to_owned())
                                 .flex_none()
                                 .ml_1()
@@ -3999,8 +4001,10 @@ impl Render for TerminalView {
                                 .child("↓"),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!("find-close-{address}")))
+                            crate::ui_scale::icon_button(SharedString::from(format!("find-close-{address}")))
+                                .hit_target_scale(1.0)
+                                .focusable(false)
+                                .debug_selector(|| "find-close".to_owned())
                                 .flex_none()
                                 .ml_1()
                                 .w(px(26.0))
@@ -5007,6 +5011,12 @@ mod tests {
     fn find_bar_chevrons_step_older_up_and_newer_down(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
+        let saved = crate::settings::get();
+        let mut settings = (*saved).clone();
+        settings.zoom = 1.0;
+        crate::settings::set(settings.clone());
+        crate::ui_scale::publish_typography(&settings);
+
         struct Root(Entity<super::TerminalView>);
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -5031,6 +5041,24 @@ mod tests {
         cx.simulate_keystrokes("a l p h a");
         cx.run_until_parked();
 
+        // These are the existing visual boxes, not the enlarged pointer targets.
+        let up = cx.debug_bounds("find-up").expect("find-up is laid out");
+        let down = cx.debug_bounds("find-down").expect("find-down is laid out");
+        let close = cx.debug_bounds("find-close").expect("find-close is laid out");
+        for bounds in [up, down, close] {
+            assert_eq!(bounds.size, size(px(26.0), px(26.0)));
+        }
+        assert_eq!(down.left() - up.right(), px(4.0));
+        assert_eq!(close.left() - down.right(), px(4.0));
+        settings.zoom = 3.0;
+        crate::settings::set(settings);
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        for (selector, before) in [("find-up", up), ("find-down", down), ("find-close", close)] {
+            let after = cx.debug_bounds(selector).expect("control remains laid out");
+            assert_eq!(after, before, "zoom must not change this fixed-size toolbar control");
+        }
+
         let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is laid out")).center();
             cx.simulate_mouse_move(at, None, Modifiers::default());
@@ -5054,6 +5082,8 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+        crate::settings::set((*saved).clone());
+        crate::ui_scale::publish_typography(&saved);
     }
 
     #[gpui::test]

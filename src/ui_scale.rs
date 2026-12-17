@@ -17,6 +17,11 @@ thread_local! {
     static APPLIED: RefCell<Option<Applied>> = const { RefCell::new(None) };
 }
 
+/// An icon-only native control uses the current chrome zoom for its hit target.
+pub(crate) fn icon_button(id: impl Into<gpui::ElementId>) -> gpui_base::IconButton {
+    gpui_base::IconButton::new(id).hit_target_scale(settings::zoom())
+}
+
 /// The current roles for native paint, measurement and the mod bridge.
 pub(crate) fn typography() -> Rc<Typography> {
     APPLIED.with(|slot| {

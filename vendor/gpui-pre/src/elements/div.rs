@@ -119,6 +119,14 @@ impl Interactivity {
         }
     }
 
+    /// Set a minimum pointer target centered on this element's layout bounds.
+    /// Ancestor content masks still clip the target. Layout and paint are unchanged.
+    ///
+    /// HERDR: supports small visual controls with accessible pointer targets.
+    pub fn set_minimum_hit_size(&mut self, size: Size<Pixels>) {
+        self.minimum_hit_size = Some(size);
+    }
+
     /// Bind the given callback to the mouse down event for the given mouse button, during the bubble phase.
     /// The imperative API equivalent of [`InteractiveElement::on_mouse_down`].
     ///
@@ -2253,6 +2261,8 @@ pub struct Interactivity {
     /// Whether the element was hovered. This will only be present after paint if an hitbox
     /// was created for the interactive element.
     pub hovered: Option<bool>,
+    // HERDR: expand only the interaction target, not the element's layout.
+    pub(crate) minimum_hit_size: Option<Size<Pixels>>,
     pub(crate) tooltip_id: Option<TooltipId>,
     pub(crate) content_size: Size<Pixels>,
     pub(crate) key_context: Option<KeyContext>,
@@ -2513,15 +2523,24 @@ impl Interactivity {
                 }
 
                 window.with_text_style(style.text_style().cloned(), |window| {
+                    // HERDR: an element's own overflow clips its contents, not its
+                    // pointer target. Ancestor masks still apply.
+                    let hitbox = if self.should_insert_hitbox(&style, window, cx) {
+                        let hit_bounds = if let Some(minimum) = self.minimum_hit_size {
+                            Bounds::centered_at(bounds.center(), size(
+                                bounds.size.width.max(minimum.width),
+                                bounds.size.height.max(minimum.height),
+                            ))
+                        } else {
+                            bounds
+                        };
+                        Some(window.insert_hitbox(hit_bounds, self.hitbox_behavior))
+                    } else {
+                        None
+                    };
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-                            } else {
-                                None
-                            };
-
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let result = window.with_element_opacity(style.opacity, |window| {

@@ -149,6 +149,7 @@ impl AppWindow {
                 let name = Model::tab_name(space, tab);
                 let (tab_id, close_id, menu_id, space_id) = (tab.id.clone(), tab.id.clone(), tab.id.clone(), space.id.clone());
                 div().id(SharedString::from(format!("editor-tab-{tab_id}")))
+                    .debug_selector({ let id = tab.id.clone(); move || format!("editor-tab-{id}") })
                     .relative().flex_none().flex().items_center().gap(crate::ui_scale::length(6.)).px(crate::ui_scale::length(8.)).h(crate::ui_scale::length(27.))
                     .rounded(crate::ui_scale::length(5.)).type_role("chrome.tab")
                     .text_color(if selected { c("foreground") } else { c("muted") })
@@ -168,13 +169,13 @@ impl AppWindow {
                     .child(div().max_w(crate::ui_scale::length(156.)).truncate().child(name))
                     .when(selected, |d| {
                         let id = tab.id.clone();
-                        d.child(div().id("close").cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
+                        d.child(crate::ui_scale::icon_button("close").focusable(false).debug_selector({ let id = id.clone(); move || format!("editor-tab-close-{id}") }).cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, w, cx| this.run_key("tab.close", json!({"id":id}), w, cx)))
                             .child("×"))
                     })
             })))
-            .child(div().id(SharedString::from(format!("new-tab-{group}")))
+            .child(crate::ui_scale::icon_button(SharedString::from(format!("new-tab-{group}"))).focusable(false)
                 .flex_none().px(crate::ui_scale::length(6.)).cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, w, cx| this.run_key("tab.new", target.clone(), w, cx)))
