@@ -102,6 +102,13 @@ impl Loading {
         !matches!(self.stage, Stage::Committed(_) | Stage::Settled)
     }
 }
+fn loading_message(stage: &Stage, elapsed: Duration) -> String {
+    if matches!(stage, Stage::Cancelling(_)) {
+        "Opening TUI when Pi finishes starting…".into()
+    } else {
+        format!("Loading… {} s", elapsed.as_secs())
+    }
+}
 
 fn descriptor_session(record: &Value) -> Option<String> {
     let label = record["labels"]["herdr.rpc.startup"].as_str()?;
@@ -613,7 +620,7 @@ impl AppWindow {
                         div()
                             .type_role("settings.label")
                             .text_color(c("muted"))
-                            .child(format!("Loading… {} s", state.since.elapsed().as_secs())),
+                            .child(loading_message(&state.stage, state.since.elapsed())),
                     )
                     .child(button)
                     .when(matches!(state.stage, Stage::Unknown(_)), |d| {
@@ -632,6 +639,20 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reservation_immediately_reports_cooperative_wait() {
+        let target = startup::test_target("t1", "12345678-1234-4234-8234-123456789abc");
+        let elapsed = Duration::from_secs(12);
+        assert_eq!(loading_message(&Stage::Waiting, elapsed), "Loading… 12 s");
+        assert_eq!(
+            loading_message(&Stage::Cancelling(target.clone()), elapsed),
+            "Opening TUI when Pi finishes starting…"
+        );
+        assert_eq!(
+            loading_message(&Stage::Unknown(target), elapsed),
+            "Loading… 12 s"
+        );
+    }
 
     #[test]
     fn cold_fallback_needs_fresh_root_pi_and_no_active_handoff() {
