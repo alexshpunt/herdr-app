@@ -37,7 +37,7 @@ function Get-HomeShared {
 }
 
 function Settings-Value {
-    $value = (Read-FixtureShared).'sidebar.color-settings'
+    $value = (Read-FixtureSharedValue 'sidebar.color-settings')
     if (!$value) { return @{highlight='both'; generated=$true} }
     @{highlight=$(if ($value.highlight) { $value.highlight } else { 'both' }); generated=$(if ($null -eq $value.generated) { $true } else { [bool]$value.generated })}
 }
