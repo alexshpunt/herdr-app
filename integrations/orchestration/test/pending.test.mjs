@@ -39,6 +39,18 @@ test('unattributed, duplicate and malformed blockers never produce a partial cau
   assert.deepEqual(paneHandoffSnapshot(workEvents({ ...review(reviewToken), endedAt: 1 }, { ...review(reviewToken), paneHandoff: 'restore-from-session' })), { code: undefined, causes: [] });
 });
 
+test('causal metadata never adds review capabilities or question content to the pending timeline', () => {
+  const events = { emit(_name, request) {
+    request.add({ ...review(reviewToken), summary: 'Review', state: 'open', wakes: true, startedAt: 1 });
+    request.add({ kind: 'question', summary: 'Question', state: 'awaiting answer', wakes: true, startedAt: 2,
+      prompt: 'private question', paneHandoffCause: { type: 'question', token: 'private token' } });
+  } };
+  const timeline = JSON.stringify(collectPending(events));
+  assert.equal(timeline.includes(reviewToken), false);
+  assert.equal(timeline.includes('private question'), false);
+  assert.equal(timeline.includes('private token'), false);
+});
+
 test('cause collection keeps the existing blocker precedence in either publication order', () => {
   const attributed = review(reviewToken);
   const shellStarting = { kind: 'shell', state: 'starting' };
