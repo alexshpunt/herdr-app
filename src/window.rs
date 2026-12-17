@@ -13301,7 +13301,7 @@ export default class Stereo extends View {
         use gpui::{Modifiers, MouseButton, point, px};
         if !running_alone("native_tab_close_targets") { return; }
         let saved = crate::settings::get();
-        let (view, cx) = open_window(cx, "unused", "", json!({
+        let (view, cx) = open_window(cx, "unused", "", serde_json::json!({
             "id": "area", "type": "block", "content": { "tab": "active", "pane": {"gap": 8} }
         }));
         cx.update(|window, cx| view.update(cx, |this, cx| {
