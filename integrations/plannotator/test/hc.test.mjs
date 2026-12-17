@@ -24,6 +24,9 @@ test('the active managed GUI v2 Pi owns its review snapshot', { skip: process.pl
     for (const labels of [
       { 'herdr.rpc.transition': 'Returning to Pi…' },
       { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': '{' },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': false },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify({ ...route, pid: pid + 1 }) },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify({ ...route, owner: parent + 1, pid: parent + 1 }) },
       { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify(route) },
       { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify({ ...route, pid: pid + 1, session: 'other' }) },
     ]) assert.equal(reviewOwnership({ ...record, labels }, pid, { session, managed: true, routeSeen: false }), 'lost');

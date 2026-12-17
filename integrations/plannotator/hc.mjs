@@ -31,13 +31,14 @@ export function reviewOwnership(terminal, pid, { session, managed, routeSeen }) 
     if (!managed || routeSeen || !ownsTerminal(terminal, pid, { session, managed, startup: true })) return 'lost';
     const transition = terminal.labels?.['herdr.rpc.transition'];
     const raw = terminal.labels?.['herdr.rpc'];
-    if (!raw && (!transition || transition === 'Opening GUI v2…')) return 'pending';
+    if ((raw === undefined || raw === '') && (transition === undefined || transition === '' || transition === 'Opening GUI v2…')) return 'pending';
     // Cold recovery leaves the previous route in place while the new child starts.
-    if (transition === 'Opening GUI v2…' && raw) {
+    if (transition === 'Opening GUI v2…' && typeof raw === 'string' && raw !== '') {
         try {
             const route = JSON.parse(raw);
-            if (route?.version === 1 && Number.isSafeInteger(route.owner) && route.owner > 0 && Number.isSafeInteger(route.pid)
-                && route.pid > 0 && route.pid !== pid && route.session === session
+            if (route?.version === 1 && Number.isSafeInteger(route.owner) && route.owner > 0 && route.owner !== terminal.pid
+                && Number.isSafeInteger(route.pid) && route.pid > 0 && route.pid !== route.owner
+                && route.pid !== pid && route.session === session
                 && typeof route.socket === 'string' && /^\/tmp\/pi-rpc-preview-[a-zA-Z0-9]{6}\/s$/.test(route.socket)) return 'pending';
         } catch { /* A malformed route is not evidence of cold recovery. */ }
     }
