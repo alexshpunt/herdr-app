@@ -28,8 +28,19 @@ export function ownsTerminal(terminal, pid, options = {}) {
 /** Distinguish initial route setup from loss of ownership after publication. */
 export function reviewOwnership(terminal, pid, { session, managed, routeSeen }) {
     if (ownsTerminal(terminal, pid, { session, managed })) return 'owned';
-    if (managed && !routeSeen && ownsTerminal(terminal, pid, { session, managed, startup: true })
-        && !terminal.labels?.['herdr.rpc.transition'] && !terminal.labels?.['herdr.rpc']) return 'pending';
+    if (!managed || routeSeen || !ownsTerminal(terminal, pid, { session, managed, startup: true })) return 'lost';
+    const transition = terminal.labels?.['herdr.rpc.transition'];
+    const raw = terminal.labels?.['herdr.rpc'];
+    if (!raw && (!transition || transition === 'Opening GUI v2…')) return 'pending';
+    // Cold recovery leaves the previous route in place while the new child starts.
+    if (transition === 'Opening GUI v2…' && raw) {
+        try {
+            const route = JSON.parse(raw);
+            if (route?.version === 1 && Number.isSafeInteger(route.owner) && route.owner > 0 && Number.isSafeInteger(route.pid)
+                && route.pid > 0 && route.pid !== pid && route.session === session
+                && typeof route.socket === 'string' && /^\/tmp\/pi-rpc-preview-[a-zA-Z0-9]{6}\/s$/.test(route.socket)) return 'pending';
+        } catch { /* A malformed route is not evidence of cold recovery. */ }
+    }
     return 'lost';
 }
 

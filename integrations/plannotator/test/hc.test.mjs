@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ownsTerminal, resolveHc } from '../hc.mjs';
+import { ownsTerminal, resolveHc, reviewOwnership } from '../hc.mjs';
 
 test('the active managed GUI v2 Pi owns its review snapshot', { skip: process.platform !== 'linux' }, () => {
   const pid = process.pid, parent = process.ppid, session = 'session';
@@ -18,6 +18,16 @@ test('the active managed GUI v2 Pi owns its review snapshot', { skip: process.pl
     const startup = { ...record, labels: {} };
     assert.equal(ownsTerminal(startup, pid, { session, managed: true, startup: true }), true);
     assert.equal(check(startup), false); // Do not write until the broker publishes its route.
+    const opening = { ...record, labels: { 'herdr.rpc.transition': 'Opening GUI v2…' } };
+    assert.equal(reviewOwnership(opening, pid, { session, managed: true, routeSeen: false }), 'pending');
+    assert.equal(reviewOwnership({ ...opening, labels: { ...opening.labels, 'herdr.rpc': JSON.stringify({ ...route, owner: parent + 1, pid: pid + 1 }) } }, pid, { session, managed: true, routeSeen: false }), 'pending');
+    for (const labels of [
+      { 'herdr.rpc.transition': 'Returning to Pi…' },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': '{' },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify(route) },
+      { 'herdr.rpc.transition': 'Opening GUI v2…', 'herdr.rpc': JSON.stringify({ ...route, pid: pid + 1, session: 'other' }) },
+    ]) assert.equal(reviewOwnership({ ...record, labels }, pid, { session, managed: true, routeSeen: false }), 'lost');
+    assert.equal(reviewOwnership(opening, pid, { session, managed: true, routeSeen: true }), 'lost');
     for (const fields of [
       { state: 'finished' }, { keep: false }, { address: 'other' }, { pid: parent + 1 },
     ]) assert.equal(check({ ...record, ...fields }), false);

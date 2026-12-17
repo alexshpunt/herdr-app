@@ -80,6 +80,7 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
     const session = ctx.sessionManager.getSessionId();
     const { ownsTerminal, reviewOwnership, resolveHc } = await importFresh(new URL(`./hc.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./hc.mjs");
     const { createReviewProducer } = await importFresh(new URL(`./producer.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./producer.mjs");
+    const { createReviewRegistry } = await importFresh(new URL(`./reviews.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./reviews.mjs");
     const { readReviewMetadata, checkReviewAlive } = await importFresh(new URL(`./review-metadata.mjs?load=${randomUUID()}`, import.meta.url).href) as typeof import("./review-metadata.mjs");
     const terminal = process.env.HC_TERMINAL_ID;
     const hc = resolveHc();
@@ -103,7 +104,7 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
       const result = await pi.exec(hc, ["label", terminal, `herdr.plannotator.reviews=${value}`], { timeout: 3000 });
       if (result.code !== 0) throw new Error(result.stderr.trim() || "hc label failed");
     };
-    producer = createReviewProducer({ session, enabled, publish: publishReviews, metadata: readReviewMetadata, alive: checkReviewAlive, report });
+    producer = createReviewProducer({ session, enabled, publish: publishReviews, metadata: readReviewMetadata, alive: checkReviewAlive, report, registryFactory: createReviewRegistry });
     try { await producer.start(); } catch (error) { report(error); }
     router = createReviewRouter(session, { open: producer.open, close: producer.close, standalone: producer.standalone });
     ipc = await startBrowserIpc(session, router, report, runCommand);

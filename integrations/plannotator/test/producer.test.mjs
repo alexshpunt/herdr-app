@@ -12,8 +12,10 @@ test('managed producer publishes and removes reviews only while its route owns t
   process.env.HC_TERMINAL_ID = 't1'; process.env.PI_HERDR_RPC_OWNER = String(parent);
   const pi = { version: 1, pid, session, rpcOwner: parent, inspect: 1 };
   const route = { version: 1, pid, session, owner: parent, socket: '/tmp/pi-rpc-preview-aBc012/s' };
-  let record = { address: 't1', state: 'live', keep: true, pid: parent, labels: {} };
+  let record = { address: 't1', state: 'live', keep: true, pid: parent, labels: { 'herdr.rpc.transition': 'Opening GUI v2…' } };
   const snapshots = [], errors = [];
+  let published;
+  const ready = new Promise(resolve => { published = resolve; });
   let routeSeen = false;
   const producer = createReviewProducer({ session,
     enabled: ownsTerminal(record, pid, { session, managed: true, startup: true }),
@@ -23,6 +25,7 @@ test('managed producer publishes and removes reviews only while its route owns t
       if (ownership !== 'owned') throw new Error('not owner');
       routeSeen = true;
       snapshots.push(value);
+      if (value.some(review => review.id === 'one')) published();
     }, metadata: async () => ({ title: 'plan.md', fileCount: 1, waitsFor: 'approval' }),
     alive: async () => true, report: error => errors.push(error),
   });
@@ -33,7 +36,7 @@ test('managed producer publishes and removes reviews only while its route owns t
     assert.deepEqual(snapshots, []);
     assert.deepEqual(errors, []);
     record.labels = { 'herdr.view': 'gui-v2', 'herdr.pi': JSON.stringify(pi), 'herdr.rpc': JSON.stringify(route) };
-    await new Promise(resolve => setTimeout(resolve, 350));
+    await Promise.race([ready, new Promise((_, reject) => setTimeout(() => reject(new Error('deferred snapshot was not published')), 2000))]);
     assert.equal(snapshots.at(-1)[0].id, 'one');
     assert.deepEqual(errors, []);
     await producer.close(receipt);
