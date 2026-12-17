@@ -16,6 +16,7 @@ mod app_tabs;
 mod pane_size;
 mod rpc_recovery;
 mod pane_view_attempt;
+mod startup_loading;
 mod side_panel;
 mod titlebar;
 
@@ -640,6 +641,7 @@ pub struct AppWindow {
     rpc_overlay: Option<rpc_recovery::Overlay>,
     rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
+    startup_loading: HashMap<String, startup_loading::Loading>,
     pane_view_recent_returns: HashMap<String, pane_view_attempt::RecentReturn>,
     pane_view_capability_waits: HashMap<String, pane_view_attempt::CapabilityWait>,
     pane_view_intents: HashMap<String, pane_view_attempt::QueuedView>,
@@ -831,6 +833,7 @@ impl AppWindow {
             rpc_overlay: None,
             rpc_ready_probe: None,
             pane_view_attempts: HashMap::new(),
+            startup_loading: HashMap::new(),
             pane_view_recent_returns: HashMap::new(),
             pane_view_capability_waits: HashMap::new(),
             pane_view_intents: HashMap::new(),
@@ -2108,6 +2111,7 @@ impl AppWindow {
             self.remove_overlay(TERMINAL_PEEK, window, cx);
             return;
         }
+        self.sync_startup_loading(window, cx);
         let (mut terms, mods_visible) = self.visible();
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
@@ -2198,7 +2202,7 @@ impl AppWindow {
             }
         }
         self.sync_rpc_probe(window, cx);
-        self.prune_rpc_recovery(window, cx);
+        self.prune_rpc_recovery_inner(window, cx, false);
         self.sync_peek_focus(window, cx);
         // After the copies start: a pane view's mod gets its `"prepare"` in the same pass
         // that starts it (on the first show of its pane there is no copy before).
@@ -2261,7 +2265,7 @@ impl AppWindow {
             if no_dialog {
                 focused.as_ref().and_then(|p| self.pane_focus(p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
                 // An app's pane focused (`app.open`) gives it the keyboard (`focus` from `nextCommand()`).
-                if let Some(pane) = focused.as_ref() {
+                if let Some(pane) = focused.as_ref().filter(|pane| !self.startup_visible(pane)) {
                     let slot = if self.pane_view_mode(pane) != "tui" { Some(format!("{pane}#view")) } else if self.is_app_pane(pane) { Some(pane.clone()) } else { None };
                     if let Some(copy) = slot.as_ref().and_then(|s| self.copies.get(s)) {
                         mods::send_command_to(copy.id, "focus");
@@ -2269,7 +2273,7 @@ impl AppWindow {
                 }
             }
         } else if revealed {
-            if no_dialog && let Some(pane) = focused.as_ref().filter(|p| self.pane_view_mode(p) != "tui") {
+            if no_dialog && let Some(pane) = focused.as_ref().filter(|p| self.pane_view_mode(p) != "tui" && !self.startup_visible(p)) {
                 if let Some(copy) = self.copies.get(&format!("{pane}#view")) { mods::send_command_to(copy.id, "focus"); }
             } else {
                 self.refocus_pane(window, cx);
@@ -2335,6 +2339,10 @@ impl AppWindow {
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
             return;
         }
+        if dialog.is_none() && let Some(focus) = self.focused_pane.as_deref().and_then(|pane| self.startup_focus(pane)) {
+            focus.focus(window, cx);
+            return;
+        }
         // An explicit handoff ends the mod block's turn with the keyboard.
         if dialog.is_none() && window.focus_was_yielded() {
             self.focused_block = None;
@@ -2382,6 +2390,7 @@ impl AppWindow {
             let mut props = json!({ "pane": pane, "terminal": terminal, "view": "gui-v2",
                 "rpcSocket": route["socket"], "rpcOwner": route["owner"], "rpcSession": route["session"],
                 "rpcMachine": machine, "rpcViewResults": 3 });
+            if self.startup_owner(pane) { props["rpcStartupActionOwner"] = json!("app"); }
             if self.is_peek_pane(pane) {
                 props["overlay"] = json!(TERMINAL_PEEK);
             }
@@ -2680,7 +2689,8 @@ impl AppWindow {
     /// The keyboard target of a pane: its terminal's. A mod takes the keyboard
     /// on a click (the window holds it until then).
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        if self.pane_view_mode(pane) != "tui" { None } else { self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)) }
+        if let Some(focus) = self.startup_focus(pane) { Some(focus) }
+        else if self.pane_view_mode(pane) != "tui" { None } else { self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)) }
     }
 
     /// Whether a tab's pane is an app (`app.open`).
@@ -2837,6 +2847,7 @@ impl AppWindow {
                         "focused": focused, "zoomed": zoomed, "movable": false,
                         "view": self.pane_view_mode(&p.id), "views": self.pane_view_options(&p.id, cx),
                         "view_refusal": self.pane_view_refusal(&p.id), "pending_view": self.pending_pane_view(&p.id),
+                        "rpc_startup_loading": self.startup_visible(&p.id),
                     }));
                     if exit.is_some() { continue; }
                     let Some(status) = pane_agent_status(m.status(addr), self.live.get(addr)) else { continue };
@@ -2866,7 +2877,8 @@ impl AppWindow {
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.focused_agent(), "cwd": cwd,
                 "view": self.pane_view_mode(&pane), "views": self.pane_view_options(&pane, cx),
-                "view_refusal": self.pane_view_refusal(&pane), "pending_view": self.pending_pane_view(&pane) }))
+                "view_refusal": self.pane_view_refusal(&pane), "pending_view": self.pending_pane_view(&pane),
+                "rpc_startup_loading": self.startup_visible(&pane) }))
         });
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
@@ -6056,6 +6068,10 @@ impl AppWindow {
     }
 
     fn peek_terminal(&mut self, address: &str, ask_flow: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.startup_address_reserved(address) {
+            self.error_notice("Pi is switching", "Wait for the current startup switch to finish.", window, cx);
+            return;
+        }
         self.close_overlay(TERMINAL_PEEK, window, cx);
         // A reopened peek must not accept recovery from the previous mount.
         let pane = mods::new_overlay_id();
@@ -7821,6 +7837,13 @@ impl AppWindow {
 
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
+            Content::Terminal { .. } if self.startup_visible(&n.id) => {
+                let slot = format!("{}#view", n.id);
+                div().size_full().relative()
+                    .when(self.pane_view_mode(&n.id) == "gui-v2", |d| d.child(div().absolute().top_0().left_0().size_full().opacity(0.0).child(self.render_slot(&slot, cx))))
+                    .child(div().size_full().occlude().child(self.render_startup_loading(&n.id, cx)))
+                    .into_any_element()
+            },
             Content::Terminal { .. } if self.pane_view_mode(&n.id) != "tui" => {
                 let id = n.id.clone();
                 let slot = format!("{id}#view");

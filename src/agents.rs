@@ -3,6 +3,7 @@
 use crate::hc::Core;
 use base64::Engine as _;
 use serde_json::{json, Value};
+pub(crate) mod startup;
 
 pub fn placement(model: &crate::model::Model, address: &str) -> Option<Value> {
     model.spaces.iter().find_map(|space| space.tabs.iter().find_map(|tab| {
