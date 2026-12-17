@@ -29,9 +29,22 @@ use std::{cell::RefCell, rc::{Rc, Weak}, sync::{Arc, Mutex}};
 type State = Rc<RefCell<Browser>>;
 // Only the pane id crosses the native new-window callback's Send + Sync boundary.
 type LinkPane = Arc<Mutex<Option<String>>>;
+#[cfg(test)]
+thread_local! {
+    static TEST_SURFACES: RefCell<std::collections::HashMap<String, (bool, Vec<[i32; 4]>)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(test)]
+pub(crate) fn test_surface(url: &str) -> Option<(bool, Vec<[i32; 4]>)> {
+    TEST_SURFACES.with_borrow(|surfaces| surfaces.get(url).cloned())
+}
+#[cfg(test)]
+pub(crate) fn clear_test_surfaces() {
+    TEST_SURFACES.with_borrow_mut(|surfaces| surfaces.clear());
+}
 thread_local! {
     static VIEWS: RefCell<Vec<Weak<RefCell<Browser>>>> = const { RefCell::new(Vec::new()) };
-    /// What overlays cover this frame, collected by `cover()` during prepaint.
+    /// Topmost canvas regions painted over native views in this frame.
     static COVERS: RefCell<Vec<(WindowId, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -39,7 +52,7 @@ thread_local! {
 /// a menu, a dialog's backdrop. Native views leave that area to GPUI.
 pub fn cover() -> impl IntoElement {
     canvas(
-        |bounds, window, _| cover_bounds(bounds, window),
+        |bounds, window, _| window.insert_native_view_cover(bounds),
         |_, _, _, _| {},
     )
     .absolute()
@@ -135,6 +148,34 @@ fn create(state: &State, window: &mut Window, cx: &mut App) {
     if let Err(error) = browser.create(window, cx) { browser.error = Some(error.to_string()); }
 }
 
+#[cfg(any(windows, test))]
+fn windows_bounds(bounds: Bounds<Pixels>, scale: f32) -> wry::Rect {
+    let scale = f64::from(scale);
+    let x = f64::from(f32::from(bounds.origin.x)) * scale;
+    let y = f64::from(f32::from(bounds.origin.y)) * scale;
+    let width = f64::from(f32::from(bounds.size.width)) * scale;
+    let height = f64::from(f32::from(bounds.size.height)) * scale;
+    // Wry converts logical bounds using the HWND DPI, which may differ from GPUI's scale.
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(x, y).into(),
+        size: wry::dpi::PhysicalSize::new(width, height).into(),
+    }
+}
+#[cfg(test)]
+#[test]
+fn windows_browser_bounds_follow_gpui_scale_not_hwnd_dpi() {
+    let content = Bounds::new(gpui::point(gpui::px(192.), gpui::px(153.)), gpui::size(gpui::px(1200.), gpui::px(800.)));
+    let hwnd_scale = 1.5;
+    for gpui_scale in [1.0, 1.5] {
+        let published = windows_bounds(content, gpui_scale);
+        let position = published.position.to_physical::<i32>(hwnd_scale);
+        let size = published.size.to_physical::<i32>(hwnd_scale);
+        assert_eq!((position.x, position.y, size.width, size.height), (
+            (192. * gpui_scale) as i32, (153. * gpui_scale).round() as i32,
+            (1200. * gpui_scale) as i32, (800. * gpui_scale) as i32,
+        ));
+    }
+}
 impl Browser {
     fn builder<'a>(url: &str, context: &'a mut wry::WebContext, link_pane: LinkPane) -> wry::WebViewBuilder<'a> {
         wry::WebViewBuilder::new_with_web_context(context)
@@ -175,21 +216,26 @@ impl Browser {
 
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         self.hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal).id);
-        // GTK expects physical pixels. WebView2 and WKWebView use logical coordinates.
-        let x = f64::from(f32::from(bounds.origin.x));
-        let y = f64::from(f32::from(bounds.origin.y));
-        let width = f64::from(f32::from(bounds.size.width));
-        let height = f64::from(f32::from(bounds.size.height));
-        let rect = if cfg!(target_os = "linux") {
-            let scale = f64::from(window.scale_factor());
-            wry::Rect {
-                position: wry::dpi::PhysicalPosition::new(x * scale, y * scale).into(),
-                size: wry::dpi::PhysicalSize::new(width * scale, height * scale).into(),
-            }
-        } else {
-            wry::Rect {
-                position: wry::dpi::LogicalPosition::new(x, y).into(),
-                size: wry::dpi::LogicalSize::new(width, height).into(),
+        // Wry must not substitute the HWND DPI for GPUI's scale on Windows.
+        #[cfg(windows)]
+        let rect = windows_bounds(bounds, window.scale_factor());
+        #[cfg(not(windows))]
+        let rect = {
+            let x = f64::from(f32::from(bounds.origin.x));
+            let y = f64::from(f32::from(bounds.origin.y));
+            let width = f64::from(f32::from(bounds.size.width));
+            let height = f64::from(f32::from(bounds.size.height));
+            if cfg!(target_os = "linux") {
+                let scale = f64::from(window.scale_factor());
+                wry::Rect {
+                    position: wry::dpi::PhysicalPosition::new(x * scale, y * scale).into(),
+                    size: wry::dpi::PhysicalSize::new(width * scale, height * scale).into(),
+                }
+            } else {
+                wry::Rect {
+                    position: wry::dpi::LogicalPosition::new(x, y).into(),
+                    size: wry::dpi::LogicalSize::new(width, height).into(),
+                }
             }
         };
         // Creation may still be pending on Windows. Keep the latest requested
@@ -210,6 +256,9 @@ impl Browser {
         // Windows cuts overlays and the parts outside the pane's clip mask out
         // of the native view; elsewhere either hides it.
         let mut covers = covers.to_vec();
+        if let Some(id) = self.hitbox {
+            covers.extend(window.native_view_covers_after(id));
+        }
         if cfg!(windows) && let Some(hitbox) = hitbox.as_ref() {
             covers.extend(policy::outside_mask(&hitbox.bounds, &hitbox.content_mask.bounds, window.scale_factor()));
         }
@@ -240,6 +289,11 @@ impl Browser {
             }
         });
         let show = policy::should_show(hitbox.is_some(), unclipped, overlay) && self.error.is_none();
+        #[cfg(test)]
+        if self.url.starts_with("https://surface-test.invalid/") {
+            let holes = hitbox.map(|hitbox| policy::holes(&hitbox.bounds, covers, 1.)).unwrap_or_default();
+            TEST_SURFACES.with_borrow_mut(|surfaces| { surfaces.insert(self.url.clone(), (show, holes)); });
+        }
         if show && let Some(hitbox) = hitbox {
             // Clicking a child HWND need not focus its GPUI pane. Bind links to
             // the pane that is actually drawing this browser, even in a split.
@@ -473,6 +527,8 @@ impl ComponentMaterializer for BrowserElement {
         let argument = request.payload().downcast_ref::<ComponentArgument>().unwrap().clone();
         let state = request.with_state::<State, _>(&argument, Clone::clone)?;
         request.with_window_app(|window, cx| {
+            #[cfg(test)]
+            if state.borrow().url.starts_with("https://surface-test.invalid/") { return Ok(()); }
             create(&state, window, cx);
             Ok(())
         })?;
