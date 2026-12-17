@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, mock } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { herdrUi } from "./herdr-ui-fixture";
 import { modelChoices, currentModelLabel } from "../defaults/frame/settings/models.js";
@@ -114,6 +114,8 @@ function activeLayout(tree: Rendered, name: string) {
 
 let record = false;
 let platform = "linux";
+let herdEnabled = true;
+const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
 const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
@@ -146,35 +148,22 @@ const numericDefaults = {
 let sleepSeconds = 120;
 const sleepCalls: { on?: string; sleep_after?: number }[] = [];
 let unavailable: Record<string, unknown> = {};
-const values: Record<string, any> = {
-  ...herdrUi,
-  View: class {},
-  div: makeElement,
-  h_flex: makeElement,
-  v_flex: makeElement,
-  svg: makeElement,
-  Popup: { new: (_id: string, trigger: Rendered) => makeElement().child(trigger) },
-  Button: { new: (id: string) => record ? recordElement().id(id) : element },
-  Radio: { new: (id: string) => record ? recordElement().id(id) : element },
-  InputState: { new: () => new TestInput() },
-  Input: { new: (state: TestInput) => record ? recordElement(state) : element },
-  TextareaState: { new: () => new TestTextarea() },
-  Textarea: { new: (state: TestTextarea) => record ? recordElement(state) : element },
-  spaces: () => [],
-  machines: () => [],
-  Scrollbar: { vertical: makeElement },
-  ScrollHandle: { new: () => ({ scroll_to_item: (_index: number) => {} }) },
-  props: () => ({}),
-  theme: () => ({}),
-  settings: () => numericDefaults,
-  sleepSettings: async (options: { on?: string; sleep_after?: number }) => {
-    sleepCalls.push(options);
-    if (options.sleep_after !== undefined) sleepSeconds = options.sleep_after;
-    return { sleep_after: sleepSeconds };
-  },
+let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
+mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {} }));
+mock.module("gpui-base", () => ({
+  h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
+  Scrollbar: { new: makeElement, vertical: makeElement },
+  ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
+}));
+mock.module("herdr", () => ({
+  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
+  telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
+  closeOverlay: (id: string) => overlayChanges.push(["close", id]),
+  openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
+  nextCommand: () => new Promise(() => {}),
   window: () => ({ platform }),
   updates: () => ({ app: {}, core: { version: "0.1.22" } }),
-  hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
+  hc: async (args: string[]) => herdHc ? herdHc(args) : ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   exec: async () => {
     if (wslList instanceof Error) throw wslList;
     return wslList;
@@ -187,8 +176,75 @@ const values: Record<string, any> = {
   },
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
-  shared: () => shown.name,
-  appHome: () => "/home",
+  shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
+  home: () => "/home", appHome: () => "/home", setShared: () => {},
+  notify: (n: any) => { disk.toasts.push(n); },
+  readTextFile: async () => {
+    if (disk.readFail) throw new Error(disk.readFail);
+    return disk.raw;
+  },
+  writeTextFile: async (_path: string, text: string, expected: string | null) => {
+    disk.writes++;
+    if (disk.beforeWrite) await disk.beforeWrite();
+    if (disk.fail) throw new Error(disk.fail);
+    if (disk.race !== undefined) {
+      disk.raw = disk.race;
+      disk.race = undefined;
+    }
+    if (expected !== disk.raw) throw new Error("changed since read");
+    disk.raw = text;
+  },
+}));
+const values: Record<string, any> = {
+  ...herdrUi,
+  View: class {},
+  div: makeElement,
+  h_flex: makeElement,
+  v_flex: makeElement,
+  svg: makeElement,
+  image: makeElement,
+  Popup: { new: (_id: string, trigger: Rendered) => makeElement().child(trigger) },
+  Button: { new: (id: string) => record ? recordElement().id(id) : element },
+  Radio: { new: (id: string) => record ? recordElement().id(id) : element },
+  InputState: { new: () => new TestInput() },
+  Input: { new: (state: TestInput) => record ? recordElement(state) : element },
+  TextareaState: { new: () => new TestTextarea() },
+  Textarea: { new: (state: TestTextarea) => record ? recordElement(state) : element },
+  spaces: () => [],
+  machines: () => [],
+  Scrollbar: { vertical: makeElement },
+  ScrollHandle: { new: () => ({ scroll_to_item: (_index: number) => {} }) },
+  props: () => ({ overlay: "settings" }),
+  theme: () => ({}),
+  themes: () => [],
+  fonts: () => [],
+  telemetry: () => ({}),
+  playSound: () => {},
+  openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
+  closeOverlay: (id: string) => overlayChanges.push(["close", id]),
+  settings: () => numericDefaults,
+  sleepSettings: async (options: { on?: string; sleep_after?: number }) => {
+    sleepCalls.push(options);
+    if (options.sleep_after !== undefined) sleepSeconds = options.sleep_after;
+    return { sleep_after: sleepSeconds };
+  },
+  window: () => ({ platform }),
+  updates: () => ({ app: {}, core: { version: "0.1.22" } }),
+  hc: async (args: string[]) => herdHc ? herdHc(args) : ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
+  exec: async () => {
+    if (wslList instanceof Error) throw wslList;
+    return wslList;
+  },
+  layout: () => otherLayouts[shown.name] ?? shown,
+  layouts: () => ["example", ...Object.keys(otherLayouts)],
+  run: (cmd: string, args: { name: string }) => {
+    commands.push(cmd);
+    if (cmd === "layout.switch") shown.name = args.name;
+  },
+  layoutOptions: () => ({}),
+  unavailableLayoutOptions: () => unavailable,
+  shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
+  home: () => "/home", appHome: () => "/home", setShared: () => {},
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
     if (disk.readFail) throw new Error(disk.readFail);
@@ -232,8 +288,17 @@ function loadWithStubs(source: string, exportedClass: string, bindings: Record<s
   return new Function(...names, ...namespaces, body)(...args, ...namespaces.map(name => bindings[name] ?? values));
 }
 
+const { herdPage, herdEnabled, alertsPage, updatesPage, privacyPage } = await import("../defaults/frame/settings/pages/herd.js")
+  .then(async herd => ({
+    ...herd,
+    ...(await import("../defaults/frame/settings/pages/alerts.js")),
+    ...(await import("../defaults/frame/settings/pages/updates.js")),
+    ...(await import("../defaults/frame/settings/pages/privacy.js")),
+  }));
+const { palette } = await import("../defaults/frame/settings/ui.js");
+const { surfaces } = await import("../defaults/mods/machine-add/main.js");
+
 const WorkflowSettings = loadWithStubs(workflowSource, "export class", { modelChoices, currentModelLabel });
-// The schema-drawn pages (Pi extensions, mod pages) have their own tests; here they are inert stand-ins.
 class InertPage {
   chrome = { title: makeElement, overlay: () => null, keyDown: () => false };
   start() {}
@@ -254,6 +319,39 @@ const Settings = loadWithStubs(source, "export default class", {
   isModSection: () => false,
   isAccountSection: () => false,
   hasAccountPages: () => false,
+  herdPage, herdEnabled, alertsPage, updatesPage, privacyPage,
+});
+
+function contrastRatio(a: string, b: string) {
+  const luminance = (hex: string) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const offset = 1 + i * 2;
+    const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+const win98 = (await Bun.file(new URL("../defaults/themes/win98.json", import.meta.url)).json()).colors;
+test.each([
+  ["Graphite", { background: "#17191d", popover: "#25272b", foreground: "#eeeeef", muted: "#98999b", border: "#ffffff18", blocked: "#f0705f" }],
+  ["Paper", { background: "#ffffff", popover: "#ffffff", foreground: "#1b1b1e", muted: "#69696b", border: "#00000017", blocked: "#c93c2c" }],
+  ["Win98", win98],
+])("%s keeps Settings and Add a machine readable", (name, theme) => {
+  const settingsColors = palette(theme);
+  const addColors = surfaces(theme);
+  for (const colors of [settingsColors, addColors]) {
+    for (const surface of [colors.canvas, colors.card]) {
+      for (const text of [colors.foreground, colors.muted, colors.dim, colors.danger]) {
+        expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+  expect(settingsColors).toMatchObject(addColors);
+  if (name === "Win98") {
+    expect(settingsColors.card).toBe(theme.popover);
+    expect(settingsColors.canvas).not.toBe(settingsColors.card);
+  }
 });
 
 function settled(invoke: (cx: unknown) => void) {
@@ -394,6 +492,7 @@ async function clickFirstOption(raw: string, race?: string, clicks = 1) {
   captureChoice(view, () => view.layoutOptionRows({}));
   expect(labels).toEqual(["Zebra", "Apple", "Sidebar button"]);
   await Promise.all(Array.from({ length: clicks }, () => settled((cx) => actions[0](null, cx))));
+  return view;
 }
 
 function layoutChoice(view: InstanceType<typeof Settings>) {
@@ -485,10 +584,10 @@ test("two switch clicks before reload flip the latest saved value twice", async 
 
 test("an option click leaves malformed settings maps alone", async () => {
   for (const raw of ['{"layouts":[]}', '{"layouts":{"example":[]}}']) {
-    await clickFirstOption(raw);
+    const view = await clickFirstOption(raw);
     expect(disk.raw).toBe(raw);
     expect(disk.writes).toBe(0);
-    expect(disk.toasts[0].body).toContain("must be an object");
+    expect(view.settingsErrors["layout:example:zebra"]).toContain("must be an object");
   }
 });
 
@@ -525,14 +624,14 @@ test("Settings surfaces distro list failures and recovers without losing the sel
   platform = "windows";
   try {
     wslList = new Error("wsl.exe unavailable");
-    await view.loadMachines(cx);
+    await view.loadWsl();
     expect(view.wslListError).toContain("Couldn't list WSL distros: Error: wsl.exe unavailable");
     expect(view.person.wsl).toBe("Ubuntu");
     wslList = { code: 1, stdout: "", stderr: "WSL is starting" };
-    await view.loadMachines(cx);
+    await view.loadWsl();
     expect(view.wslListError).toContain("WSL is starting");
     wslList = { code: 0, stdout: "Ubuntu\r\n日本語\r\nubuntu\r\ndocker-desktop\r\n", stderr: "" };
-    await view.loadMachines(cx);
+    await view.loadWsl();
     expect(view.wslListError).toBeNull();
     expect(view.wslDistros).toEqual(["Ubuntu", "日本語"]);
     await drain();
@@ -550,7 +649,7 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
   record = true;
   platform = "windows";
   try {
-    const restart = control(makeElement().children(view.machines({})), "st-wsl-restart");
+    const restart = control(view.machines({}), "st-wsl-restart");
     expect(restart?.click).toBeFunction();
     restart!.click!(null, {});
     expect(commands).toEqual(["app.restart"]);
@@ -1302,4 +1401,209 @@ test("Sleep after edits the shown unit, stores whole seconds and preserves the m
   expect(input.text).toBe("0");
   expect(sleepCalls).toEqual([{ on: machine }, { on: machine, sleep_after: 75 }, { on: machine, sleep_after: 0 }]);
   expect(disk.writes).toBe(0);
+});
+
+test("Your herd keeps the paused cloud link and gates setup and invites by core state", () => {
+  const view = new Settings();
+  const t = { dim: "#aaa", working: "#aa0", border: "#333", background: "#111" };
+  record = true;
+  try {
+    view.herd = { joined: true, admin: true, relay_state: "cut", sync_state: "connected" };
+    let tree = view.herdStatus(t);
+    expect(Array.from(renderedItems(tree))).toContain("Relay access paused");
+    expect(control(tree, "st-herd-cloud")?.click).toBeDefined();
+    expect(control(view.machineHeaderAction(t), "st-herd-invite")?.click).toBeDefined();
+
+    view.herd = { joined: true, admin: false, mode: "hosted", sync_state: "connected" };
+    tree = view.herdStatus(t);
+    expect(control(view.machineHeaderAction(t), "st-herd-invite")?.click).toBeDefined();
+    expect(Array.from(renderedItems(tree))).toContain("Limited access · only herd admins can invite devices and manage access.");
+
+    view.herd.admin = true;
+    expect(control(view.machineHeaderAction(t), "st-herd-invite")?.click).toBeDefined();
+    view.herd = { joined: false };
+    expect(control(view.machineHeaderAction(t), "st-herd-setup")?.click).toBeDefined();
+  } finally { record = false; }
+});
+
+test("limited and last-admin devices cannot change the admin toggle", () => {
+  const view = new Settings();
+  const desktop = { key: "desktop", name: "Desktop", inbound: "everyone", outbound: "everyone", admin: true };
+  const phone = { key: "phone", name: "Phone", inbound: "nobody", outbound: "desktop", expires_at: 4_000_000_000, admin: false };
+  const t = { muted: "#ccc", blocked: "#f00", border: "#333", background: "#111" };
+  view.herd = { admin: true, members: [desktop, phone] };
+  record = true;
+  try {
+    const limited = view.deviceDetail(t, phone);
+    expect(control(limited, "st-device-admin")?.click).toBeUndefined();
+    expect(control(limited, "st-device-scope-desktop")?.click).toBeDefined();
+    expect(control(limited, "st-device-extend")?.click).toBeDefined();
+    expect(control(view.deviceDetail(t, desktop), "st-device-admin")?.click).toBeUndefined();
+
+    phone.outbound = "everyone";
+    phone.expires_at = 0;
+    const calls: string[][] = [];
+    view.herdAction = (args: string[]) => calls.push(args);
+    control(view.deviceDetail(t, phone), "st-device-admin")?.click?.(null, null);
+    expect(calls).toEqual([["machine", "access", "phone", "--admin", "on"]]);
+
+    view.herd.admin = false;
+    const readOnly = view.deviceDetail(t, phone);
+    expect(control(readOnly, "st-device-admin")?.click).toBeUndefined();
+    expect(control(readOnly, "st-herd-danger")).toBeUndefined();
+  } finally { record = false; }
+});
+
+test("Your herd keeps SSH add available when it cannot offer setup or invites", () => {
+  const view = new Settings();
+  view.person = {};
+  view.machineList = [];
+  const tabs: string[] = [];
+  view.openMachineAdd = (tab: string) => tabs.push(tab);
+  const t = { working: "#aa0", border: "#333", background: "#111" };
+  record = true;
+  try {
+    for (const status of [
+      undefined,
+      { error: { kind: "usage" } },
+      { joined: true, admin: false, sync_state: "connected" },
+      { joined: true, admin: true, sync_state: "offline" },
+      { joined: true, admin: true, sync_state: "connected", relay_state: "cut" },
+      { joined: true, admin: true, sync_state: "removed" },
+      { joined: true, admin: true, sync_state: "connected", equivocated: true },
+    ]) {
+      view.herd = status;
+      const tree = view.machines(t);
+      expect(control(tree, "st-herd-setup")).toBeUndefined();
+      expect(control(tree, "st-m-add-ssh")).toBeUndefined();
+      const headerBtn = view.machineHeaderAction(t);
+      expect(headerBtn).toBeDefined();
+      headerBtn!.click!(null, {});
+    }
+    expect(tabs).toEqual(Array(7).fill("ssh"));
+
+    for (const status of [{ joined: false }, { joined: true, admin: true, sync_state: "connected" }]) {
+      view.herd = status;
+      expect(control(view.machines(t), "st-m-add-ssh")).toBeUndefined();
+    }
+  } finally { record = false; }
+});
+
+test("legacy SSH remove stays compatible and switching requires a confirmed herd member", async () => {
+  const view = new Settings();
+  const t = { muted: "#ccc", accent: "#abc", border: "#333", background: "#111" };
+  const machine = { name: "lab", target: "user@lab", state: "connected", shadows_network: "lab-peer" };
+  const member = { name: "lab-peer", key: "peer" };
+  view.machineBusy = {};
+  view.machineResults = {};
+  view.handle = { focus() {} };
+  view.loadMachines = async () => {};
+  let task: Promise<void> | undefined;
+  const cx = { notify() {}, spawn(run: (cx: any) => Promise<void>) { task = run(cx); } };
+  const calls: string[][] = [];
+  herdHc = async (args) => { calls.push(args); return { code: 0, stdout: "{}", stderr: "" }; };
+  record = true;
+  try {
+    view.herd = { joined: false };
+    expect(control(view.machineRow(t, machine), "st-switch-lab")).toBeUndefined();
+    view.machineAction("lab", "rm", cx);
+    await task;
+    expect(calls).toEqual([["machine", "rm", "lab"]]);
+
+    view.herd = { admin: true, joined: true, members: [member] };
+    const shadowed = view.machineRow(t, machine);
+    expect(control(shadowed, "st-m-rm-lab")).toBeUndefined();
+    control(shadowed, "st-switch-lab")?.click?.(null, cx);
+    await task;
+    expect(calls.at(-1)).toEqual(["--json", "machine", "rm", "--ssh", "lab"]);
+  } finally { record = false; herdHc = undefined; }
+});
+
+test("Escape dismisses the picker, confirm strip, and device page before closing Settings", () => {
+  const view = new Settings();
+  const cx = { notify() {} };
+  view.handle = { focus() {} };
+  view.stack = [{ key: "desktop", name: "Desktop" }];
+  view.picking = "wsl";
+  view.herdConfirm = "danger:machine:rm:desktop";
+  overlayChanges.length = 0;
+
+  view.dismiss(cx);
+  expect(view.picking).toBeNull();
+  expect(view.herdConfirm).toBeTruthy();
+  expect(view.stack).toHaveLength(1);
+  view.dismiss(cx);
+  expect(view.herdConfirm).toBeNull();
+  expect(view.stack).toHaveLength(1);
+  view.dismiss(cx);
+  expect(view.stack).toHaveLength(0);
+  expect(overlayChanges).toEqual([]);
+  view.dismiss(cx);
+  expect(overlayChanges).toEqual([["close", "settings"]]);
+});
+
+test("leaving the herd requires a separate confirmation control", () => {
+  const view = new Settings();
+  const cx = { notify() {} };
+  const actions: string[][] = [];
+  const args = ["network", "leave"];
+  view.herdAction = (args: string[]) => actions.push(args);
+  const render = () => view.herdDanger({ blocked: "#f00" }, "Leave this herd", "Requires a new invite.", args);
+  record = true;
+  try {
+    const first = render();
+    expect(control(first, "st-herd-confirm-confirm")).toBeUndefined();
+    const trigger = control(first, "st-herd-danger")!.click!;
+    trigger(null, cx);
+    trigger(null, cx);
+    const armed = render();
+    expect(control(armed, "st-herd-danger")).toBeUndefined();
+    expect(actions).toEqual([]);
+    const confirm = control(armed, "st-herd-confirm-confirm")!.click!;
+    control(armed, "st-herd-confirm-cancel")!.click!(null, cx);
+    confirm(null, cx);
+    expect(actions).toEqual([]);
+    trigger(null, cx);
+    control(render(), "st-herd-confirm-confirm")!.click!(null, cx);
+    expect(actions).toEqual([args]);
+  } finally { record = false; }
+});
+
+test("broken settings.json shows a warning with the current section", async () => {
+  const view = new Settings();
+  const previous = globalThis.window;
+  Object.assign(globalThis, { window: { viewport_size: () => ({ width: 1280, height: 820 }) } });
+  view.stack = [];
+  view.section = "alerts";
+  view.handle = { focus() {} };
+  const cx = { notify() {} };
+  record = true;
+  try {
+    resetDisk("{broken");
+    await view.load();
+    expect([...renderedItems(view.render(cx))]).toContain("settings.json has errors. Check settings.error before making changes.");
+    resetDisk('{"sounds":{"enabled":false}}');
+    await view.load();
+    expect([...renderedItems(view.render(cx))]).not.toContain("settings.json has errors. Check settings.error before making changes.");
+  } finally {
+    record = false;
+    Object.assign(globalThis, { window: previous });
+  }
+});
+
+test("Add a machine closes Settings before opening the settings hand-off", () => {
+  const view = new Settings();
+  const previous = globalThis.window;
+  Object.assign(globalThis, { window: { viewport_size: () => ({ width: 1280, height: 820 }) } });
+  overlayChanges.length = 0;
+  try {
+    view.openMachineAdd("invite", { name: "lab" });
+    expect(overlayChanges).toEqual([
+      ["close", "settings"],
+      ["open", expect.objectContaining({
+        mod: "machine-add", kind: "dialog",
+        props: { from: "settings", tab: "invite", herdSsh: { name: "lab" } },
+      })],
+    ]);
+  } finally { Object.assign(globalThis, { window: previous }); }
 });
