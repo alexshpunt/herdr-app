@@ -34,6 +34,10 @@ export function createReviewRegistry({ publish, inspect, report = console.error,
         timer.unref();
     }
     return {
+        current: (generation, review, isCurrent) => {
+            const matches = [...reviews.values()].filter(entry => entry.review.generation === generation);
+            return !stopped && matches.length === 1 && matches[0].review === review && isCurrent(review);
+        },
         // Attribution is not authority: the caller also verifies the pending
         // opening synchronously before and after the network identity probe.
         resolve: async (generation, isCurrent) => {

@@ -39,6 +39,7 @@ export function createReviewProducer({ session, enabled, publish, metadata, aliv
         start: () => enabled ? registry.start() : Promise.resolve(),
         open,
         resolve: (generation, isCurrent) => enabled ? registry.resolve(generation, isCurrent) : Promise.resolve(undefined),
+        current: (generation, review, isCurrent) => enabled && registry.current(generation, review, isCurrent),
         standalone: (url, isClosed) => open({ url }, isClosed, true),
         close: receipt => registry.remove(receipt.review),
         stop: () => enabled ? registry.stop() : Promise.resolve(),

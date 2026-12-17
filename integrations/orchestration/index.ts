@@ -11,6 +11,7 @@ import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, l
 import { collectPending } from './pending.mjs';
 import { PaneHandoffRefusal, paneHandoffBusySnapshot, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff, waitForPaneHandoff } from './pane-handoff.mjs';
 import { createPaneSwitchCauses } from './pane-switch-causes.mjs';
+import { paneSwitchRequest } from './pane-switch-request.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
@@ -573,6 +574,13 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     };
     ipc = await startAgentIpc({ pid: process.pid, session, terminal: process.env.HC_TERMINAL_ID,
       handoffRefusalCode: (error: unknown) => error instanceof PaneHandoffRefusal ? error.code : undefined,
+      paneSwitch: (proof, generation, cancelled) => paneSwitchRequest({
+        store: paneSwitchCauses, events: pi.events, session, proof, generation, cancelled,
+        verify: async () => {
+          const owner = await currentClient.owner();
+          return owner.state === 'live' && client === currentClient && activeContext === ctx && ownerSession === session && ctx.sessionManager.getSessionId() === session;
+        },
+      }),
       prepareOwnership: async event => {
         const owner = await currentClient.owner();
         return cancelled => {

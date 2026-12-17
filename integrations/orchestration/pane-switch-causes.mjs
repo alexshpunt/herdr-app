@@ -13,6 +13,11 @@ export function createPaneSwitchCauses() {
       const snapshot = snapshots.get(attempt);
       return snapshot?.session === session ? structuredClone(snapshot.causes) : undefined;
     },
+    capture(session, attempt) {
+      const snapshot = snapshots.get(attempt);
+      if (!snapshot || snapshot.session !== session) return;
+      return { causes: structuredClone(snapshot.causes), isCurrent: () => snapshots.get(attempt) === snapshot };
+    },
     forget(attempt) { snapshots.delete(attempt); },
     clear() { snapshots.clear(); },
   };

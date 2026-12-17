@@ -126,6 +126,20 @@ export default function herdrPlannotator(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (_event, ctx) => { await stop(); await start(ctx); });
 
+  // Only the orchestration guard may ask about an already captured opening.
+  // The pending opening and producer must remain current across the nonce probe.
+  pi.events.on("herdr:resolve-pane-review", (request: { session: string, generation: string, provide: (result: Promise<unknown>) => void }) => {
+    const source = producer;
+    const sourceContext = context;
+    if (!source || !sourceContext || sourceContext.sessionManager.getSessionId() !== request.session) return;
+    const isCurrent = (review: { session: string, id: string, url: string }) =>
+      producer === source && context === sourceContext && sourceContext.sessionManager.getSessionId() === request.session &&
+      pendingReviews.generation({ piSessionId: review.session, id: review.id, url: review.url }) === request.generation;
+    request.provide(source.resolve(request.generation, isCurrent).then(review => review && ({
+      review, current: () => source.current(request.generation, review, isCurrent),
+    })));
+  });
+
   pi.events.on("plannotator:session-opened", event => {
     const generation = pendingReviews.generation(event);
     router?.opened({ ...requests.name(event), ...(generation && { generation }) });

@@ -82,7 +82,8 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   const stopping = envelope.action === 'rpc-stop';
   const followUp = envelope.action === 'rpc-send';
   const ownership = envelope.action === 'ownership-event';
-  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping && !followUp && !ownership) throw new Error('Unsupported Pi request action');
+  const paneSwitch = envelope.action === 'pane-switch-causes';
+  if (envelope.action !== undefined && !reading && !renaming && !handingOff && !stopping && !followUp && !ownership && !paneSwitch) throw new Error('Unsupported Pi request action');
   if ((envelope.action === undefined || followUp) && (typeof envelope.message !== 'string' || !envelope.message.trim())) throw new Error('The Pi follow-up message is empty');
   // The target machine's clock governs the IPC deadline, including its identity checks.
   const localDeadline = Date.now() + 8_000;
@@ -114,7 +115,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
-  if (!route || (renaming && (record.address !== terminal || route.rename !== 1))) {
+  if (!route || (renaming && (record.address !== terminal || route.rename !== 1)) || (paneSwitch && record.address !== terminal)) {
     if (handingOff && envelope.resultVersion === 3) { sendUnknown(new HandoffTransportError('identity-lost')); return; }
     throw new Error(renaming ? 'The Pi identity or rename route changed; reopen Rename or reload Pi' : 'The Pi identity or message route changed; inspect the agent and reload Pi');
   }
@@ -129,6 +130,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
   }
   const request = handingOff ? { ...identity, action: 'pane-rpc', ...(envelope.resultVersion === 3 && { resultVersion: 3, attemptId: envelope.attemptId }) } : renaming ? { ...identity, action: 'rename', name: envelope.name, deadline: localDeadline }
     : reading ? { ...envelope, ...identity }
+    : paneSwitch ? { ...identity, action: 'pane-switch-causes', proof: envelope.proof, ...(envelope.generation !== undefined && { generation: envelope.generation }) }
     : { ...identity, ...(followUp ? { action: 'rpc-send' } : {}), id: randomUUID(), message: envelope.message, ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }) };
   let result;
   try { result = await requestAgentMessage(route, request, {
@@ -142,7 +144,7 @@ async function main([terminal, rawPid, session, hc = process.env.HC_BIN || 'hc',
     }
     throw new Error(renaming ? 'Pi did not confirm the rename; check the session name before retrying' : 'Pi message delivery was not confirmed; inspect the agent before resending');
   }
-  const outcome = handingOff ? 'switching' : renaming ? 'renamed' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
+  const outcome = handingOff ? 'switching' : renaming ? 'renamed' : paneSwitch ? 'pane-switch-causes' : envelope.action === 'inspect' ? 'inspected' : reading ? 'history' : 'submitted';
   // A local transport failure is unknown, never a Pi refusal: the fence may have committed.
   if (handingOff && envelope.resultVersion === 3 && typeof result?.error === 'string') {
     process.stdout.write(`${JSON.stringify({ outcome: 'legacy-refused', reason: result.error })}\n`);

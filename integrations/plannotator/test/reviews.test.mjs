@@ -43,6 +43,19 @@ test('inspection must positively identify a unique current review', async () => 
   await registry.stop();
 });
 
+test('a resolved opening can be rechecked synchronously after owner validation', async () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  const registry = createReviewRegistry({ publish: async () => {}, inspect: async () => true });
+  await registry.add({ ...review('one'), generation }, { nonce: 'one' });
+  const result = await registry.resolve(generation, () => true);
+  assert.equal(registry.current(generation, result, () => true), true);
+  assert.equal(registry.current(generation, { ...result }, () => true), false);
+  assert.equal(registry.current(generation, result, () => false), false);
+  await registry.remove('one');
+  assert.equal(registry.current(generation, result, () => true), false);
+  await registry.stop();
+});
+
 test('a failed publication does not leave a phantom review', async () => {
   let fail = true;
   const snapshots = [];
