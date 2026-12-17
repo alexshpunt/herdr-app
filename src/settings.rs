@@ -30,11 +30,14 @@ struct Palette {
     /// working, blocked, done: the presets pick their own; theme files take
     /// them from ansi (yellow, red, blue). Idle is grey: it needs nobody.
     status: Option<[u32; 3]>,
+    /// A preset's hand-tuned UI text color; file themes use derived colors or overrides.
+    muted: Option<u32>,
 }
 
 const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xf0705f, 0x76a8ff]);
 
 const GRAPHITE: Palette = Palette {
+    muted: Some(0x999a9c),
     background: 0x17191d,
     foreground: 0xd2d4d9,
     selection: 0x394454,
@@ -46,6 +49,7 @@ const GRAPHITE: Palette = Palette {
     ],
 };
 const INK: Palette = Palette {
+    muted: None,
     background: 0x111720,
     foreground: 0xcdd6e4,
     selection: 0x344861,
@@ -57,6 +61,7 @@ const INK: Palette = Palette {
     ],
 };
 const MOSS: Palette = Palette {
+    muted: Some(0x9a9c9c),
     background: 0x151c19,
     foreground: 0xcdd7ce,
     selection: 0x354a40,
@@ -71,6 +76,7 @@ const MOSS: Palette = Palette {
 /// Light: white paper, dark ink. Every ANSI color stays readable on white
 /// (bright white is ink, not white: programs write it as "strong" text).
 const PAPER: Palette = Palette {
+    muted: Some(0x636365),
     background: 0xffffff,
     foreground: 0x25272c,
     selection: 0xcfdcf5,
@@ -130,6 +136,48 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
   "selection": "#323844",
   "cursor": "#abb2bf",
   "ansi": [
+    "#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+    "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
+  ]
+}
+"##),
+    ("win98", r##"{
+  "background": "#ffffff",
+  "foreground": "#c0c0c0",
+  "selection": "#000080",
+  "cursor": "#c0c0c0",
+  "ansi": [
+    "#555555", "#aa0000", "#00aa00", "#aa5500", "#0000bb", "#aa00aa", "#00aaaa", "#aaaaaa",
+    "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff"
+  ],
+  "colors": {
+    "background": "#000000",
+    "foreground": "#000000",
+    "surface": "#c0c0c0",
+    "popover": "#c0c0c0",
+    "raised": "#dfdfdf",
+    "hover": "#dfdfdf",
+    "border": "#808080",
+    "input": "#ffffff",
+    "muted": "#404040",
+    "dim": "#808080",
+    "accent": "#000080",
+    "accent_foreground": "#ffffff",
+    "ring": "#000000",
+    "working": "#808000",
+    "blocked": "#ff0000",
+    "done": "#0000ff",
+    "idle": "#808080",
+    "unknown": "#808080"
+  }
+}
+"##),
+    ("atom-one-dark", r##"{
+  "background": "#21252b",
+  "foreground": "#abb2bf",
+  "selection": "#323844",
+  "cursor": "#abb2bf",
+  "ansi": [
     "#21252b", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
     "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
   ]
@@ -175,8 +223,10 @@ pub fn install_themes() {
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
-    let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    let is_previous = std::fs::read_to_string(path)
+        .ok()
+        .is_some_and(|content| PREVIOUS_THEMES.iter().any(|(n, previous)| *n == name && *previous == content));
+    if !path.exists() || is_previous {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }
@@ -209,6 +259,7 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
     let p = Palette {
+        muted: None,
         background: c("background", &f.background)?,
         foreground: c("foreground", &f.foreground)?,
         selection: c("selection", &f.selection)?,
@@ -342,7 +393,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("selected", selected),
         ("border", border),
         ("input", input),
-        ("muted", hex(mix(bg, fg, if light { 0.66 } else { 0.6 }))),
+        ("muted", hex(p.muted.unwrap_or_else(|| mix(bg, fg, if light { 0.66 } else { 0.6 })))),
         ("dim", hex(mix(bg, fg, if light { 0.56 } else { 0.38 }))),
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
@@ -1184,6 +1235,9 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 
 /// Terminals' font unless a layout or settings.json picks another.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
+
+#[cfg(test)]
+mod contrast_tests;
 
 #[cfg(test)]
 mod tests {
