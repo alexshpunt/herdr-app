@@ -15,6 +15,8 @@ use crate::{
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+const ICON_BUTTON_HIT_SIZE: f32 = 24.;
+
 /// An unstyled button that owns interaction, focus, keyboard, and accessibility behavior.
 ///
 /// Layout and visual states are intentionally supplied by the application through
@@ -39,6 +41,7 @@ pub struct Button {
     tab_index: isize,
     tab_stop: bool,
     focusable: bool,
+    control_geometry: bool,
 }
 
 impl Button {
@@ -63,6 +66,7 @@ impl Button {
             tab_index: 0,
             tab_stop: true,
             focusable: true,
+            control_geometry: true,
         }
     }
 
@@ -184,6 +188,176 @@ impl Selectable for Button {
     }
 }
 
+/// An icon-only button with a minimum pointer target independent of its visual size.
+///
+/// Style and populate it like [`Button`]. If the application scales its chrome,
+/// pass the same scale with [`IconButton::hit_target_scale`]. The target is
+/// centered on the visual bounds and is clipped by ancestor content masks.
+#[derive(IntoElement)]
+pub struct IconButton {
+    button: Button,
+}
+
+impl IconButton {
+    /// Creates an icon-only button with a 24×24 logical-pixel minimum target.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        let mut button = Button::new(id);
+        button.control_geometry = false;
+        button.base.interactivity().set_minimum_hit_size(gpui::size(
+            gpui::px(ICON_BUTTON_HIT_SIZE),
+            gpui::px(ICON_BUTTON_HIT_SIZE),
+        ));
+        Self { button }
+    }
+
+    /// Applies the application's UI zoom to the 24 design-pixel target.
+    /// The scale must be finite and greater than zero.
+    pub fn hit_target_scale(mut self, scale: f32) -> Self {
+        assert!(
+            scale.is_finite() && scale > 0.,
+            "hit target scale must be finite and positive"
+        );
+        let target = gpui::px(ICON_BUTTON_HIT_SIZE * scale);
+        self.button
+            .base
+            .interactivity()
+            .set_minimum_hit_size(gpui::size(target, target));
+        self
+    }
+
+    /// Sets whether the button ignores pointer and keyboard activation.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+
+    /// Whether this button ignores activation.
+    pub fn is_disabled(&self) -> bool {
+        self.button.is_disabled()
+    }
+
+    /// Sets the application-controlled selected presentation state.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.button = self.button.selected(selected);
+        self
+    }
+
+    /// Defines application-owned styles for semantic states.
+    pub fn styles(mut self, build: impl FnOnce(ButtonStyles) -> ButtonStyles) -> Self {
+        self.button = self.button.styles(build);
+        self
+    }
+
+    /// Sets the label exposed to accessibility clients.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.button = self.button.accessibility_label(label);
+        self
+    }
+
+    /// Overrides the default accessibility role.
+    pub fn role(mut self, role: impl Into<RoleOverride>) -> Self {
+        self.button = self.button.role(role);
+        self
+    }
+
+    /// Uses a caller-owned focus handle.
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.button = self.button.track_focus(focus_handle);
+        self
+    }
+
+    /// Sets the activation handler for pointer, Enter, and Space input.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.button = self.button.on_click(handler);
+        self
+    }
+
+    /// Sets the focus traversal index.
+    pub fn tab_index(mut self, index: isize) -> Self {
+        self.button = self.button.tab_index(index);
+        self
+    }
+
+    /// Sets whether the button participates in keyboard focus traversal.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.button = self.button.tab_stop(tab_stop);
+        self
+    }
+
+    /// Sets whether a press moves focus onto the button.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.button = self.button.focusable(focusable);
+        self
+    }
+}
+
+impl Selectable for IconButton {
+    fn selected(self, selected: bool) -> Self {
+        IconButton::selected(self, selected)
+    }
+
+    fn is_selected(&self) -> bool {
+        self.button.is_selected()
+    }
+}
+
+impl Styled for IconButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.button.style()
+    }
+}
+
+impl ParentElement for IconButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.button.extend(elements);
+    }
+}
+
+impl InteractiveElement for IconButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.button.interactivity()
+    }
+
+    fn hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        self.button = self.button.hover(f);
+        self
+    }
+
+    fn group_hover(
+        mut self,
+        group: impl Into<SharedString>,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.button = self.button.group_hover(group, f);
+        self
+    }
+}
+
+impl StatefulInteractiveElement for IconButton {
+    fn active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        self.button = self.button.active(f);
+        self
+    }
+
+    fn group_active(
+        mut self,
+        group: impl Into<SharedString>,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.button = self.button.group_active(group, f);
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.button.render(window, cx)
+    }
+}
+
 /// Semantic styles supported by [`Button`].
 #[derive(Default)]
 pub struct ButtonStyles {
@@ -270,20 +444,14 @@ impl RenderOnce for Button {
         };
 
         self.base
-            // Centering is part of Button's control geometry. Without a flex
-            // formatting context an ordinary child starts at the root's
-            // leading edge, so a fixed-height unstyled Button cannot align its
-            // label even though its neutral line height is correct.
-            .flex()
-            .items_center()
-            .justify_center()
-            // A neutral line height is geometry, not visual policy: with the
-            // inherited value the text box is taller than the glyphs, so the
-            // caller's padding no longer determines the control's height and a
-            // button cannot be sized precisely. `relative(1.)` makes the text
-            // box exactly the font size; anything the caller sets refines over
-            // it, so a product that wants looser text still can.
-            .line_height(relative(crate::theme_tokens::CONTROL_LINE))
+            // A text Button centers its contents and has a neutral line height.
+            // IconButton preserves the layout of an ordinary div instead.
+            .when(self.control_geometry, |this| {
+                this.flex()
+                    .items_center()
+                    .justify_center()
+                    .line_height(relative(crate::theme_tokens::CONTROL_LINE))
+            })
             .when_some(self.role.resolve(|| Role::Button), |this, role| {
                 this.role(role)
             })
@@ -407,6 +575,141 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         (cx, button_clicks, parent_clicks, keyboard_events)
+    }
+
+    #[gpui::test]
+    fn ordinary_clipped_div_keeps_its_border_outside_the_hit_target(cx: &mut TestAppContext) {
+        struct Probe(Rc<Cell<usize>>);
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.0.clone();
+                div()
+                    .id("clipped")
+                    .absolute()
+                    .left(px(20.))
+                    .top(px(20.))
+                    .size(px(40.))
+                    .overflow_hidden()
+                    .border_4()
+                    .border_color(gpui::red())
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| Probe(clicks)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(21.), px(40.)), Modifiers::default());
+        assert_eq!(clicks.get(), 0, "the content mask excludes the border");
+        cx.simulate_click(point(px(40.), px(40.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1, "the content remains clickable");
+    }
+
+    #[gpui::test]
+    fn icon_button_expands_pointer_target_without_changing_visual_bounds(cx: &mut TestAppContext) {
+        struct IconProbe {
+            width: f32,
+            height: f32,
+            scale: f32,
+            clicks: Rc<Cell<usize>>,
+            visual_bounds: Arc<Mutex<Option<gpui::Bounds<gpui::Pixels>>>>,
+            hit_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        }
+
+        impl Render for IconProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let visual_bounds = self.visual_bounds.clone();
+                let hit_bounds = self.hit_bounds.clone();
+                div().size(px(100.)).relative().child(
+                    IconButton::new("icon")
+                        .hit_target_scale(self.scale)
+                        .absolute()
+                        .left(px(50.))
+                        .top(px(50.))
+                        .w(px(self.width))
+                        .h(px(self.height))
+                        .p_0()
+                        .on_prepaint(move |bounds, _, _| {
+                            *visual_bounds.lock().unwrap() = Some(bounds)
+                        })
+                        .on_click(move |event, _, _| {
+                            clicks.set(clicks.get() + 1);
+                            if let ClickEvent::Keyboard(event) = event {
+                                hit_bounds.set(Some(event.bounds));
+                            }
+                        }),
+                )
+            }
+        }
+
+        for (width, height, scale, expected_width, expected_height) in [
+            (0., 0., 1., 24., 24.),
+            (0., 0., 0.5, 12., 12.),
+            (40., 10., 1., 40., 24.),
+        ] {
+            let clicks = Rc::new(Cell::new(0));
+            let visual_bounds = Arc::new(Mutex::new(None));
+            let hit_bounds = Rc::new(Cell::new(None));
+            let (_, context) = cx.add_window_view({
+                let clicks = clicks.clone();
+                let visual_bounds = visual_bounds.clone();
+                let hit_bounds = hit_bounds.clone();
+                move |_, _| IconProbe {
+                    width,
+                    height,
+                    scale,
+                    clicks,
+                    visual_bounds,
+                    hit_bounds,
+                }
+            });
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = visual_bounds.lock().unwrap().expect("visual bounds");
+            assert_eq!(bounds.origin, point(px(50.), px(50.)));
+            assert_eq!(bounds.size, gpui::size(px(width), px(height)));
+            let center = bounds.center();
+            context.simulate_click(center, Modifiers::default());
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            let keystroke = context
+                .update(|_, cx| Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap());
+            context.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            context.simulate_event(KeyUpEvent { keystroke });
+            let actual_hit = hit_bounds
+                .get()
+                .expect("keyboard click carries the native hitbox bounds");
+            assert_eq!(actual_hit.center(), center);
+            assert_eq!(
+                actual_hit.size,
+                gpui::size(px(expected_width), px(expected_height))
+            );
+            for (dx, dy, expected) in [
+                (0., 0., true),
+                (-expected_width / 2. + 0.25, 0., true),
+                (expected_width / 2. - 0.25, 0., true),
+                (0., -expected_height / 2. + 0.25, true),
+                (0., expected_height / 2. - 0.25, true),
+                (-expected_width / 2. - 0.25, 0., false),
+                (expected_width / 2. + 0.25, 0., false),
+                (0., -expected_height / 2. - 0.25, false),
+                (0., expected_height / 2. + 0.25, false),
+            ] {
+                let before = clicks.get();
+                context.simulate_click(center + point(px(dx), px(dy)), Modifiers::default());
+                assert_eq!(
+                    clicks.get() - before,
+                    usize::from(expected),
+                    "scale={scale}, size={width}x{height}, point=({dx},{dy})"
+                );
+                context.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
     }
 
     #[gpui::test]

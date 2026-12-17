@@ -1084,6 +1084,11 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
     changed
 }
 
+#[cfg(test)]
+pub(crate) fn pane_snapshots_for_test() -> (Value, Value) {
+    SNAPSHOT.with_borrow(|s| (s.panes.clone(), s.focused.clone()))
+}
+
 pub fn publish_panes(v: Value) -> bool {
     publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
 }

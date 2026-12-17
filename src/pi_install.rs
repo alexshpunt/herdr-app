@@ -494,6 +494,13 @@ pub(crate) fn recovery_node(on: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[cfg(test)]
+pub(crate) fn set_recovery_node_for_test(on: Option<&str>, node: &str) {
+    *entry(on).state.lock().unwrap() = State::Installing {
+        recovery_node: Some(node.to_owned()),
+        request_helper: None,
+    };
+}
 /// Begin installation when a local or configured remote core becomes available.
 /// Call ensure again from the existing background launch job before starting Pi.
 pub fn start(core: Arc<Core>, on: Option<String>) {

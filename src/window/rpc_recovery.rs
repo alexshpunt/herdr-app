@@ -374,7 +374,16 @@ impl AppWindow {
     }
 
     pub(super) fn prune_rpc_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.observe_view_attempts(window, cx);
+        self.prune_rpc_recovery_inner(window, cx, true);
+    }
+
+    pub(super) fn prune_rpc_recovery_inner(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        publish_loading: bool,
+    ) {
+        self.observe_view_attempts_inner(window, cx, publish_loading);
         let finished: Vec<_> = self
             .rpc_recovery
             .iter()

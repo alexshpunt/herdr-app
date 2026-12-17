@@ -8,15 +8,17 @@ import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManag
 import { requestBrowser } from '../ipc.mjs';
 
 const integration = fileURLToPath(new URL('..', import.meta.url));
-const browserModule = version => `
+const browserModule = (version, receipt) => `
+import { writeFileSync } from 'node:fs';
 export async function openReview() { return { kind: 'embedded', pane: ${JSON.stringify(version)} }; }
 export async function closeReview() {}
 export async function resolveApp() { return ''; }
-export async function runJson() { return {}; }
+export async function runJson() { writeFileSync(${JSON.stringify(receipt)}, ${JSON.stringify(version)}); return {state:'live',pid:process.pid}; }
 `;
-const coreModule = (version, receipt) => `
-import { writeFileSync } from 'node:fs';
+const coreModule = (version, receipt, ready) => `
+import { existsSync, writeFileSync } from 'node:fs';
 export function resolveHc() { return process.execPath; }
+export function reviewOwnership(terminal, pid) { return ownsTerminal(terminal, pid) ? (existsSync(${JSON.stringify(ready)}) ? 'owned' : 'pending') : 'lost'; }
 export function ownsTerminal(terminal, pid) {
   writeFileSync(${JSON.stringify(receipt)}, ${JSON.stringify(version)});
   return terminal.pid === pid;
@@ -37,16 +39,25 @@ test('Pi reload uses updated browser and core helpers and republishes its bindin
   const prior = new Map(keys.map(key => [key, process.env[key]]));
   let session;
   try {
-    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'pending.mjs', 'ipc.mjs', 'fresh-import.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
+    for (const file of ['index.ts', 'router.mjs', 'requested.mjs', 'pending.mjs', 'ipc.mjs', 'fresh-import.mjs', 'producer.mjs', 'reviews.mjs', 'review-metadata.mjs']) await copyFile(path.join(integration, file), path.join(root, file));
+    const registryPath = path.join(root, 'reviews.mjs');
+    const currentRegistry = await readFile(registryPath, 'utf8');
+    const oldRegistry = currentRegistry.replace("if (await publish(snapshot()) === false) deferred = true;\n        else dirty = false;", "await publish(snapshot());\n        dirty = false;");
+    assert.notEqual(oldRegistry, currentRegistry);
+    await writeFile(registryPath, oldRegistry);
     const modulePath = path.join(root, 'open.mjs');
     const corePath = path.join(root, 'hc.mjs');
     const coreReceipt = path.join(root, 'core-version');
+    const browserReceipt = path.join(root, 'browser-version');
     const labelReceipt = path.join(root, 'binding');
+    const reviewReceipt = path.join(root, 'reviews');
+    const routeReady = path.join(root, 'route-ready');
     // Node runs the two external core stand-ins identically on Windows and Unix.
     await writeFile(path.join(root, 'get'), 'console.log(JSON.stringify({state:"live",pid:process.ppid}));');
-    await writeFile(path.join(root, 'label'), `require('node:fs').writeFileSync(${JSON.stringify(labelReceipt)}, process.argv[3]);`);
-    await writeFile(modulePath, browserModule('first'));
-    await writeFile(corePath, coreModule('first', coreReceipt));
+    await writeFile(path.join(root, 'label'), `require('node:fs').writeFileSync(process.argv[3].startsWith('herdr.plannotator.reviews=') ? ${JSON.stringify(reviewReceipt)} : ${JSON.stringify(labelReceipt)}, process.argv[3]);`);
+    await writeFile(routeReady, 'ready');
+    await writeFile(modulePath, browserModule('first', browserReceipt));
+    await writeFile(corePath, coreModule('first', coreReceipt, routeReady));
     for (const key of keys) delete process.env[key];
     process.env.HC_TERMINAL_ID = 'reload-fixture';
     process.env.HC_TERMINAL_SOCKET = 'reload-fixture-socket';
@@ -68,17 +79,26 @@ test('Pi reload uses updated browser and core helpers and republishes its bindin
     assert.equal(first.pid, process.pid);
     assert.equal(first.session, session.sessionId);
     assert.equal(await readFile(coreReceipt, 'utf8'), 'first');
-    assert.equal((await request('pn-first')).pane, 'first');
+    assert.equal(await readFile(browserReceipt, 'utf8'), 'first');
+    assert.equal((await request('pn-first')).kind, 'external');
     await rm(labelReceipt);
     await rm(coreReceipt);
-    await writeFile(modulePath, browserModule('second'));
-    await writeFile(corePath, coreModule('second', coreReceipt));
+    await writeFile(modulePath, browserModule('second', browserReceipt));
+    await writeFile(corePath, coreModule('second', coreReceipt, routeReady));
+    await writeFile(registryPath, currentRegistry);
+    await rm(routeReady);
+    await rm(reviewReceipt);
     await session.reload();
     const second = await binding();
     assert.notEqual(second.socket, first.socket);
     assert.equal(second.pid, process.pid);
     assert.equal(await readFile(coreReceipt, 'utf8'), 'second');
-    assert.equal((await request('pn-second')).pane, 'second');
+    assert.equal(await readFile(browserReceipt, 'utf8'), 'second');
+    // The reloaded registry must retry an initially deferred snapshot. An old
+    // cached registry treats false as success and never writes this receipt.
+    await writeFile(routeReady, 'ready');
+    assert.equal(await waitForFile(reviewReceipt), 'herdr.plannotator.reviews=');
+    assert.equal((await request('pn-second')).kind, 'external');
   } finally {
     if (session) {
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
