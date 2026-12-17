@@ -39,8 +39,12 @@ class OwnedFixtureTest(unittest.TestCase):
                             'if [[ ${1:-} == --json && ${2:-} == server && ${3:-} == stop ]]; then : > "$TEST_ROOT/core-stopped"; exit "${FAKE_STOP_STATUS:-0}"; fi\n' +
                             f'printf "%s" "$$" > "{root}/core-pid"\nexec /bin/sleep 60\n')
         core.chmod(0o755)
+        provider = scripts / 'provider'
+        provider.mkdir()
+        _ = (provider / 'host.mjs').write_text(
+            f"import {{ writeFileSync }} from 'node:fs'; writeFileSync({json.dumps(str(root / 'provider-started'))}, ''); setInterval(() => {{}}, 1000);\n")
         node = root / 'bin/node'
-        _ = node.write_text('#!/bin/bash\nexec /bin/sleep 60\n')
+        _ = node.write_text(f'#!/bin/bash\n: > "{root}/shadow-node-started"\nexit 1\n')
         node.chmod(0o755)
 
     def run_owner(self, root: Path, env: dict[str, str], worker_pending: bool = False) -> subprocess.CompletedProcess[bytes]:
@@ -61,7 +65,7 @@ python3() { if [[ $1 == */result.py ]]; then return 0; fi; /usr/bin/python3 "$@"
 started_core=0
 write_teardown_receipt starting 98 'null'
 start_fixture fake
-while [[ ! -f $TEST_ROOT/core-pid ]]; do /bin/sleep .02; done
+while [[ ! -f $TEST_ROOT/core-pid || ! -f $TEST_ROOT/provider-started ]]; do /bin/sleep .02; done
 cleanup fixture1
 '''
         return subprocess.run(['/bin/bash', '-c', script, str(STAND), str(int(worker_pending))],
@@ -216,6 +220,7 @@ while :; do /bin/sleep .05; done
             self.assertEqual(receipt['nativeRunId'], 'native-test')
             self.assertEqual(receipt['remaining'], [])
             self.assertTrue((root / 'core-stopped').exists())
+            self.assertFalse((root / 'shadow-node-started').exists())
             self.assertEqual(cast(dict[str, object], receipt['owner'])['cgroup'], receipt['cgroup'])
             self.assertFalse(Path('/proc', (root / 'core-pid').read_text()).exists())
 

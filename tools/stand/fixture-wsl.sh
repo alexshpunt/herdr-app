@@ -40,7 +40,7 @@ case $mode in
         mv -f -- "$root/runtime/serve-ready.tmp" "$root/runtime/serve-ready"
         # The owner authorizes startup only after recording and checking our identity.
         while [[ ! -f $root/runtime/serve-go ]]; do sleep .05; done
-        node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" "$here/scenarios/${3:?scenario required}.provider.json" >"$root/provider.log" 2>&1 &
+        /usr/bin/node "$here/provider/host.mjs" "$PI_CODING_AGENT_DIR" "$here/scenarios/${3:?scenario required}.provider.json" >"$root/provider.log" 2>&1 &
         provider=$!
         for _ in {1..120}; do [[ -f $PI_CODING_AGENT_DIR/models.json ]] && break; kill -0 "$provider"; sleep .25; done
         [[ -f $PI_CODING_AGENT_DIR/models.json ]] || { echo 'WSL provider did not start' >&2; exit 1; }
