@@ -396,7 +396,7 @@ Peek at a running terminal over the tab, with keep-as-tab and close controls. To
 
 ## `terminal.peek.fit`
 
-Report the natural ask-form height in DIP, excluding the peek header. Only a report for the currently open terminal and flow changes its height; invalid or stale reports are ignored.
+Report the natural ask-form content height in DIP. The App adds the peek header and overlay borders around it, up to 80% of the window height. Only a report for the currently open terminal and flow changes its height; invalid or stale reports are ignored.
 
 | Argument | Required |
 |---|---|
