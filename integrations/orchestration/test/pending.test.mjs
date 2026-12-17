@@ -1,6 +1,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { collectPending, hasPendingWork, paneHandoffBlocker } from '../pending.mjs';
+import { paneHandoffSnapshot } from '../pending.mjs';
+
+const reviewToken = '11111111-1111-4111-8111-111111111111';
+const secondReviewToken = '22222222-2222-4222-8222-222222222222';
+const workEvents = (...items) => ({ emit(name, request) {
+  assert.equal(name, 'agent:pending-work');
+  assert.equal(request.purpose, 'pane-handoff');
+  items.forEach(item => request.add(item));
+} });
+const review = token => ({ kind: 'review', paneHandoffCause: { type: 'review', token } });
+
+test('captures distinct review capabilities and text-only questions in the guard event', () => {
+  let emissions = 0;
+  const events = { emit(name, request) {
+    emissions++;
+    workEvents(review(reviewToken), { kind: 'question' }, review(secondReviewToken)).emit(name, request);
+  } };
+  assert.deepEqual(paneHandoffSnapshot(events), {
+    code: 'pending-work', causes: [
+      { type: 'review', token: reviewToken }, { type: 'question' }, { type: 'review', token: secondReviewToken },
+    ],
+  });
+  assert.equal(emissions, 1);
+  const tooMany = Array.from({ length: 41 }, () => ({ kind: 'question' }));
+  assert.deepEqual(paneHandoffSnapshot(workEvents(...tooMany)), { code: 'pending-work', causes: [] });
+});
+
+test('unattributed, duplicate and malformed blockers never produce a partial cause', () => {
+  for (const other of [
+    { kind: 'review' }, { kind: 'unknown' }, { kind: 'review', paneHandoffCause: { type: 'unknown', token: reviewToken } },
+    review('private content'), review(reviewToken), { kind: 'agent wait' }, { kind: 'web search' },
+    { kind: 'review', get paneHandoffCause() { throw new Error('bad metadata'); } },
+  ]) {
+    assert.deepEqual(paneHandoffSnapshot(workEvents(review(reviewToken), other)), { code: 'pending-work', causes: [] });
+  }
+  assert.deepEqual(paneHandoffSnapshot(workEvents({ ...review(reviewToken), endedAt: 1 }, { ...review(reviewToken), paneHandoff: 'restore-from-session' })), { code: undefined, causes: [] });
+});
+
+test('cause collection keeps the existing blocker precedence in either publication order', () => {
+  const attributed = review(reviewToken);
+  const shellStarting = { kind: 'shell', state: 'starting' };
+  const shellDelivering = { kind: 'shell', state: 'delivering' };
+  for (const items of [[attributed, shellStarting], [shellStarting, attributed]]) {
+    assert.deepEqual(paneHandoffSnapshot(workEvents(...items)), { code: 'terminal-starting', causes: [] });
+  }
+  assert.deepEqual(paneHandoffSnapshot(workEvents(shellStarting, shellDelivering, attributed)), { code: 'terminal-delivering', causes: [] });
+  assert.deepEqual(paneHandoffSnapshot(workEvents(shellDelivering, shellStarting, attributed)), { code: 'terminal-starting', causes: [] });
+  assert.deepEqual(paneHandoffSnapshot(workEvents({ kind: 'agent wait' }, attributed)), { code: 'background-wait', causes: [] });
+  assert.deepEqual(paneHandoffSnapshot(workEvents({ kind: 'web search' }, attributed)), { code: 'web-search', causes: [] });
+});
 test('queries terminal lifecycle hazards only for handoff, without copying private state', () => {
   for (const [state, expected] of [['starting', 'terminal-starting'], ['delivering', 'terminal-delivering']]) {
     const events = { emit(_name, request) {
