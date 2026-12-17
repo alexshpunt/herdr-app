@@ -307,7 +307,7 @@ cleanup() {
                 cleanup_failed=1
             fi
             [[ ! -e $wslhome/runs/run-$run/runtime/core-stop-failed ]] || cleanup_failed=1
-            remaining=$(python3 "$src/profile/owned-process.py" remaining "$RUN_FIXTURE_PID" "$wslhome/runs/run-$run/core/herdr-core") || { cleanup_failed=1; remaining=null; }
+            remaining=$(python3 "$src/profile/owned-process.py" remaining "$RUN_FIXTURE_PID" "$RUN_CGROUP" "$wslhome/runs/run-$run/core/herdr-core") || { cleanup_failed=1; remaining=null; }
             [[ $remaining != null && $(jq 'length' <<<"$remaining") == 0 ]] || cleanup_failed=1
         else
             cleanup_failed=1

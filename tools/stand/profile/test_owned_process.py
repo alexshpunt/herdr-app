@@ -17,6 +17,58 @@ STAND = Path(__file__).resolve().parent.parent / 'stand.sh'
 PROCESS = STAND.parent / 'profile/owned-process.py'
 
 
+class RemainingFixtureTest(unittest.TestCase):
+    def test_inaccessible_executable_is_ignored_only_outside_owned_scope(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location('owned_process', PROCESS)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        class ProcPath(type(Path())):
+            def readlink(self):
+                if self.name == 'exe':
+                    raise PermissionError('inaccessible executable')
+                return super().readlink()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = ProcPath(tmp) / '12345'
+            proc.mkdir()
+            # /proc/PID/stat fields: state, ppid, pgid, then through starttime.
+            (proc / 'stat').write_text('12345 (fixture) S 1 77 ' + '0 ' * 16 + '42\n')
+            (proc / 'cgroup').write_text('0::/other.service\n')
+            root = ProcPath(tmp)
+            self.assertEqual(module.remaining(99, '0::/owned.service', '/fixture/core', root), [])
+            with self.assertRaises(PermissionError):
+                module.remaining(77, '0::/owned.service', '/fixture/core', root)
+            with self.assertRaises(PermissionError):
+                module.remaining(99, '0::/other.service', '/fixture/core', root)
+
+    def test_scoped_group_and_executable_are_reported(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location('owned_process', PROCESS)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid, group, cgroup, exe in (
+                (101, 77, '/other.service', '/unrelated'),
+                (102, 88, '/owned.service', '/fixture/core (deleted)'),
+                (103, 88, '/owned.service', '/unrelated'),
+                (104, 88, '/other.service', '/fixture/core'),
+            ):
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / 'stat').write_text(f'{pid} (fixture) S 1 {group} ' + '0 ' * 16 + '42\n')
+                (proc / 'cgroup').write_text(f'0::{cgroup}\n')
+                (proc / 'exe').symlink_to(exe)
+            found = module.remaining(77, '0::/owned.service', '/fixture/core', root)
+            self.assertEqual({item['pid'] for item in found}, {101, 102})
+
+
 class OwnedFixtureTest(unittest.TestCase):
     def environment(self, root: Path) -> dict[str, str]:
         fake_bin = root / 'bin'

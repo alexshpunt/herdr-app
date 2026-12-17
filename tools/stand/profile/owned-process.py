@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import TypedDict
 
 
+PROC_ROOT = Path('/proc')
+
+
 class Identity(TypedDict):
     pid: int
     state: str
@@ -17,8 +20,8 @@ class Identity(TypedDict):
     cgroup: str
 
 
-def identity(pid: int) -> Identity:
-    proc = Path('/proc') / str(pid)
+def identity(pid: int, proc_root: Path = PROC_ROOT) -> Identity:
+    proc = proc_root / str(pid)
     stat = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
     return {'pid': pid, 'state': stat[0], 'ppid': int(stat[1]), 'pgid': int(stat[2]),
             'startTicks': int(stat[19]), 'cgroup': (proc / 'cgroup').read_text().strip()}
@@ -67,19 +70,19 @@ def observe_core(pid: int, parent: int, cgroup: str, executable: str, socket: st
         os.close(fd)
 
 
-def remaining(pgid: int, executable: str) -> list[dict[str, int | str]]:
+def remaining(pgid: int, cgroup: str, executable: str, proc_root: Path = PROC_ROOT) -> list[dict[str, int | str]]:
     found: list[dict[str, int | str]] = []
     uid = os.getuid()
-    for proc in Path('/proc').iterdir():
+    for proc in proc_root.iterdir():
         if not proc.name.isdecimal():
             continue
         try:
             if proc.stat().st_uid != uid:
                 continue
-            item = identity(int(proc.name))
-            if item['state'] == 'Z':
+            item = identity(int(proc.name), proc_root)
+            if item['state'] == 'Z' or (item['pgid'] != pgid and item['cgroup'] != cgroup):
                 continue
-            exe = os.readlink(proc / 'exe')
+            exe = str((proc / 'exe').readlink())
             if item['pgid'] == pgid or exe.removesuffix(' (deleted)') == executable:
                 found.append({'pid': item['pid'], 'startTicks': item['startTicks'],
                               'cgroup': item['cgroup'], 'executable': exe})
@@ -97,7 +100,7 @@ def main():
     elif action == 'observe-core':
         print(json.dumps(observe_core(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:8])))
     elif action == 'remaining':
-        print(json.dumps(remaining(int(sys.argv[2]), sys.argv[3])))
+        print(json.dumps(remaining(int(sys.argv[2]), sys.argv[3], sys.argv[4])))
     else:
         raise ValueError(f'unknown action: {action}')
 
