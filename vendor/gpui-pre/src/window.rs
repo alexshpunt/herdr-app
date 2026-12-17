@@ -859,6 +859,22 @@ pub struct Hitbox {
 }
 
 impl Hitbox {
+    /// Creates a normal hitbox record without marking it as a native-view cover.
+    pub fn new(
+        id: HitboxId,
+        bounds: Bounds<Pixels>,
+        content_mask: ContentMask<Pixels>,
+        behavior: HitboxBehavior,
+    ) -> Self {
+        Self {
+            id,
+            bounds,
+            content_mask,
+            behavior,
+            native_view_cover: false,
+        }
+    }
+
     /// Checks if the hitbox is currently hovered. Returns `false` during keyboard input modality
     /// so that keyboard navigation suppresses hover highlights. Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
