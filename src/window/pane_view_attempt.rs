@@ -9,6 +9,82 @@ pub(super) const SWITCHING_REASON: &str = "Wait for the current pane switch to f
 type ViewReply = std::sync::mpsc::Sender<Value>;
 const CAPABILITY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[derive(Clone)]
+struct SwitchReviewAction {
+    reference: String,
+    generation: String,
+}
+
+fn switch_causes(value: &Value) -> Option<(bool, Vec<String>)> {
+    if value["outcome"] != "pane-switch-causes" {
+        return None;
+    }
+    let causes = value["causes"].as_array()?;
+    if causes.is_empty() || causes.len() > 40 {
+        return None;
+    }
+    let mut question = false;
+    let mut reviews = Vec::new();
+    for cause in causes {
+        match cause["type"].as_str()? {
+            "question" if cause.as_object()?.len() == 1 => question = true,
+            "review" if cause.as_object()?.len() == 2 => {
+                let generation = cause["token"].as_str()?;
+                let id = uuid::Uuid::parse_str(generation).ok()?;
+                if id.to_string() != generation
+                    || id.get_version_num() != 4
+                    || id.get_variant() != uuid::Variant::RFC4122
+                    || reviews.iter().any(|item| item == generation)
+                {
+                    return None;
+                }
+                reviews.push(generation.to_owned());
+            }
+            _ => return None,
+        }
+    }
+    Some((question, reviews))
+}
+
+// The tree reads this exact label. Refuse ambiguous, malformed or replaced rows.
+
+fn switch_review_owned(record: &Value, session: &str, generation: &str) -> Option<Value> {
+    let label: Value =
+        serde_json::from_str(record["labels"]["herdr.plannotator.reviews"].as_str()?).ok()?;
+    if label["version"] != 1 {
+        return None;
+    }
+    let rows = label["reviews"].as_array()?;
+    let mut matches = rows.iter().filter(|row| row["generation"] == generation);
+    let row = matches.next()?;
+    let id = row["id"].as_str()?;
+    let parsed = url::Url::parse(row["url"].as_str()?).ok()?;
+    let file_count = row.get("fileCount")?;
+    if matches.next().is_some()
+        || id.trim().is_empty()
+        || rows
+            .iter()
+            .filter(|other| other["id"].as_str() == Some(id))
+            .count()
+            != 1
+        || row["session"] != session
+        || row["title"].as_str()?.trim().is_empty()
+        || !(file_count.is_null()
+            || file_count
+                .as_u64()
+                .is_some_and(|count| count <= 9_007_199_254_740_991))
+        || !matches!(row["waitsFor"].as_str(), Some("feedback" | "approve"))
+        || chrono::DateTime::parse_from_rfc3339(row["createdAt"].as_str()?).is_err()
+        || !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(row.clone())
+}
+
 pub(super) struct RecentReturn {
     address: String,
     session: String,
@@ -67,6 +143,8 @@ pub(super) struct Refusal {
     attempt: Attempt,
     code: String,
     reason_override: Option<String>,
+    proof: Option<String>,
+    actions: Vec<SwitchReviewAction>,
 }
 
 fn reason(code: &str) -> (&str, &'static str) {
@@ -174,7 +252,29 @@ fn handoff_diagnostic(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod diagnostic_tests {
     use super::handoff_diagnostic;
-    use serde_json::json;
+    use super::{switch_causes, switch_review_owned};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn switch_cause_and_row_validation_fail_closed() {
+        let token = "11111111-1111-4111-8111-111111111111";
+        let cause = json!({"outcome":"pane-switch-causes","causes":[{"type":"question"},{"type":"review","token":token}]});
+        assert_eq!(switch_causes(&cause), Some((true, vec![token.to_owned()])));
+        assert!(switch_causes(&json!({"outcome":"pane-switch-causes","causes":[{"type":"review","token":token},{"type":"review","token":token}]})).is_none());
+        assert!(switch_causes(&json!({"outcome":"pane-switch-causes","causes":[{"type":"review","token":"11111111-1111-4111-0111-111111111111"}]})).is_none());
+        assert!(
+            switch_causes(&json!({"outcome":"pane-switch-causes","causes":[{"type":"unknown"}]}))
+                .is_none()
+        );
+        let row = json!({"id":"review", "url":"http://127.0.0.1:42", "session":"s", "generation":token, "title":"Plan", "fileCount":null, "waitsFor":"approve", "createdAt":"2026-01-01T00:00:00Z"});
+        let record = |rows: Vec<Value>| json!({"labels":{"herdr.plannotator.reviews":json!({"version":1,"reviews":rows}).to_string()}});
+        assert_eq!(
+            switch_review_owned(&record(vec![row.clone()]), "s", token),
+            Some(row.clone())
+        );
+        assert!(switch_review_owned(&record(vec![row.clone()]), "other", token).is_none());
+        assert!(switch_review_owned(&record(vec![row.clone(), row]), "s", token).is_none());
+    }
 
     #[test]
     fn legacy_entry_timer_tracks_current_pi_liveness_capability() {
@@ -745,11 +845,11 @@ impl AppWindow {
                             window,
                             cx,
                         ),
-                        Some("refused") => this.finish_view_attempt(
+                        Some("refused") => this.finish_proven_view_refusal(
                             &pane,
                             &id,
-                            "refused",
                             value["code"].as_str(),
+                            exact.then_some(id.as_str()),
                             window,
                             cx,
                         ),
@@ -761,7 +861,7 @@ impl AppWindow {
                             let message = handoff_diagnostic(&value).unwrap_or_else(||
                                 "Pi handoff startup: unconfirmed transport. The switch may have completed; inspect the pane before retrying.".to_owned());
                             tracing::warn!(reason = %message, "Pi view handoff unconfirmed");
-                            this.complete_view_attempt(&pane, &id, ("unknown", None), Some(&message), window, cx)
+                            this.complete_view_attempt(&pane, &id, ("unknown", None), Some(&message), None, window, cx)
                         }
                         Some("switching") => {
                             this.acknowledge_gui_entry(&pane, &id, window, cx);
@@ -779,7 +879,7 @@ impl AppWindow {
                     this.observe_view_attempts(window, cx);
                     let message = "Pi handoff transport: connection or helper failed. The switch may have completed; inspect the pane before retrying.";
                     tracing::warn!(stage = "transport", reason = message, "Pi view handoff unconfirmed");
-                    this.complete_view_attempt(&pane, &id, ("unknown", None), Some(message), window, cx);
+                    this.complete_view_attempt(&pane, &id, ("unknown", None), Some(message), None, window, cx);
                 }
             });
         })
@@ -1099,6 +1199,8 @@ impl AppWindow {
                     attempt,
                     code: code.to_owned(),
                     reason_override: reason_override.map(str::to_owned),
+                    proof: None,
+                    actions: Vec::new(),
                 },
             );
             self.publish_model(cx);
@@ -1299,6 +1401,7 @@ impl AppWindow {
             id,
             ("refused", Some("legacy-refusal")),
             (!message.is_empty()).then_some(message),
+            None,
             window,
             cx,
         )
@@ -1313,7 +1416,19 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
-        self.complete_view_attempt(pane, id, (outcome, code), None, window, cx)
+        self.complete_view_attempt(pane, id, (outcome, code), None, None, window, cx)
+    }
+
+    pub(super) fn finish_proven_view_refusal(
+        &mut self,
+        pane: &str,
+        id: &str,
+        code: Option<&str>,
+        proof: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
+        self.complete_view_attempt(pane, id, ("refused", code), None, proof, window, cx)
     }
 
     fn complete_view_attempt(
@@ -1322,6 +1437,7 @@ impl AppWindow {
         id: &str,
         (outcome, code): (&str, Option<&str>),
         legacy_reason: Option<&str>,
+        proof: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
@@ -1388,6 +1504,8 @@ impl AppWindow {
                     attempt,
                     code: code.to_owned(),
                     reason_override: legacy_reason.map(str::to_owned),
+                    proof: proof.map(str::to_owned),
+                    actions: Vec::new(),
                 },
             );
         } else if outcome == "failed" {
@@ -1420,7 +1538,7 @@ impl AppWindow {
         if let Some(reply) = reply {
             let _ = reply.send(result.clone());
         }
-        if notify_person {
+        if notify_person && !self.begin_switch_notice(pane, id, &result, window, cx) {
             self.show_command_failure("pane.view", &result, window, cx);
         }
         // A preflight failure can finish synchronously before control takes the reply.
@@ -1434,6 +1552,180 @@ impl AppWindow {
         self.publish_model(cx);
         cx.notify();
         Some(result)
+    }
+
+    fn switch_refusal_current(&self, pane: &str, id: &str, cx: &App) -> bool {
+        let Some(refusal) = self.pane_view_refusals.get(pane) else {
+            return false;
+        };
+        let attempt = &refusal.attempt;
+        attempt.id == id
+            && self.view_identity(pane, attempt)
+            && self.pane_view_mode(pane) != attempt.view
+            && attempt.writer.as_ref().is_some_and(|writer| {
+                self.view_writer(pane, &attempt.address, &attempt.session, cx)
+                    .as_ref()
+                    == Some(writer)
+            })
+    }
+
+    fn begin_switch_notice(
+        &mut self,
+        pane: &str,
+        id: &str,
+        result: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(refusal) = self.pane_view_refusals.get(pane) else {
+            return false;
+        };
+        if !matches!(refusal.code.as_str(), "dialog" | "pending-work")
+            || !refusal.attempt.exact
+            || !self.switch_refusal_current(pane, id, cx)
+        {
+            return false;
+        }
+        let Some(proof) = refusal.proof.clone() else {
+            return false;
+        };
+        let address = refusal.attempt.address.clone();
+        let session = refusal.attempt.session.clone();
+        let Some(record) = self.live.get(&address).cloned() else {
+            return false;
+        };
+        let core = self.core.clone();
+        let pane = pane.to_owned();
+        let id = id.to_owned();
+        let result = result.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let wire = json!({"action":"pane-switch-causes", "proof":proof});
+            let answer = cx
+                .background_executor()
+                .spawn(async move { crate::agents::pi_request(&core, &address, &record, wire) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.switch_refusal_current(&pane, &id, cx) {
+                    return;
+                }
+                let causes = answer.ok().and_then(|value| switch_causes(&value));
+                let Some((question, generations)) = causes else {
+                    this.show_command_failure("pane.view", &result, window, cx);
+                    return;
+                };
+                let Some(refusal) = this.pane_view_refusals.get(&pane) else {
+                    return;
+                };
+                let Some(record) = this.live.get(&refusal.attempt.address) else {
+                    return;
+                };
+                if generations
+                    .iter()
+                    .any(|generation| switch_review_owned(record, &session, generation).is_none())
+                {
+                    this.show_command_failure("pane.view", &result, window, cx);
+                    return;
+                }
+                let actions: Vec<SwitchReviewAction> = generations
+                    .into_iter()
+                    .map(|generation| SwitchReviewAction {
+                        reference: uuid::Uuid::new_v4().to_string(),
+                        generation,
+                    })
+                    .collect();
+                let reviews: Vec<Value> = actions
+                    .iter()
+                    .map(|action| json!({"ref": action.reference}))
+                    .collect();
+                if let Some(refusal) = this.pane_view_refusals.get_mut(&pane) {
+                    refusal.actions = actions;
+                }
+                let body = match (question, reviews.len()) {
+                    (true, 0) => "A form is pending. Answer or close it, then switch.",
+                    (true, 1) => "A review and a form are open. Approve or close the review and answer or close the form, then switch.",
+                    (true, _) => "Reviews and a form are open. Approve or close the reviews and answer or close the form, then switch.",
+                    (false, 1) => "Plannotator review is open. Approve or close it, then switch.",
+                    (false, _) => "Plannotator reviews are open. Approve or close them, then switch.",
+                };
+                let destination = if result["view"] == "tui" { "TUI" } else { "GUI v2" };
+                let spec = json!({"kind":"toast", "notification":{
+                    "title":format!("Switch to {destination} failed"), "body":body, "level":"error",
+                    "paneSwitch":{"version":1,"question":question,"reviews":reviews}
+                }});
+                this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            });
+        })
+        .detach();
+        true
+    }
+
+    pub(super) fn open_switch_review(
+        &mut self,
+        reference: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut matches = self.pane_view_refusals.iter().flat_map(|(pane, refusal)| {
+            refusal
+                .actions
+                .iter()
+                .filter(move |action| action.reference == reference)
+                .map(move |action| {
+                    (
+                        pane.clone(),
+                        refusal.attempt.id.clone(),
+                        action.generation.clone(),
+                    )
+                })
+        });
+        let Some((pane, id, generation)) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() || !self.switch_refusal_current(&pane, &id, cx) {
+            return false;
+        }
+        let refusal = &self.pane_view_refusals[&pane];
+        let Some(proof) = refusal.proof.clone() else {
+            return false;
+        };
+        let address = refusal.attempt.address.clone();
+        let session = refusal.attempt.session.clone();
+        let Some(record) = self.live.get(&address).cloned() else {
+            return false;
+        };
+        if switch_review_owned(&record, &session, &generation).is_none() {
+            return false;
+        }
+        let reference = reference.to_owned();
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let wire = json!({"action":"pane-switch-causes", "proof":proof, "generation":generation});
+            let query_address = address.clone();
+            let answer = cx.background_executor().spawn(async move {
+                crate::agents::pi_request(&core, &query_address, &record, wire)
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let valid = this.switch_refusal_current(&pane, &id, cx)
+                    && this.pane_view_refusals.get(&pane).is_some_and(|refusal|
+                        refusal.actions.iter().any(|action| action.reference == reference && action.generation == generation));
+                let row = valid.then(|| this.live.get(&address).and_then(|record|
+                    switch_review_owned(record, &session, &generation))).flatten();
+                let review = answer.ok().and_then(|answer| answer.get("review").cloned());
+                let row = row.filter(|row| review.as_ref().is_some_and(|review|
+                    review["generation"] == generation && review["session"] == session
+                    && review["id"] == row["id"] && review["url"] == row["url"]));
+                let Some(row) = row else {
+                    this.error_notice("Review unavailable", "The original review or pane changed. Open the current review from the tree.", window, cx);
+                    return;
+                };
+                let args = json!({"terminal": address, "mod":"plannotator-browser",
+                    "props":{"url":row["url"],"session":row["session"],"review":row["id"]},
+                    "name":row["title"],"entry":row["id"]});
+                let result = this.run_as("mod.peek", args, false, window, cx);
+                this.show_command_failure("mod.peek", &result, window, cx);
+            });
+        }).detach();
+        true
     }
 
     fn view_identity(&self, pane: &str, attempt: &Attempt) -> bool {

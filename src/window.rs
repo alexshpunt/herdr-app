@@ -5444,6 +5444,12 @@ impl AppWindow {
                 }
             }
             "pane.view" => return self.switch_pane_view(a, person, None, window, cx),
+            "pane.open_switch_review" => {
+                let Some(reference) = Self::arg(a, "ref") else { return self.fail("Missing review reference."); };
+                if !self.open_switch_review(reference, window, cx) {
+                    return self.fail("The original review or pane changed. Open the current review from the tree.");
+                }
+            }
             "terminal.show" => {
                 let pane = Self::owned(a, "pane").or_else(|| self.model.focused_pane());
                 let target = Self::arg(a, "terminal").filter(|t| self.live.contains_key(*t)).map(str::to_owned);
@@ -6085,7 +6091,9 @@ impl AppWindow {
         props["overlay"] = json!(id);
         let num = |k: &str, d: f32| spec.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
         let bundled_toast = kind == OverlayKind::Toast && name == "toast";
-        let fit_toast = bundled_toast && spec.get("height").and_then(Value::as_f64).is_none();
+        let pane_switch_toast = kind == OverlayKind::Toast
+            && props.get("paneSwitch").and_then(|value| value.get("reviews")).and_then(Value::as_array).is_some_and(|reviews| !reviews.is_empty());
+        let fit_toast = (bundled_toast || pane_switch_toast) && spec.get("height").and_then(Value::as_f64).is_none();
         if bundled_toast {
             props["fitHeight"] = json!(fit_toast);
         }
