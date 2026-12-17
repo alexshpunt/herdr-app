@@ -273,8 +273,11 @@ impl AppWindow {
                 continue;
             }
             if !current {
+                let reserved = state.reserved();
                 self.startup_loading.remove(&pane);
-                if let Some(id) = attempt {
+                // Ordinary switches retain their existing source-loss diagnostics.
+                // Only a reserved startup action owns completion here.
+                if reserved && let Some(id) = attempt {
                     self.finish_view_attempt(
                         &pane,
                         &id,
