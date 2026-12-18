@@ -964,13 +964,14 @@ fn ask_peek_width_cap(cx: &mut gpui::TestAppContext) {
     let bounds = |cx: &mut VisualTestContext, width: f32, height: f32| {
         let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
         let viewport = cx.update(|window, _| window.viewport_size());
-        let close = |actual: f32, expected: f32, what: &str| {
-            assert!((actual - expected).abs() <= 0.01, "{what}: expected {expected}, got {actual}");
+        let close = |actual: f32, expected: f32, what: &str, tolerance: f32| {
+            assert!((actual - expected).abs() <= tolerance, "{what}: expected {expected}, got {actual}");
         };
-        close(f32::from(bounds.size.width), width, "width");
-        close(f32::from(bounds.size.height), height, "height");
-        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - width) / 2.0, "x");
-        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - height) / 2.0, "y");
+        close(f32::from(bounds.size.width), width, "width", 0.01);
+        // At 1.1 zoom the snapped header can land half a device pixel above 34 DIP.
+        close(f32::from(bounds.size.height), height, "height", 0.51);
+        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - width) / 2.0, "x", 0.01);
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - height) / 2.0, "y", 0.51);
         assert!(bounds.origin.x >= px(0.0) && bounds.origin.x + bounds.size.width <= viewport.width, "popup stays in viewport horizontally");
         assert!(bounds.origin.y >= px(0.0) && bounds.origin.y + bounds.size.height <= viewport.height, "popup stays in viewport vertically");
     };
