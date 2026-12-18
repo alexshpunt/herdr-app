@@ -344,6 +344,9 @@ const WAITING_STEREO: &str = r#"
 import { View, div } from "gpui-kit";
 import { nextCommand, run, shared, setShared, props } from "herdr";
 const pending = [];
+function held(req) {
+  return shared("test.hold") === true || shared(`test.hold.${req.flowId}`) === true;
+}
 function replyFor(req) {
   const mode = shared(`test.mode.${req.flowId}`) ?? "measured";
   const reply = { v: 1, key: req.key, terminal: req.terminal, flowId: req.flowId, status: mode,
@@ -371,14 +374,14 @@ export default class Stereo extends View {
         }
         if (req?.type !== "peek-width") continue;
         setShared("test.requests", [...(shared("test.requests") ?? []), req]);
-        if (shared("test.hold") === true) { pending.push(req); continue; }
+        if (held(req)) { pending.push(req); continue; }
         run("terminal.peek.width", replyFor(req));
       }
     });
     cx.timer.every(20, () => {
-      if (shared("test.hold") === true) return;
       for (let i = pending.length - 1; i >= 0; i--) {
         const req = pending[i];
+        if (held(req)) continue;
         pending.splice(i, 1);
         run("terminal.peek.width", replyFor(req));
       }
@@ -735,6 +738,9 @@ fn ask_peek_target(cx: &mut gpui::TestAppContext) {
         let reply = this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx);
         assert!(reply.get("error").is_some());
         assert!(this.peek().is_none());
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "Question unavailable");
+        assert_eq!(notice["body"], "The agent's GUI connection is no longer available.");
     });
 }
 
@@ -1463,6 +1469,173 @@ fn waiting_peek_tui_uncovered(cx: &mut gpui::TestAppContext) {
         assert!(crate::mods::shared("test.requests").is_none(), "no GUI route means no passive request");
         assert!(!this.copies.contains_key(super::WAITING_PEEK_PROBE_SLOT));
         assert!(this.waiting_peek.as_ref().is_some_and(|state| !state.open && state.questions.len() == 1));
+    });
+}
+
+#[test]
+fn waiting_peek_targeted_question_opens_with_unresolved_measurements() {
+    in_own_process("waiting_peek_targeted_question_unresolved");
+}
+
+#[gpui::test]
+fn waiting_peek_targeted_question_unresolved(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_targeted_question_unresolved") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let sibling = "machine/sibling";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(sibling.into(), parked_rpc_terminal(sibling));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-target", "title":"Target"},
+            {"kind":"ask", "terminal":sibling, "flowId":"flow-sibling", "title":"Sibling"}
+        ]}));
+        crate::mods::set_shared("test.hold.flow-target".into(), json!(true));
+        crate::mods::set_shared("test.hold.flow-sibling".into(), json!(true));
+        crate::mods::set_shared("test.width.flow-target".into(), json!(320));
+        crate::mods::set_shared("test.width.flow-sibling".into(), json!(380));
+        assert_eq!(this.run_as("terminal.peek", json!({
+            "terminal":terminal, "view":"ask", "flowId":"flow-target"
+        }), false, window, cx), json!({"ok":true}));
+        assert!(this.waiting_peek.as_ref().is_some_and(|state| state.open), "targeted question opens while both measurements are pending");
+        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-target", "overlay":"terminal-peek"}));
+        let pane = this.peek().unwrap().1.pane.clone();
+        let props = &this.copies[&format!("{pane}#view")].inst.props;
+        assert_eq!(props["terminal"], terminal);
+        assert_eq!(props["flowId"], "flow-target");
+        assert_eq!(props["peekView"], "ask");
+        assert_eq!(props["rpcReadOnly"], true);
+        assert!(this.window_json(window).get("ask_peek_shared_width").is_none(), "no passive width yet");
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let frame = |cx: &mut VisualTestContext, width: f32, height: f32| {
+        let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let close = |actual: f32, expected: f32, what: &str| {
+            assert!((actual - expected).abs() <= 0.01, "{what}: expected {expected}, got {actual}");
+        };
+        close(f32::from(bounds.size.width), width, "width");
+        close(f32::from(bounds.size.height), height, "height");
+        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - width) / 2.0, "x");
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - height) / 2.0, "y");
+    };
+    let report = |cx: &mut VisualTestContext, args: serde_json::Value| {
+        view.update_in(cx, |this, window, cx| this.run_as("terminal.peek.fit", args, false, window, cx));
+    };
+    settle(cx);
+    frame(cx, 800.0, 640.0);
+    report(cx, json!({"terminal":terminal, "flowId":"flow-target", "height":200, "width":320}));
+    settle(cx);
+    frame(cx, 322.0, 236.0);
+    view.update_in(cx, |this, window, _| {
+        assert!(this.window_json(window).get("ask_peek_shared_width").is_none(), "natural Ask fit stays active while the shared deck is pending");
+        let pane = &this.peek().unwrap().1.pane;
+        let width = f32::from(this.bounds.borrow().get(pane).expect("ask pane is drawn").size.width);
+        assert!((width - 320.0).abs() <= 0.01, "form keeps natural reported width: {width}");
+    });
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-target".into(), json!(false)));
+    settle(cx);
+    frame(cx, 322.0, 236.0);
+    view.update_in(cx, |this, window, _| {
+        assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(320.0));
+        assert!(this.waiting_peek.as_ref().is_some_and(|state| state.open), "pending sibling does not block the open question");
+        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-target", "overlay":"terminal-peek"}));
+        assert!(this.peek().is_some_and(|(_, peek)| peek.ask_flow.as_deref() == Some("flow-target")));
+    });
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-sibling".into(), json!(false)));
+    settle(cx);
+    frame(cx, 382.0, 236.0);
+    view.update_in(cx, |this, window, _| {
+        assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(380.0));
+        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-target", "overlay":"terminal-peek"}));
+        assert!(this.peek().is_some_and(|(_, peek)| peek.ask_flow.as_deref() == Some("flow-target")));
+        let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
+        let requests = requests.as_array().expect("request list");
+        assert!(requests.iter().any(|req| req["terminal"] == terminal && req["flowId"] == "flow-target"));
+        assert!(requests.iter().any(|req| req["terminal"] == sibling && req["flowId"] == "flow-sibling"));
+    });
+}
+
+#[test]
+fn waiting_peek_stale_target_shows_unavailable_notice() {
+    in_own_process("waiting_peek_stale_target_notice");
+}
+
+#[gpui::test]
+fn waiting_peek_stale_target_notice(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_stale_target_notice") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let sibling = "machine/sibling";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(sibling.into(), parked_rpc_terminal(sibling));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-target", "title":"Target"}
+        ]}));
+        crate::mods::set_shared("test.hold.flow-target".into(), json!(true));
+        assert_eq!(this.run_as("terminal.peek", json!({
+            "terminal":terminal, "view":"ask", "flowId":"flow-target"
+        }), false, window, cx), json!({"ok":true}));
+        assert!(this.peek().is_some(), "targeted question opens before the deck changes");
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    cx.run_until_parked();
+    settle(cx);
+    view.update(cx, |_, _| crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+        {"kind":"ask", "terminal":sibling, "flowId":"flow-sibling", "title":"Sibling"}
+    ]})));
+    // A shared-state write or rebuilt frame refreshes the waiting deck.
+    view.update_in(cx, |this, window, cx| this.update_waiting_peek(window, cx));
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.peek().is_none(), "stale target question closes");
+        let notice = this.overlays.last().map(|o| &this.copies[&o.slot].inst.props).expect("notice");
+        assert_eq!(notice["title"], "Question unavailable");
+        assert_eq!(notice["body"], "The agent's GUI connection is no longer available.");
+    });
+    view.update_in(cx, |this, window, cx| {
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[]}));
+        let reply = this.run_as("terminal.peek", json!({
+            "terminal":terminal, "view":"ask", "flowId":"flow-target"
+        }), false, window, cx);
+        assert_eq!(reply, json!({"ok":true}));
+        assert!(this.peek().is_none(), "stale target does not fall into a plain peek");
+        let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
+        assert_eq!(notice["title"], "Question unavailable");
+        assert_eq!(notice["body"], "The agent's GUI connection is no longer available.");
     });
 }
 
