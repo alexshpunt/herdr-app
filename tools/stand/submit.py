@@ -72,7 +72,7 @@ def worker_script(spec: preflight.Spec) -> str:
         'export HERDR_STAND_VALIDATION_CACHE="$PI_NATIVE_WSL_TMP/s/snapshot-cache"',
         'export PI_SNAPSHOT_CACHE="$PWD/tools/stand/profile/offline-cache.py"',
     ]
-    if spec.snapshot_rel is not None:
+    if spec.offline_snapshot_cache is not None:
         lines.append(f'tar -xzf {input_path(preflight.SNAPSHOT_CACHE_ARCHIVE_REL)} '
                      '-C "$PI_NATIVE_WSL_TMP/s/snapshot-cache" || exit $?')
     if spec.fixture_marker_rel is not None:
@@ -98,11 +98,19 @@ def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path
     payload = receipt.get('payload')
     if not isinstance(payload, list) or not payload:
         raise preflight.Refusal('verification', 'payload', 'receipt has no frozen payload')
+    payload_paths: set[str] = set()
     for item in payload:
         if not isinstance(item, dict):
             raise preflight.Refusal('verification', 'payload', 'invalid frozen payload entry')
         relative = preflight.safe_relative(item.get('path'), 'verification', 'payload path')
+        payload_paths.add(relative)
         args += ['--artifact', f'{packet / relative}:inputs/{relative}']
+    required_artifacts = [preflight.NPM_CACHE_ARCHIVE_REL]
+    if spec.offline_snapshot_cache is not None:
+        required_artifacts.append(preflight.SNAPSHOT_CACHE_ARCHIVE_REL)
+    for required in required_artifacts:
+        if required not in payload_paths:
+            raise preflight.Refusal('verification', required, 'receipt frozen payload is missing a required worker artifact')
     args += ['--artifact', f'{receipt_path}:inputs/validation.json']
     if spec.submission.results is not None:
         args += ['--results', str(spec.submission.results)]
