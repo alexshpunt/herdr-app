@@ -8,11 +8,8 @@ const machine = value => {
   const match = /^([^/\s]+)\/t[a-zA-Z0-9]+$/.exec(value ?? '');
   return match ? match[1] : null;
 };
-// Only a shared canonical App machine prefix proves the caller's local /proc is the target's /proc.
-const sameMachine = (a, b) => {
-  const host = machine(a);
-  return host !== null && host === machine(b);
-};
+// Only two qualified, different App machines ask the target for its own /proc proof.
+// Local, unqualified and same-machine addresses keep the existing local /proc route.
 const same = (a, b) => a?.terminal === b?.terminal && a?.session === b?.session;
 const rootArgs = terminal => {
   const match = /^(?:([^/\s]+)\/)?(t[a-zA-Z0-9]+)$/.exec(terminal ?? '');
@@ -54,21 +51,19 @@ async function ownerGone(core, owner) {
   return Number.isSafeInteger(record.pid) && record.foreground?.pid === record.pid;
 }
 
-async function targetIdentity(core, terminal) {
-  let proof;
-  try {
-    proof = await core.call('terminal.identity', { terminal });
-  } catch {
+function identityProof(value, terminal) {
+  if (!value || typeof value !== 'object' || typeof value.state !== 'string')
+    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
+  if (value.state === 'unavailable')
     throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'Could not verify the target Pi on its machine; retry after it reconnects');
+  if (value.state === 'not-live') {
+    if (!['state', 'label', 'mismatch', 'child', 'missing'].includes(value.reason))
+      throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
+    return null;
   }
-  if (!proof || typeof proof !== 'object' || typeof proof.state !== 'string')
+  if (value.state !== 'live' || value.terminal !== terminal || !Number.isSafeInteger(value.pid) || value.pid <= 0 || typeof value.session !== 'string' || !value.session || !Number.isSafeInteger(value.brokerPid) || value.brokerPid <= 0)
     throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
-  if (proof.state === 'unavailable')
-    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'Could not verify the target Pi on its machine; retry after it reconnects');
-  if (proof.state === 'not-live') return null;
-  if (proof.state !== 'live' || proof.terminal !== terminal || !Number.isSafeInteger(proof.pid) || proof.pid <= 0 || typeof proof.session !== 'string' || !proof.session || !Number.isSafeInteger(proof.brokerPid) || proof.brokerPid <= 0)
-    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
-  return proof;
+  return value;
 }
 
 /**
@@ -84,19 +79,23 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     throw error('HERDR_OWNERSHIP_INVALID', 'A terminal, authenticated caller and inspected Pi identity are required');
   const originalArgs = rootArgs(terminal);
   async function target() {
-    const record = await core.call('terminal.get', { terminal });
+    const callerMachine = machine(caller.terminal);
+    const targetMachine = machine(terminal);
+    const remoteRead = action === 'read' && callerMachine !== null && targetMachine !== null && callerMachine !== targetMachine;
+    const record = await core.call('terminal.get', { terminal, ...(remoteRead && { identity: true }) });
     let pi;
     try { pi = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { /* Refuse a malformed label. */ }
     // A GUI v2 pane's terminal process is its broker; the Pi is the broker's child.
-    // Local /proc is only proof when both canonical App addresses name the same machine.
-    // Only a read may ask the target machine; claim/release keep their existing validation.
+    // Local, unqualified and same-machine addresses keep their existing local /proc validation.
+    // Only a cross-machine read may fold the target /proc proof into the required terminal.get;
+    // claim/release keep their existing validation and never request the proof.
     let live = false;
     if (record?.state === 'live') {
       if (record.pid === pi?.pid || record.foreground?.pid === pi?.pid) live = true;
-      else if (action !== 'read' || sameMachine(caller.terminal, terminal))
+      else if (!remoteRead)
         live = rpcChildOf(record, pi, pi?.pid, pi?.session);
       else if (pi?.version === 1 && Number.isSafeInteger(pi.rpcOwner) && pi.rpcOwner === record.pid) {
-        const proof = await targetIdentity(core, terminal);
+        const proof = identityProof(record.ownershipIdentity, terminal);
         live = proof !== null && proof.terminal === terminal && proof.pid === pi.pid && proof.session === pi.session && proof.brokerPid === record.pid;
       }
     }

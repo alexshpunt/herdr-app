@@ -6294,15 +6294,17 @@ impl AppWindow {
                                 if wire["do"] == "agent.ownership.rpc" {
                                     let method = wire["args"]["method"].as_str().unwrap_or_default();
                                     let params = wire["args"]["params"].clone();
+                                    let identity = method == "terminal.get" && params["identity"] == json!(true);
                                     let valid = match method {
-                                        "terminal.get" => params["terminal"].as_str().is_some(),
-                                        "terminal.identity" => params["terminal"].as_str().is_some_and(|terminal| !terminal.is_empty() && terminal.len() <= 256),
+                                        "terminal.get" => params["terminal"].as_str().is_some_and(|terminal| !terminal.is_empty() && terminal.len() <= 256)
+                                            && (params.get("identity").is_none() || params["identity"] == json!(true)),
                                         "doc.get" | "doc.set" => params["name"].as_str().is_some_and(|name| name.len() == 31 && name.starts_with("ho.") && name[3..].bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())),
                                         _ => false,
                                     };
                                     if !valid { let _ = reply.send(json!({"error":"Invalid ownership request"})); return; }
                                     let core = this.core.clone();
                                     let method = method.to_owned();
+                                    let terminal = params["terminal"].as_str().unwrap_or_default().to_owned();
                                     let (source, session, claim_id, deadline) = (address.clone(), claim.session().to_owned(), claim.id.clone(), claim.deadline());
                                     let crash = params["terminal"].as_str().and_then(|terminal| this.live.get(terminal))
                                         .map(|record| record[crate::agents::PI_CRASH].clone()).unwrap_or_default();
@@ -6312,21 +6314,30 @@ impl AppWindow {
                                             let _ = reply.send(response);
                                             return;
                                         }
-                                        if method == "terminal.identity" {
-                                            let response = match crate::ownership_transfer::identity_proof(&core, &params, deadline) {
-                                                Ok(value) => json!({"value":value}),
-                                                Err(error) => json!({"failure":{"message":error, "kind":"unavailable"}}),
+                                        if method == "terminal.get" {
+                                            let mut query = params;
+                                            if let Some(object) = query.as_object_mut() { object.remove("identity"); }
+                                            let response = match core.call(&method, query) {
+                                                Ok(mut value) => {
+                                                    if crate::agents::crash_signal(&value, &crash).is_some() {
+                                                        value[crate::agents::PI_CRASH] = crash;
+                                                    }
+                                                    if identity {
+                                                        let proof = crate::ownership_transfer::identity_proof_for_record(&core, &terminal, value.clone(), deadline)
+                                                            .unwrap_or_else(|_| json!({"state":"unavailable","reason":"proof"}));
+                                                        if let Some(object) = value.as_object_mut() {
+                                                            object.insert("ownershipIdentity".into(), proof);
+                                                        }
+                                                    }
+                                                    json!({"value":value})
+                                                }
+                                                Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
                                             };
                                             let _ = reply.send(response);
                                             return;
                                         }
                                         let response = match core.call(&method, params) {
-                                            Ok(mut value) => {
-                                                if method == "terminal.get" && crate::agents::crash_signal(&value, &crash).is_some() {
-                                                    value[crate::agents::PI_CRASH] = crash;
-                                                }
-                                                json!({"value":value})
-                                            }
+                                            Ok(value) => json!({"value":value}),
                                             Err(error) => json!({"failure":{"message":error.to_string(), "kind":crate::hc::error_kind(&error)}}),
                                         };
                                         let _ = reply.send(response);

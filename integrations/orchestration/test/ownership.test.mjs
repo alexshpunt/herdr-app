@@ -17,16 +17,25 @@ function fixture(options = {}) {
   const calls = [];
   return { record, calls, get writes() { return writes; }, async call(method, args) {
     calls.push([method, structuredClone(args)]);
-    if (method === 'terminal.get' && args.terminal in others) {
-      if (others[args.terminal] instanceof Error) throw others[args.terminal];
-      return structuredClone(others[args.terminal]);
-    }
-    if (method === 'terminal.get') return structuredClone(record);
-    if (method === 'terminal.identity') {
-      if (!('identity' in options)) throw Error(`unexpected ${method}`);
-      const result = typeof options.identity === 'function' ? options.identity(args) : options.identity;
-      if (result instanceof Error) throw result;
-      return result === undefined ? undefined : structuredClone(result);
+    if (method === 'terminal.get') {
+      let result;
+      if (args.terminal in others) {
+        if (others[args.terminal] instanceof Error) throw others[args.terminal];
+        result = structuredClone(others[args.terminal]);
+      } else result = structuredClone(record);
+      if (args.identity === true) {
+        let proof;
+        if (result.state !== 'live') proof = { state: 'not-live', reason: 'state' };
+        else if (!('identity' in options)) proof = { state: 'unavailable', reason: 'proof' };
+        else {
+          try {
+            proof = typeof options.identity === 'function' ? options.identity(args) : options.identity;
+          } catch { proof = { state: 'unavailable', reason: 'proof' }; }
+          if (proof instanceof Error || proof === undefined) proof = { state: 'unavailable', reason: 'proof' };
+        }
+        result.ownershipIdentity = structuredClone(proof);
+      }
+      return result;
     }
     if (method === 'doc.get') return { value: structuredClone(value), version };
     if (method === 'doc.set') {
@@ -235,6 +244,18 @@ test('a GUI v2 helper whose Pi is its broker\'s child can be read and claimed', 
     await assert.rejects(run(core, 'claim', bob, identity), error => error.code === 'HERDR_OWNERSHIP_BUSY');
     await run(core, 'release', alice, identity, 0);
     assert.equal((await run(core, 'claim', bob, identity)).owner.session, bob.session);
+    assert.ok(core.calls.filter(([method]) => method === 'terminal.get').every(([, args]) => args.identity === undefined));
+    assert.ok(!core.calls.some(([method]) => method === 'terminal.identity'));
+  });
+});
+
+test('an unqualified local GUI v2 helper keeps the local /proc route', linux, async () => {
+  const caller = { terminal: 't1', session: alice.session };
+  const core = fixture({ marker: caller });
+  await guiV2(core, async identity => {
+    const result = await ownership(core, { action: 'read', terminal: 't9', caller, expected: identity });
+    assert.equal(result.owner.session, caller.session);
+    assert.ok(core.calls.filter(([method]) => method === 'terminal.get').every(([, args]) => args.identity === undefined));
     assert.ok(!core.calls.some(([method]) => method === 'terminal.identity'));
   });
 });
@@ -272,11 +293,12 @@ function remoteFixture(options = {}) {
 const runRemote = (core, action = 'read', caller = remoteAlice, expected = remoteTarget, revision) => ownership(core, { action, terminal: 'zinpc-wsl/t9', caller, expected, revision });
 const remoteProof = (extra = {}) => ({ state: 'live', terminal: 'zinpc-wsl/t9', pid: remoteTarget.pid, session: remoteTarget.session, brokerPid: 999998, ...extra });
 
-test('a remote GUI v2 helper is read only with matching target-machine proof', async () => {
+test('a remote GUI v2 helper is read only with matching target-machine proof folded into terminal.get', async () => {
   const seen = [];
   const core = remoteFixture({ marker: remoteAlice, identity(args) { seen.push(args); return remoteProof(); } });
   assert.equal((await runRemote(core)).owner.session, remoteAlice.session);
-  assert.deepEqual(seen, [{ terminal: 'zinpc-wsl/t9' }]);
+  assert.deepEqual(seen, [{ terminal: 'zinpc-wsl/t9', identity: true }]);
+  assert.deepEqual(core.calls.map(([method]) => method), ['terminal.get', 'doc.get']);
   assert.equal(core.writes, 0);
 });
 
@@ -285,6 +307,7 @@ test('remote claim and release keep caller-local validation and never ask the re
   await assert.rejects(runRemote(core, 'claim'), error => error.code === 'HERDR_OWNERSHIP_STALE');
   await assert.rejects(runRemote(core, 'release', remoteAlice, remoteTarget, 0), error => error.code === 'HERDR_OWNERSHIP_STALE');
   assert.equal(core.writes, 0);
+  assert.ok(core.calls.filter(([method]) => method === 'terminal.get').every(([, args]) => args.identity === undefined));
   assert.ok(!core.calls.some(([method]) => method === 'terminal.identity'));
 });
 
@@ -295,19 +318,24 @@ test('a remote GUI v2 helper is refused even when a local process collides with 
     core.record.pid = process.pid;
     core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: child.pid, session: remoteTarget.session, rpcOwner: process.pid });
     await assert.rejects(runRemote(core, 'read', remoteAlice, { pid: child.pid, session: remoteTarget.session }), error => error.code === 'HERDR_OWNERSHIP_STALE');
-    assert.ok(core.calls.some(([method]) => method === 'terminal.identity'));
+    assert.ok(core.calls.some(([method, args]) => method === 'terminal.get' && args.identity === true));
+    assert.ok(!core.calls.some(([method]) => method === 'terminal.identity'));
   } finally { child.kill('SIGKILL'); await once(child, 'exit'); }
 });
 
 test('remote target proof mismatches and unavailable results fail closed without writes', async () => {
   const cases = [
-    ['not-live', { state: 'not-live', reason: 'missing' }, 'HERDR_OWNERSHIP_STALE'],
+    ['not-live child', { state: 'not-live', reason: 'child' }, 'HERDR_OWNERSHIP_STALE'],
+    ['not-live missing', { state: 'not-live', reason: 'missing' }, 'HERDR_OWNERSHIP_STALE'],
+    ['not-live without reason', { state: 'not-live' }, 'HERDR_OWNERSHIP_UNAVAILABLE'],
+    ['unsupported probe platform', { state: 'not-live', reason: 'platform' }, 'HERDR_OWNERSHIP_UNAVAILABLE'],
     ['replaced session', remoteProof({ session: 'replacement' }), 'HERDR_OWNERSHIP_STALE'],
     ['wrong Pi pid', remoteProof({ pid: 999997 }), 'HERDR_OWNERSHIP_STALE'],
     ['wrong broker pid', remoteProof({ brokerPid: 999997 }), 'HERDR_OWNERSHIP_STALE'],
     ['malformed proof terminal', remoteProof({ terminal: 'zinpc-wsl/t8' }), 'HERDR_OWNERSHIP_UNAVAILABLE'],
     ['malformed proof', { ok: true }, 'HERDR_OWNERSHIP_UNAVAILABLE'],
     ['unavailable state', { state: 'unavailable' }, 'HERDR_OWNERSHIP_UNAVAILABLE'],
+    ['unavailable platform probe', { state: 'unavailable', reason: 'platform' }, 'HERDR_OWNERSHIP_UNAVAILABLE'],
     ['transport error', Object.assign(new Error('timeout'), { code: 'transport' }), 'HERDR_OWNERSHIP_UNAVAILABLE'],
   ];
   for (const [name, identity, code] of cases) {
@@ -330,5 +358,39 @@ test('an unverifiable remote owner stays alive for a claim', async () => {
   const ownerRecord = { address: 'laptop-wsl/t1', state: 'live', pid: 999998, foreground: null, labels: { 'herdr.pi': JSON.stringify({ version: 1, pid: 999999, session: remoteAlice.session, rpcOwner: 999998 }) } };
   const core = fixture({ marker: remoteAlice, others: { [remoteAlice.terminal]: ownerRecord }, identity() { throw new Error('ownerGone must not use the read proof'); } });
   await assert.rejects(run(core, 'claim', bob), error => error.code === 'HERDR_OWNERSHIP_BUSY');
+  assert.ok(core.calls.filter(([method]) => method === 'terminal.get').every(([, args]) => args.identity === undefined));
   assert.ok(!core.calls.some(([method]) => method === 'terminal.identity'));
+});
+
+test('a changed pid, session, broker, replacement or disconnection is seen on the next read without a cache', async () => {
+  let proof = remoteProof();
+  const core = remoteFixture({ marker: remoteAlice, identity: () => proof });
+  const read = (expected = remoteTarget, caller = remoteAlice) => runRemote(core, 'read', caller, expected);
+  assert.equal((await read()).owner.session, remoteAlice.session);
+
+  proof = { state: 'unavailable', reason: 'probe' };
+  await assert.rejects(read(), error => error.code === 'HERDR_OWNERSHIP_UNAVAILABLE');
+  proof = remoteProof();
+  assert.equal((await read()).owner.session, remoteAlice.session);
+
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: 999997, session: remoteTarget.session, rpcOwner: 999998 });
+  await assert.rejects(read({ pid: 999997, session: remoteTarget.session }), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...remoteTarget, rpcOwner: 999998 });
+  assert.equal((await read()).owner.session, remoteAlice.session);
+
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, pid: remoteTarget.pid, session: 'replacement', rpcOwner: 999998 });
+  await assert.rejects(read({ pid: remoteTarget.pid, session: 'replacement' }), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...remoteTarget, rpcOwner: 999998 });
+  assert.equal((await read()).owner.session, remoteAlice.session);
+
+  core.record.pid = 999997;
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...remoteTarget, rpcOwner: 999997 });
+  await assert.rejects(read(), error => error.code === 'HERDR_OWNERSHIP_STALE');
+  core.record.pid = 999998;
+  core.record.labels['herdr.pi'] = JSON.stringify({ version: 1, ...remoteTarget, rpcOwner: 999998 });
+  assert.equal((await read()).owner.session, remoteAlice.session);
+
+  core.record.state = 'finished';
+  core.record.pid = null;
+  assert.equal((await read()).owner.session, remoteAlice.session);
 });
