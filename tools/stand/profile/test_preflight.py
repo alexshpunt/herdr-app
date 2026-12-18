@@ -47,6 +47,23 @@ class SubmitBindingTest(unittest.TestCase):
         (self.packet / 'bundles').mkdir()
         (self.packet / 'offline-deps/npm-cache/_cacache').mkdir(parents=True)
         (self.packet / 'offline-deps/npm-cache/_cacache/content').write_text('dependency', encoding='utf-8')
+        snapshot = {
+            'piVersion': '1.10.0',
+            'pierdrRevision': 'b' * 40,
+            'extensions': {name: 'a' * 40 for name in preflight.PACKAGES},
+        }
+        self.snapshot_cache = self.packet / 'offline-deps/snapshot-cache'
+        for relative in (
+            'pi/1.10.0',
+            'ext/pi-stereo-view-gui-v2/' + 'a' * 40,
+            'ext/pi-agent-paste/' + 'a' * 40,
+            'ext/pi-agent-ask/' + 'a' * 40,
+            'ext/pierdr-target/' + 'b' * 40,
+            'ext/herdr-orchestration/' + self.revision,
+        ):
+            entry = self.snapshot_cache / relative
+            entry.mkdir(parents=True)
+            (entry / 'payload.txt').write_text(relative, encoding='utf-8')
         for name, commit, binary in (
             ('app', self.revision, 'herdr-app.exe'),
             ('core-windows', 'd' * 40, 'herdr-core.exe'),
@@ -56,11 +73,6 @@ class SubmitBindingTest(unittest.TestCase):
             build.mkdir()
             (build / 'manifest.json').write_text(json.dumps({'commit': commit}), encoding='utf-8')
             (build / binary).write_bytes(name.encode() + b' binary')
-        snapshot = {
-            'piVersion': '1.10.0',
-            'pierdrRevision': 'b' * 40,
-            'extensions': {name: 'a' * 40 for name in preflight.PACKAGES},
-        }
         (self.packet / 'bundles/snapshot.json').write_text(json.dumps(snapshot), encoding='utf-8')
         (self.packet / 'bundles/app-revision.txt').write_text(self.revision + '\n', encoding='ascii')
         (self.packet / 'bundles/stereo-revision.txt').write_text('a' * 40 + '\n', encoding='ascii')
@@ -145,6 +157,15 @@ class SubmitBindingTest(unittest.TestCase):
         self.assertEqual(submit_module.submit(self.spec_path, self.packet / 'validation.json'), 67)
         self.assertFalse((self.packet / 'sentinel.sh.out').exists())
 
+    def test_changed_snapshot_cache_input_refuses_before_sentinel(self) -> None:
+        self.refresh_packet()
+        self.assertEqual(submit_module.submit(self.spec_path, self.packet / 'validation.json'), 0)
+        (self.packet / 'sentinel.sh.out').unlink()
+        entry = self.snapshot_cache / 'ext/pi-stereo-view-gui-v2' / ('a' * 40) / 'payload.txt'
+        entry.write_text('tampered snapshot cache entry', encoding='utf-8')
+        self.assertEqual(submit_module.submit(self.spec_path, self.packet / 'validation.json'), 67)
+        self.assertFalse((self.packet / 'sentinel.sh.out').exists())
+
     def test_changing_spec_or_frozen_payload_refuses(self) -> None:
         self.refresh_packet()
         (self.packet / 'validation.json.packet/bundles/pi-agent-ask.bundle').write_bytes(b'substituted')
@@ -181,10 +202,17 @@ class SubmitBindingTest(unittest.TestCase):
             self.assertIn('uploaded stand inputs do not match the validated bytes', result['error']['reason'])
             (native / 'tools/stand/Stand.ps1').unlink()
             archive = native / 'inputs/offline-deps/npm-cache.tar.gz'
-            archive.write_bytes(archive.read_bytes() + b'tampered')
+            saved_npm = archive.read_bytes()
+            archive.write_bytes(saved_npm + b'tampered')
             result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
             self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['error']['input'], 'offline-deps/npm-cache.tar.gz')
+            archive.write_bytes(saved_npm)
+            snapshot_archive = native / 'inputs/offline-deps/snapshot-cache.tar.gz'
+            snapshot_archive.write_bytes(snapshot_archive.read_bytes() + b'tampered')
+            result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['error']['input'], 'offline-deps/snapshot-cache.tar.gz')
         finally:
             os.chdir(old)
 
@@ -206,6 +234,7 @@ class SubmitBindingTest(unittest.TestCase):
             '  echo "plugin=$(sha256sum "$PI_NATIVE_WINDOWS_TMP/s/plugins/main.tar.gz" | cut -d" " -f1)" >> "$TEST_LOG"\n'
             '  echo "pin=$(sha256sum "$PI_NATIVE_WINDOWS_TMP/s/plugins/main.archive.json" | cut -d" " -f1)" >> "$TEST_LOG"\n'
             '  echo "npm=$(sha256sum "$HERDR_STAND_OFFLINE_NPM_CACHE/_cacache/content" | cut -d" " -f1)" >> "$TEST_LOG"\n'
+            '  echo "snapshot=$(sha256sum "$HERDR_STAND_VALIDATION_CACHE/ext/herdr-orchestration/' + self.revision + '/payload.txt" | cut -d" " -f1)" >> "$TEST_LOG"\n'
             'fi\n', encoding='utf-8')
         (work / 'tools/stand/stand.sh').chmod(0o755)
         shutil.copytree(self.packet / 'validation.json.packet', work / 'inputs')
@@ -233,6 +262,7 @@ class SubmitBindingTest(unittest.TestCase):
         self.assertIn('plugin=' + digest(frozen / 'main.tar.gz'), log)
         self.assertIn('pin=' + digest(frozen / 'main.archive.json'), log)
         self.assertIn('npm=' + digest(self.packet / 'offline-deps/npm-cache/_cacache/content'), log)
+        self.assertIn('snapshot=' + digest(self.snapshot_cache / 'ext/herdr-orchestration' / self.revision / 'payload.txt'), log)
         self.assertIn('HERDR_STAND_BUNDLES_DIR=' + str(work / 'inputs/bundles'), log)
         self.assertIn('HERDR_STAND_APP_DIR=' + str(work / 'inputs/app'), log)
         self.assertIn('HERDR_STAND_OFFLINE_NPM_CACHE=' + str(self.root / 'win/s/npm-cache'), log)
@@ -240,6 +270,67 @@ class SubmitBindingTest(unittest.TestCase):
         self.assertIn('PI_SNAPSHOT_CACHE=' + str(work / 'tools/stand/profile/offline-cache.py'), log)
         self.assertIn('HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS=C:/fake', log)
         self.assertNotIn('$PWD', log)
+
+    def test_missing_or_incomplete_snapshot_cache_refuses(self) -> None:
+        def validate() -> None:
+            parsed = preflight.parse_spec(self.spec_path)
+            extracted = self.root / 'extracted-check'
+            preflight.extract_commit(parsed.source, parsed.app_revision, extracted)
+            preflight.validate_revisions_and_inputs(
+                parsed, stand_dir=extracted / 'tools/stand', source_root=extracted)
+
+        target_entry = self.snapshot_cache / 'ext/pierdr-target' / ('b' * 40)
+        saved = (target_entry / 'payload.txt').read_text(encoding='utf-8')
+        shutil.rmtree(target_entry)
+        with self.assertRaises(preflight.Refusal) as raised:
+            validate()
+        self.assertEqual((raised.exception.step, raised.exception.input),
+                         ('offline-deps', 'snapshot-cache/ext/pierdr-target/' + 'b' * 40))
+        target_entry.mkdir()
+        with self.assertRaises(preflight.Refusal) as raised:
+            validate()
+        self.assertEqual((raised.exception.step, raised.exception.input),
+                         ('offline-deps', 'snapshot-cache/ext/pierdr-target/' + 'b' * 40))
+        (target_entry / 'payload.txt').write_text(saved, encoding='utf-8')
+        validate()
+        saved_cache = self.root / 'snapshot-cache-saved'
+        self.snapshot_cache.rename(saved_cache)
+        try:
+            with self.assertRaises(preflight.Refusal) as raised:
+                validate()
+            self.assertEqual((raised.exception.step, raised.exception.input), ('offline-deps', 'snapshot-cache'))
+        finally:
+            saved_cache.rename(self.snapshot_cache)
+
+    def test_offline_cache_tool_only_resolves_prefilled_entries(self) -> None:
+        tool = HERE / 'offline-cache.py'
+        cache_root = self.root / 'cache-root'
+        marker = self.root / 'fill-ran'
+        fill_args = ['--', sys.executable, '-c', f"open({str(marker)!r}, 'w').write('filled')"]
+        env = {**os.environ, 'HERDR_STAND_VALIDATION_CACHE': str(cache_root)}
+        missing_root = subprocess.run([sys.executable, str(tool), 'pi', '1.10.0', *fill_args],
+                                      env=env, text=True, capture_output=True)
+        self.assertNotEqual(missing_root.returncode, 0)
+        self.assertEqual(missing_root.stdout, '')
+        self.assertFalse(marker.exists())
+        cache_root.mkdir()
+        empty_entry = cache_root / 'pi/1.10.0'
+        empty_entry.mkdir(parents=True)
+        empty = subprocess.run([sys.executable, str(tool), 'pi', '1.10.0', *fill_args],
+                               env=env, text=True, capture_output=True)
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertEqual(empty.stdout, '')
+        self.assertFalse(marker.exists())
+        (empty_entry / 'installed.txt').write_text('prefetched', encoding='utf-8')
+        hit = subprocess.run([sys.executable, str(tool), 'pi', '1.10.0', *fill_args],
+                             env=env, text=True, capture_output=True)
+        self.assertEqual(hit.returncode, 0)
+        self.assertEqual(hit.stdout.strip(), str(empty_entry))
+        self.assertFalse(marker.exists())
+        invalid_key = subprocess.run([sys.executable, str(tool), 'pi', '../escape', *fill_args],
+                                     env=env, text=True, capture_output=True)
+        self.assertNotEqual(invalid_key.returncode, 0)
+        self.assertFalse(marker.exists())
 
     def test_missing_builds_missing_path_wrong_pin_and_stale_marker(self) -> None:
         def failure(**overrides: object) -> dict[str, object]:

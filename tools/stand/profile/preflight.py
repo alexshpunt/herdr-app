@@ -4,9 +4,10 @@
 Validation extracts the selected App commit's `tools/stand` and Settings
 specimen, prepares the selected source bundles, plugins archive, staged builds
 and fixture inputs in scratch with the production loader, and writes a receipt
-plus a frozen payload directory. The loader uses a private scratch cache and a
-copy of the supplied offline npm cache; a missing dependency fails npm offline
-instead of being fetched. No desktop, App, Core or live profile is opened.
+plus a frozen payload directory. The loader consumes a complete prefilled
+snapshot cache and a supplied offline npm cache from private scratch copies;
+missing inputs refuse before npm and no cache entries are filled or fetched.
+No desktop, App, Core or live profile is opened.
 """
 from __future__ import annotations
 
@@ -469,6 +470,22 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
         raise Refusal('offline-deps', 'npm-cache', 'offline dependency cache is missing')
     if require_offline and not any((spec.offline_npm_cache / '_cacache').rglob('*')):
         raise Refusal('offline-deps', 'npm-cache', 'offline dependency cache is empty')
+    if require_offline:
+        if spec.offline_snapshot_cache is None or not spec.offline_snapshot_cache.is_dir():
+            raise Refusal('offline-deps', 'snapshot-cache', 'complete prefilled snapshot cache is required')
+        required_entries = [
+            f'pi/{pi_version}',
+            f'ext/pi-stereo-view-gui-v2/{revisions_by_package["pi-stereo-view"]}',
+            f'ext/pi-agent-paste/{revisions_by_package["pi-agent-paste"]}',
+            f'ext/pi-agent-ask/{revisions_by_package["pi-agent-ask"]}',
+            f'ext/pierdr-target/{pierdr_revision}',
+            f'ext/herdr-orchestration/{spec.app_revision}',
+        ]
+        for relative in required_entries:
+            entry = spec.offline_snapshot_cache / relative
+            if not entry.is_dir() or not any(path.is_file() or path.is_symlink() for path in entry.rglob('*')):
+                raise Refusal('offline-deps', f'snapshot-cache/{relative}',
+                              'required prefilled snapshot cache entry is missing')
 
     builds: dict[str, tuple[Path, str]] = {}
     for key, value in (('appDir', spec.app_dir), ('coreWindowsDir', spec.core_windows_dir),
@@ -507,8 +524,7 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
         add_tree(manifest, 'core-linux', spec.core_linux_dir)
     if require_offline:
         add_tree_digest(manifest, 'offline-deps/npm-cache', spec.offline_npm_cache)
-        if spec.offline_snapshot_cache is not None:
-            add_tree_digest(manifest, 'offline-deps/snapshot-cache', spec.offline_snapshot_cache)
+        add_tree_digest(manifest, 'offline-deps/snapshot-cache', cast(Path, spec.offline_snapshot_cache))
     if spec.fixture_marker is not None:
         if not spec.fixture_marker.is_file():
             raise Refusal('fixture-marker', spec.fixture_marker.name, 'fixture marker input is missing')
