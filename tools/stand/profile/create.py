@@ -70,6 +70,12 @@ def clean_environment(root: Path) -> dict[str, str]:
                GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='false',
                npm_config_userconfig=str(root / 'user.npmrc'), npm_config_globalconfig=str(root / 'global.npmrc'),
                npm_config_cache=str(root / 'npm-cache'), npm_config_audit='false', npm_config_fund='false')
+    offline_cache = os.environ.get('HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS' if os.name == 'nt' else 'HERDR_STAND_OFFLINE_NPM_CACHE')
+    if offline_cache:
+        # The stand validation gate supplies a pre-populated dependency cache. Offline npm never fetches:
+        # a missing package fails the loader before any network request.
+        env.update(npm_config_cache=offline_cache, npm_config_offline='true', npm_config_prefer_offline='true',
+                   npm_config_update_notifier='false', npm_config_audit='false', npm_config_fund='false')
     return env
 
 

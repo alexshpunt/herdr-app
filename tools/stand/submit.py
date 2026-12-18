@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Validate a stand packet offline and submit the exact validated bytes.
+
+`validate` runs the production stand loader and fixture preparation in scratch
+using the selected App commit's stand sources and the packet's offline
+dependency input. `submit` requires that receipt, refuses missing, failed or
+stale validation, verifies the frozen packet bytes, and builds one fixed native
+runner submission from the validated spec. It never accepts a free-form submit
+command or payload override.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / 'profile'))
+import preflight  # pyright: ignore[reportImplicitRelativeImport]
+
+
+def refuse(message: str, code: int = 65) -> int:
+    print(f'stand submit refused: {message}', file=sys.stderr)
+    return code
+
+
+def receipt_for(spec: Path, explicit: Path | None) -> Path:
+    return explicit.resolve() if explicit is not None else spec.resolve().parent / 'validation.json'
+
+
+def validate(spec: Path, receipt_path: Path, work: Path | None) -> int:
+    receipt = preflight.run_preflight(spec, receipt_path, work=work)
+    if receipt.get('status') != 'passed':
+        return refuse('validation failed: ' + preflight.refusal_line(receipt), 66)
+    print(f"stand validation passed: {receipt['scenario']} ({receipt['inputDigest']})")
+    return 0
+
+
+def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path) -> list[str]:
+    """Construct the native runner argv solely from the validated spec and frozen packet."""
+    q = shlex.quote
+    inputs = '$PWD/inputs'
+    lines = [
+        'set -uo pipefail',
+        f'export HERDR_STAND_BUNDLES_DIR={q(inputs + "/" + spec.bundles_rel)}',
+        f'export HERDR_STAND_APP_COMMIT={q(spec.app_revision)}',
+        f'export HERDR_STAND_CORE_COMMIT={q(spec.core_revision)}',
+    ]
+    if spec.app_rel is not None:
+        lines.append(f'export HERDR_STAND_APP_DIR={q(inputs + "/" + spec.app_rel)}')
+    if spec.core_windows_rel is not None:
+        lines.append(f'export HERDR_STAND_CORE_WINDOWS_DIR={q(inputs + "/" + spec.core_windows_rel)}')
+    if spec.core_linux_rel is not None:
+        lines.append(f'export HERDR_STAND_CORE_LINUX_DIR={q(inputs + "/" + spec.core_linux_rel)}')
+    if spec.snapshot_rel is not None:
+        lines.append(f'export HERDR_STAND_SNAPSHOT={q(inputs + "/" + spec.snapshot_rel)}')
+    lines += [
+        'bash tools/stand/stand.sh install || exit $?',
+        'mkdir -p -- "$PI_NATIVE_WINDOWS_TMP/s/plugins" || exit $?',
+        f'cp -- {q(inputs + "/" + spec.plugins_archive_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.tar.gz" || exit $?',
+        f'cp -- {q(inputs + "/" + spec.plugins_pin_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.archive.json" || exit $?',
+        f'bash tools/stand/stand.sh run {q(spec.run_id)} {q(spec.scenario)} {q(spec.plugins_name)}',
+    ]
+    args = ['--owner', spec.submission.owner]
+    if spec.submission.task is not None:
+        args += ['--task', spec.submission.task]
+    args += [
+        '--machine', 'zinpc',
+        '--source', str(spec.source),
+        '--revision', spec.app_revision,
+        '--path', 'tools/stand',
+        '--path', 'defaults/frame/settings',
+    ]
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    payload = receipt.get('payload')
+    if not isinstance(payload, list) or not payload:
+        raise preflight.Refusal('verification', 'payload', 'receipt has no frozen payload')
+    for item in payload:
+        if not isinstance(item, dict):
+            raise preflight.Refusal('verification', 'payload', 'invalid frozen payload entry')
+        relative = preflight.safe_relative(item.get('path'), 'verification', 'payload path')
+        args += ['--artifact', f'{packet / relative}:inputs/{relative}']
+    args += ['--artifact', f'{receipt_path}:inputs/validation.json']
+    if spec.submission.results is not None:
+        args += ['--results', str(spec.submission.results)]
+    hook = 'python3 tools/stand/native-preflight.py --verify --spec inputs/spec.json --receipt inputs/validation.json'
+    args += ['--preflight', hook, '--', 'bash', '-c', '\n'.join(lines)]
+    return [str(spec.submission.native_check), *args]
+
+
+def submit(spec_path: Path, receipt_path: Path) -> int:
+    if not receipt_path.is_file():
+        return refuse('validation missing', 65)
+    try:
+        receipt: dict[str, Any] = json.loads(receipt_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return refuse('validation unreadable', 66)
+    if not isinstance(receipt, dict) or receipt.get('version') != 1:
+        return refuse('validation malformed', 66)
+    if receipt.get('status') != 'passed':
+        error = receipt.get('error') or {}
+        detail = f"{error.get('step', 'loader')}: {error.get('input', 'stand input')}: {error.get('reason', 'validation failed')}"
+        return refuse('validation failed: ' + detail, 66)
+    try:
+        spec = preflight.parse_spec(spec_path)
+    except preflight.Refusal as refusal:
+        return refuse(f'validation stale: {refusal.step}: {refusal.input}: {refusal.reason}', 67)
+    recorded = receipt.get('inputs')
+    if not isinstance(recorded, dict) or preflight.sha256_file(spec.path) != recorded.get('spec.json'):
+        return refuse('validation stale: spec.json changed after validation', 67)
+    changed = preflight.verify_original_inputs(spec, receipt)
+    if changed is not None:
+        return refuse(f'validation stale: {changed} changed after validation', 67)
+    packet = preflight.packet_dir_for(receipt_path)
+    payload = receipt.get('payload')
+    if not isinstance(payload, list) or not payload or not packet.is_dir():
+        return refuse('validation stale: frozen payload is missing', 67)
+    for item in payload:
+        if not isinstance(item, dict) or not isinstance(item.get('path'), str) or not isinstance(item.get('sha256'), str):
+            return refuse('validation stale: frozen payload entry is invalid', 67)
+        try:
+            relative = preflight.safe_relative(item['path'], 'verification', 'payload path')
+        except preflight.Refusal:
+            return refuse('validation stale: frozen payload path is invalid', 67)
+        frozen = packet / relative
+        if not frozen.is_file() or preflight.sha256_file(frozen) != item['sha256']:
+            return refuse(f'validation stale: frozen payload {relative} changed after validation', 67)
+    try:
+        command = verify_worker_command(spec, packet, receipt_path)
+    except preflight.Refusal as refusal:
+        return refuse(f'validation stale: {refusal.step}: {refusal.input}: {refusal.reason}', 67)
+    if not spec.submission.native_check.is_file():
+        return refuse('native submit runner is missing', 64)
+    try:
+        result = subprocess.run(command)
+    except OSError as error:
+        return refuse('could not start native submit runner: ' + preflight.sanitize(str(error)), 70)
+    return result.returncode
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='operation', required=True)
+    for name in ('validate', 'submit'):
+        command = sub.add_parser(name)
+        command.add_argument('--spec', type=Path, required=True)
+        command.add_argument('--receipt', type=Path)
+        if name == 'validate':
+            command.add_argument('--work', type=Path)
+    args = parser.parse_args()
+    receipt_path = receipt_for(args.spec, args.receipt)
+    if args.operation == 'validate':
+        return validate(args.spec, receipt_path, args.work.resolve() if args.work is not None else None)
+    return submit(args.spec, receipt_path)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
