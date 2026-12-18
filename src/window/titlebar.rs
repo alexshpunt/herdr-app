@@ -87,7 +87,7 @@ impl AppWindow {
         } else {
             !cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. })
         };
-        json!({
+        let mut value = json!({
             "platform": platform,
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
             "buttons": buttons,
@@ -98,7 +98,11 @@ impl AppWindow {
             "visible": window.is_visible(),
             "modal_overlay": self.modal_overlay_id(),
             "scale_factor": window.scale_factor(),
-        })
+        });
+        if self.peek().is_some_and(|(_, peek)| peek.ask_flow.is_some()) {
+            value["ask_peek_max_form_width"] = json!(super::AskPeekWidth::new(window).max_form_width());
+        }
+        value
     }
 
     /// Makes a node move the window when dragged and maximize it on a double-click.

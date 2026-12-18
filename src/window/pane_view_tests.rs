@@ -798,6 +798,243 @@ fn ask_peek_fit_geometry(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn ask_peek_fits_reported_form_width() {
+    in_own_process("ask_peek_fit_width_geometry");
+}
+
+#[gpui::test]
+fn ask_peek_fit_width_geometry(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::{json, Value};
+    if !running_alone("ask_peek_fit_width_geometry") { return; }
+
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let other = "machine/other";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(other.into(), parked_rpc_terminal(other));
+        assert!(this.window_json(window).get("ask_peek_max_form_width").is_none(), "no cap outside an Ask peek");
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+        assert_eq!(this.window_json(window)["ask_peek_max_form_width"], json!(998.0), "1000 DIP less two snapped 1 DIP borders");
+    });
+
+    let close = |actual: f32, expected: f32, what: &str| {
+        assert!((actual - expected).abs() <= 0.01, "{what}: expected {expected}, got {actual}");
+    };
+    let frame = |cx: &mut VisualTestContext, expected_width: f32, expected_height: f32| {
+        let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        close(f32::from(bounds.size.width), expected_width, "width");
+        close(f32::from(bounds.size.height), expected_height, "height");
+        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - expected_width) / 2.0, "x");
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - expected_height) / 2.0, "y");
+    };
+    let pane_width = |cx: &mut VisualTestContext| view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        f32::from(this.bounds.borrow().get(pane).expect("ask pane is drawn").size.width)
+    });
+    let report = |cx: &mut VisualTestContext, args: Value| {
+        view.update_in(cx, |this, window, cx| this.run_as("terminal.peek.fit", args, false, window, cx));
+    };
+
+    frame(cx, 800.0, 640.0);
+    // A height-only report keeps the old default width, like old Stereo sends.
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200}));
+    frame(cx, 800.0, 236.0);
+    close(pane_width(cx), 798.0, "form width without a width report");
+
+    let renderer = view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        this.copies[&format!("{pane}#view")].id
+    });
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200, "width":320}));
+    frame(cx, 322.0, 236.0);
+    close(pane_width(cx), 320.0, "form width");
+    assert_eq!(view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        this.copies[&format!("{pane}#view")].id
+    }), renderer, "a fit report must not remount the renderer");
+
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":250}));
+    frame(cx, 322.0, 286.0);
+    close(pane_width(cx), 320.0, "height-only report keeps width");
+
+    for invalid in [
+        json!({"terminal":terminal, "flowId":"flow-1", "height":100, "width":-1}),
+        json!({"terminal":terminal, "flowId":"flow-1", "height":100, "width":0}),
+        json!({"terminal":terminal, "flowId":"flow-1", "height":100, "width":"320"}),
+        json!({"terminal":terminal, "flowId":"flow-1", "height":-1, "width":400}),
+        json!({"terminal":other, "flowId":"flow-1", "height":100, "width":400}),
+        json!({"terminal":terminal, "flowId":"flow-2", "height":100, "width":400}),
+    ] {
+        report(cx, invalid);
+        frame(cx, 322.0, 286.0);
+        close(pane_width(cx), 320.0, "invalid or stale report leaves width");
+    }
+
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":100, "width":900}));
+    frame(cx, 902.0, 136.0);
+    close(pane_width(cx), 900.0, "wider form");
+
+    view.update_in(cx, |this, window, cx| {
+        this.close_overlay("terminal-peek", window, cx);
+        assert!(this.window_json(window).get("ask_peek_max_form_width").is_none(), "closing removes the cap");
+    });
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":300, "width":500}));
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+        assert_eq!(this.window_json(window)["ask_peek_max_form_width"], json!(998.0));
+    });
+    frame(cx, 902.0, 136.0);
+    close(pane_width(cx), 900.0, "reopening restores the accepted width");
+
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal}), false, window, cx), json!({"ok":true}));
+        assert!(this.window_json(window).get("ask_peek_max_form_width").is_none(), "ordinary peek has no Ask cap");
+    });
+    frame(cx, 800.0, 640.0);
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("mod.peek", json!({"terminal":terminal, "mod":"stereo-view", "props":{}}), false, window, cx), json!({"ok":true}));
+        assert!(this.window_json(window).get("ask_peek_max_form_width").is_none(), "mod peek has no Ask cap");
+    });
+    frame(cx, 800.0, 640.0);
+}
+
+const PEEK_WIDTH_PROBE: &str = r#"
+import { View, div } from "gpui-kit";
+import { shared, setShared, window } from "herdr";
+export default class Probe extends View {
+  init(_props, cx) {
+    cx.timer.every(100, () => {
+      const cap = window()?.ask_peek_max_form_width ?? null;
+      if (cap !== shared("probe.ask-cap")) setShared("probe.ask-cap", cap);
+    });
+  }
+  render() { return div().size_full(); }
+}
+"#;
+
+#[test]
+fn ask_peek_width_caps_at_the_viewport_and_reacts_to_zoom() {
+    in_own_process("ask_peek_width_cap");
+}
+
+#[gpui::test]
+fn ask_peek_width_cap(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    use std::time::Duration;
+    if !running_alone("ask_peek_width_cap") { return; }
+
+    let (view, cx) = open_window(cx, "stereo-view", PEEK_WIDTH_PROBE, json!({
+        "id":"root", "type":"row", "children": [
+            {"id":"main", "type":"block", "content":{"tab":"active"}},
+            {"id":"probe", "type":"block", "content":{"mod":"stereo-view", "props":{"probe":true}}}
+        ]
+    }));
+    let terminal = "machine/helper";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        assert_eq!(this.run_as("terminal.peek", json!({"terminal":terminal, "view":"ask", "flowId":"flow-1"}), false, window, cx), json!({"ok":true}));
+    });
+    let report = |cx: &mut VisualTestContext, args: serde_json::Value| {
+        view.update_in(cx, |this, window, cx| this.run_as("terminal.peek.fit", args, false, window, cx));
+    };
+    report(cx, json!({"terminal":terminal, "flowId":"flow-1", "height":200, "width":600}));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let tick = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    };
+    let bounds = |cx: &mut VisualTestContext, width: f32, height: f32| {
+        let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let close = |actual: f32, expected: f32, what: &str| {
+            assert!((actual - expected).abs() <= 0.01, "{what}: expected {expected}, got {actual}");
+        };
+        close(f32::from(bounds.size.width), width, "width");
+        close(f32::from(bounds.size.height), height, "height");
+        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - width) / 2.0, "x");
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - height) / 2.0, "y");
+        assert!(bounds.origin.x >= px(0.0) && bounds.origin.x + bounds.size.width <= viewport.width, "popup stays in viewport horizontally");
+        assert!(bounds.origin.y >= px(0.0) && bounds.origin.y + bounds.size.height <= viewport.height, "popup stays in viewport vertically");
+    };
+    let pane_width = |cx: &mut VisualTestContext| view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        f32::from(this.bounds.borrow().get(pane).expect("ask pane is drawn").size.width)
+    });
+    let renderer = view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        this.copies[&format!("{pane}#view")].id
+    });
+    let cap = |cx: &mut VisualTestContext| {
+        tick(cx);
+        crate::mods::shared("probe.ask-cap")
+    };
+
+    draw(cx);
+    bounds(cx, 602.0, 236.0);
+    assert!((pane_width(cx) - 600.0).abs() <= 0.01);
+    assert_eq!(cap(cx), Some(json!(998.0)), "window() carries the form cap");
+
+    cx.simulate_resize(size(px(350.0), px(800.0)));
+    draw(cx);
+    bounds(cx, 350.0, 236.0);
+    assert!((pane_width(cx) - 348.0).abs() <= 0.01, "narrow form gets viewport less borders");
+    assert_eq!(cap(cx), Some(json!(348.0)), "cap follows a narrower viewport");
+    assert_eq!(view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        this.copies[&format!("{pane}#view")].id
+    }), renderer, "a narrow viewport must not remount the renderer");
+
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    draw(cx);
+    bounds(cx, 602.0, 236.0);
+    assert!((pane_width(cx) - 600.0).abs() <= 0.01, "widening restores the natural width");
+    assert_eq!(cap(cx), Some(json!(998.0)));
+
+    cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.zoom_in", json!({}), window, cx)));
+    assert!((crate::settings::zoom() - 1.1).abs() < 1e-5);
+    draw(cx);
+    bounds(cx, 662.0, 259.0);
+    assert!((pane_width(cx) - 660.0).abs() <= 0.01, "zoom scales the natural width");
+    let zoomed_cap = cap(cx).and_then(|v| v.as_f64()).expect("zoomed cap is a number") as f32;
+    let expected_cap = 998.0_f32 / 1.1_f32;
+    assert!((zoomed_cap - expected_cap).abs() <= 0.01, "cap is in design DIP at zoom 1, got {zoomed_cap}");
+
+    cx.simulate_resize(size(px(350.0), px(800.0)));
+    draw(cx);
+    bounds(cx, 350.0, 259.0);
+    assert!((pane_width(cx) - 348.0).abs() <= 0.01);
+    let narrow_zoomed_cap = cap(cx).and_then(|v| v.as_f64()).expect("narrow zoomed cap is a number") as f32;
+    let expected_narrow_cap = 348.0_f32 / 1.1_f32;
+    assert!((narrow_zoomed_cap - expected_narrow_cap).abs() <= 0.01, "zoom and viewport share one cap, got {narrow_zoomed_cap}");
+    assert_eq!(view.read_with(cx, |this, _| {
+        let pane = &this.peek().unwrap().1.pane;
+        this.copies[&format!("{pane}#view")].id
+    }), renderer, "zoom and resize must not remount the renderer");
+
+    view.update_in(cx, |this, window, cx| this.close_overlay("terminal-peek", window, cx));
+    draw(cx);
+    assert_eq!(cap(cx), Some(serde_json::Value::Null), "closing removes the cap from window()");
+}
+
+#[test]
 fn sidebar_peek_reports_broker_loss_without_switching_the_tab() {
     in_own_process("sidebar_peek_broker_loss");
 }

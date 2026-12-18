@@ -636,6 +636,13 @@ export function window(): {
   /** ID of the top keyboard-modal overlay, or null when none is open.
    *  Absent on older Apps. This does not change the backdrop tab's pane focus. */
   modal_overlay?: string | null;
+  /** While an Ask peek is open, the largest natural form-box width in design DIP
+   *  at zoom 1 that fits inside the App's borders (including the form's own padding).
+   *  The App adds the borders and caps the popup at the viewport. Clamp the natural
+   *  width reported by `terminal.peek.fit` to this and measure its height at that
+   *  effective width. Live while the Ask peek is open; absent for other peeks and
+   *  in Apps before it was added, where the old 80% width route applies. */
+  ask_peek_max_form_width?: number;
   /** Device pixels per logical pixel of the window (1 at 100 %, 1.5 at 150 %), live: it follows a move to another
    *  monitor and the render scale. Layout lengths a mod writes are logical px; read this to draw something whose
    *  unit is a device pixel, such as a one-pixel hatch whose period must keep its proportion to the text.
