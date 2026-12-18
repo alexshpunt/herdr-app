@@ -338,6 +338,67 @@ export default class Stereo extends View {
 }
 "#;
 
+/// Passive width probe fixture: answers `peek-width` requests from shared test
+/// knobs, can hold replies, records cancels, and reports its laid-out width.
+const WAITING_STEREO: &str = r#"
+import { View, div } from "gpui-kit";
+import { nextCommand, run, shared, setShared, props } from "herdr";
+const pending = [];
+function replyFor(req) {
+  const mode = shared(`test.mode.${req.flowId}`) ?? "measured";
+  const reply = { v: 1, key: req.key, terminal: req.terminal, flowId: req.flowId, status: mode,
+    stamp: { terminal: req.terminal, flowId: req.flowId, route: req.route, revision: 1, epoch: "e1", seq: 1,
+      basisGeneration: "pwg-1", typographyRevision: 1 } };
+  if (mode === "measured" || mode === "badstamp") {
+    reply.width = shared(`test.width.${req.flowId}`) ?? 300;
+    if (mode === "badstamp") reply.stamp.route = { ...req.route, owner: (req.route.owner ?? 0) + 1 };
+  }
+  if (mode === "unavailable" || mode === "badreason") {
+    reply.reason = mode === "badreason" ? "timeout" : (shared("test.reason") ?? "flow-closed");
+  }
+  return reply;
+}
+export default class Stereo extends View {
+  init(_props, cx) {
+    if (!props()?.peekWidthProbe) return;
+    cx.spawn(async () => {
+      for (;;) {
+        const line = await nextCommand();
+        let req; try { req = JSON.parse(line); } catch { continue; }
+        if (req?.type === "peek-width-cancel") {
+          setShared("test.cancels", [...(shared("test.cancels") ?? []), req.key]);
+          continue;
+        }
+        if (req?.type !== "peek-width") continue;
+        setShared("test.requests", [...(shared("test.requests") ?? []), req]);
+        if (shared("test.hold") === true) { pending.push(req); continue; }
+        run("terminal.peek.width", replyFor(req));
+      }
+    });
+    cx.timer.every(20, () => {
+      if (shared("test.hold") === true) return;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const req = pending[i];
+        pending.splice(i, 1);
+        run("terminal.peek.width", replyFor(req));
+      }
+    });
+  }
+  render() {
+    if (!props()?.peekWidthProbe) return div().size_full().child("Review");
+    return div().absolute().top_0().left_0().w(100000).h(1.0).opacity(0.0)
+      .on_size_change((size) => setShared("test.probeWidth", size.width));
+  }
+}
+"#;
+
+fn install_waiting_stereo_mod() {
+    let dir = crate::mods::app_dir().join("mods/stereo-view");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+    std::fs::write(dir.join("main.js"), WAITING_STEREO).unwrap();
+}
+
 #[test]
 fn mod_peek_native_surface_respects_overlay_order() {
     in_own_process("mod_peek_surface_order");
@@ -1034,6 +1095,356 @@ fn ask_peek_width_cap(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |this, window, cx| this.close_overlay("terminal-peek", window, cx));
     draw(cx);
     assert_eq!(cap(cx), Some(serde_json::Value::Null), "closing removes the cap from window()");
+}
+
+#[test]
+fn waiting_peek_review_first_uses_measured_shared_width() {
+    in_own_process("waiting_peek_review_first_width");
+}
+
+#[gpui::test]
+fn waiting_peek_review_first_width(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_review_first_width") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"},
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-1", "title":"Q1"}
+        ]}));
+        crate::mods::set_shared("test.width.flow-1".into(), json!(320));
+        crate::mods::set_shared("test.hold".into(), json!(true));
+        assert_eq!(this.run_as("mod.peek", json!({
+            "terminal":terminal, "mod":"review", "props":{}, "name":"Review", "entry":"review-1"
+        }), false, window, cx), json!({"ok":true}));
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "no provisional Review frame before the width is known");
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.copies.contains_key(super::WAITING_PEEK_PROBE_SLOT), "hidden probe copy is mounted");
+        let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
+        let requests = requests.as_array().expect("request list");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0]["v"], 1);
+        assert_eq!(requests[0]["type"], "peek-width");
+        assert!(requests[0]["key"].as_str().is_some_and(|key| !key.is_empty()));
+        assert_eq!(requests[0]["terminal"], terminal);
+        assert_eq!(requests[0]["flowId"], "flow-1");
+        assert_eq!(requests[0]["route"], json!({
+            "socket":"/tmp/pi-rpc-preview-Abc123/s", "owner":101, "pid":102,
+            "session":"saved", "machine":"machine"
+        }));
+        let probe_width = crate::mods::shared("test.probeWidth").and_then(|v| v.as_f64());
+        assert!(probe_width.is_some_and(|w| w > 99_000.0), "hidden probe was actually laid out: {probe_width:?}");
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "held measurement must not paint a provisional frame");
+    });
+    // Delivering the held measurement opens the first visible Review frame at the measured width.
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold".into(), json!(false)));
+    settle(cx);
+    let frame = |cx: &mut VisualTestContext, width: f32, height: f32| {
+        let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let close = |actual: f32, expected: f32, what: &str| {
+            assert!((actual - expected).abs() <= 0.01, "{what}: expected {expected}, got {actual}");
+        };
+        close(f32::from(bounds.size.width), width, "width");
+        close(f32::from(bounds.size.height), height, "height");
+        close(f32::from(bounds.origin.x), (f32::from(viewport.width) - width) / 2.0, "x");
+        close(f32::from(bounds.origin.y), (f32::from(viewport.height) - height) / 2.0, "y");
+    };
+    frame(cx, 322.0, 640.0);
+    let request_count = |_cx: &mut VisualTestContext| {
+        crate::mods::shared("test.requests").and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0)
+    };
+    let before = request_count(cx);
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek", json!({
+            "terminal":terminal, "view":"ask", "flowId":"flow-1"
+        }), false, window, cx), json!({"ok":true}));
+        assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(320.0));
+    });
+    settle(cx);
+    assert_eq!(request_count(cx), before, "navigation keeps the settled width without another lookup");
+    frame(cx, 322.0, 640.0);
+    // Height-only fit: a reported width is ignored while shared; height still fits.
+    view.update_in(cx, |this, window, cx| {
+        assert_eq!(this.run_as("terminal.peek.fit", json!({
+            "terminal":terminal, "flowId":"flow-1", "height":200, "width":900
+        }), false, window, cx), json!({"ok":true}));
+    });
+    settle(cx);
+    frame(cx, 322.0, 236.0);
+    view.update_in(cx, |this, window, _| {
+        assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(320.0));
+    });
+    // Resize below the natural width: the 70% cap takes over and stays centered.
+    cx.simulate_resize(size(px(400.0), px(800.0)));
+    settle(cx);
+    frame(cx, 280.0, 236.0);
+    // Fractional display scale: edges remain centered and within the cap.
+    cx.simulate_scale_factor_change(1.5);
+    settle(cx);
+    let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn at fractional scale");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let width = f32::from(bounds.size.width);
+    assert!(width <= 280.0 + 1e-3 && width > 270.0, "capped width stays within 70%: {width}");
+    assert!((f32::from(bounds.origin.x) - (f32::from(viewport.width) - width) / 2.0).abs() <= 0.01);
+    assert!(bounds.origin.x >= px(0.0) && bounds.origin.x + bounds.size.width <= viewport.width);
+}
+
+#[test]
+fn waiting_peek_known_cap_settles_with_uncovered_peer() {
+    in_own_process("waiting_peek_known_cap");
+}
+
+#[gpui::test]
+fn waiting_peek_known_cap(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_known_cap") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let tui = "machine/tui";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(tui.into(), json!({"address":tui, "state":"live", "pid":201, "labels":{}}));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"},
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-1", "title":"Q1"},
+            {"kind":"ask", "terminal":tui, "flowId":"flow-tui", "title":"TUI question"}
+        ]}));
+        crate::mods::set_shared("test.width.flow-1".into(), json!(900));
+        assert_eq!(this.run_as("mod.peek", json!({
+            "terminal":terminal, "mod":"review", "props":{}, "name":"Review", "entry":"review-1"
+        }), false, window, cx), json!({"ok":true}));
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..5 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    let bounds = cx.debug_bounds("terminal-peek-overlay").expect("known cap opens Review without waiting for the uncovered TUI peer");
+    assert!((f32::from(bounds.size.width) - 700.0).abs() <= 0.01);
+    assert!((f32::from(bounds.origin.x) - 150.0).abs() <= 0.01);
+    assert!((f32::from(bounds.size.height) - 640.0).abs() <= 0.01);
+    view.update(cx, |this, _| {
+        let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
+        let requests = requests.as_array().expect("request list");
+        assert_eq!(requests.len(), 1, "only the validated GUI v2 flow is requested: {requests:?}");
+        assert_eq!(requests[0]["flowId"], "flow-1");
+        assert!(this.waiting_peek.as_ref().is_some_and(|state| state.open));
+    });
+    // Fractional scale keeps the 70% outer cap, centered.
+    cx.simulate_scale_factor_change(1.5);
+    settle(cx);
+    let bounds = cx.debug_bounds("terminal-peek-overlay").expect("capped Review at fractional scale");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let width = f32::from(bounds.size.width);
+    assert!(width <= 700.0 + 1e-3 && width > 690.0, "outer width stays at the 70% cap: {width}");
+    assert!((f32::from(bounds.origin.x) - (f32::from(viewport.width) - width) / 2.0).abs() <= 0.01);
+}
+
+#[test]
+fn waiting_peek_review_only_and_authoritative_empty() {
+    in_own_process("waiting_peek_review_only_empty");
+}
+
+#[gpui::test]
+fn waiting_peek_review_only_empty(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_review_only_empty") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"}
+        ]}));
+        assert_eq!(this.run_as("mod.peek", json!({
+            "terminal":terminal, "mod":"review", "props":{}, "name":"Review", "entry":"review-1"
+        }), false, window, cx), json!({"ok":true}));
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    let bounds = cx.debug_bounds("terminal-peek-overlay").expect("Review-only opens immediately at the clamped default");
+    assert!((f32::from(bounds.size.width) - 700.0).abs() <= 0.01);
+    assert!((f32::from(bounds.origin.x) - 150.0).abs() <= 0.01);
+    view.update(cx, |this, _| {
+        assert!(crate::mods::shared("test.requests").is_none(), "Review-only makes no passive lookup");
+        assert!(!this.copies.contains_key(super::WAITING_PEEK_PROBE_SLOT));
+    });
+    // Authoritative empty deck closes the waiting peek.
+    view.update(cx, |_, _| {
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[]}));
+    });
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "authoritative empty deck closes the peek");
+        assert!(this.waiting_peek.is_none());
+    });
+}
+
+#[test]
+fn waiting_peek_unavailable_fallback_is_review_only_and_not_pending() {
+    in_own_process("waiting_peek_unavailable_fallback");
+}
+
+#[gpui::test]
+fn waiting_peek_unavailable_fallback(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_unavailable_fallback") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"},
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-1", "title":"Q1"}
+        ]}));
+        crate::mods::set_shared("test.mode.flow-1".into(), json!("pending"));
+        assert_eq!(this.run_as("mod.peek", json!({
+            "terminal":terminal, "mod":"review", "props":{}, "name":"Review", "entry":"review-1"
+        }), false, window, cx), json!({"ok":true}));
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..5 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "pending must not open a provisional Review");
+        let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
+        assert_eq!(requests.as_array().map(Vec::len), Some(1));
+    });
+    let first_key = view.read_with(cx, |_, _| {
+        crate::mods::shared("test.requests").unwrap()[0]["key"].as_str().unwrap().to_owned()
+    });
+    // Authoritative unavailable on a new deck generation opens Review at 70%.
+    view.update(cx, |_, _| {
+        crate::mods::set_shared("test.hold".into(), json!(true));
+        crate::mods::set_shared("test.mode.flow-1".into(), json!("unavailable"));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"},
+            {"kind":"ask", "terminal":terminal, "flowId":"flow-1", "title":"Q1"},
+            {"kind":"review", "terminal":terminal, "id":"review-2", "mod":"review", "props":{}, "title":"Review 2"}
+        ]}));
+    });
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "held unavailable result must not guess");
+        let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
+        let requests = requests.as_array().expect("request list");
+        assert_eq!(requests.len(), 2, "new deck generation requests a fresh key: {requests:?}");
+        assert_ne!(requests[1]["key"].as_str().unwrap(), first_key);
+        let cancels = crate::mods::shared("test.cancels").unwrap_or_else(|| json!([]));
+        assert!(cancels.as_array().is_some_and(|c| c.iter().any(|key| key == first_key.as_str())), "old deck key is cancelled: {cancels}");
+    });
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold".into(), json!(false)));
+    settle(cx);
+    let bounds = cx.debug_bounds("terminal-peek-overlay").expect("authoritative unavailable opens Review at the cap");
+    assert!((f32::from(bounds.size.width) - 700.0).abs() <= 0.01);
+    assert!((f32::from(bounds.origin.x) - 150.0).abs() <= 0.01);
+}
+
+#[test]
+fn waiting_peek_healthy_tui_is_uncovered_without_inventing_width() {
+    in_own_process("waiting_peek_tui_uncovered");
+}
+
+#[gpui::test]
+fn waiting_peek_tui_uncovered(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("waiting_peek_tui_uncovered") { return; }
+    install_waiting_stereo_mod();
+    let (view, cx) = open_window(cx, "review", WAITING_STEREO, json!({
+        "id":"context", "type":"block", "content":{"tab":"active"}
+    }));
+    let terminal = "machine/helper";
+    let tui = "machine/tui";
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "under", terminal));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.live.insert(terminal.into(), parked_rpc_terminal(terminal));
+        this.live.insert(tui.into(), json!({"address":tui, "state":"live", "pid":201, "labels":{}}));
+        crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
+            {"kind":"review", "terminal":terminal, "id":"review-1", "mod":"review", "props":{}, "title":"Review"},
+            {"kind":"ask", "terminal":tui, "flowId":"flow-tui", "title":"TUI question"}
+        ]}));
+        assert_eq!(this.run_as("mod.peek", json!({
+            "terminal":terminal, "mod":"review", "props":{}, "name":"Review", "entry":"review-1"
+        }), false, window, cx), json!({"ok":true}));
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..5 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(30));
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    settle(cx);
+    view.update(cx, |this, _| {
+        assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "uncovered TUI does not open a guessed or fallback frame");
+        assert!(crate::mods::shared("test.requests").is_none(), "no GUI route means no passive request");
+        assert!(!this.copies.contains_key(super::WAITING_PEEK_PROBE_SLOT));
+        assert!(this.waiting_peek.as_ref().is_some_and(|state| !state.open && state.questions.len() == 1));
+    });
 }
 
 #[test]

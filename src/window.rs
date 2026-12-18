@@ -504,6 +504,17 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
 }
 
 const PEEK_HEADER_HEIGHT: f32 = 34.0;
+/// Share of the full App client width the shared Waiting Peek may occupy.
+const WAITING_PEEK_MAX_SHARE: f32 = 0.7;
+/// Shared waiting deck published by project-spaces (same key the peek mod reads).
+const WAITING_FORMS_KEY: &str = "project-spaces.waiting-forms";
+/// Hidden passive width-probe copy of stereo-view; starts with `overlay:` so
+/// render_slot does not put pane pointer/focus handlers on it.
+const WAITING_PEEK_PROBE_SLOT: &str = "overlay:waiting-peek-width-probe";
+/// Authoritative reasons Stereo may report a Question's layout basis unavailable.
+const WAITING_WIDTH_UNAVAILABLE_REASONS: [&str; 3] = ["flow-closed", "context-not-supplied", "basis-limit"];
+static WAITING_DECK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static WAITING_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn ask_peek_border(window: &Window) -> Pixels {
     // GPUI snaps each border as a stroke, independently of the header and form.
@@ -536,6 +547,23 @@ impl AskPeekWidth {
         let form = window.pixel_snap(px(form_width.min(self.max_form_width()) * self.zoom));
         (form + self.border * 2.0).min(self.viewport)
     }
+
+    /// Uncapped outer width (form box plus the App's two snapped borders) of a
+    /// measured natural form-box width in design DIP at zoom 1.
+    fn natural_outer(&self, form_width: f32, window: &Window) -> Pixels {
+        let form = window.pixel_snap(px(form_width.max(0.0) * self.zoom));
+        form + self.border * 2.0
+    }
+
+    /// Outer width cap for the shared Waiting Peek: 70% of the full App client.
+    fn waiting_cap(&self) -> Pixels {
+        self.viewport * WAITING_PEEK_MAX_SHARE
+    }
+
+    /// Inner form-box width in design DIP at zoom 1 for an assigned outer width.
+    fn inner_dip(&self, outer: Pixels) -> f32 {
+        f32::from((outer - self.border * 2.0).max(px(0.0))) / self.zoom
+    }
 }
 
 fn ask_peek_height(form_height: f32, window: &Window) -> Pixels {
@@ -543,6 +571,148 @@ fn ask_peek_height(form_height: f32, window: &Window) -> Pixels {
     let header = window.pixel_snap(settings::z(PEEK_HEADER_HEIGHT));
     let form = window.pixel_snap(settings::z(form_height));
     (header + form + border * 2.0).min(window.viewport_size().height * 0.8)
+}
+
+/// Validated route identity App hands Stereo for passive GUI v2 measurement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PeekRoute {
+    socket: String,
+    owner: u64,
+    pid: u64,
+    session: String,
+    machine: Option<String>,
+}
+
+impl PeekRoute {
+    fn to_json(&self) -> Value {
+        json!({
+            "socket": self.socket, "owner": self.owner, "pid": self.pid,
+            "session": self.session, "machine": self.machine,
+        })
+    }
+
+    /// The reply stamp must echo the same route, terminal and flow. The basis
+    /// fields may change between pending and measured for the same key.
+    fn reply_stamp_matches(&self, stamp: Option<&Value>, terminal: &str, flow: &str) -> bool {
+        let Some(stamp) = stamp.and_then(Value::as_object) else { return false; };
+        if stamp.get("terminal").and_then(Value::as_str) != Some(terminal)
+            || stamp.get("flowId").and_then(Value::as_str) != Some(flow)
+        { return false; }
+        let Some(route) = stamp.get("route").and_then(Value::as_object) else { return false; };
+        route.get("socket").and_then(Value::as_str) == Some(self.socket.as_str())
+            && route.get("owner").and_then(Value::as_u64) == Some(self.owner)
+            && route.get("pid").and_then(Value::as_u64) == Some(self.pid)
+            && route.get("session").and_then(Value::as_str) == Some(self.session.as_str())
+            && match &self.machine {
+                Some(machine) => route.get("machine").and_then(Value::as_str) == Some(machine.as_str()),
+                None => route.get("machine").is_none_or(Value::is_null),
+            }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WaitingDeckItem {
+    Ask { terminal: String, flow: String },
+    Review { terminal: String, id: String, module: String },
+}
+
+/// One valid shared waiting-forms snapshot. A missing or unsupported snapshot
+/// is None (not an empty deck).
+struct WaitingDeck {
+    fingerprint: String,
+    items: Vec<WaitingDeckItem>,
+    questions: Vec<(String, String)>,
+}
+
+fn valid_form_entry(form: &Value) -> bool {
+    let Some(object) = form.as_object() else { return false; };
+    let Some(terminal) = object.get("terminal").and_then(Value::as_str) else { return false; };
+    let Some(kind) = object.get("kind").and_then(Value::as_str) else { return false; };
+    if terminal.is_empty() || object.get("title").and_then(Value::as_str).is_none() { return false; }
+    match kind {
+        "ask" => object.get("flowId").and_then(Value::as_str).is_some(),
+        "review" => {
+            object.get("id").and_then(Value::as_str).is_some()
+                && object.get("mod").and_then(Value::as_str).is_some()
+                && object.get("props").is_some_and(|p| p.is_object())
+        }
+        _ => false,
+    }
+}
+
+/// Parse `project-spaces.waiting-forms` exactly enough to know membership:
+/// version 1 and a forms array are required; entries use the peek mod's rules.
+fn parse_waiting_deck(snapshot: Option<Value>) -> Option<WaitingDeck> {
+    let snapshot = snapshot?;
+    if snapshot.get("version").and_then(Value::as_i64) != Some(1) { return None; }
+    let forms = snapshot.get("forms")?.as_array()?;
+    let mut items = Vec::new();
+    let mut questions = Vec::new();
+    for form in forms {
+        if !valid_form_entry(form) { continue; }
+        let terminal = form["terminal"].as_str().unwrap_or_default().to_owned();
+        match form["kind"].as_str() {
+            Some("ask") => {
+                let flow = form["flowId"].as_str().unwrap_or_default().to_owned();
+                if !questions.contains(&(terminal.clone(), flow.clone())) {
+                    questions.push((terminal.clone(), flow.clone()));
+                }
+                items.push(WaitingDeckItem::Ask { terminal, flow });
+            }
+            Some("review") => {
+                let id = form["id"].as_str().unwrap_or_default().to_owned();
+                let module = form["mod"].as_str().unwrap_or_default().to_owned();
+                items.push(WaitingDeckItem::Review { terminal, id, module });
+            }
+            _ => {}
+        }
+    }
+    let fingerprint = Value::Array(items.iter().map(|item| match item {
+        WaitingDeckItem::Ask { terminal, flow } => json!(["ask", terminal, flow]),
+        WaitingDeckItem::Review { terminal, id, module } => json!(["review", terminal, id, module]),
+    }).collect()).to_string();
+    Some(WaitingDeck { fingerprint, items, questions })
+}
+
+#[derive(Clone)]
+enum WaitingTarget {
+    Ask { terminal: String, flow: String },
+    Review(ModPeekRequest),
+}
+
+impl WaitingTarget {
+    fn is_review(&self) -> bool { matches!(self, WaitingTarget::Review(_)) }
+}
+
+#[derive(Clone)]
+enum WaitingMeasure {
+    Pending,
+    Measured(f32),
+    Unavailable,
+}
+
+#[derive(Clone)]
+struct WaitingFlow {
+    status: WaitingMeasure,
+    route: Option<PeekRoute>,
+    request_key: Option<String>,
+    sent: bool,
+}
+
+impl WaitingFlow {
+    fn pending() -> Self {
+        Self { status: WaitingMeasure::Pending, route: None, request_key: None, sent: false }
+    }
+}
+
+struct WaitingPeek {
+    target: WaitingTarget,
+    open: bool,
+    deck_gen: u64,
+    deck_key: String,
+    questions: Vec<(String, String)>,
+    flows: HashMap<(String, String), WaitingFlow>,
+    last_width: Option<Pixels>,
 }
 
 #[derive(serde::Deserialize)]
@@ -568,7 +738,7 @@ enum PeekView {
     Ask,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 struct ModPeekRequest {
     terminal: String,
     #[serde(rename = "mod")]
@@ -713,6 +883,8 @@ pub struct AppWindow {
     peek_heights: HashMap<(String, String), f32>,
     /// Natural ask-form width by terminal and flow, retained for reopening.
     peek_widths: HashMap<(String, String), f32>,
+    /// Shared Waiting Peek width state (target, passive measurements, latest width).
+    waiting_peek: Option<WaitingPeek>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -898,6 +1070,7 @@ impl AppWindow {
             overlays: Vec::new(),
             peek_heights: HashMap::new(),
             peek_widths: HashMap::new(),
+            waiting_peek: None,
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -982,6 +1155,7 @@ impl AppWindow {
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
+            this.update_waiting_peek(window, cx);
         }));
         // A hidden window draws no frames, so publish here rather than in render:
         // a mod's timer can see it and stop work nobody can see.
@@ -1418,6 +1592,9 @@ impl AppWindow {
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
+            if self.waiting_peek.is_some() {
+                self.update_waiting_peek(window, cx);
+            }
             if changed {
                 self.reset_divider_interaction();
                 self.sync(window, cx);
@@ -1819,6 +1996,11 @@ impl AppWindow {
             }
         }
         mods.extend(self.peek_view());
+        if self.waiting_probe_needed() {
+            mods.push((WAITING_PEEK_PROBE_SLOT.into(), Instance {
+                name: "stereo-view".into(), props: json!({"peekWidthProbe": true}),
+            }));
+        }
         (terms, mods)
     }
 
@@ -1891,6 +2073,11 @@ impl AppWindow {
             }
         }
         out.extend(self.peek_view());
+        if self.waiting_probe_needed() {
+            out.insert(WAITING_PEEK_PROBE_SLOT.into(), Instance {
+                name: "stereo-view".into(), props: json!({"peekWidthProbe": true}),
+            });
+        }
         out
     }
 
@@ -1912,7 +2099,7 @@ impl AppWindow {
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let peek_slot = self.peek().map(|(_, peek)| format!("{}#view", peek.pane));
         let gone: Vec<_> = self.copies.keys().filter(|s| {
-            s.as_str() != rpc_recovery::PROBE_SLOT
+            s.as_str() != rpc_recovery::PROBE_SLOT && s.as_str() != WAITING_PEEK_PROBE_SLOT
                 && self.model.tab_of(s).is_none() && peek_slot.as_ref() != Some(*s)
                 && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
         }).cloned().collect();
@@ -2326,6 +2513,9 @@ impl AppWindow {
         self.share_seen(cx);
         self.publish_model(cx);
         self.save();
+        if self.waiting_peek_needs_update() {
+            cx.defer_in(window, |this, window, cx| this.update_waiting_peek(window, cx));
+        }
         cx.notify();
     }
 
@@ -4488,6 +4678,10 @@ impl AppWindow {
 
     /// A frame mod's height request belongs to its own slot, including a footer.
     fn run_from_copy(&mut self, copy: u64, generation: Option<u64>, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "terminal.peek.width" {
+            self.receive_waiting_width(copy, generation, args, window, cx);
+            return;
+        }
         if name == "terminal.peek.fit" {
             // Reports are fire-and-forget: malformed or stale measurements are silent.
             let _ = self.run_as(name, args, false, window, cx);
@@ -5209,7 +5403,9 @@ impl AppWindow {
                 if self.rpc_modal_focus().is_some() {
                     return self.fail("Finish or close the Pi recovery dialog before opening another dialog or menu.");
                 }
-                self.peek_mod(request, window, cx);
+                if !self.start_waiting_review(&request, window, cx) {
+                    self.peek_mod(request, window, cx);
+                }
             }
             "mod.peek.keep" => {
                 if let Err(error) = self.keep_mod_peek(window, cx) { return self.fail(error); }
@@ -5230,7 +5426,17 @@ impl AppWindow {
                 if flow.is_some() && (crate::agents::rpc_pane(record).is_none() || self.view_mod("stereo-view").is_none()) {
                     return self.fail("ask peek requires an available GUI v2 route and Stereo View");
                 }
-                self.peek_terminal(&request.terminal, flow, window, cx);
+                if let Some(flow_id) = flow.as_deref() {
+                    if self.startup_address_reserved(&request.terminal) {
+                        self.error_notice("Pi is switching", "Wait for the current startup switch to finish.", window, cx);
+                        return;
+                    }
+                    if !self.start_waiting_ask(&request.terminal, flow_id, window, cx) {
+                        self.peek_terminal(&request.terminal, flow, window, cx);
+                    }
+                } else {
+                    self.peek_terminal(&request.terminal, flow, window, cx);
+                }
             }
             "terminal.peek.fit" => {
                 if let Ok(request) = serde_json::from_value::<PeekFitRequest>(a.clone()) {
@@ -5974,9 +6180,360 @@ impl AppWindow {
         self.overlays.iter().find_map(|o| o.peek.as_ref().map(|peek| (o, peek)))
     }
 
+    /// App validates the terminal's current owner, PID, session and GUI v2 route.
+    fn peek_route_for(&self, terminal: &str) -> Option<PeekRoute> {
+        self.view_mod("stereo-view")?;
+        let record = self.live.get(terminal)?;
+        let route = crate::agents::rpc_pane(record)?;
+        Some(PeekRoute {
+            socket: route["socket"].as_str()?.to_owned(),
+            owner: route["owner"].as_u64()?,
+            pid: route["pid"].as_u64()?,
+            session: route["session"].as_str()?.to_owned(),
+            machine: terminal.split_once('/').map(|(machine, _)| machine.to_owned()),
+        })
+    }
+
+    fn waiting_probe_needed(&self) -> bool {
+        self.waiting_peek.as_ref().is_some_and(|state| {
+            state.questions.iter().any(|(terminal, flow)| {
+                !flow.is_empty() && self.peek_route_for(terminal).is_some()
+            })
+        })
+    }
+
+    /// A live route or mount change that the waiting width state has not seen.
+    fn waiting_peek_needs_update(&self) -> bool {
+        let Some(state) = self.waiting_peek.as_ref() else { return false; };
+        if self.waiting_probe_needed() && !self.copies.contains_key(WAITING_PEEK_PROBE_SLOT) {
+            return true;
+        }
+        state.questions.iter().any(|question| {
+            state.flows.get(question).is_none_or(|flow| flow.route != self.peek_route_for(&question.0))
+        })
+    }
+
+    fn waiting_probe_copy_id(&self) -> Option<u64> {
+        self.copies.get(WAITING_PEEK_PROBE_SLOT)
+            .filter(|copy| copy.root.is_some() && copy.error.is_none())
+            .map(|copy| copy.id)
+    }
+
+    fn send_waiting_cancels(&self, keys: &[String]) {
+        let Some(copy) = self.waiting_probe_copy_id() else { return; };
+        for key in keys {
+            let _ = mods::queue_command_to(copy, &json!({"v":1, "type":"peek-width-cancel", "key":key}).to_string());
+        }
+    }
+
+    fn clear_waiting_peek(&mut self) {
+        let Some(state) = self.waiting_peek.take() else { return; };
+        let keys: Vec<String> = state.flows.values().filter_map(|flow| flow.request_key.clone()).collect();
+        self.send_waiting_cancels(&keys);
+    }
+
+    /// Shared Waiting Peek outer width in pixels, or None while a required
+    /// Question's width is still pending. Definitive unavailable opens only a
+    /// Review, at the 70% cap; a known width already reaching the cap settles it.
+    fn waiting_peek_outer_px(&self, window: &Window) -> Option<Pixels> {
+        let state = self.waiting_peek.as_ref()?;
+        let asked = AskPeekWidth::new(window);
+        let cap = asked.waiting_cap();
+        if state.questions.is_empty() {
+            return Some(cap);
+        }
+        let mut max_known: Option<Pixels> = None;
+        let mut pending = false;
+        let mut unavailable = false;
+        for question in &state.questions {
+            match state.flows.get(question).map(|flow| &flow.status) {
+                Some(WaitingMeasure::Measured(width)) if width.is_finite() && *width > 0.0 => {
+                    let outer = asked.natural_outer(*width, window);
+                    max_known = Some(max_known.map_or(outer, |known| known.max(outer)));
+                }
+                Some(WaitingMeasure::Unavailable) => unavailable = true,
+                _ => pending = true,
+            }
+        }
+        if max_known.is_some_and(|known| known >= cap) {
+            return Some(cap);
+        }
+        if !pending && !unavailable {
+            return Some(max_known.unwrap_or(cap).min(cap));
+        }
+        if !pending && unavailable {
+            if state.target.is_review() {
+                return Some(cap);
+            }
+            return if state.open { state.last_width.map(|width| width.min(cap)) } else { None };
+        }
+        // Pending (including an uncovered ordinary TUI): never a guessed width.
+        if state.open {
+            if let Some(known) = max_known {
+                return Some(known.min(cap));
+            }
+            return state.last_width.map(|width| width.min(cap));
+        }
+        None
+    }
+
+    fn waiting_peek_inner_dip(&self, window: &Window) -> Option<f32> {
+        let state = self.waiting_peek.as_ref()?;
+        if !state.open || state.target.is_review() { return None; }
+        let outer = self.waiting_peek_outer_px(window)?;
+        let dip = AskPeekWidth::new(window).inner_dip(outer);
+        (dip.is_finite() && dip > 0.0).then_some(dip)
+    }
+
+    fn open_waiting_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.waiting_peek.as_ref() else { return; };
+        match state.target.clone() {
+            WaitingTarget::Ask { terminal, flow } => self.open_ask_peek_layout(&terminal, Some(flow), window, cx),
+            WaitingTarget::Review(request) => self.open_mod_peek_layout(request, window, cx),
+        }
+    }
+
+    fn begin_waiting_peek(&mut self, target: WaitingTarget, deck: WaitingDeck, window: &mut Window, cx: &mut Context<Self>) {
+        // Navigation within the same deck keeps the settled measurements and edges.
+        let previous = self.waiting_peek.take();
+        self.close_overlay(TERMINAL_PEEK, window, cx);
+        let reuse = previous.as_ref().is_some_and(|state| state.deck_key == deck.fingerprint);
+        if reuse {
+            let mut state = previous.expect("checked reuse");
+            state.target = target;
+            state.open = false;
+            self.waiting_peek = Some(state);
+        } else {
+            if let Some(old) = &previous {
+                let keys: Vec<String> = old.flows.values().filter_map(|flow| flow.request_key.clone()).collect();
+                self.send_waiting_cancels(&keys);
+            }
+            let mut flows = HashMap::new();
+            for question in &deck.questions {
+                let mut flow = WaitingFlow::pending();
+                flow.route = self.peek_route_for(&question.0);
+                flows.insert(question.clone(), flow);
+            }
+            self.waiting_peek = Some(WaitingPeek {
+                target,
+                open: false,
+                deck_gen: WAITING_DECK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                deck_key: deck.fingerprint,
+                questions: deck.questions,
+                flows,
+                last_width: None,
+            });
+        }
+        self.update_waiting_peek(window, cx);
+    }
+
+    /// Consumes a shared Question peek command. Returns false when the target
+    /// is not in a valid shared deck (ordinary targeted peek keeps its contract).
+    fn start_waiting_ask(&mut self, terminal: &str, flow: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) else { return false; };
+        if deck.items.is_empty() {
+            // Authoritative empty deck: close any open waiting peek without painting one.
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            return true;
+        }
+        let matching = deck.items.iter().any(|item| matches!(item,
+            WaitingDeckItem::Ask { terminal: item_terminal, flow: item_flow }
+                if item_terminal.as_str() == terminal && item_flow.as_str() == flow));
+        if !matching { return false; }
+        self.begin_waiting_peek(WaitingTarget::Ask { terminal: terminal.to_owned(), flow: flow.to_owned() }, deck, window, cx);
+        true
+    }
+
+    /// Consumes a matching shared Review peek command. Reviews without a waiting
+    /// entry (one-off mod peeks) and an unsupported snapshot keep the old contract.
+    fn start_waiting_review(&mut self, request: &ModPeekRequest, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = request.entry.as_deref() else { return false; };
+        let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) else { return false; };
+        if deck.items.is_empty() {
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            return true;
+        }
+        let matching = deck.items.iter().any(|item| matches!(item,
+            WaitingDeckItem::Review { terminal, id, module }
+                if terminal == &request.terminal && id == entry && module == &request.module));
+        if !matching { return false; }
+        self.begin_waiting_peek(WaitingTarget::Review(request.clone()), deck, window, cx);
+        true
+    }
+
+    fn update_waiting_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting_peek.is_none() { return; }
+        let mut cancel_keys: Vec<String> = Vec::new();
+        let mut lost_ask = false;
+        if let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) {
+            if deck.items.is_empty() {
+                self.close_overlay(TERMINAL_PEEK, window, cx);
+                return;
+            }
+            let state = self.waiting_peek.as_mut().unwrap();
+            if state.deck_key != deck.fingerprint {
+                state.deck_key = deck.fingerprint.clone();
+                state.deck_gen = WAITING_DECK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                for flow in state.flows.values_mut() {
+                    if let Some(key) = flow.request_key.take() { cancel_keys.push(key); }
+                    flow.sent = false;
+                }
+                state.questions = deck.questions;
+                let questions = state.questions.clone();
+                state.flows.retain(|question, _| questions.contains(question));
+                for question in &questions {
+                    state.flows.entry(question.clone()).or_insert_with(WaitingFlow::pending);
+                }
+            }
+        }
+        let (questions, target_ask) = {
+            let state = self.waiting_peek.as_ref().unwrap();
+            let target_ask = match &state.target {
+                WaitingTarget::Ask { terminal, flow } => Some((terminal.clone(), flow.clone())),
+                WaitingTarget::Review(_) => None,
+            };
+            (state.questions.clone(), target_ask)
+        };
+        let routes: Vec<Option<PeekRoute>> = questions.iter().map(|(terminal, _)| self.peek_route_for(terminal)).collect();
+        {
+            let state = self.waiting_peek.as_mut().unwrap();
+            for (question, route) in questions.iter().zip(routes) {
+                let flow = state.flows.entry(question.clone()).or_insert_with(WaitingFlow::pending);
+                if flow.route != route {
+                    if let Some(key) = flow.request_key.take() { cancel_keys.push(key); }
+                    flow.route = route;
+                    flow.status = WaitingMeasure::Pending;
+                    flow.sent = false;
+                    if let Some((terminal, ask_flow)) = &target_ask
+                        && terminal == &question.0 && ask_flow == &question.1
+                        && flow.route.is_none()
+                    {
+                        lost_ask = true;
+                    }
+                }
+            }
+        }
+        if !cancel_keys.is_empty() {
+            self.send_waiting_cancels(&cancel_keys);
+        }
+        if lost_ask {
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
+            return;
+        }
+        let probe_needed = self.waiting_probe_needed();
+        if probe_needed && self.waiting_probe_copy_id().is_none() {
+            self.sync(window, cx);
+        }
+        let mut requests: Vec<(String, String, PeekRoute, String)> = Vec::new();
+        {
+            let state = self.waiting_peek.as_mut().unwrap();
+            for question in &state.questions {
+                let Some(flow) = state.flows.get_mut(question) else { continue; };
+                if !matches!(flow.status, WaitingMeasure::Pending) { continue; }
+                let Some(route) = flow.route.clone() else { continue; };
+                if flow.request_key.is_none() {
+                    flow.request_key = Some(format!("w{}", WAITING_REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+                    flow.sent = false;
+                }
+                if !flow.sent {
+                    requests.push((question.0.clone(), question.1.clone(), route, flow.request_key.clone().unwrap()));
+                }
+            }
+        }
+        if let Some(copy) = self.waiting_probe_copy_id() {
+            let mut sent = Vec::new();
+            for (terminal, flow, route, key) in requests {
+                let request = json!({
+                    "v": 1, "type": "peek-width", "key": key,
+                    "terminal": terminal, "flowId": flow, "route": route.to_json(),
+                });
+                if mods::queue_command_to(copy, &request.to_string()) {
+                    sent.push((terminal, flow, key));
+                }
+            }
+            if let Some(state) = self.waiting_peek.as_mut() {
+                for (terminal, flow, key) in sent {
+                    if let Some(entry) = state.flows.get_mut(&(terminal, flow))
+                        && entry.request_key.as_deref() == Some(key.as_str())
+                    {
+                        entry.sent = true;
+                    }
+                }
+            }
+        }
+        let width = self.waiting_peek_outer_px(window);
+        if let Some(width) = width {
+            let (is_open, changed) = {
+                let state = self.waiting_peek.as_mut().unwrap();
+                let changed = state.last_width != Some(width);
+                let is_open = state.open;
+                state.open = true;
+                state.last_width = Some(width);
+                (is_open, changed)
+            };
+            if !is_open {
+                self.open_waiting_overlay(window, cx);
+            } else if changed {
+                cx.notify();
+            }
+        } else if self.waiting_peek.as_ref().is_some_and(|state| state.open) {
+            cx.notify();
+        }
+    }
+
+    fn receive_waiting_width(&mut self, copy: u64, generation: Option<u64>, reply: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(probe) = self.waiting_probe_copy_id() else { return; };
+        if copy != probe { return; }
+        let live_generation = self.copies.get(WAITING_PEEK_PROBE_SLOT)
+            .and_then(|current| current.root.as_ref())
+            .and_then(|root| root.read(cx).script_view())
+            .and_then(|view| view.read(cx).application_generation_id());
+        if generation.is_none() || generation != live_generation { return; }
+        if reply.get("v").and_then(Value::as_i64) != Some(1) { return; }
+        let (Some(key), Some(terminal), Some(flow_id), Some(status)) = (
+            reply.get("key").and_then(Value::as_str),
+            reply.get("terminal").and_then(Value::as_str),
+            reply.get("flowId").and_then(Value::as_str),
+            reply.get("status").and_then(Value::as_str),
+        ) else { return; };
+        let current_route = self.peek_route_for(terminal);
+        let new_status = {
+            let Some(state) = self.waiting_peek.as_mut() else { return; };
+            let Some(flow) = state.flows.get_mut(&(terminal.to_owned(), flow_id.to_owned())) else { return; };
+            if flow.request_key.as_deref() != Some(key) { return; }
+            let Some(route) = flow.route.clone() else { return; };
+            if current_route.as_ref() != Some(&route) { return; }
+            if !route.reply_stamp_matches(reply.get("stamp"), terminal, flow_id) { return; }
+            match status {
+                "measured" => {
+                    let Some(width) = reply.get("width").and_then(Value::as_f64).filter(|width| width.is_finite() && *width > 0.0) else { return; };
+                    WaitingMeasure::Measured(width as f32)
+                }
+                "pending" => WaitingMeasure::Pending,
+                "unavailable" => {
+                    let reason = reply.get("reason").and_then(Value::as_str).unwrap_or_default();
+                    if !WAITING_WIDTH_UNAVAILABLE_REASONS.contains(&reason) { return; }
+                    WaitingMeasure::Unavailable
+                }
+                _ => return,
+            }
+        };
+        if let Some(state) = self.waiting_peek.as_mut()
+            && let Some(flow) = state.flows.get_mut(&(terminal.to_owned(), flow_id.to_owned()))
+        {
+            flow.status = new_status;
+        }
+        self.update_waiting_peek(window, cx);
+    }
+
     fn fit_ask_peek(&mut self, request: PeekFitRequest, cx: &mut Context<Self>) {
+        let shared_waiting = self.waiting_peek.as_ref().is_some_and(|state| {
+            state.open && matches!(state.target, WaitingTarget::Ask { .. })
+        });
+        let reported_width = if shared_waiting { None } else { request.width };
         if !request.height.is_finite() || request.height < 0.0
-            || request.width.is_some_and(|width| !width.is_finite() || width <= 0.0)
+            || reported_width.is_some_and(|width| !width.is_finite() || width <= 0.0)
             || !self.live.contains_key(&request.terminal)
         { return; }
         let current = self.peek().is_some_and(|(_, peek)| {
@@ -5986,12 +6543,12 @@ impl AppWindow {
         if !current { return; }
         let key = (request.terminal, request.flow_id);
         let height_changed = self.peek_heights.get(&key) != Some(&request.height);
-        let width_changed = request.width.is_some_and(|width| self.peek_widths.get(&key) != Some(&width));
+        let width_changed = reported_width.is_some_and(|width| self.peek_widths.get(&key) != Some(&width));
         if height_changed {
             self.peek_heights.insert(key.clone(), request.height);
         }
         if width_changed {
-            self.peek_widths.insert(key, request.width.expect("width_changed requires a width"));
+            self.peek_widths.insert(key, reported_width.expect("width_changed requires a width"));
         }
         if height_changed || width_changed {
             cx.notify();
@@ -6097,6 +6654,10 @@ impl AppWindow {
 
     fn peek_mod(&mut self, request: ModPeekRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(TERMINAL_PEEK, window, cx);
+        self.open_mod_peek_layout(request, window, cx);
+    }
+
+    fn open_mod_peek_layout(&mut self, request: ModPeekRequest, window: &mut Window, cx: &mut Context<Self>) {
         let id = mods::new_overlay_id();
         let name = request.name.unwrap_or_else(|| request.module.clone());
         let header = json!({"terminal": request.terminal, "name": name, "entry": request.entry, "peekMod": true});
@@ -6130,6 +6691,10 @@ impl AppWindow {
             return;
         }
         self.close_overlay(TERMINAL_PEEK, window, cx);
+        self.open_ask_peek_layout(address, ask_flow, window, cx);
+    }
+
+    fn open_ask_peek_layout(&mut self, address: &str, ask_flow: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // A reopened peek must not accept recovery from the previous mount.
         let pane = mods::new_overlay_id();
         let mut header_props = json!({ "terminal": address });
@@ -6177,6 +6742,9 @@ impl AppWindow {
 
     /// Closes an overlay; a kept window stays closed on the next start too.
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == TERMINAL_PEEK && self.waiting_peek.is_some() {
+            self.clear_waiting_peek();
+        }
         if id == "core-update-error" {
             self.core_update_error_dismissed = crate::update::core().error;
             cx.notify();
@@ -7008,7 +7576,10 @@ impl AppWindow {
             }
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
-            Request::Refresh => self.refresh_mods(cx),
+            Request::Refresh => {
+                self.refresh_mods(cx);
+                self.update_waiting_peek(window, cx);
+            }
             Request::PaneViewReady { pane } => self.pane_view_ready(&pane, window, cx),
             Request::FontSettings { action: settings::fonts::FontSettingsRequest::Families, reply, .. } => {
                 let text_system = cx.text_system().clone();
@@ -8321,7 +8892,12 @@ impl AppWindow {
             let id = o.id.clone();
             let text_chrome = o.layout.is_none();
             let mut w = overlay_span(o.size.width, viewport.width, text_chrome);
-            if let Some(width) = self.reported_ask_width(o) {
+            let waiting_overlay = o.id == TERMINAL_PEEK && self.waiting_peek.as_ref().is_some_and(|state| state.open);
+            if waiting_overlay {
+                if let Some(width) = self.waiting_peek_outer_px(window) {
+                    w = width;
+                }
+            } else if let Some(width) = self.reported_ask_width(o) {
                 w = AskPeekWidth::new(window).outer(width, window);
             }
             if o.id == "settings" {
@@ -9505,6 +10081,14 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(window, cx);
+        // The passive width probe is laid out for real but wholly clipped,
+        // non-interactive and invisible.
+        let waiting_probe = self.copies.get(WAITING_PEEK_PROBE_SLOT)
+            .filter(|copy| copy.root.is_some() && copy.error.is_none())
+            .map(|_| {
+                div().absolute().top_0().left_0().w(px(1.0)).h(px(1.0)).overflow_hidden().opacity(0.0)
+                    .child(self.render_slot(WAITING_PEEK_PROBE_SLOT, cx))
+            });
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -9594,6 +10178,7 @@ impl Render for AppWindow {
                 this.finish_divider_drag(window, cx);
             }))
             .child(tree)
+            .when_some(waiting_probe, |d, probe| d.child(probe))
             .children(overlays)
             .children(rpc_dialog)
             .children(tracker)

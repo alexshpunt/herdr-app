@@ -643,6 +643,12 @@ export function window(): {
    *  effective width. Live while the Ask peek is open; absent for other peeks and
    *  in Apps before it was added, where the old 80% width route applies. */
   ask_peek_max_form_width?: number;
+  /** While an open shared Waiting Peek has a locked width, the actual inner
+   *  form-box width in design DIP at zoom 1 (including the form's own padding,
+   *  excluding App header and borders). The App owns this width from passive
+   *  measurement of the waiting deck; the renderer lays out at exactly this
+   *  width and reports height only. Absent on ordinary peeks and old Apps. */
+  ask_peek_shared_width?: number;
   /** Device pixels per logical pixel of the window (1 at 100 %, 1.5 at 150 %), live: it follows a move to another
    *  monitor and the render scale. Layout lengths a mod writes are logical px; read this to draw something whose
    *  unit is a device pixel, such as a one-pixel hatch whose period must keep its proportion to the text.

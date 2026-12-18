@@ -101,6 +101,9 @@ impl AppWindow {
         });
         if self.peek().is_some_and(|(_, peek)| peek.ask_flow.is_some()) {
             value["ask_peek_max_form_width"] = json!(super::AskPeekWidth::new(window).max_form_width());
+            if let Some(width) = self.waiting_peek_inner_dip(window) {
+                value["ask_peek_shared_width"] = json!(width);
+            }
         }
         value
     }
