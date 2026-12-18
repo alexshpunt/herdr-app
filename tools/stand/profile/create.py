@@ -83,8 +83,7 @@ def clean_environment(root: Path) -> dict[str, str]:
         # The stand validation gate supplies a pre-populated dependency cache. Offline npm never fetches:
         # a missing package fails the loader before any network request.
         env.update(npm_config_cache=offline_cache, npm_config_offline='true', npm_config_prefer_offline='true',
-                   npm_config_update_notifier='false', npm_config_audit='false', npm_config_fund='false',
-                   npm_config_registry='http://127.0.0.1:9')
+                   npm_config_update_notifier='false', npm_config_audit='false', npm_config_fund='false')
     return env
 
 
