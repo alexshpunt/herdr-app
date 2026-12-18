@@ -51,6 +51,7 @@ def worker_script(spec: preflight.Spec) -> str:
         return f'"$PWD/inputs/{relative}"'
     lines = [
         'set -uo pipefail',
+        'unset STAND_STEREO_REVISION HERDR_STAND_SNAPSHOT HERDR_STAND_FIXTURE_MARKER HERDR_STAND_SESSION_SIZE',
         f'export HERDR_STAND_BUNDLES_DIR={input_path(spec.bundles_rel)}',
         f'export HERDR_STAND_APP_COMMIT={q(spec.app_revision)}',
         f'export HERDR_STAND_CORE_COMMIT={q(spec.core_revision)}',
