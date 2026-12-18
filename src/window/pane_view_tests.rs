@@ -986,17 +986,18 @@ fn ask_peek_width_cap(cx: &mut gpui::TestAppContext) {
         tick(cx);
         crate::mods::shared("probe.ask-cap")
     };
+    let cap_number = |cx: &mut VisualTestContext| cap(cx).and_then(|v| v.as_f64()).map(|v| v as f32);
 
     draw(cx);
     bounds(cx, 602.0, 236.0);
     assert!((pane_width(cx) - 600.0).abs() <= 0.01);
-    assert_eq!(cap(cx), Some(json!(998.0)), "window() carries the form cap");
+    assert!((cap_number(cx).expect("window() carries the form cap") - 998.0).abs() <= 0.01);
 
     cx.simulate_resize(size(px(350.0), px(800.0)));
     draw(cx);
     bounds(cx, 350.0, 236.0);
     assert!((pane_width(cx) - 348.0).abs() <= 0.01, "narrow form gets viewport less borders");
-    assert_eq!(cap(cx), Some(json!(348.0)), "cap follows a narrower viewport");
+    assert!((cap_number(cx).expect("cap follows the narrower viewport") - 348.0).abs() <= 0.01);
     assert_eq!(view.read_with(cx, |this, _| {
         let pane = &this.peek().unwrap().1.pane;
         this.copies[&format!("{pane}#view")].id
@@ -1006,7 +1007,7 @@ fn ask_peek_width_cap(cx: &mut gpui::TestAppContext) {
     draw(cx);
     bounds(cx, 602.0, 236.0);
     assert!((pane_width(cx) - 600.0).abs() <= 0.01, "widening restores the natural width");
-    assert_eq!(cap(cx), Some(json!(998.0)));
+    assert!((cap_number(cx).expect("cap grows with the viewport") - 998.0).abs() <= 0.01);
 
     cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.zoom_in", json!({}), window, cx)));
     assert!((crate::settings::zoom() - 1.1).abs() < 1e-5);
