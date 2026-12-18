@@ -1540,29 +1540,30 @@ fn waiting_peek_targeted_question_unresolved(cx: &mut gpui::TestAppContext) {
     };
     settle(cx);
     frame(cx, 800.0, 640.0);
-    report(cx, json!({"terminal":terminal, "flowId":"flow-target", "height":200, "width":320}));
+    report(cx, json!({"terminal":terminal, "flowId":"flow-target", "height":200, "width":420}));
     settle(cx);
-    frame(cx, 322.0, 236.0);
+    frame(cx, 422.0, 236.0);
     view.update_in(cx, |this, window, _| {
         assert!(this.window_json(window).get("ask_peek_shared_width").is_none(), "natural Ask fit stays active while the shared deck is pending");
         let pane = &this.peek().unwrap().1.pane;
         let width = f32::from(this.bounds.borrow().get(pane).expect("ask pane is drawn").size.width);
-        assert!((width - 320.0).abs() <= 0.01, "form keeps natural reported width: {width}");
+        assert!((width - 420.0).abs() <= 0.01, "form keeps natural reported width: {width}");
     });
-    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-target".into(), json!(false)));
+    // A measured sibling alone must not cap the larger target while its own
+    // width is still pending.
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-sibling".into(), json!(false)));
     settle(cx);
-    frame(cx, 322.0, 236.0);
+    frame(cx, 422.0, 236.0);
     view.update_in(cx, |this, window, _| {
-        assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(320.0));
-        assert!(this.waiting_peek.as_ref().is_some_and(|state| state.open), "pending sibling does not block the open question");
-        assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-target", "overlay":"terminal-peek"}));
+        assert!(this.window_json(window).get("ask_peek_shared_width").is_none(), "partial sibling measurement is not the shared width");
         assert!(this.peek().is_some_and(|(_, peek)| peek.ask_flow.as_deref() == Some("flow-target")));
     });
-    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-sibling".into(), json!(false)));
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold.flow-target".into(), json!(false)));
     settle(cx);
     frame(cx, 382.0, 236.0);
     view.update_in(cx, |this, window, _| {
         assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(380.0));
+        assert!(this.waiting_peek.as_ref().is_some_and(|state| state.open), "pending sibling does not block the open question");
         assert_eq!(peek_header_props(this), json!({"terminal":terminal, "flowId":"flow-target", "overlay":"terminal-peek"}));
         assert!(this.peek().is_some_and(|(_, peek)| peek.ask_flow.as_deref() == Some("flow-target")));
         let requests = crate::mods::shared("test.requests").unwrap_or_else(|| json!([]));
@@ -1621,10 +1622,11 @@ fn waiting_peek_stale_target_notice(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |this, window, cx| this.update_waiting_peek(window, cx));
     settle(cx);
     view.update(cx, |this, _| {
-        assert!(this.peek().is_none(), "stale target question closes");
-        let notice = this.overlays.last().map(|o| &this.copies[&o.slot].inst.props).expect("notice");
-        assert_eq!(notice["title"], "Question unavailable");
-        assert_eq!(notice["body"], "The agent's GUI connection is no longer available.");
+        assert!(this.peek().is_none(), "answered target question closes");
+        assert!(this.waiting_peek.is_none(), "waiting peek state is cleared");
+        assert!(this.overlays.iter().all(|o| {
+            this.copies[&o.slot].inst.props["title"] != "Question unavailable"
+        }), "normal completion does not report a lost GUI connection");
     });
     view.update_in(cx, |this, window, cx| {
         crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[]}));
@@ -1635,7 +1637,7 @@ fn waiting_peek_stale_target_notice(cx: &mut gpui::TestAppContext) {
         assert!(this.peek().is_none(), "stale target does not fall into a plain peek");
         let notice = &this.copies[&this.overlays.last().unwrap().slot].inst.props;
         assert_eq!(notice["title"], "Question unavailable");
-        assert_eq!(notice["body"], "The agent's GUI connection is no longer available.");
+        assert_eq!(notice["body"], "This question is no longer waiting for an answer.");
     });
 }
 

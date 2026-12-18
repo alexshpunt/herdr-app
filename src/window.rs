@@ -6280,7 +6280,15 @@ impl AppWindow {
             return if state.open { state.last_width.map(|width| width.min(cap)) } else { None };
         }
         // Pending (including an uncovered ordinary TUI): never a guessed width.
+        // An open targeted Ask still waiting for its own measurement keeps its
+        // natural fit; a measured sibling must not suppress a larger target.
         if state.open {
+            if let WaitingTarget::Ask { terminal, flow } = &state.target
+                && !matches!(state.flows.get(&(terminal.clone(), flow.clone())).map(|flow| &flow.status),
+                    Some(WaitingMeasure::Measured(_)) | Some(WaitingMeasure::Unavailable))
+            {
+                return None;
+            }
             if let Some(known) = max_known {
                 return Some(known.min(cap));
             }
@@ -6346,7 +6354,7 @@ impl AppWindow {
         if deck.items.is_empty() {
             // A targeted stale row has no waiting form anymore; close and explain.
             self.close_overlay(TERMINAL_PEEK, window, cx);
-            self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
+            self.error_notice("Question unavailable", "This question is no longer waiting for an answer.", window, cx);
             return true;
         }
         let matching = deck.items.iter().any(|item| matches!(item,
@@ -6378,7 +6386,7 @@ impl AppWindow {
         if self.waiting_peek.is_none() { return; }
         let mut cancel_keys: Vec<String> = Vec::new();
         let mut lost_ask = false;
-        let mut stale_target = false;
+        let mut target_gone = false;
         if let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) {
             if deck.items.is_empty() {
                 self.close_overlay(TERMINAL_PEEK, window, cx);
@@ -6399,7 +6407,7 @@ impl AppWindow {
                     state.flows.entry(question.clone()).or_insert_with(WaitingFlow::pending);
                 }
             }
-            stale_target = match &state.target {
+            target_gone = match &state.target {
                 WaitingTarget::Ask { terminal, flow } => !deck.items.iter().any(|item| matches!(item,
                     WaitingDeckItem::Ask { terminal: item_terminal, flow: item_flow }
                         if item_terminal == terminal && item_flow == flow)),
@@ -6436,7 +6444,13 @@ impl AppWindow {
         if !cancel_keys.is_empty() {
             self.send_waiting_cancels(&cancel_keys);
         }
-        if lost_ask || stale_target {
+        if target_gone {
+            // The deck no longer has this question (normally answered): close
+            // without claiming the agent's GUI connection was lost.
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            return;
+        }
+        if lost_ask {
             self.close_overlay(TERMINAL_PEEK, window, cx);
             self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
             return;
