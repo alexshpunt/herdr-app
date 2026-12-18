@@ -330,7 +330,15 @@ function Prepare-Home([string]$phase) {
     $shared = @{layout='personal'; 'frame.welcomed'='skipped'; 'sidebar.view'='collection'}
     foreach ($entry in (Get-HomeShared).GetEnumerator()) { $shared[$entry.Key] = $entry.Value }
     Save-Json "$homeName/shared.json" $shared
-    Save-Json "$phase-input.json" @{phase=$phase; pluginsCommit=$pin.commit; archiveSha256=$archiveDigest}
+    $markerPath = Join-Path $root "$phase-input.json"
+    $markerValue = @{phase=$phase; pluginsCommit=$pin.commit; archiveSha256=$archiveDigest}
+    if (Test-Path -LiteralPath $markerPath) {
+        $prior = Read-Json $markerPath
+        if ($prior.phase -cne $phase -or $prior.pluginsCommit -cne $pin.commit -or $prior.archiveSha256 -cne $archiveDigest) {
+            throw "Stale fixture marker: $phase-input.json"
+        }
+    }
+    Save-Json "$phase-input.json" $markerValue
     if ($script:SeedQuota) { Seed-Quota $phase }
 }
 
