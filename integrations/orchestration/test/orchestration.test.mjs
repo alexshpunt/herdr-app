@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Orchestrator, startupOutcome, bindPlacement } from '../orchestration.mjs';
@@ -229,6 +229,57 @@ test('legacy confirmed mailbox refusal can retry without duplicating under concu
   const results = await Promise.allSettled([new Orchestrator(api, root).create(input), new Orchestrator(api, root).create(input)]);
   assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
   assert.equal(api.calls.filter(c => c[0] === 'launch').length, 1);
+}));
+
+test('a closed Core refusal permits retry at a different depth', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async () => { throw new Error('Core connection is closed; request not sent'); };
+  const first = await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 });
+  assert.equal(first.outcome, 'unknown');
+  assert.deepEqual(first.attempts, []);
+  api.launch = launch;
+  const retry = await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 2 });
+  assert.equal(retry.outcome, 'started');
+  assert.equal(api.calls.filter(([kind]) => kind === 'launch').length, 1);
+}));
+
+test('only provably unsent receipts permit changed fingerprints', () => fixture(async root => {
+  const api = client();
+  api.launch = async () => { throw new Error('Core connection is closed; request not sent'); };
+  await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 });
+  const file = path.join(root, (await readdir(root)).find(name => name.endsWith('.json')));
+  const original = JSON.parse(await readFile(file, 'utf8'));
+  const variants = [
+    { ...original, outcome: 'not-sent', detail: 'explicit refusal' },
+    { ...original, attempts: [{ model: 'p/main' }] },
+    ...['terminal', 'tab', 'space', 'pid', 'session', 'retainedPrimary'].map(field => ({ ...original, [field]: 'identity' })),
+    { ...original, detail: 'Other error; request not sent. Inspect the existing agent before using another requestId.' },
+    { ...original, outcome: 'pending' },
+  ];
+  for (const [index, receipt] of variants.entries()) {
+    await writeFile(file, JSON.stringify(receipt));
+    if (index === 0) {
+      const launch = client();
+      assert.equal((await new Orchestrator(launch, root).create(input, undefined, undefined, { depth: 2 })).outcome, 'started');
+      assert.equal(launch.calls.length, 1);
+    } else {
+      const same = await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 });
+      assert.equal(same.reused, true);
+      await assert.rejects(new Orchestrator(api, root).create(input, undefined, undefined, { depth: 2 }), /different inputs/);
+    }
+  }
+}));
+
+test('concurrent retries of a closed Core refusal launch at most once', () => fixture(async root => {
+  const api = client();
+  const launch = api.launch;
+  api.launch = async () => { throw new Error('Core connection is closed; request not sent'); };
+  await new Orchestrator(api, root).create(input, undefined, undefined, { depth: 1 });
+  api.launch = launch;
+  const results = await Promise.allSettled(Array.from({ length: 4 }, () => new Orchestrator(api, root).create(input, undefined, undefined, { depth: 2 })));
+  assert.ok(results.some(result => result.status === 'fulfilled' && result.value.outcome === 'started'));
+  assert.equal(api.calls.filter(([kind]) => kind === 'launch').length, 1);
 }));
 
 test('legacy refusal on fallback never retries a created primary', () => fixture(async root => {
