@@ -1038,7 +1038,7 @@ fn visible_gui_v2_plan_parks_and_restores_the_same_session_without_its_fallback(
         let request = serde_json::to_string(&fake.visible_requests[0]).unwrap();
         assert!(!request.contains("fallback/pi.js"));
         assert_eq!(fake.visible_requests[0]["argv"][2], json!(VISIBLE_PLAN));
-        assert_eq!(fake.visible_requests[0]["argv"][6], "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts");
+        assert_eq!(fake.visible_requests[0]["argv"][7], "/agent/pierdr-packages/pi-stereo-view/revisions/abc/src/rpc-pane-runtime.ts");
     }
     world.state.lock().unwrap().terminals.remove("t5");
     let prepared = restore(&world, Some(&OWNER), json!({"id":id,"requestId":"r1"})).unwrap();
