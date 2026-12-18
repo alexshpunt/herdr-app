@@ -6296,6 +6296,7 @@ impl AppWindow {
                                     let params = wire["args"]["params"].clone();
                                     let valid = match method {
                                         "terminal.get" => params["terminal"].as_str().is_some(),
+                                        "terminal.identity" => params["terminal"].as_str().is_some_and(|terminal| !terminal.is_empty() && terminal.len() <= 256),
                                         "doc.get" | "doc.set" => params["name"].as_str().is_some_and(|name| name.len() == 31 && name.starts_with("ho.") && name[3..].bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())),
                                         _ => false,
                                     };
@@ -6308,6 +6309,14 @@ impl AppWindow {
                                     cx.background_executor().spawn(async move {
                                         if method == "doc.set" {
                                             let response = crate::ownership_transfer::ownership_write(&core, &source, &session, &claim_id, params, deadline);
+                                            let _ = reply.send(response);
+                                            return;
+                                        }
+                                        if method == "terminal.identity" {
+                                            let response = match crate::ownership_transfer::identity_proof(&core, &params, deadline) {
+                                                Ok(value) => json!({"value":value}),
+                                                Err(error) => json!({"failure":{"message":error, "kind":"unavailable"}}),
+                                            };
                                             let _ = reply.send(response);
                                             return;
                                         }

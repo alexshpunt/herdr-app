@@ -4,6 +4,15 @@ import { rpcChildOf } from './rpc-owner.mjs';
 const identity = value => value && typeof value === 'object' && typeof value.terminal === 'string' && value.terminal && typeof value.session === 'string' && value.session;
 const error = (code, message, effect = 'not-applied') => Object.assign(new Error(message), { code, effect });
 const address = value => typeof value === 'string' && /^(?:[^/\s]+\/)?t[a-zA-Z0-9]+$/.test(value);
+const machine = value => {
+  const match = /^([^/\s]+)\/t[a-zA-Z0-9]+$/.exec(value ?? '');
+  return match ? match[1] : null;
+};
+// Only a shared canonical App machine prefix proves the caller's local /proc is the target's /proc.
+const sameMachine = (a, b) => {
+  const host = machine(a);
+  return host !== null && host === machine(b);
+};
 const same = (a, b) => a?.terminal === b?.terminal && a?.session === b?.session;
 const rootArgs = terminal => {
   const match = /^(?:([^/\s]+)\/)?(t[a-zA-Z0-9]+)$/.exec(terminal ?? '');
@@ -45,6 +54,23 @@ async function ownerGone(core, owner) {
   return Number.isSafeInteger(record.pid) && record.foreground?.pid === record.pid;
 }
 
+async function targetIdentity(core, terminal) {
+  let proof;
+  try {
+    proof = await core.call('terminal.identity', { terminal });
+  } catch {
+    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'Could not verify the target Pi on its machine; retry after it reconnects');
+  }
+  if (!proof || typeof proof !== 'object' || typeof proof.state !== 'string')
+    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
+  if (proof.state === 'unavailable')
+    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'Could not verify the target Pi on its machine; retry after it reconnects');
+  if (proof.state === 'not-live') return null;
+  if (proof.state !== 'live' || proof.terminal !== terminal || !Number.isSafeInteger(proof.pid) || proof.pid <= 0 || typeof proof.session !== 'string' || !proof.session || !Number.isSafeInteger(proof.brokerPid) || proof.brokerPid <= 0)
+    throw error('HERDR_OWNERSHIP_UNAVAILABLE', 'The target machine returned an invalid identity proof; retry');
+  return proof;
+}
+
 /**
  * Persist ownership on the target core. The immutable launch label supplies the
  * first owner before any document exists; a released document must remain explicit.
@@ -62,7 +88,18 @@ export async function ownership(core, { action, terminal, caller, expected, revi
     let pi;
     try { pi = JSON.parse(record?.labels?.['herdr.pi'] ?? 'null'); } catch { /* Refuse a malformed label. */ }
     // A GUI v2 pane's terminal process is its broker; the Pi is the broker's child.
-    const live = record?.state === 'live' && (record.pid === pi?.pid || record.foreground?.pid === pi?.pid || rpcChildOf(record, pi, pi?.pid, pi?.session));
+    // Local /proc is only proof when both canonical App addresses name the same machine.
+    // Only a read may ask the target machine; claim/release keep their existing validation.
+    let live = false;
+    if (record?.state === 'live') {
+      if (record.pid === pi?.pid || record.foreground?.pid === pi?.pid) live = true;
+      else if (action !== 'read' || sameMachine(caller.terminal, terminal))
+        live = rpcChildOf(record, pi, pi?.pid, pi?.session);
+      else if (pi?.version === 1 && Number.isSafeInteger(pi.rpcOwner) && pi.rpcOwner === record.pid) {
+        const proof = await targetIdentity(core, terminal);
+        live = proof !== null && proof.terminal === terminal && proof.pid === pi.pid && proof.session === pi.session && proof.brokerPid === record.pid;
+      }
+    }
     // A sleeping terminal retains the last Pi identity in its label.
     const sleeping = record?.state === 'asleep' || record?.state === 'waking';
     const crash = record?._herdr_pi_crash;

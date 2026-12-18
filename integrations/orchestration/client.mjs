@@ -181,7 +181,7 @@ function readOnlyRequest(wire) {
     // A snapshot only writes an inert file. It cannot launch Pi and is not
     // evidence of an admitted agent launch in the recovery journal.
     || ['workflow.get', 'workflow.snapshot', 'machine.list', 'agent.list', 'agent.inspect', 'agent.descendants', 'agent.history', 'agent.parked'].includes(wire.do)
-    || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'doc.get'].includes(wire.args?.method));
+    || (wire.do === 'agent.ownership.rpc' && ['terminal.get', 'terminal.identity', 'doc.get'].includes(wire.args?.method));
 }
 
 // Only admission is serialized here. One source's queue never prevents

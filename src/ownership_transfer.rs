@@ -4,6 +4,7 @@ mod legacy;
 
 use crate::agents;
 use crate::hc::{self, Core};
+use base64::Engine as _;
 use crate::helper_relations::{self as relations, DocKey, Identity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -196,6 +197,111 @@ fn get_record_raw(core: &Core, terminal: &str) -> anyhow::Result<Value> {
         anyhow::bail!("Core did not resolve the exact terminal address {terminal}");
     }
     Ok(record)
+}
+
+const IDENTITY_PROBE: &str = r#"
+const fs = require('node:fs');
+const pid = Number(process.argv[1]);
+const owner = Number(process.argv[2]);
+const out = value => process.stdout.write(JSON.stringify(value));
+if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(owner) || owner <= 0) {
+  out({ state: 'unavailable' });
+} else if (process.platform !== 'linux') {
+  out({ state: 'not-live', reason: 'platform' });
+} else {
+  try {
+    const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const [state, parent] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    out(state !== 'Z' && state !== 'X' && Number(parent) === owner
+      ? { state: 'live' }
+      : { state: 'not-live', reason: 'child' });
+  } catch (error) {
+    if (error && error.code === 'ENOENT') out({ state: 'not-live', reason: 'missing' });
+    else out({ state: 'unavailable' });
+  }
+}
+"#;
+
+// Read-only target-machine proof for a GUI v2 broker child. The target Core
+// supplies the canonical record; its installed Node checks /proc on that same machine.
+pub(crate) fn identity_proof(core: &Core, params: &Value, deadline: u64) -> Result<Value, String> {
+    let terminal = params
+        .get("terminal")
+        .and_then(Value::as_str)
+        .filter(|terminal| terminal.len() <= 256 && relations::address(terminal).is_ok())
+        .ok_or("Invalid ownership identity request")?;
+    let remaining = deadline.saturating_sub(agents::now_ms());
+    if remaining == 0 {
+        return Ok(json!({"state":"unavailable","reason":"deadline"}));
+    }
+    let record = match get_record_raw(core, terminal) {
+        Ok(record) => record,
+        Err(error) if hc::error_kind(&error) == Some("not_found") => {
+            return Ok(json!({"state":"not-live","reason":"not-found"}));
+        }
+        Err(_) => return Ok(json!({"state":"unavailable","reason":"record"})),
+    };
+    if record["state"] != "live" {
+        return Ok(json!({"state":"not-live","reason":"state"}));
+    }
+    let Some(pi) = agents::pi_label(&record) else {
+        return Ok(json!({"state":"not-live","reason":"label"}));
+    };
+    let (pid, session, owner) = (
+        pi["pid"].as_u64().filter(|pid| *pid > 0),
+        pi["session"].as_str().filter(|session| !session.is_empty()),
+        pi["rpcOwner"].as_u64().filter(|owner| *owner > 0),
+    );
+    let (Some(pid), Some(session), Some(owner)) = (pid, session, owner) else {
+        return Ok(json!({"state":"not-live","reason":"label"}));
+    };
+    if pi["version"] != 1 || record["pid"].as_u64() != Some(owner) {
+        return Ok(json!({"state":"not-live","reason":"mismatch"}));
+    }
+    let (machine, _) = relations::address(terminal).map_err(str::to_owned)?;
+    let Some(node) = crate::pi_install::recovery_node(machine) else {
+        return Ok(json!({"state":"unavailable","reason":"node"}));
+    };
+    let timeout_seconds = (remaining.saturating_add(999) / 1000).clamp(1, 5);
+    let reply = core
+        .call_timeout(
+            "machine.exec",
+            json!({
+                "on": machine,
+                "argv": [node, "-e", IDENTITY_PROBE, "--", pid.to_string(), owner.to_string()],
+                "timeout": timeout_seconds,
+            }),
+            Duration::from_millis(remaining.min(6_000)),
+        )
+        .map_err(|_| "The target machine did not answer the identity check".to_owned())?;
+    if reply["timed_out"] == true || reply["code"] != 0 {
+        return Ok(json!({"state":"unavailable","reason":"probe"}));
+    }
+    let output = base64::engine::general_purpose::STANDARD
+        .decode(reply["stdout"].as_str().unwrap_or_default())
+        .map_err(|_| "The target machine returned an invalid identity proof".to_owned())?;
+    if output.len() > 1024 {
+        return Err("The target machine returned an oversized identity proof".into());
+    }
+    let proof: Value = serde_json::from_slice(&output)
+        .map_err(|_| "The target machine returned an invalid identity proof".to_owned())?;
+    match proof["state"].as_str() {
+        Some("live") => Ok(json!({
+            "state": "live",
+            "terminal": record["address"],
+            "pid": pid,
+            "session": session,
+            "brokerPid": owner,
+        })),
+        Some("not-live") => match proof["reason"].as_str() {
+            Some(reason @ ("platform" | "child" | "missing")) => {
+                Ok(json!({"state":"not-live","reason":reason}))
+            }
+            _ => Ok(json!({"state":"not-live"})),
+        },
+        Some("unavailable") => Ok(json!({"state":"unavailable","reason":"probe"})),
+        _ => Err("The target machine returned an invalid identity proof".into()),
+    }
 }
 
 fn pi_identity(record: &Value, id: &Identity) -> Result<Value, String> {
@@ -825,6 +931,139 @@ mod tests {
         assert_eq!(observe_attempt(&json!({"version":0,"value":null}), &attempt), ObservedAttempt::Unconfirmed);
         assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"other"}}), &attempt), ObservedAttempt::CannotLand);
         assert_eq!(observe_attempt(&json!({"version":9,"value":{MARKER:"move-1"}}), &attempt), ObservedAttempt::Committed);
+    }
+
+    fn identity_record(alias: &str, pid: u64, broker: u64, session: &str) -> Value {
+        json!({
+            "address": format!("{alias}/t9"),
+            "state": "live",
+            "pid": broker,
+            "labels": { "herdr.pi": json!({"version":1,"pid":pid,"session":session,"rpcOwner":broker}).to_string() },
+        })
+    }
+
+    fn identity_core(
+        alias: &str,
+        record: Value,
+        exec: impl Fn(&Value) -> Result<Value, Value> + Send + 'static,
+    ) -> (std::sync::Arc<Core>, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let alias = alias.to_owned();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let core = crate::hc::test_rpc_with_hello(
+            json!({"core":{"id":"local-id","name":"local-name"}}),
+            move |request| {
+                let method = request["method"].as_str().unwrap_or_default();
+                let params = request["params"].clone();
+                seen.lock().unwrap().push(json!({"method":method,"params":params}));
+                match method {
+                    "machine.list" => Ok(json!({"machines":[{"name":alias,"id":format!("{alias}-id")}]})),
+                    "terminal.get" => Ok(record.clone()),
+                    "machine.exec" => exec(&params),
+                    _ => Err(json!({"code":"unknown_method","message":"unexpected"})),
+                }
+            },
+        );
+        (core, calls)
+    }
+
+    fn encoded(value: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(value)
+    }
+
+    #[test]
+    fn identity_proof_uses_the_target_machine_and_trusted_node_for_the_exact_child() {
+        let alias = "identity-ok";
+        crate::pi_install::set_recovery_node_for_test(Some(alias), "/trusted/node");
+        let (core, calls) = identity_core(
+            alias,
+            identity_record(alias, 501, 500, "worker"),
+            |params| {
+                assert_eq!(params["on"], alias);
+                assert_eq!(params["argv"], json!(["/trusted/node", "-e", IDENTITY_PROBE, "--", "501", "500"]));
+                assert!(params["timeout"].as_u64().is_some_and(|seconds| (1..=5).contains(&seconds)));
+                Ok(json!({"code":0,"timed_out":false,"stdout":encoded(r#"{"state":"live"}"#)}))
+            },
+        );
+        let proof = identity_proof(&core, &json!({"terminal":"identity-ok/t9"}), agents::now_ms() + 5000).unwrap();
+        assert_eq!(proof, json!({
+            "state":"live", "terminal":"identity-ok/t9", "pid":501, "session":"worker", "brokerPid":500,
+        }));
+        let methods: Vec<_> = calls.lock().unwrap().iter().filter_map(|call| call["method"].as_str().map(str::to_owned)).collect();
+        assert_eq!(methods, ["machine.list", "terminal.get", "machine.exec"]);
+    }
+
+    #[test]
+    fn identity_proof_refuses_mismatched_or_non_live_record_without_probing() {
+        let alias = "identity-mismatch";
+        let mut record = identity_record(alias, 501, 500, "worker");
+        record["labels"]["herdr.pi"] = json!({"version":1,"pid":501,"session":"worker","rpcOwner":499}).to_string().into();
+        let (core, calls) = identity_core(alias, record, |_| panic!("must not probe a mismatched record"));
+        assert_eq!(identity_proof(&core, &json!({"terminal":"identity-mismatch/t9"}), agents::now_ms() + 5000).unwrap(), json!({"state":"not-live","reason":"mismatch"}));
+        assert!(calls.lock().unwrap().iter().all(|call| call["method"] != "machine.exec"));
+
+        let alias = "identity-finished";
+        let mut record = identity_record(alias, 501, 500, "worker");
+        record["state"] = json!("finished");
+        let (core, calls) = identity_core(alias, record, |_| panic!("must not probe a finished record"));
+        assert_eq!(identity_proof(&core, &json!({"terminal":"identity-finished/t9"}), agents::now_ms() + 5000).unwrap(), json!({"state":"not-live","reason":"state"}));
+        assert!(calls.lock().unwrap().iter().all(|call| call["method"] != "machine.exec"));
+    }
+
+    #[test]
+    fn identity_proof_requires_the_exact_canonical_address() {
+        let alias = "identity-address";
+        let (core, calls) = identity_core(
+            alias,
+            json!({
+                "address": "identity-address/t8",
+                "state": "live",
+                "pid": 500,
+                "labels": { "herdr.pi": json!({"version":1,"pid":501,"session":"worker","rpcOwner":500}).to_string() },
+            }),
+            |_| panic!("must not probe a different address"),
+        );
+        assert_eq!(identity_proof(&core, &json!({"terminal":"identity-address/t9"}), agents::now_ms() + 5000).unwrap(), json!({"state":"unavailable","reason":"record"}));
+        assert!(calls.lock().unwrap().iter().all(|call| call["method"] != "machine.exec"));
+    }
+
+    #[test]
+    fn identity_proof_distinguishes_definite_not_live_from_unavailable_and_malformed() {
+        let alias = "identity-results";
+        crate::pi_install::set_recovery_node_for_test(Some(alias), "/trusted/node");
+        let cases = [
+            (json!({"code":0,"timed_out":false,"stdout":encoded(r#"{"state":"not-live","reason":"missing"}"#)}), Ok(json!({"state":"not-live","reason":"missing"}))),
+            (json!({"code":0,"timed_out":false,"stdout":encoded(r#"{"state":"unavailable"}"#)}), Ok(json!({"state":"unavailable","reason":"probe"}))),
+            (json!({"code":0,"timed_out":true,"stdout":""}), Ok(json!({"state":"unavailable","reason":"probe"}))),
+            (json!({"code":1,"timed_out":false,"stdout":""}), Ok(json!({"state":"unavailable","reason":"probe"}))),
+            (json!({"code":0,"timed_out":false,"stdout":encoded(r#"{"state":"bogus"}"#)}), Err(())),
+            (json!({"code":0,"timed_out":false,"stdout":encoded("not json")}), Err(())),
+            (json!({"code":0,"timed_out":false,"stdout":"not base64!"}), Err(())),
+        ];
+        for (exec, expected) in cases {
+            let (core, _) = identity_core(alias, identity_record(alias, 501, 500, "worker"), move |_| Ok(exec.clone()));
+            let result = identity_proof(&core, &json!({"terminal":"identity-results/t9"}), agents::now_ms() + 5000);
+            match expected {
+                Ok(value) => assert_eq!(result.unwrap(), value),
+                Err(()) => assert!(result.is_err()),
+            }
+        }
+        let (core, _) = identity_core(alias, identity_record(alias, 501, 500, "worker"), |_| Err(json!({"code":"transport","message":"down"})));
+        assert!(identity_proof(&core, &json!({"terminal":"identity-results/t9"}), agents::now_ms() + 5000).is_err());
+    }
+
+    #[test]
+    fn identity_proof_stops_before_work_without_a_deadline_or_trusted_node() {
+        let deadline = agents::now_ms().saturating_sub(1);
+        let (core, calls) = identity_core("identity-deadline", identity_record("identity-deadline", 501, 500, "worker"), |_| panic!("must not run past deadline"));
+        assert_eq!(identity_proof(&core, &json!({"terminal":"identity-deadline/t9"}), deadline).unwrap(), json!({"state":"unavailable","reason":"deadline"}));
+        assert!(calls.lock().unwrap().is_empty());
+
+        let alias = "identity-no-node";
+        let (core, calls) = identity_core(alias, identity_record(alias, 501, 500, "worker"), |_| panic!("must not probe without trusted node"));
+        assert_eq!(identity_proof(&core, &json!({"terminal":"identity-no-node/t9"}), agents::now_ms() + 5000).unwrap(), json!({"state":"unavailable","reason":"node"}));
+        assert!(calls.lock().unwrap().iter().all(|call| call["method"] != "machine.exec"));
     }
 
     #[test]
