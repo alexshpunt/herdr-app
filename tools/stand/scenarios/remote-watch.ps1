@@ -155,9 +155,11 @@ function Invoke-Scenario {
             $localCore = "$wslRoot/core/herdr-core"
             $envSocket = "HC_SOCKET=$wslRoot/runtime/core.sock"
             $envSession = "HC_SESSION=$session"
-            $null = Invoke-RealPiGuest @('/usr/bin/env',$envSocket,$envSession,$localCore,'kill','--json',$localHelper)
+            $envNoAutostart = 'HC_NO_AUTOSTART=1'
+            $envRuntime = "XDG_RUNTIME_DIR=$wslRoot/runtime"
+            $null = Invoke-RealPiGuest @('/usr/bin/env',$envSocket,$envSession,$envNoAutostart,$envRuntime,$localCore,'kill','--json',$localHelper)
             $null = Wait-For 'helper stopped during disconnect' {
-                $record = Invoke-RealPiGuest @('/usr/bin/env',$envSocket,$envSession,$localCore,'get','--json',$localHelper) | ConvertFrom-Json
+                $record = Invoke-RealPiGuest @('/usr/bin/env',$envSocket,$envSession,$envNoAutostart,$envRuntime,$localCore,'get','--json',$localHelper) | ConvertFrom-Json
                 $record.state -notin @('live','waking','asleep')
             } 20
         } finally {

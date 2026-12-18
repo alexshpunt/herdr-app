@@ -97,10 +97,10 @@ function Save-ControlsShot([string]$stamp) {
 }
 
 function Sample-Typography([string]$action, [string]$stamp) {
-    $prior = (Read-FixtureShared).'fixture.typography'
+    $prior = (Read-FixtureSharedValue 'fixture.typography')
     $null = Invoke-UiClick @{id="typography-$action"}
     $record = Wait-For "the $action typography reply" {
-        $now = (Read-FixtureShared).'fixture.typography'
+        $now = (Read-FixtureSharedValue 'fixture.typography')
         if (!$now -or $now.action -ne $action) { return }
         if ($now.error) { throw $now.error }
         if (!$prior -or $now.action -ne $prior.action -or $now.steps -gt $prior.steps) { $now }

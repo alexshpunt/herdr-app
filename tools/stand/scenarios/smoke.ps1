@@ -11,7 +11,7 @@ function Smoke-Assert([string]$name, [bool]$condition) {
 function Seed-Fixture {
     $script:realPi = Prepare-RealPi
     # The Windows App sees the run's WSL Core as This computer, not as an SSH peer.
-    $wrapper = "#!/bin/sh`nexport HC_SESSION='$Id' HC_SOCKET='$wslRoot/runtime/core.sock'`nexec '$wslRoot/core/herdr-core' `"`$@`"`n"
+    $wrapper = "#!/bin/sh`nexport HC_SESSION='$Id' HC_SOCKET='$wslRoot/runtime/core.sock' HC_NO_AUTOSTART=1 XDG_RUNTIME_DIR='$wslRoot/runtime'`nexec '$wslRoot/core/herdr-core' `"`$@`"`n"
     Write-WslFixtureFile "$wslRoot/core/app-core" $wrapper
     $null = Invoke-RealPiGuest @('/bin/chmod','u+x',"$wslRoot/core/app-core")
 }

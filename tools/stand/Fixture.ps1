@@ -46,6 +46,7 @@ function Initialize-Fixture {
     $envMap.HERDR_APP_ID = $Id
     $envMap.HERDR_APP_HOME = Join-Path $envMap.HOME 'app'
     $envMap.HC_SESSION = $session
+    $envMap.HC_NO_AUTOSTART = '1'
     $envMap.HC_NO_REGISTRY_ENV = '1'
     $envMap.PI_OFFLINE = '1'
     $envMap.HERDR_CORE_DIRS = Split-Path -Parent $core
@@ -374,11 +375,12 @@ function Seed-Quota([string]$phase) {
     Save-Json "$phase-quota.json" @{cacheFolder=$folder; agentDir=$agentDir; answer=@($text | ConvertFrom-Json)}
 }
 
-# The App can briefly deny sharing while it replaces a saved key.
-function Read-FixtureShared {
+# The App can briefly deny sharing while it replaces a saved key. Only the requested
+# stand value is projected: unrelated shared keys cannot be represented by PS 5 objects.
+function Read-FixtureSharedValue([ValidateSet('sidebar.view','sidebar.color-settings','fixture.typography')][string]$Key) {
     $path = Join-Path $appHome 'shared.json'
     for ($attempt=0; $attempt -lt 12; $attempt++) {
-        try { return (Read-Json $path) }
+        try { $text = [IO.File]::ReadAllText($path); break }
         catch {
             $cause = $_.Exception.GetBaseException()
             $code = $cause.HResult -band 0xffff
@@ -386,8 +388,25 @@ function Read-FixtureShared {
             Start-Sleep -Milliseconds 80
         }
     }
+    # Base64 carries the snapshot over stdin without shell quoting or console code-page loss.
+    $program = 'const fs=require("fs");const doc=JSON.parse(Buffer.from(fs.readFileSync(0,"utf8"),"base64").toString("utf8"));const key=process.argv[1];const value=doc!==null&&typeof doc==="object"&&Object.prototype.hasOwnProperty.call(doc,key)?doc[key]:null;process.stdout.write(JSON.stringify({value}));'
+    $proc = Start-StandProcess 'C:\Program Files\nodejs\node.exe' @('-e', $program, $Key) -Capture -InputPipe
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text))
+        $write = $proc.StandardInput.WriteAsync($encoded)
+        if (!$write.Wait(25000)) { throw 'Shared state parser input timed out' }
+        $proc.StandardInput.Close()
+        if (!$proc.WaitForExit(25000)) { throw 'Shared state parser timed out' }
+        if ($proc.ExitCode -ne 0) { throw "Shared state parser failed (exit $($proc.ExitCode))" }
+        return (($stdout.Result | ConvertFrom-Json -ErrorAction Stop).value)
+    } finally {
+        if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
 }
-function Current-Mode { (Read-FixtureShared).'sidebar.view' }
+function Current-Mode { Read-FixtureSharedValue 'sidebar.view' }
 function Set-Mode([string]$mode) {
     $null = Invoke-AppDo "project-spaces.$mode" @{}
     $null = Wait-For "sidebar $mode" { (Current-Mode) -eq $mode } 5
@@ -424,12 +443,21 @@ function Invoke-Fixture {
     try {
         Seed-Fixture
         Save-Json 'targets.json' $script:targets
+        $winStatus = Core-Json @('server','status')
+        $wslStatus = Wsl-Fixture 'status' | ConvertFrom-Json
+        Save-Json 'fixture-identity.json' @{
+            windows=@{pid=$winStatus.pid; holders=@($winStatus.holders | ForEach-Object { @{pid=$_.pid; instance=$_.instance} })}
+            wsl=@{pid=$wslStatus.pid; holders=@($wslStatus.holders | ForEach-Object { @{pid=$_.pid; instance=$_.instance} })}
+            targets=$script:targets
+        }
         Invoke-Scenario
     } finally {
         try {
             if ($script:Stand.Process) { $null = Stop-StandApp }
             Remove-OwnTerminals
-            Save-Json '99-terminals-after.json' @{terminals=@(Terminals)}
+            $remaining = @(Terminals)
+            Save-Json '99-terminals-after.json' @{terminals=$remaining}
+            if ($remaining.Count -ne 0) { throw 'Fixture terminals remain after cleanup' }
         } finally { Save-Json '99-core-exit.json' (Core-Json @('server','stop')) }
     }
 }
