@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
 from create import archive, clean_environment, fetch_checkout, make_session  # pyright: ignore[reportImplicitRelativeImport]
 
 HERE = Path(__file__).resolve()
