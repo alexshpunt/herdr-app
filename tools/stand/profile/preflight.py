@@ -100,7 +100,7 @@ def add_tree_digest(manifest: dict[str, str], label: str, root: Path) -> None:
             if path.is_symlink():
                 entries[relative] = 'symlink:' + os.readlink(path)
             elif path.is_file():
-                mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                mode = stat.S_IMODE(path.stat().st_mode) & 0o111
                 entries[relative] = f'{mode:03o}:{sha256_file(path)}'
                 files += 1
             else:
@@ -136,7 +136,7 @@ def tree_digest(root: Path, label: str) -> str:
                     raise Refusal('offline-deps', f'{label}/{relative}', 'input symlink leaves the tree')
                 entries[relative] = 'symlink:' + target
             elif path.is_file():
-                mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                mode = stat.S_IMODE(path.stat().st_mode) & 0o111
                 entries[relative] = f'{mode:03o}:{sha256_file(path)}'
                 files += 1
             else:
@@ -186,7 +186,7 @@ def archive_tree(root: Path, destination: Path, label: str) -> None:
                         archive.addfile(info)
                     else:
                         info.size = path.stat().st_size
-                        info.mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                        info.mode = 0o755 if stat.S_IMODE(path.stat().st_mode) & 0o111 else 0o644
                         with path.open('rb') as stream:
                             archive.addfile(info, stream)
 
@@ -225,7 +225,7 @@ def archive_tree_digest(source: Path, label: str) -> str:
                     digest = hashlib.sha256()
                     for block in iter(lambda: stream.read(1024 * 1024), b''):
                         digest.update(block)
-                    mode = member.mode & 0o777
+                    mode = member.mode & 0o111
                     entries[relative] = f'{mode:03o}:{digest.hexdigest()}'
                     files += 1
                 else:
