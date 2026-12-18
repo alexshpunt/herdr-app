@@ -6,6 +6,23 @@ import path from 'node:path';
 import { paneHandoffComponentRefusal, preparePaneHandoff, waitForPaneHandoff } from '../pane-handoff.mjs';
 import { handoffSessionOptions, piArguments } from '../pane-handoff.mjs';
 
+test('a refusal carries causes from the same pending-work emission as the guard', t => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { pi, ctx } = fixture(t, { pending: [{ kind: 'review', paneHandoffCause: { type: 'review', token } }] });
+  let calls = 0;
+  const emit = pi.events.emit;
+  pi.events.emit = (name, request) => {
+    if (name === 'agent:pending-work' && ++calls > 1) throw Error('guard emitted twice');
+    emit(name, request);
+  };
+  assert.throws(() => preparePaneHandoff(pi, ctx, launch), error => {
+    assert.equal(error.code, 'pending-work');
+    assert.deepEqual(error.causes, [{ type: 'review', token }]);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
 test('handoff preserves public launch options without inspecting Pi package internals', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'herdr-pi-launch-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

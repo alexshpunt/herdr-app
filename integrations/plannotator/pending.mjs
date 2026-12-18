@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 
 // Probe only local HTTP review servers. An advertised remote URL cannot safely
 // prove that its Pi-hosted server is gone, so it remains inconclusive.
@@ -47,7 +48,7 @@ export function createPendingReviews(events, { reviews = new Map(), probe = prob
   events.on('plannotator:session-opened', event => {
     if (stopped || !valid(event) || event.piSessionId !== session) return;
     const id = key(event);
-    if (!reviews.has(id)) reviews.set(id, { url: event.url, startedAt: Date.now() });
+    if (!reviews.has(id)) reviews.set(id, { url: event.url, startedAt: Date.now(), generation: randomUUID() });
   });
   events.on('plannotator:session-closed', event => {
     if (stopped || !valid(event)) return;
@@ -59,9 +60,18 @@ export function createPendingReviews(events, { reviews = new Map(), probe = prob
     for (const review of reviews.values()) request.add({
       kind: 'review', summary: 'Plannotator review', state: 'open', wakes: true,
       wakeOn: "the reviewer's feedback", startedAt: review.startedAt,
+      ...(request.purpose === 'pane-handoff' && review.generation
+        ? { paneHandoffCause: { type: 'review', token: review.generation } } : {}),
     });
   });
   return {
+    // Read immediately in the open-event handler; a later lookup could see a
+    // different opening that reused the same Plannotator id and URL.
+    generation(event) {
+      if (stopped || !valid(event) || event.piSessionId !== session) return;
+      const review = reviews.get(key(event));
+      if (review?.url === event.url) return review.generation;
+    },
     session(id) {
       session = id;
       if (!timer) { timer = setInterval(() => { void reconcile(); }, 5000); timer.unref(); }

@@ -35,6 +35,38 @@ test('open reviews publish one stable waking item each and block handoff until c
   assert.equal(paneHandoffBlocker(events), undefined);
 });
 
+test('handoff attribution follows each exact opening without entering the timeline', () => {
+  const events = new EventEmitter(), pending = createPendingReviews(events);
+  pending.session('a');
+  const first = review('a', 'one');
+  open(events, first);
+  const generation = pending.generation(first);
+  assert.match(generation, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  let cause;
+  events.emit('agent:pending-work', { version: 1, purpose: 'pane-handoff', add: item => { cause = item.paneHandoffCause; } });
+  assert.deepEqual(cause, { type: 'review', token: generation });
+  assert.equal(JSON.stringify(collectPending(events)).includes(generation), false);
+  assert.equal(pending.generation({ ...first, url: 'http://localhost:9999' }), undefined);
+  close(events, first);
+  assert.equal(pending.generation(first), undefined);
+  open(events, first);
+  assert.notEqual(pending.generation(first), generation);
+  pending.shutdown();
+});
+
+test('legacy retained review without a generation stays blocked without attribution', () => {
+  const events = new EventEmitter();
+  const reviews = new Map([[JSON.stringify(['a', 'one']), { url: 'http://localhost:12345', startedAt: 1 }]]);
+  const pending = createPendingReviews(events, { reviews });
+  pending.session('a');
+  assert.equal(pending.generation(review('a', 'one')), undefined);
+  let item;
+  events.emit('agent:pending-work', { version: 1, purpose: 'pane-handoff', add: value => { item = value; } });
+  assert.equal(item.paneHandoffCause, undefined);
+  assert.equal(paneHandoffBlocker(events), 'pending-work');
+  pending.shutdown();
+});
+
 test('a switch retains process-owned reviews, admits only the current session, and closes by original identity', () => {
   const events = new EventEmitter();
   const pending = createPendingReviews(events);

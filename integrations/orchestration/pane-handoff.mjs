@@ -1,6 +1,6 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { paneHandoffBlocker } from './pending.mjs';
+import { paneHandoffSnapshot } from './pending.mjs';
 import { supportsPaneInputFence } from './pane-input-fence.mjs';
 import { probePi } from './pi-capability-probe.mjs';
 
@@ -106,12 +106,19 @@ export class PaneHandoffRefusal extends Error {
   constructor(code, message = REFUSALS[code]) {
     super(message ?? REFUSALS['pending-work']);
     this.code = code;
+    /** @type {Array<{type: string, token?: string}>} */
+    this.causes = [];
   }
 }
 
-export function paneHandoffBusyCode(pi, ctx) {
+export function paneHandoffBusySnapshot(pi, ctx) {
   // A published terminal hazard is more informative than the turn it is part of.
-  return paneHandoffBlocker(pi.events) ?? (!ctx.isIdle() ? 'busy' : ctx.hasPendingMessages() ? 'queued' : undefined);
+  const snapshot = paneHandoffSnapshot(pi.events);
+  return snapshot.code ? snapshot : { code: !ctx.isIdle() ? 'busy' : ctx.hasPendingMessages() ? 'queued' : undefined, causes: [] };
+}
+
+export function paneHandoffBusyCode(pi, ctx) {
+  return paneHandoffBusySnapshot(pi, ctx).code;
 }
 
 /** @typedef {(plan: { sessionId: string, sessionFile: string, leafId: string|null, attempt?: string, model: string, thinking: string, entry: string, args: string[] }, agentDir: string, hc: string, view: string, fence: string) => { recover: string[], start(): never }} StagePane */
@@ -175,8 +182,12 @@ export function paneHandoffComponentRefusal(pi) {
 
 export function preparePaneHandoff(pi, ctx, launch) {
   if (!launch || ctx.mode !== 'tui') throw new PaneHandoffRefusal('unavailable', 'This launch does not support GUI v2.');
-  const busy = paneHandoffBusyCode(pi, ctx);
-  if (busy) throw new PaneHandoffRefusal(busy);
+  const busy = paneHandoffBusySnapshot(pi, ctx);
+  if (busy.code) {
+    const refusal = new PaneHandoffRefusal(busy.code);
+    refusal.causes = busy.causes;
+    throw refusal;
+  }
   if (ctx.ui.getEditorText()) throw new PaneHandoffRefusal('draft');
   const sessionFile = ctx.sessionManager.getSessionFile();
   const sessionId = ctx.sessionManager.getSessionId();

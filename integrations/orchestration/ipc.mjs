@@ -44,7 +44,7 @@ export const isOwnershipReply = reply => ['ready', 'observed', 'persisted', 'que
 
 /** @typedef {{kind: string, newOwner?: {terminal: string, session: string} | null, report?: {wake: boolean}}} OwnershipEvent */
 /** @typedef {(event: OwnershipEvent) => Promise<(cancelled: () => boolean) => unknown>} PrepareOwnership */
-export async function startAgentIpc({ pid, session, terminal = '', validate, submit, submitFollowUp = /** @type {((message: string) => void) | undefined} */ (undefined), inspect, history, validateRename, rename, handoff, handoffRefusalCode = /** @type {(error: unknown) => string | undefined} */ (() => undefined), prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
+export async function startAgentIpc({ pid, session, terminal = '', validate, submit, submitFollowUp = /** @type {((message: string) => void) | undefined} */ (undefined), inspect, history, validateRename, rename, handoff, paneSwitch = /** @type {((proof: string, generation: string | undefined, cancelled: () => boolean) => Promise<any>) | undefined} */ (undefined), handoffRefusalCode = /** @type {(error: unknown) => string | undefined} */ (() => undefined), prepareOwnership = /** @type {PrepareOwnership | undefined} */ (undefined), report = (_error) => {} }) {
   const token = randomBytes(32).toString('hex');
   const directory = process.platform === 'win32' ? undefined : await mkdtemp(path.join(tmpdir(), 'herdr-agent-'));
   const socket = directory ? path.join(directory, 'agent.sock') : `\\\\.\\pipe\\herdr-agent-${pid}-${token}`;
@@ -97,6 +97,15 @@ export async function startAgentIpc({ pid, session, terminal = '', validate, sub
         return;
       }
       if (request.op !== undefined) { send({ error: 'Unsupported Pi request operation' }); return; }
+      if (request.action === 'pane-switch-causes') {
+        client.resume();
+        const cancelled = () => stopped || client.destroyed || client.readableEnded;
+        try {
+          const result = await paneSwitch?.(request.proof, request.generation, cancelled);
+          send({ outcome: 'pane-switch-causes', ...(result ?? {}) });
+        } catch { send({ outcome: 'pane-switch-causes' }); }
+        return;
+      }
       if (request.action === 'pane-rpc') {
         if (request.handoffLiveness === 1) client.setTimeout(0);
         // Keep reading EOF even while the message handler is running. Additional

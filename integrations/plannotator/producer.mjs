@@ -22,6 +22,7 @@ export function createReviewProducer({ session, enabled, publish, metadata, aliv
         const review = {
             id, title: details.title, fileCount: details.fileCount, waitsFor: details.waitsFor,
             createdAt: new Date(event.openedAt ?? Date.now()).toISOString(), url: event.url, session,
+            ...(event.generation && { generation: event.generation }),
         };
         try {
             if (!await registry.add(review, details)) return { kind: 'closed' };
@@ -37,6 +38,8 @@ export function createReviewProducer({ session, enabled, publish, metadata, aliv
     return {
         start: () => enabled ? registry.start() : Promise.resolve(),
         open,
+        resolve: (generation, isCurrent) => enabled ? registry.resolve(generation, isCurrent) : Promise.resolve(undefined),
+        current: (generation, review, isCurrent) => enabled && registry.current(generation, review, isCurrent),
         standalone: (url, isClosed) => open({ url }, isClosed, true),
         close: receipt => registry.remove(receipt.review),
         stop: () => enabled ? registry.stop() : Promise.resolve(),

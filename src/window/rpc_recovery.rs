@@ -890,7 +890,18 @@ impl AppWindow {
             _ => None,
         };
         if let Some((result, reason)) = completion {
-            self.finish_view_attempt(&pane, request, result, reason, window, cx);
+            if result == "refused" && version == 3 {
+                let proof = Self::arg(args, "reservation").filter(|value| {
+                    uuid::Uuid::parse_str(value).is_ok_and(|id| {
+                        id.get_version_num() == 4
+                            && id.get_variant() == uuid::Variant::RFC4122
+                            && id.to_string() == *value
+                    })
+                });
+                self.finish_proven_view_refusal(&pane, request, reason, proof, window, cx);
+            } else {
+                self.finish_view_attempt(&pane, request, result, reason, window, cx);
+            }
         }
         let Some(entry) = self.rpc_recovery.get_mut(&pane) else {
             return;

@@ -1076,6 +1076,10 @@ The main ones:
   `pane.swap {target}` trades the places of `pane` (default: the focused one) and
   `target`, another pane of the same tab; give `direction` or `target`, not both.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
+  `pane.open_switch_review {ref}` opens the same review as the blocked-switch
+  notice. `ref` is an opaque reference issued by the App for that notice. The App
+  rejects stale references or changed panes and reviews. Do not invent references
+  or use this command as a general route to reviews.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and

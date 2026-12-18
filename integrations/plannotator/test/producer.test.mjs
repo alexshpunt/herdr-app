@@ -54,6 +54,21 @@ test('managed producer publishes and removes reviews only while its route owns t
   }
 });
 
+test('published Pi row carries the captured opening generation, not a later lookup', async () => {
+  const snapshots = [];
+  const producer = createReviewProducer({ session: 'session', enabled: true,
+    publish: async value => snapshots.push(value), metadata: async () => ({ title: 'plan', fileCount: 1, waitsFor: 'approval' }),
+    alive: async () => true, report: error => { throw error; } });
+  const generation = '11111111-1111-4111-8111-111111111111';
+  await producer.start();
+  const receipt = await producer.open({ id: 'one', url: 'http://localhost:1234', generation });
+  assert.equal(snapshots.at(-1)[0].generation, generation);
+  await producer.close(receipt);
+  await producer.open({ id: 'legacy', url: 'http://localhost:1234' });
+  assert.equal(snapshots.at(-1)[0].generation, undefined);
+  await producer.stop();
+});
+
 test('Pi and standalone reviews share a terminal snapshot, without opening a browser', async () => {
   const server = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });

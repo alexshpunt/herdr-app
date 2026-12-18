@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { importFresh } from './client.mjs';
 import { ABORT_SOURCE_ENTRY, abortSourceOf, awaitingResponse, interruptedTurn, lastTurnMessage, RESUME_TURN_PROMPT, watchShutdownSignals } from './interrupted-turn.mjs';
 import { collectPending } from './pending.mjs';
-import { PaneHandoffRefusal, paneHandoffBusyCode, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff, waitForPaneHandoff } from './pane-handoff.mjs';
+import { PaneHandoffRefusal, paneHandoffBusySnapshot, paneHandoffComponentRefusal, paneHandoffSupport, preparePaneHandoff, waitForPaneHandoff } from './pane-handoff.mjs';
+import { createPaneSwitchCauses } from './pane-switch-causes.mjs';
+import { paneSwitchRequest } from './pane-switch-request.mjs';
 import { acknowledgePaneInput, paneInputFence } from './pane-input-fence.mjs';
 import * as recoveryRecord from './recovery-record.mjs';
 import { HERDR_SESSION_FLAGS, PROMPT_ENTRY, PROMPT_FLAG, readWorkflowPrompt } from './workflow-prompt.mjs';
@@ -177,6 +179,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   let handoffRefusal: string | undefined;
   let protectedSession: string | undefined;
   let openPrompt = false;
+  const paneSwitchCauses = createPaneSwitchCauses();
   const managedRpc = (ctx: ExtensionContext) => ctx.mode === 'rpc' && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid;
   const keepRpcSession = (_event: unknown, ctx: ExtensionContext) => {
     if (!managedRpc(ctx)) return;
@@ -199,8 +202,11 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
       if (rpcReturn?.token === token) rpcReturn = undefined;
       return;
     }
-    const blocked = switchingPane() ? 'switching' : openPrompt ? 'dialog' : paneHandoffBusyCode(pi, ctx);
+    paneSwitchCauses.forget(token);
+    const snapshot = switchingPane() ? { code: 'switching', causes: [] } : openPrompt ? { code: 'dialog', causes: [] } : paneHandoffBusySnapshot(pi, ctx);
+    const blocked = snapshot.code;
     if (blocked) {
+      paneSwitchCauses.remember(ctx.sessionManager.getSessionId(), token, snapshot.causes);
       // Keep the original reservation status for older brokers.
       ctx.ui.setStatus('herdr-rpc-fence-reason', `${token}:${blocked}`);
       ctx.ui.setStatus('herdr-rpc-fence', `refused:${token}`);
@@ -516,7 +522,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     client?.close();
     client = undefined; service = undefined; inspection = undefined; selectionError = undefined; lastPublication = '';
     const session = ctx.sessionManager.getSessionId();
-    if (session !== ownerSession) { startup = 'pending'; error = undefined; ownerSession = session; }
+    if (session !== ownerSession) { paneSwitchCauses.clear(); startup = 'pending'; error = undefined; ownerSession = session; }
     const rpc = ctx.mode === 'rpc';
     const candidate = new AppClient(bindPlacement, process.pid, session, { recoveryRoot: path.join(getAgentDir(), 'herdr-orchestration', 'recovery'), rpc });
     const owner = await candidate.terminal(undefined, rpc ? ['keep'] : ['keep', 'argv'])
@@ -562,12 +568,19 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
     } catch { /* An unrelated/malformed label cannot establish successful startup. */ }
     const currentClient = candidate;
     launchAssignment = inspectionModule.launchAssignmentLabel(session, owner.labels);
-    inspection = createInspection(ctx, () => collectPending(pi.events));
+    inspection = createInspection(ctx, options => collectPending(pi.events, options));
     const currentSession = () => {
       if (ownerSession !== session || ctx.sessionManager.getSessionId() !== session) throw new Error('The Pi session changed; inspect the agent again');
     };
     ipc = await startAgentIpc({ pid: process.pid, session, terminal: process.env.HC_TERMINAL_ID,
       handoffRefusalCode: (error: unknown) => error instanceof PaneHandoffRefusal ? error.code : undefined,
+      paneSwitch: (proof, generation, cancelled) => paneSwitchRequest({
+        store: paneSwitchCauses, events: pi.events, session, proof, generation, cancelled,
+        verify: async () => {
+          const owner = await currentClient.owner();
+          return owner.state === 'live' && client === currentClient && activeContext === ctx && ownerSession === session && ctx.sessionManager.getSessionId() === session;
+        },
+      }),
       prepareOwnership: async event => {
         const owner = await currentClient.owner();
         return cancelled => {
@@ -631,10 +644,17 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
         currentSession();
         if (owner.pid !== process.pid) throw new PaneHandoffRefusal('unavailable');
         if (handoffReserved) throw new PaneHandoffRefusal('switching');
+        if (attempt) paneSwitchCauses.forget(attempt);
         const check = () => {
           currentSession();
           if (disconnected()) throw new Error('The pane stopped waiting for the mode switch.');
-          if (openPrompt || inspection?.timeline().pendingQuestion) throw new PaneHandoffRefusal('dialog');
+          if (openPrompt) throw new PaneHandoffRefusal('dialog');
+          let causes: Array<{type: string, token?: string}> = [];
+          if (inspection?.timeline({ onHandoff: snapshot => { causes = snapshot; } }).pendingQuestion) {
+            const refusal = new PaneHandoffRefusal('dialog');
+            refusal.causes = causes;
+            throw refusal;
+          }
           return preparePaneHandoff(pi, ctx, handoffSupport);
         };
         const before = owner.labels?.['herdr.view'] === 'gui' ? 'gui' : 'tui';
@@ -669,6 +689,9 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
             throw new Error('Core did not release its input reservation. The original Pi is still running.', { cause: error });
           }
           finally { handoffReserved = false; }
+          if (error instanceof PaneHandoffRefusal && attempt && client === currentClient && ownerSession === session && ctx.sessionManager.getSessionId() === session) {
+            paneSwitchCauses.remember(session, attempt, error.causes);
+          }
           throw error;
         } finally {
           try { fence?.close(); }
@@ -716,7 +739,7 @@ export default function herdrOrchestration(pi: ExtensionAPI): void {
   pi.on('ui_prompt_end', publishDialog);
   pi.on('agent_settled', async event => { inspection?.event(event); });
   const restoreInspection = (_event: unknown, ctx: ExtensionContext) => {
-    if (inspection && createInspection) inspection = createInspection(ctx, () => collectPending(pi.events));
+    if (inspection && createInspection) inspection = createInspection(ctx, options => collectPending(pi.events, options));
   };
   pi.on('session_tree', restoreInspection);
   pi.on('session_compact', restoreInspection);

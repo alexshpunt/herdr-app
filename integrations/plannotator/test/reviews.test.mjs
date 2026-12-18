@@ -14,6 +14,48 @@ test('publishes the whole list and clears it on finish and shutdown', async () =
   assert.deepEqual(snapshots.map(list => list.map(item => item.id)), [[], ['one'], ['one', 'two'], ['two'], []]);
 });
 
+test('resolves only the same live opening and rechecks after asynchronous inspection', async () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  let finish;
+  const registry = createReviewRegistry({ publish: async () => {}, inspect: () => new Promise(resolve => { finish = resolve; }) });
+  await registry.add({ ...review('one'), generation }, { nonce: 'one' });
+  let current = true;
+  const result = registry.resolve(generation, () => current);
+  current = false;
+  finish(true);
+  assert.equal(await result, undefined);
+  await registry.remove('one');
+  assert.equal(await registry.resolve(generation, () => true), undefined);
+  await registry.stop();
+});
+
+test('inspection must positively identify a unique current review', async () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  let alive = true;
+  const registry = createReviewRegistry({ publish: async () => {}, inspect: async () => alive });
+  await registry.add({ ...review('one'), generation }, { nonce: 'one' });
+  assert.equal((await registry.resolve(generation, () => true)).id, 'one');
+  alive = undefined;
+  assert.equal(await registry.resolve(generation, () => true), undefined);
+  alive = true;
+  await registry.add({ ...review('two'), generation }, { nonce: 'two' });
+  assert.equal(await registry.resolve(generation, () => true), undefined);
+  await registry.stop();
+});
+
+test('a resolved opening can be rechecked synchronously after owner validation', async () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  const registry = createReviewRegistry({ publish: async () => {}, inspect: async () => true });
+  await registry.add({ ...review('one'), generation }, { nonce: 'one' });
+  const result = await registry.resolve(generation, () => true);
+  assert.equal(registry.current(generation, result, () => true), true);
+  assert.equal(registry.current(generation, { ...result }, () => true), false);
+  assert.equal(registry.current(generation, result, () => false), false);
+  await registry.remove('one');
+  assert.equal(registry.current(generation, result, () => true), false);
+  await registry.stop();
+});
+
 test('a failed publication does not leave a phantom review', async () => {
   let fail = true;
   const snapshots = [];

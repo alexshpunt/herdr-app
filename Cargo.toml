@@ -24,6 +24,7 @@ gpui-base = { path = "vendor/gpui-kit/crates/base" }
 anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
+time = { version = "0.3", features = ["parsing"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "pnm"] }
 png = "0.17"
 ttf-parser = "0.25"
@@ -38,6 +39,7 @@ regex = "1"
 notify = "7"
 sha2 = "0.10"
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 wry = { version = "=0.53.5", default-features = false, features = ["os-webview", "x11", "protocol"] }
 raw-window-handle = "0.6"
 

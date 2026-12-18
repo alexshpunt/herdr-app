@@ -329,6 +329,14 @@ Only confirming **Force TUI** in the App sends the request. Pi reopens the same 
 | `terminal` | no |
 | `recover` | no |
 
+## `pane.open_switch_review`
+
+Open the review identified by a current pane-switch refusal. The reference is opaque and expires when that refusal changes.
+
+| Argument | Required |
+|---|---|
+| `ref` | yes |
+
 ## `pane.go`
 
 Focus the pane or focusable mod to the "left", "right", "up" or "down".

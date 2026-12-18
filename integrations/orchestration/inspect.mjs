@@ -97,7 +97,7 @@ function boundTimeline(value) {
   return value;
 }
 
-/** @param {() => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number}} collectPending */
+/** @param {(options?: {handoff?: boolean}) => {items: {kind: string, summary: string, state: string, wakes: boolean | null, startedAt: number, endedAt?: number}[], omitted: number, handoff?: {code?: string, causes: {type: string, token?: string}[]}}} collectPending */
 export function createInspection(ctx, collectPending = () => ({ items: [], omitted: 0 })) {
   let lastError, prompt, failed = false, aborted = false, startingTurn = false;
   const tools = new Map();
@@ -141,7 +141,7 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
         case 'agent_settled': tools.clear(); startingTurn = false; break;
       }
     },
-    timeline({ assignment: includeAssignment = false } = {}) {
+    timeline({ assignment: includeAssignment = false, onHandoff = /** @type {((causes: {type: string, token?: string}[]) => void) | undefined} */ (undefined) } = {}) {
       const branch = ctx.sessionManager.getBranch();
       const results = new Map(branch.filter(entry => entry.type === 'message' && entry.message.role === 'toolResult').map(entry => [entry.message.toolCallId, entry.message.isError]));
       const reversed = [];
@@ -167,8 +167,12 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
           }
         }
       }
-      const { items: pending, omitted: pendingOmitted } = collectPending();
+      const { items: pending, omitted: pendingOmitted, handoff } = collectPending(onHandoff ? { handoff: true } : undefined);
       const pendingQuestion = currentQuestion(pending);
+      // The guard also treats other question-shaped tool arguments as dialogs.
+      // They cannot establish that a separately published question caused it.
+      const askWait = [...tools.values()].some(tool => tool.name === 'ask_user' && tool.args?.background !== true && Array.isArray(tool.args?.questions) && tool.args.questions.length > 0) || questionWait();
+      if (pendingQuestion && askWait && handoff?.causes.some(cause => cause.type === 'question')) onHandoff?.(handoff.causes);
       const assignment = includeAssignment ? initialAssignment(branch) : undefined;
       const abortSource = startingTurn ? undefined : abortSourceOf(branch);
       return boundTimeline({ busy: !ctx.isIdle(), failed, aborted: aborted || !!abortSource, ...(abortSource && { abortSource }), pending, pendingOmitted, ...(assignment ? { assignment } : {}), ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });

@@ -260,6 +260,23 @@ test('history authenticates and validates read-only requests even while sending 
   } finally { await ipc.stop(); }
 });
 
+test('pane-switch lookup requires the exact IPC token, PID and session', async () => {
+  const seen = [];
+  const ipc = await startAgentIpc({ pid: 7, session: 'session', paneSwitch: async (proof, generation) => {
+    seen.push({ proof, generation });
+    return { causes: [{ type: 'question' }] };
+  } });
+  const request = { action: 'pane-switch-causes', pid: 7, session: 'session', proof: 'attempt' };
+  try {
+    assert.ok((await requestAgentMessage({ ...ipc, token: 'wrong' }, request)).error);
+    assert.ok((await requestAgentMessage(ipc, { ...request, pid: 8 })).error);
+    assert.ok((await requestAgentMessage(ipc, { ...request, session: 'other' })).error);
+    assert.deepEqual(seen, []);
+    assert.deepEqual(await requestAgentMessage(ipc, request), { outcome: 'pane-switch-causes', causes: [{ type: 'question' }] });
+    assert.deepEqual(seen, [{ proof: 'attempt', generation: undefined }]);
+  } finally { await ipc.stop(); }
+});
+
 test('renaming confirms only the authenticated live session without submitting a message', async () => {
   const names = [];
   let live = true;
