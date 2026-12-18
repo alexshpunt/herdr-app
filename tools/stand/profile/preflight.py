@@ -582,6 +582,7 @@ def loader_environment(work_wsl: Path, win_tmp: Path, win_npm: Path, npm_wsl: Pa
         'XDG_CONFIG_HOME': str(work_wsl / 'config'), 'XDG_CACHE_HOME': str(work_wsl / 'cache'),
         'XDG_DATA_HOME': str(work_wsl / 'data'), 'XDG_STATE_HOME': str(work_wsl / 'state'),
         'PI_OFFLINE': '1', 'PI_NATIVE_WINDOWS_TMP': str(win_tmp),
+        'PYTHONDONTWRITEBYTECODE': '1',
         'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         'HERDR_STAND_OFFLINE_NPM_CACHE': str(npm_wsl),
         'HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS': windows_path(win_npm),
