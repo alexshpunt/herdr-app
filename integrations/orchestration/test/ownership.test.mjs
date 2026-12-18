@@ -302,6 +302,13 @@ test('a remote GUI v2 helper is read only with matching target-machine proof fol
   assert.equal(core.writes, 0);
 });
 
+test('a cross-machine read resolved by the authoritative record still uses only two mailbox ops', async () => {
+  const core = fixture({ marker: remoteAlice });
+  assert.equal((await run(core, 'read', remoteAlice, target)).owner.session, remoteAlice.session);
+  assert.deepEqual(core.calls.map(([method]) => method), ['terminal.get', 'doc.get']);
+  assert.equal(core.calls[0][1].identity, true);
+});
+
 test('remote claim and release keep caller-local validation and never ask the read-only proof', async () => {
   const core = remoteFixture({ marker: remoteAlice, identity() { throw new Error('mutation must not probe'); } });
   await assert.rejects(runRemote(core, 'claim'), error => error.code === 'HERDR_OWNERSHIP_STALE');

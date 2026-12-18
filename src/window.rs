@@ -6323,9 +6323,11 @@ impl AppWindow {
                                                         value[crate::agents::PI_CRASH] = crash;
                                                     }
                                                     if identity {
-                                                        let proof = crate::ownership_transfer::identity_proof_for_record(&core, &terminal, value.clone(), deadline)
-                                                            .unwrap_or_else(|_| json!({"state":"unavailable","reason":"proof"}));
-                                                        if let Some(object) = value.as_object_mut() {
+                                                        let proof = match crate::ownership_transfer::needed_identity_proof(&core, &terminal, value.clone(), deadline) {
+                                                            Ok(proof) => proof,
+                                                            Err(_) => Some(json!({"state":"unavailable","reason":"proof"})),
+                                                        };
+                                                        if let (Some(proof), Some(object)) = (proof, value.as_object_mut()) {
                                                             object.insert("ownershipIdentity".into(), proof);
                                                         }
                                                     }
