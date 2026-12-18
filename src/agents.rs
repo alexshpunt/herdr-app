@@ -935,6 +935,268 @@ fn left_to_shell(record: &Value) -> bool {
         && summary("", record, None)["exited"] == true
 }
 
+const PANELESS_HELPER: &str = "herdr.helper-paneless";
+
+fn paneless_helper(record: &Value) -> bool {
+    record["labels"][PANELESS_HELPER] == "true"
+}
+
+struct HelperClaim {
+    key: crate::helper_relations::DocKey,
+    doc: Value,
+    session: String,
+    released: bool,
+}
+
+/// Resolve the recorded owner of a saved paneless helper without treating its
+/// stale Pi label as a live identity. The ownership document is authoritative;
+/// an untouched launch label is accepted only while no document exists.
+fn helper_claim(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    args: &Value,
+    by: &ClosedBy<'_>,
+) -> Result<HelperClaim, String> {
+    let (actor_terminal, actor_session) = match by {
+        ClosedBy::Agent { terminal, session } => (*terminal, *session),
+        ClosedBy::User => {
+            return Err("Only the recorded owner agent can retire a saved paneless helper.".into());
+        }
+    };
+    if !exact_address(actor_terminal) || actor_session.is_empty() {
+        return Err("The owner identity is invalid; nothing was retired.".into());
+    }
+    let pi = pi_label(record)
+        .ok_or("No retained Pi identity in this terminal. Inspect it before retiring it.")?;
+    validate_pi_label(&pi, args)?;
+    let session = pi["session"]
+        .as_str()
+        .filter(|session| !session.is_empty())
+        .ok_or("No retained Pi session in this terminal. Inspect it before retiring it.")?
+        .to_owned();
+    let root = crate::helper_relations::root(address, record)?;
+    let key = crate::helper_relations::DocKey::from_root(&root)?;
+    let doc = core
+        .call("doc.get", key.args())
+        .map_err(|e| format!("Cannot read who owns {address}: {e:#}"))?;
+    crate::helper_relations::validate_document(&doc)?;
+    let stored = &doc["value"];
+    let lineage = crate::helper_relations::label(record, "herdr.helper-root")?
+        .filter(|lineage| pi["session"] == lineage["session"]);
+    if let Some(lineage) = &lineage {
+        if stored["version"] != 2
+            || stored["active"] != address
+            || stored["targetSession"] != lineage["session"]
+            || stored["arrival"]["terminal"] != address
+            || stored["arrival"]["operationId"] != lineage["operationId"]
+        {
+            return Err("Helper lineage is not the committed active route".into());
+        }
+    } else if stored["version"] == 2 && stored["active"] != address {
+        return Err("The helper moved to another terminal".into());
+    }
+    if stored["version"] == 2 && !stored["pending"].is_null() {
+        return Err(format!(
+            "Helper {address} has a pending ownership handoff; it cannot be retired now."
+        ));
+    }
+    let launch_kind = record["labels"]["herdr.relation"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "subagent" | "replica"));
+    let (owner, kind) = if stored.is_null() {
+        let initial = crate::helper_relations::label(record, "herdr.helper-owner")?;
+        if initial.as_ref().is_some_and(|owner| {
+            owner["terminal"].as_str().is_none_or(str::is_empty)
+                || owner["session"].as_str().is_none_or(str::is_empty)
+        }) {
+            return Err("invalid initial owner".into());
+        }
+        let initial = initial.filter(|_| {
+            pi["helperSession"]
+                .as_str()
+                .is_none_or(|first| first == session)
+        });
+        (initial, launch_kind)
+    } else if stored["targetSession"].as_str() != Some(session.as_str())
+        || stored["owner"].is_null()
+    {
+        (None, None)
+    } else {
+        let kind = if stored["version"] == 1 {
+            Some("tamed")
+        } else {
+            stored["relation"].as_str().or(launch_kind)
+        };
+        (Some(stored["owner"].clone()), kind)
+    };
+    let Some(owner) = owner else {
+        let released = !stored.is_null()
+            && stored["owner"].is_null()
+            && stored["targetSession"].as_str() == Some(session.as_str());
+        if released {
+            return Ok(HelperClaim {
+                key,
+                doc,
+                session,
+                released: true,
+            });
+        }
+        return Err(format!(
+            "No recorded owner of {address} matches this Pi session; inspect it before retiring it."
+        ));
+    };
+    if !matches!(kind, Some("subagent" | "replica")) {
+        return Err(format!(
+            "Only a sub-agent or replica owned by you can be retired, not a claimed or user-started agent."
+        ));
+    }
+    if owner["terminal"].as_str() != Some(actor_terminal)
+        || owner["session"].as_str() != Some(actor_session)
+    {
+        return Err(format!(
+            "Only the recorded owner {}/{} can retire {address}; this request is from {}/{}.",
+            owner["terminal"].as_str().unwrap_or("?"),
+            owner["session"].as_str().unwrap_or("?"),
+            actor_terminal,
+            actor_session
+        ));
+    }
+    Ok(HelperClaim {
+        key,
+        doc,
+        session,
+        released: false,
+    })
+}
+
+fn release_ownership(
+    core: &Core,
+    key: &crate::helper_relations::DocKey,
+    doc: &Value,
+    session: &str,
+) -> Result<(), String> {
+    let base = doc["version"]
+        .as_u64()
+        .ok_or("The ownership document has no valid revision")?;
+    let stored = &doc["value"];
+    let next = if stored.is_null() {
+        json!({"version":1,"targetSession":session,"owner":null,"relation":null})
+    } else if stored["version"] == 1 {
+        let mut next = json!({"version":1,"targetSession":session,"owner":null,"relation":null});
+        if let Some(deliveries) = stored.get("ownershipDeliveries") {
+            next["ownershipDeliveries"] = deliveries.clone();
+        }
+        next
+    } else if stored["version"] == 2 {
+        let revision = crate::helper_relations::revision(doc)
+            .checked_add(1)
+            .ok_or("Ownership revision exhausted")?;
+        let mut next = stored.clone();
+        next["targetSession"] = json!(session);
+        next["owner"] = Value::Null;
+        next["relation"] = Value::Null;
+        next["ownerRevision"] = json!(revision);
+        next
+    } else {
+        return Err("The ownership document has an unknown version".into());
+    };
+    let mut params = key.args();
+    params["version"] = json!(base);
+    params["value"] = next;
+    let response = core.call_timeout(
+        "doc.set",
+        params,
+        std::time::Duration::from_secs(10),
+    );
+    let after = core
+        .call("doc.get", key.args())
+        .map_err(|e| format!("Cannot confirm ownership release: {e:#}"))?;
+    let confirmed = after["version"]
+        .as_u64()
+        .is_some_and(|version| version > base)
+        && !after["value"].is_null()
+        && after["value"]["owner"].is_null()
+        && after["value"]["targetSession"].as_str() == Some(session);
+    if confirmed {
+        return Ok(());
+    }
+    let write = match response {
+        Ok(reply) => format!("unexpected reply {reply}"),
+        Err(error) => format!("{error:#}"),
+    };
+    Err(format!(
+        "Ownership release was not confirmed (last attempt: {write}); inspect the helper before removing its worktree."
+    ))
+}
+
+/// Handback evidence: the helper's Core record is finished with no scheduled
+/// recovery and its ownership document explicitly has no owner.
+pub(crate) fn retirement_confirmation(core: &Core, address: &str) -> Result<Value, String> {
+    if !exact_address(address) {
+        return Err("Use an exact terminal id when confirming retirement.".into());
+    }
+    let record = core
+        .call("terminal.get", json!({"terminal":address}))
+        .map_err(|e| format!("Cannot inspect {address}: {e:#}"))?;
+    if record["address"].as_str().is_none_or(|actual| actual != address) {
+        return Err("The selector resolved through a display name. Use the stable terminal id.".into());
+    }
+    if !paneless_helper(&record) || record["state"] != "finished" {
+        return Err(format!(
+            "{address} is not a finished saved paneless helper; retirement is not confirmed."
+        ));
+    }
+    if !record["recovery"].is_null()
+        || !record.get("recover").is_none_or(Value::is_null)
+        || record["restartable"] == true
+    {
+        return Err(format!(
+            "{address} still has a scheduled recovery record; retirement is not confirmed."
+        ));
+    }
+    let pi = pi_label(&record).ok_or("No retained Pi identity for this helper")?;
+    let session = pi["session"]
+        .as_str()
+        .filter(|session| !session.is_empty())
+        .ok_or("No retained Pi session for this helper")?;
+    let root = crate::helper_relations::root(address, &record)?;
+    let key = crate::helper_relations::DocKey::from_root(&root)?;
+    let doc = core
+        .call("doc.get", key.args())
+        .map_err(|e| format!("Cannot read who owns {address}: {e:#}"))?;
+    crate::helper_relations::validate_document(&doc)?;
+    if doc["value"].is_null()
+        || !doc["value"]["owner"].is_null()
+        || doc["value"]["targetSession"].as_str() != Some(session)
+    {
+        return Err(format!(
+            "{address} still has a recorded owner; retirement is not confirmed."
+        ));
+    }
+    if doc["value"]["version"] == 2 && !doc["value"]["pending"].is_null() {
+        return Err(format!(
+            "{address} has a pending ownership handoff; retirement is not confirmed."
+        ));
+    }
+    let resolved = crate::helper_relations::resolve(address, &record, &doc)?;
+    if resolved["pending"] == true
+        || !resolved["owner"].is_null()
+        || !resolved["ownerSession"].is_null()
+        || !resolved["kind"].is_null()
+    {
+        return Err(format!(
+            "{address} still resolves to an owner; retirement is not confirmed."
+        ));
+    }
+    Ok(json!({
+        "confirmed": true,
+        "ownership": null,
+        "scheduledRecovery": false,
+        "state": "finished",
+    }))
+}
+
 fn remove(
     core: &Core,
     address: &str,
@@ -955,6 +1217,26 @@ fn remove(
     } else {
         if record["state"] == "asleep" {
             validate_sleeping_identity(record, args)?;
+        } else if placement.is_none()
+            && paneless_helper(record)
+            && record["state"] == "live"
+            && !current_pi(record)
+        {
+            // The retained label matches the stale helper identity, but Core may
+            // have relaunched recovery into a new process. left_to_shell and an
+            // unconditional terminal.kill would then use that stale identity to
+            // close a live recovered process. No stock operation fences this, so
+            // refuse without touching ownership, keep or recovery.
+            let _ = helper_claim(core, address, record, args, &closed_by)?;
+            return Err(if record["pid"].is_null() {
+                format!(
+                    "Cannot safely retire saved paneless helper {address}: its Core recovery record may still launch a program and this Core cannot atomically fence that launch. No ownership, keep flag or recovery record was changed; inspect it before removing its worktree."
+                )
+            } else {
+                format!(
+                    "Cannot safely retire live paneless helper {address}: its running process does not match the retained Pi identity, so a stale identity cannot authorize a kill. No ownership, keep flag or recovery record was changed; inspect the current identity before acting."
+                )
+            });
         } else if left_to_shell(record) {
             // The Pi exited and the terminal runs the shell it left; the caller proves it
             // knows the ended identity. Without this its tab could only be closed by hand.
@@ -971,11 +1253,34 @@ fn remove(
         }
         exit_details(&killed)
     };
+    let mut retirement = None;
+    if finished
+        && placement.is_none()
+        && paneless_helper(record)
+        && matches!(&closed_by, ClosedBy::Agent { .. })
+    {
+        if !record["recovery"].is_null()
+            || !record.get("recover").is_none_or(Value::is_null)
+            || record["restartable"] == true
+        {
+            return Err(format!(
+                "Saved paneless helper {address} still has a Core recovery record; retirement is not confirmed and its ownership was left unchanged."
+            ));
+        }
+        let claim = helper_claim(core, address, record, args, &closed_by)?;
+        if !claim.released {
+            release_ownership(core, &claim.key, &claim.doc, &claim.session)?;
+        }
+        retirement = Some(retirement_confirmation(core, address)?);
+    }
     let mut result = json!({
         "terminal":address,"pid":args["pid"],"session":args["session"],"action":"agent.remove","outcome":"removed"
     });
     if let Some(exit) = exit {
         result["exit"] = exit;
+    }
+    if let Some(retirement) = retirement {
+        result["retirement"] = retirement;
     }
     Ok(result)
 }
@@ -1791,6 +2096,309 @@ mod tests {
         });
         assert!(request(&core, "agent.remove", &identity, Some(&dedicated), None, ClosedBy::User, &Value::Null).is_err());
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get", "terminal.label", "terminal.kill"]);
+    }
+
+    fn paneless_record(state: &str) -> Value {
+        let mut value = json!({
+            "address":"remote/t1",
+            "state":state,
+            "pid":if state == "finished" { json!(7) } else { Value::Null },
+            "keep":true,
+            "hold":true,
+            "restartable":state != "finished",
+            "reason":if state == "finished" { json!("exited") } else { json!("exited_early") },
+            "exit_code":if state == "finished" { json!(0) } else { Value::Null },
+            "labels":{
+                "herdr.helper-paneless":"true",
+                "herdr.helper-owner":json!({"terminal":"remote/t2","session":"owner-s"}).to_string(),
+                "herdr.relation":"subagent",
+                "herdr.pi":json!({"version":1,"pid":7,"session":"s1","helperSession":"s1","startup":"started"}).to_string()
+            }
+        });
+        if state != "finished" {
+            value["recovery"] = json!({
+                "command":["node","pi.js","--session","s1.jsonl"],
+                "folder":"/missing/worktree",
+                "env":{},
+                "revision":7,
+                "state":"failed",
+                "attempts":3,
+                "last_attempt_ms":1_000_000u64,
+                "next_attempt_ms":1_060_000u64,
+                "stable_since_ms":null,
+                "error":{"kind":"folder_missing","message":"the folder does not exist","exit_code":null,"signal":null,"ms":1_000_000u64}
+            });
+            value["recover"] = json!(["node","pi.js","--session","s1.jsonl"]);
+        } else {
+            value["recovery"] = Value::Null;
+        }
+        value
+    }
+
+    fn owner_by<'a>(terminal: &'a str, session: &'a str) -> ClosedBy<'a> {
+        ClosedBy::Agent { terminal, session }
+    }
+
+    #[test]
+    fn an_owner_retires_a_finished_paneless_helper_and_confirms_ownership_and_recovery_are_gone() {
+        let record = paneless_record("finished");
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":0,"value":null})));
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            let doc = doc.clone();
+            move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                match method {
+                    "terminal.get" => Ok(record.clone()),
+                    "doc.get" => Ok(doc.lock().unwrap().clone()),
+                    "doc.set" => {
+                        let mut current = doc.lock().unwrap();
+                        assert_eq!(rpc["params"]["version"], current["version"]);
+                        assert_eq!(rpc["params"]["value"]["owner"], Value::Null);
+                        assert_eq!(rpc["params"]["value"]["relation"], Value::Null);
+                        assert_eq!(rpc["params"]["value"]["targetSession"], "s1");
+                        let version = current["version"].as_u64().unwrap() + 1;
+                        *current = json!({"version":version,"value":rpc["params"]["value"]});
+                        Ok(json!({"version":version}))
+                    }
+                    _ => Err(json!({"message":"unexpected RPC"})),
+                }
+            }
+        });
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let by = owner_by("remote/t2", "owner-s");
+        let result = request(&core, "agent.remove", &identity, None, None, by, &Value::Null).unwrap();
+        assert_eq!(result["outcome"], "removed");
+        assert_eq!(result["retirement"], json!({
+            "confirmed":true,"ownership":null,"scheduledRecovery":false,"state":"finished"
+        }));
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            ["terminal.get","doc.get","doc.set","doc.get","terminal.get","doc.get"]
+        );
+        assert_eq!(doc.lock().unwrap()["value"]["owner"], Value::Null);
+
+        // A repeated request is idempotent once the explicit release is recorded.
+        let again = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2","owner-s"), &Value::Null).unwrap();
+        assert_eq!(again["retirement"]["confirmed"], true);
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            ["terminal.get","doc.get","terminal.get","doc.get"]
+        );
+    }
+
+    #[test]
+    fn paneless_retirement_requires_the_exact_recorded_owner_terminal_and_session() {
+        let record = paneless_record("finished");
+        let stored = json!({
+            "version":2,"targetSession":"s1","owner":{"terminal":"remote/t2","session":"owner-s"},
+            "relation":"subagent","launchRelation":"subagent","active":"remote/t1",
+            "ownerRevision":4,"pending":null,"arrival":null
+        });
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":22,"value":stored})));
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            let doc = doc.clone();
+            move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                match method {
+                    "terminal.get" => Ok(record.clone()),
+                    "doc.get" => Ok(doc.lock().unwrap().clone()),
+                    _ => Err(json!({"message":"unexpected RPC"})),
+                }
+            }
+        });
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        for (terminal, session) in [("remote/t3", "owner-s"), ("remote/t2", "other-s")] {
+            let error = request(&core, "agent.remove", &identity, None, None, owner_by(terminal, session), &Value::Null).unwrap_err();
+            assert!(error.contains("Only the recorded owner"), "{error}");
+        }
+        assert!(request(&core, "agent.remove", &identity, None, None, ClosedBy::User, &Value::Null).is_ok());
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            ["terminal.get","doc.get","terminal.get","doc.get","terminal.get"]
+        );
+        assert_eq!(doc.lock().unwrap()["value"]["owner"]["terminal"], "remote/t2");
+    }
+
+    #[test]
+    fn a_live_paneless_recovery_record_is_refused_without_killing_or_clearing_it() {
+        let record = paneless_record("live");
+        let stored = json!({
+            "version":2,"targetSession":"s1","owner":{"terminal":"remote/t2","session":"owner-s"},
+            "relation":"subagent","launchRelation":"subagent","active":"remote/t1",
+            "ownerRevision":4,"pending":null,"arrival":null
+        });
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":22,"value":stored})));
+        let (calls, seen) = std::sync::mpsc::channel();
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let make_core = |record: Value| {
+            let doc = doc.clone();
+            let calls = calls.clone();
+            crate::hc::test_rpc(move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                match method {
+                    "terminal.get" => Ok(record.clone()),
+                    "doc.get" => Ok(doc.lock().unwrap().clone()),
+                    _ => Err(json!({"message":"unexpected RPC"})),
+                }
+            })
+        };
+        for record in [record.clone(), {
+            let mut recovered = record.clone();
+            recovered["recovery"]["state"] = json!("running");
+            recovered["recovery"]["attempts"] = json!(0);
+            recovered
+        }] {
+            let core = make_core(record);
+            let error = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2", "owner-s"), &Value::Null).unwrap_err();
+            assert!(error.contains("Cannot safely retire saved paneless helper"), "{error}");
+        }
+        let called: Vec<_> = seen.try_iter().collect();
+        assert_eq!(called, ["terminal.get","doc.get","terminal.get","doc.get"]);
+        assert!(called.iter().all(|method| !matches!(method.as_str(), "terminal.kill" | "terminal.label" | "terminal.keep" | "doc.set")));
+        assert_eq!(doc.lock().unwrap()["value"]["owner"]["session"], "owner-s");
+
+        // Recovery raced into a live process with a new PID while the retained
+        // label still names the old PID: left_to_shell must not authorize a kill.
+        let mut recovered = paneless_record("live");
+        recovered["pid"] = json!(99);
+        recovered["foreground"] = json!({"pid":99,"name":"node"});
+        recovered["reason"] = Value::Null;
+        recovered["recovery"]["state"] = json!("running");
+        assert!(left_to_shell(&recovered));
+        let core = make_core(recovered);
+        let error = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2", "owner-s"), &Value::Null).unwrap_err();
+        assert!(error.contains("live paneless helper"), "{error}");
+        let called: Vec<_> = seen.try_iter().collect();
+        assert_eq!(called, ["terminal.get","doc.get"]);
+        assert!(called.iter().all(|method| !matches!(method.as_str(), "terminal.kill" | "terminal.label" | "terminal.keep" | "doc.set")));
+
+        // Wrong owner or stale identity fails before any mutation too.
+        let core = make_core(record.clone());
+        let error = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t3", "owner-s"), &Value::Null).unwrap_err();
+        assert!(error.contains("Only the recorded owner"), "{error}");
+        let stale = json!({"terminal":"remote/t1","pid":7,"session":"other"});
+        let error = request(&core, "agent.remove", &stale, None, None, owner_by("remote/t2", "owner-s"), &Value::Null).unwrap_err();
+        assert!(error.contains("PID or session changed"), "{error}");
+        let called: Vec<_> = seen.try_iter().collect();
+        assert_eq!(called, ["terminal.get","doc.get","terminal.get"]);
+        assert!(called.iter().all(|method| !matches!(method.as_str(), "terminal.kill" | "terminal.label" | "terminal.keep" | "doc.set")));
+    }
+
+    #[test]
+    fn paneless_retirement_refuses_remaining_recovery_or_changed_ownership() {
+        let mut record = paneless_record("finished");
+        record["recovery"] = json!({"revision":7,"state":"failed"});
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":2,"value":{
+            "version":1,"targetSession":"s1","owner":{"terminal":"remote/t2","session":"owner-s"}
+        }})));
+        let (calls, seen) = std::sync::mpsc::channel();
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            let doc = doc.clone();
+            move |rpc| {
+                let method = rpc["method"].as_str().unwrap();
+                calls.send(method.to_owned()).unwrap();
+                match method {
+                    "terminal.get" => Ok(record.clone()),
+                    "doc.get" => Ok(doc.lock().unwrap().clone()),
+                    _ => Err(json!({"message":"unexpected RPC"})),
+                }
+            }
+        });
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let error = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2","owner-s"), &Value::Null).unwrap_err();
+        assert!(error.contains("still has a Core recovery record"), "{error}");
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["terminal.get"]);
+
+        // A lost ownership CAS is never reported as retirement.
+        let record = paneless_record("finished");
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":0,"value":null})));
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            let doc = doc.clone();
+            move |rpc| match rpc["method"].as_str().unwrap() {
+                "terminal.get" => Ok(record.clone()),
+                "doc.get" => Ok(doc.lock().unwrap().clone()),
+                "doc.set" => Err(json!({"message":"changed", "data":{"kind":"conflict"}})),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        let error = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2","owner-s"), &Value::Null).unwrap_err();
+        assert!(error.contains("Ownership release was not confirmed"), "{error}");
+    }
+
+    #[test]
+    fn retiring_a_v2_helper_preserves_its_lineage_and_revision() {
+        let mut record = paneless_record("finished");
+        record["labels"]["herdr.helper-root"] = json!(
+            json!({"root":"remote/t1","session":"s1","operationId":"arrival-1"}).to_string()
+        );
+        let stored = json!({
+            "version":2,"targetSession":"s1","owner":{"terminal":"remote/t2","session":"owner-s"},
+            "relation":"subagent","launchRelation":"subagent","active":"remote/t1",
+            "ownerRevision":4,"pending":null,
+            "arrival":{"terminal":"remote/t1","operationId":"arrival-1","tokenHash":"a".repeat(64)}
+        });
+        let doc = std::sync::Arc::new(std::sync::Mutex::new(json!({"version":22,"value":stored})));
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            let doc = doc.clone();
+            move |rpc| match rpc["method"].as_str().unwrap() {
+                "terminal.get" => Ok(record.clone()),
+                "doc.get" => Ok(doc.lock().unwrap().clone()),
+                "doc.set" => {
+                    assert_eq!(rpc["params"]["version"], 22);
+                    let value = &rpc["params"]["value"];
+                    assert_eq!(value["version"], 2);
+                    assert_eq!(value["owner"], Value::Null);
+                    assert_eq!(value["relation"], Value::Null);
+                    assert_eq!(value["ownerRevision"], 5);
+                    assert_eq!(value["active"], "remote/t1");
+                    assert_eq!(value["arrival"]["operationId"], "arrival-1");
+                    assert_eq!(value["launchRelation"], "subagent");
+                    *doc.lock().unwrap() = json!({"version":23,"value":value});
+                    Ok(json!({"version":23}))
+                }
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        let identity = json!({"terminal":"remote/t1","pid":7,"session":"s1"});
+        let result = request(&core, "agent.remove", &identity, None, None, owner_by("remote/t2","owner-s"), &Value::Null).unwrap();
+        assert_eq!(result["retirement"]["confirmed"], true);
+        assert_eq!(doc.lock().unwrap()["value"]["ownerRevision"], 5);
+    }
+
+    #[test]
+    fn retirement_confirmation_refuses_remaining_owner_or_recovery() {
+        let mut record = paneless_record("finished");
+        let doc = json!({"version":2,"value":{
+            "version":1,"targetSession":"s1","owner":{"terminal":"remote/t2","session":"owner-s"}
+        }});
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            move |rpc| match rpc["method"].as_str().unwrap() {
+                "terminal.get" => Ok(record.clone()),
+                "doc.get" => Ok(doc.clone()),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        assert!(retirement_confirmation(&core, "remote/t1").unwrap_err().contains("still has a recorded owner"));
+        record["state"] = json!("live");
+        let core = crate::hc::test_rpc({
+            let record = record.clone();
+            move |rpc| match rpc["method"].as_str().unwrap() {
+                "terminal.get" => Ok(record.clone()),
+                _ => Err(json!({"message":"unexpected RPC"})),
+            }
+        });
+        assert!(retirement_confirmation(&core, "remote/t1").unwrap_err().contains("not a finished"));
     }
 
     #[test]
