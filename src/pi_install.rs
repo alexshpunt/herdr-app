@@ -87,6 +87,14 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../integrations/orchestration/pane-handoff.mjs"),
     ),
     (
+        "pane-switch-causes.mjs",
+        include_str!("../integrations/orchestration/pane-switch-causes.mjs"),
+    ),
+    (
+        "pane-switch-request.mjs",
+        include_str!("../integrations/orchestration/pane-switch-request.mjs"),
+    ),
+    (
         "pane-input-fence.mjs",
         include_str!("../integrations/orchestration/pane-input-fence.mjs"),
     ),

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FILES = ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'pi-watchdog.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pi-capability-probe.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs'];
+const FILES = ['index.ts', 'orchestration.mjs', 'ipc.mjs', 'pi-watchdog.mjs', 'inspect.mjs', 'pending.mjs', 'sleep-hold.mjs', 'workflow-prompt.mjs', 'interrupted-turn.mjs', 'pane-handoff.mjs', 'pane-switch-causes.mjs', 'pane-switch-request.mjs', 'pi-capability-probe.mjs', 'pane-input-fence.mjs', 'recovery-record.mjs'];
 const REACHING = ['ask_user', 'wait_for_answers', 'show_to_user', 'show_diff_to_user', 'plannotator', 'plannotator_inbox', 'plannotator_submit_plan', 'mcp__plannotator-inbox__send_message'];
 const KEPT = ['herdr_write', 'subagent', 'replicate', 'read'];
 
