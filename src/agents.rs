@@ -538,6 +538,7 @@ fn read_handoff_stream(
             Ok(crate::hc::Stream::Closed(_)) => return Err("Pi handoff transport: helper exited without a reply".into()),
             Ok(crate::hc::Stream::Lost) | Err(async_channel::TryRecvError::Closed) => return Err("Pi handoff transport: connection lost".into()),
             Ok(crate::hc::Stream::InputRejected(_)) => return Err("Pi handoff transport: helper input rejected".into()),
+            Ok(crate::hc::Stream::SizeControl { .. }) => continue,
             Err(async_channel::TryRecvError::Empty) => {
                 if Instant::now() >= deadline {
                     return Ok(json!({"outcome":"unknown", "stage":"helper", "reasonCode":"helper-silent", "seconds":10, "helperStage":stage}));

@@ -13,24 +13,34 @@ use std::time::Duration;
 use uds_windows::{UnixListener, UnixStream};
 
 pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
-    cmd["do"].as_str().is_some_and(|name| name.split(':').next() == Some("pane.view"))
+    cmd["do"].as_str().is_some_and(|name| {
+        let name = crate::keys::current(name);
+        name.split(':').next() == Some("pane.view")
+    })
 }
 
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
     let seconds = match cmd["do"].as_str() {
-        Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
-        Some("agent.send") => 60,
-        Some("terminal.restart") => 20,
-        // Test input waits a frame per event and up to its own settle time.
-        Some("ui.pointer" | "ui.key" | "window.resize" | "app.test_scale") => 30,
-        // Restoring starts a Pi and waits for it to publish its session, like a launch.
-        Some("agent.restore") => 90,
-        Some("agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget") => 30,
-        _ if cmd.get("shot").is_some() => 30,
-        _ => 5,
+        Some(name) => {
+            let name = crate::keys::current(name);
+            let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+            match action {
+                "space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot" => 90,
+                "agent.send" => 60,
+                "terminal.restart" => 20,
+                // Test input waits a frame per event and up to its own settle time.
+                "ui.pointer" | "ui.key" | "window.resize" | "app.test_scale" => 30,
+                // Restoring starts a Pi and waits for it to publish its session, like a launch.
+                "agent.restore" => 90,
+                "agent.inspect" | "agent.descendants" | "agent.history" | "agent.rename" | "agent.stop" | "agent.remove" | "agent.park" | "agent.parked" | "agent.parked.forget" => 30,
+                _ => 5,
+            }
+        }
+        None => 5,
     };
+    let seconds = if cmd.get("shot").is_some() { 30 } else { seconds };
     Duration::from_secs(seconds)
 }
 

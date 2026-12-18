@@ -419,6 +419,8 @@ export const uiText = Object.freeze({
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "systemNotify",
+        "withdrawSystemNotification",
         "presentUpdateNotes",
         "openOverlay",
         "closeOverlay",
@@ -477,6 +479,7 @@ export const uiText = Object.freeze({
         ("remoteFolderExists", json!(false)),
         ("nextLink", json!({"target": "https://example.com/"})),
         ("nextSnapshotChange", Value::Null),
+        ("nextSystemNotificationClick", json!({ "tag": "ks" })),
     ];
     for (name, reply) in async_replies {
         let state = state.clone();

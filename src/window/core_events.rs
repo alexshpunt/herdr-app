@@ -133,6 +133,7 @@ fn drain(
                 credit(bytes.len());
             }
             Ok(Stream::InputRejected(_)) => continue,
+            Ok(Stream::SizeControl { .. }) => continue,
             Err(TryRecvError::Empty) => break,
             Ok(Stream::Closed(_) | Stream::Lost) | Err(TryRecvError::Closed) => {
                 pushed.docs = true;
