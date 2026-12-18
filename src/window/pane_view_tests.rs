@@ -1192,7 +1192,7 @@ fn waiting_peek_review_first_width(cx: &mut gpui::TestAppContext) {
     });
     settle(cx);
     frame(cx, 322.0, 236.0);
-    view.update(cx, |this, window| {
+    view.update_in(cx, |this, window, _| {
         assert_eq!(this.window_json(window)["ask_peek_shared_width"], json!(320.0));
     });
     // Resize below the natural width: the 70% cap takes over and stays centered.
