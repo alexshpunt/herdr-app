@@ -196,6 +196,45 @@ def extract_tree_archive(source: Path, destination: Path) -> None:
         archive.extractall(destination, filter='data')
 
 
+def archive_tree_digest(source: Path, label: str) -> str:
+    """Compute the tree digest of a frozen gzip tar without extracting it."""
+    entries: dict[str, str] = {}
+    files = 0
+    try:
+        with tarfile.open(source, 'r:gz') as archive:
+            for member in archive:
+                relative = member.name
+                parts = relative.split('/')
+                if (not relative or relative.startswith('/') or '\\' in relative
+                        or any(part in ('', '.', '..') for part in parts)):
+                    raise Refusal('offline-deps', label, 'frozen dependency archive has an unsafe path')
+                if member.isdir():
+                    continue
+                if member.issym():
+                    target = member.linkname
+                    if not safe_symlink_target(relative, target):
+                        raise Refusal('offline-deps', label, 'frozen dependency archive has an unsafe symlink')
+                    entries[relative] = 'symlink:' + target
+                elif member.isreg():
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise Refusal('offline-deps', label, 'frozen dependency archive entry is unreadable')
+                    digest = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        digest.update(block)
+                    entries[relative] = digest.hexdigest()
+                    files += 1
+                else:
+                    raise Refusal('offline-deps', label, 'frozen dependency archive entry is not a file')
+                if len(entries) > 200000:
+                    raise Refusal('offline-deps', label, 'offline dependency input has too many files')
+    except (OSError, tarfile.TarError) as error:
+        raise Refusal('offline-deps', label, 'frozen dependency archive is unreadable') from error
+    if files == 0:
+        raise Refusal('offline-deps', label, 'offline dependency input is empty')
+    return hashlib.sha256(canonical_json(entries).encode('ascii')).hexdigest()
+
+
 def safe_relative(value: object, step: str, label: str) -> str:
     if not isinstance(value, str) or not value or '//' in value or value.startswith('/') or '\\' in value:
         raise Refusal(step, label, 'path must be relative to the stand packet')
@@ -938,8 +977,31 @@ def verify_uploaded_packet(spec_path: Path, receipt_path: Path) -> dict[str, Any
         if not path.is_file() or sha256_file(path) != item['sha256']:
             return {'status': 'failed', 'error': {'step': 'verification', 'input': relative,
                                                   'reason': 'uploaded file does not match the validated bytes'}}
+    if receipt.get('inputDigest') != manifest_digest(expected):
+        return {'status': 'failed', 'error': {'step': 'verification', 'input': 'validation.json',
+                                              'reason': 'receipt input digest does not match its input manifest'}}
+    for archive_rel, label in ((NPM_CACHE_ARCHIVE_REL, 'offline-deps/npm-cache'),
+                               (SNAPSHOT_CACHE_ARCHIVE_REL, 'offline-deps/snapshot-cache')):
+        archive = spec.base / archive_rel
+        recorded = expected.get(label)
+        if recorded is None:
+            if archive.exists():
+                return {'status': 'failed', 'error': {'step': 'verification', 'input': archive_rel,
+                                                      'reason': 'unexpected uploaded dependency archive'}}
+            continue
+        if not archive.is_file():
+            return {'status': 'failed', 'error': {'step': 'verification', 'input': archive_rel,
+                                                  'reason': 'uploaded dependency archive is missing'}}
+        try:
+            actual = archive_tree_digest(archive, label)
+        except Refusal as refusal:
+            return {'status': 'failed', 'error': {'step': refusal.step, 'input': archive_rel,
+                                                  'reason': refusal.reason}}
+        if actual != recorded:
+            return {'status': 'failed', 'error': {'step': 'verification', 'input': archive_rel,
+                                                  'reason': 'uploaded dependency archive does not match validated bytes'}}
     return {'status': 'passed', 'scenario': spec.scenario, 'runId': spec.run_id,
-            'inputDigest': manifest_digest(manifest)}
+            'inputDigest': receipt['inputDigest']}
 
 
 def refusal_line(receipt: dict[str, Any]) -> str:

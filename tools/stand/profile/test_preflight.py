@@ -178,6 +178,12 @@ class SubmitBindingTest(unittest.TestCase):
             result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
             self.assertEqual(result['status'], 'failed')
             self.assertIn('uploaded stand inputs do not match the validated bytes', result['error']['reason'])
+            (native / 'tools/stand/Stand.ps1').unlink()
+            archive = native / 'inputs/offline-deps/npm-cache.tar.gz'
+            archive.write_bytes(archive.read_bytes() + b'tampered')
+            result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['error']['input'], 'offline-deps/npm-cache.tar.gz')
         finally:
             os.chdir(old)
 

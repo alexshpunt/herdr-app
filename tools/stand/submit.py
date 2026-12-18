@@ -113,6 +113,19 @@ def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path
     for required in required_artifacts:
         if required not in payload_paths:
             raise preflight.Refusal('verification', required, 'receipt frozen payload is missing a required worker artifact')
+    recorded_inputs = receipt.get('inputs')
+    if not isinstance(recorded_inputs, dict):
+        raise preflight.Refusal('verification', 'validation.json', 'receipt has no input manifest')
+    for archive_rel, label in ((preflight.NPM_CACHE_ARCHIVE_REL, 'offline-deps/npm-cache'),
+                               (preflight.SNAPSHOT_CACHE_ARCHIVE_REL, 'offline-deps/snapshot-cache')):
+        recorded = recorded_inputs.get(label)
+        if recorded is None:
+            continue
+        archive = packet / archive_rel
+        if archive_rel not in payload_paths or not archive.is_file():
+            raise preflight.Refusal('verification', archive_rel, 'receipt frozen payload is missing a required worker artifact')
+        if preflight.archive_tree_digest(archive, label) != recorded:
+            raise preflight.Refusal('verification', archive_rel, 'frozen dependency archive does not match validated bytes')
     args += ['--artifact', f'{receipt_path}:inputs/validation.json']
     if spec.submission.results is not None:
         args += ['--results', str(spec.submission.results)]
