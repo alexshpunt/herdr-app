@@ -9244,7 +9244,6 @@ fn gui_v2_start_unavailable<'a>(record: &Value, pi: Option<&'a Value>, renderer:
         return Some(("dialog", "Answer Pi’s open dialog before switching."));
     }
     if record["status"] == "working" { return Some(("busy", "Wait for Pi to finish before switching.")); }
-    if pi["rpcSaved"] == false { return Some(("unsaved-session", "Send a message to save the session before switching to GUI v2.")); }
     None
 }
 
@@ -10110,15 +10109,20 @@ mod tests {
             super::gui_v2_start_unavailable(record, Some(pi), renderer).map(|(_, reason)| reason)
         }
         assert!(reason(&record, &pi, false).unwrap().contains("Stereo View"));
-        assert!(reason(&record, &pi, true).unwrap().contains("save the session"));
-        pi["rpcSaved"] = json!(true);
-        record["status"] = json!("working");
-        assert!(reason(&record, &pi, true).unwrap().contains("finish"));
-        pi["rpcDialog"] = json!(true);
-        assert!(reason(&record, &pi, true).unwrap().contains("open dialog"));
-        pi["rpcDialog"] = json!(false);
-        record["status"] = json!("idle");
+        // A fresh session is eligible once the same safety guards as a saved session pass.
         assert_eq!(reason(&record, &pi, true), None);
+        for saved in [false, true] {
+            pi["rpcSaved"] = json!(saved);
+            record["status"] = json!("working");
+            assert!(reason(&record, &pi, true).unwrap().contains("finish"));
+            pi["rpcDialog"] = json!(true);
+            assert!(reason(&record, &pi, true).unwrap().contains("open dialog"));
+            pi["rpcDialog"] = json!(false);
+            record["status"] = json!("blocked");
+            assert!(reason(&record, &pi, true).unwrap().contains("open dialog"));
+            record["status"] = json!("idle");
+            assert_eq!(reason(&record, &pi, true), None);
+        }
         pi["pid"] = json!(18);
         pi["rpcRefusal"] = json!("GUI v2 needs a direct Pi pane. This sidebar chat keeps a shell open around Pi.");
         record["foreground"]["pid"] = pi["pid"].clone();
