@@ -505,9 +505,41 @@ fn overlay_span(value: f32, full: Pixels, text_chrome: bool) -> Pixels {
 
 const PEEK_HEADER_HEIGHT: f32 = 34.0;
 
-fn ask_peek_height(form_height: f32, window: &Window) -> Pixels {
+fn ask_peek_border(window: &Window) -> Pixels {
     // GPUI snaps each border as a stroke, independently of the header and form.
-    let border = window.pixel_snap(px(1.0)).max(px(1.0 / window.scale_factor()));
+    window.pixel_snap(px(1.0)).max(px(1.0 / window.scale_factor()))
+}
+
+/// Shared geometry for the Ask peek's reported natural form-box width and the
+/// cap mods read from `window()` to measure the form height at that width.
+struct AskPeekWidth {
+    border: Pixels,
+    viewport: Pixels,
+    zoom: f32,
+}
+
+impl AskPeekWidth {
+    fn new(window: &Window) -> Self {
+        Self { border: ask_peek_border(window), viewport: window.viewport_size().width, zoom: settings::zoom() }
+    }
+
+    /// Largest natural form-box width, in design DIP at zoom 1, that fits inside
+    /// the App's two borders.
+    fn max_form_width(&self) -> f32 {
+        let available = (self.viewport - self.border * 2.0).max(px(0.0));
+        f32::from(available) / self.zoom
+    }
+
+    /// Outer width around the natural form-box width, adding the App's two
+    /// snapped borders and capping at the available viewport width.
+    fn outer(&self, form_width: f32, window: &Window) -> Pixels {
+        let form = window.pixel_snap(px(form_width.min(self.max_form_width()) * self.zoom));
+        (form + self.border * 2.0).min(self.viewport)
+    }
+}
+
+fn ask_peek_height(form_height: f32, window: &Window) -> Pixels {
+    let border = ask_peek_border(window);
     let header = window.pixel_snap(settings::z(PEEK_HEADER_HEIGHT));
     let form = window.pixel_snap(settings::z(form_height));
     (header + form + border * 2.0).min(window.viewport_size().height * 0.8)
@@ -527,6 +559,7 @@ struct PeekFitRequest {
     terminal: String,
     flow_id: String,
     height: f32,
+    width: Option<f32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -678,6 +711,8 @@ pub struct AppWindow {
     overlays: Vec<Overlay>,
     /// Natural ask-form height by terminal and flow, retained for reopening.
     peek_heights: HashMap<(String, String), f32>,
+    /// Natural ask-form width by terminal and flow, retained for reopening.
+    peek_widths: HashMap<(String, String), f32>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -862,6 +897,7 @@ impl AppWindow {
             copies: HashMap::new(),
             overlays: Vec::new(),
             peek_heights: HashMap::new(),
+            peek_widths: HashMap::new(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -5939,15 +5975,25 @@ impl AppWindow {
     }
 
     fn fit_ask_peek(&mut self, request: PeekFitRequest, cx: &mut Context<Self>) {
-        if !request.height.is_finite() || request.height < 0.0 || !self.live.contains_key(&request.terminal) { return; }
+        if !request.height.is_finite() || request.height < 0.0
+            || request.width.is_some_and(|width| !width.is_finite() || width <= 0.0)
+            || !self.live.contains_key(&request.terminal)
+        { return; }
         let current = self.peek().is_some_and(|(_, peek)| {
             peek.ask_flow.as_deref() == Some(request.flow_id.as_str())
                 && self.pane_view_address(&peek.pane).as_deref() == Some(request.terminal.as_str())
         });
         if !current { return; }
         let key = (request.terminal, request.flow_id);
-        if self.peek_heights.get(&key) != Some(&request.height) {
-            self.peek_heights.insert(key, request.height);
+        let height_changed = self.peek_heights.get(&key) != Some(&request.height);
+        let width_changed = request.width.is_some_and(|width| self.peek_widths.get(&key) != Some(&width));
+        if height_changed {
+            self.peek_heights.insert(key.clone(), request.height);
+        }
+        if width_changed {
+            self.peek_widths.insert(key, request.width.expect("width_changed requires a width"));
+        }
+        if height_changed || width_changed {
             cx.notify();
         }
     }
@@ -5957,6 +6003,13 @@ impl AppWindow {
         let flow = peek.ask_flow.as_ref()?;
         let terminal = self.pane_view_address(&peek.pane)?;
         self.peek_heights.get(&(terminal, flow.clone())).copied()
+    }
+
+    fn reported_ask_width(&self, overlay: &Overlay) -> Option<f32> {
+        let peek = overlay.peek.as_ref()?;
+        let flow = peek.ask_flow.as_ref()?;
+        let terminal = self.pane_view_address(&peek.pane)?;
+        self.peek_widths.get(&(terminal, flow.clone())).copied()
     }
 
     fn is_peek_pane(&self, pane: &str) -> bool {
@@ -8268,6 +8321,9 @@ impl AppWindow {
             let id = o.id.clone();
             let text_chrome = o.layout.is_none();
             let mut w = overlay_span(o.size.width, viewport.width, text_chrome);
+            if let Some(width) = self.reported_ask_width(o) {
+                w = AskPeekWidth::new(window).outer(width, window);
+            }
             if o.id == "settings" {
                 let edge = if viewport.width <= ui_scale::length(606.0) { gap } else { inset };
                 w = w.min((viewport.width - edge * 2.0).max(px(1.0)));
