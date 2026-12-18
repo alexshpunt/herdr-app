@@ -68,8 +68,8 @@ fn private_visible_plan_is_bound_to_the_installed_runtime_and_session() {
     std::fs::write(&other_runtime, "// other runtime").unwrap();
     let plan_file = folder.join("plan.json");
     let mut plan = json!({"version":2,"terminal":"t5","sessionId":"session-a","cwd":folder,
-        "sessionFile":session_file,"entry":"/entry.js","agentDir":profile,
-        "args":["--agent-dir",profile,"--session",session_file,"--herdr-depth","1"]});
+        "sessionFile":session_file,"entry":"/entry.js","env":{"PI_CODING_AGENT_DIR":profile},
+        "args":["--session",session_file,"--herdr-depth","1"]});
     let write = |plan: &Value| {
         std::fs::write(&plan_file, plan.to_string()).unwrap();
         std::fs::set_permissions(&plan_file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -85,6 +85,10 @@ fn private_visible_plan_is_bound_to_the_installed_runtime_and_session() {
     assert!(!probe("session-a", &other_runtime).status.success());
     assert!(!probe("other-session", &runtime).status.success());
     plan["headless"] = json!(true);
+    write(&plan);
+    assert!(!probe("session-a", &runtime).status.success());
+    plan.as_object_mut().unwrap().remove("headless");
+    plan.as_object_mut().unwrap().remove("env");
     write(&plan);
     assert!(!probe("session-a", &runtime).status.success());
     std::fs::remove_dir_all(&root).unwrap();

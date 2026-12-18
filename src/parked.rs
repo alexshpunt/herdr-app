@@ -552,10 +552,11 @@ try {
     if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 1024 * 1024) throw Error();
     plan = JSON.parse(fs.readFileSync(planFd, 'utf8'));
   } finally { fs.closeSync(planFd); }
+  const agentDir = plan.env && plan.env.PI_CODING_AGENT_DIR;
   if (plan.version !== 2 || plan.headless !== undefined || plan.terminal !== terminal || plan.sessionId !== session ||
       plan.cwd !== folder || typeof plan.sessionFile !== 'string' || !path.isAbsolute(plan.sessionFile) ||
       !plan.sessionFile.endsWith('.jsonl') || typeof plan.entry !== 'string' || !path.isAbsolute(plan.entry) ||
-      typeof plan.agentDir !== 'string' || !path.isAbsolute(plan.agentDir) || plan.agentDir.includes('\0') ||
+      typeof agentDir !== 'string' || !path.isAbsolute(agentDir) || agentDir.includes('\0') ||
       !Array.isArray(plan.args) || plan.args.length > 256 ||
       !plan.args.every(arg => typeof arg === 'string' && !arg.includes('\0') && arg.length <= 65536)) throw Error();
   const args = plan.args;
@@ -564,7 +565,7 @@ try {
   if (fs.realpathSync(plan.sessionFile) !== plan.sessionFile) throw Error();
   if (typeof recordedRuntime !== 'string' || !path.isAbsolute(recordedRuntime) ||
       !recordedRuntime.endsWith('/src/rpc-pane-runtime.ts') || !fs.statSync(recordedRuntime).isFile()) throw Error();
-  const packageRoot = path.join(plan.agentDir, 'pierdr-packages', 'pi-stereo-view');
+  const packageRoot = path.join(agentDir, 'pierdr-packages', 'pi-stereo-view');
   if (fs.lstatSync(packageRoot, { throwIfNoEntry: false })) {
     const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
     const pin = manifest.pierdrManaged;
@@ -580,7 +581,7 @@ try {
   const header = JSON.parse(first);
   if (header.type !== 'session' || header.id !== session || typeof header.cwd !== 'string' ||
       fs.realpathSync(header.cwd) !== fs.realpathSync(folder)) throw Error();
-  process.stdout.write(JSON.stringify({ args, profile: plan.agentDir }));
+  process.stdout.write(JSON.stringify({ args, profile: agentDir }));
 } catch { process.exitCode = 1; }
 "#;
 
