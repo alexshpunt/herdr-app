@@ -375,6 +375,10 @@ impl AppWindow {
             }
             Err(PaneViewTargetError::Missing) => return self.fail("no such terminal pane"),
         };
+        // A person's explicit choice supersedes the not-yet-dispatched default.
+        if person {
+            self.cancel_fresh_pi_loading(&pane, window, cx);
+        }
         let Some(address) = self
             .pane_view_address(&pane)
             .filter(|a| self.live.contains_key(a))
@@ -1332,6 +1336,9 @@ impl AppWindow {
             .is_none_or(|attempt| attempt.id != id)
         {
             return None;
+        }
+        if outcome == "refused" {
+            self.startup_refused(pane, id);
         }
         let mut attempt = self
             .pane_view_attempts

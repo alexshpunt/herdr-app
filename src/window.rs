@@ -17,6 +17,7 @@ mod pane_size;
 mod rpc_recovery;
 mod pane_view_attempt;
 mod startup_loading;
+mod fresh_pi_loading;
 mod side_panel;
 mod titlebar;
 
@@ -642,6 +643,7 @@ pub struct AppWindow {
     rpc_ready_probe: Option<rpc_recovery::RendererGeneration>,
     pane_view_attempts: HashMap<String, pane_view_attempt::Attempt>,
     startup_loading: HashMap<String, startup_loading::Loading>,
+    fresh_pi_loading: HashMap<String, fresh_pi_loading::Loading>,
     pane_view_recent_returns: HashMap<String, pane_view_attempt::RecentReturn>,
     pane_view_capability_waits: HashMap<String, pane_view_attempt::CapabilityWait>,
     pane_view_intents: HashMap<String, pane_view_attempt::QueuedView>,
@@ -834,6 +836,7 @@ impl AppWindow {
             rpc_ready_probe: None,
             pane_view_attempts: HashMap::new(),
             startup_loading: HashMap::new(),
+            fresh_pi_loading: HashMap::new(),
             pane_view_recent_returns: HashMap::new(),
             pane_view_capability_waits: HashMap::new(),
             pane_view_intents: HashMap::new(),
@@ -2111,6 +2114,7 @@ impl AppWindow {
             self.remove_overlay(TERMINAL_PEEK, window, cx);
             return;
         }
+        self.sync_fresh_pi_loading(window, cx);
         self.sync_startup_loading(window, cx);
         let (mut terms, mods_visible) = self.visible();
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
@@ -6850,7 +6854,12 @@ impl AppWindow {
             })
     }
 
+    fn fresh_pi_default(person: bool, interactive_chat: bool, args: &Value) -> bool {
+        person && interactive_chat && Self::argv(args).is_some_and(|argv| argv.len() == 1)
+    }
+
     fn launch_pi_request(&mut self, name: String, args: Value, machine: Option<String>, person: bool, interactive_chat: bool, owner: Option<Value>, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+        let fresh_chat = Self::fresh_pi_default(person, interactive_chat, &args);
         let core = self.core.clone();
         let gui_v2 = owner.as_ref().is_some_and(|owner| owner["guiV2Transport"] == true);
         let marked = gui_v2 || owner.as_ref().is_some_and(|owner| owner["headless"] == true);
@@ -6895,7 +6904,11 @@ impl AppWindow {
                             this.new_paneless_helper(&args, machine.as_deref(), owner.as_ref().expect("popup has an owner"), window)
                                 .unwrap_or_else(|error| json!({"error":error}))
                         } else {
-                            this.run_as_owned(&name, args, person, owner.as_ref(), window, cx)
+                            let response = this.run_as_owned(&name, args, person, owner.as_ref(), window, cx);
+                            if fresh_chat && let Some(address) = response["terminal"].as_str() {
+                                this.begin_fresh_pi_loading(address, window, cx);
+                            }
+                            response
                         }
                     }
                     Err(error) => json!({"error":format!("Cannot start Pi with the Herdr integration: {error}")}),
@@ -7841,7 +7854,7 @@ impl AppWindow {
                 let slot = format!("{}#view", n.id);
                 div().size_full().relative()
                     .when(self.pane_view_mode(&n.id) == "gui-v2", |d| d.child(div().absolute().top_0().left_0().size_full().opacity(0.0).child(self.render_slot(&slot, cx))))
-                    .child(div().size_full().occlude().child(self.render_startup_loading(&n.id, cx)))
+                    .child(div().size_full().occlude().child(if self.fresh_pi_loading.contains_key(&n.id) { self.render_fresh_pi_loading(&n.id, cx) } else { self.render_startup_loading(&n.id, cx) }))
                     .into_any_element()
             },
             Content::Terminal { .. } if self.pane_view_mode(&n.id) != "tui" => {
@@ -10077,6 +10090,25 @@ mod tests {
             assert_eq!(super::AppWindow::agent_argv(Some(argv.clone()), Some(task), machine), Some(expected.clone()));
         }
     }
+    #[test]
+    fn fresh_pi_default_is_limited_to_person_new_tab_actions() {
+        use serde_json::json;
+        let chat = json!({"argv":["pi"]});
+        let previous = json!({"argv":["pi", "--session", "previous.jsonl"]});
+        for name in ["tab.new", "space.new"] {
+            let interactive = super::AppWindow::is_interactive_chat(name, &chat);
+            assert!(super::AppWindow::fresh_pi_default(true, interactive, &chat));
+            assert!(!super::AppWindow::fresh_pi_default(false, interactive, &chat));
+            assert!(!super::AppWindow::fresh_pi_default(true, super::AppWindow::is_interactive_chat(name, &previous), &previous));
+        }
+        for name in ["pane.split", "terminal.open"] {
+            assert!(!super::AppWindow::fresh_pi_default(true, super::AppWindow::is_interactive_chat(name, &chat), &chat));
+        }
+        for args in [json!({"argv":["pi"], "focus":false}), json!({"argv":["pi"], "profile":"worker"}), json!({"argv":["pi"], "task":"hello"})] {
+            assert!(!super::AppWindow::fresh_pi_default(true, super::AppWindow::is_interactive_chat("tab.new", &args), &args));
+        }
+    }
+
     #[test]
     fn interactive_chat_covers_visible_tabs_and_reopened_sessions() {
         use serde_json::json;
