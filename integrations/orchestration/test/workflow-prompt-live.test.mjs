@@ -50,7 +50,9 @@ async function fixture(t) {
   Object.assign(env, {
     HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root, TERM: 'xterm-256color',
     APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), XDG_CONFIG_HOME: path.join(root, 'xdg'),
-    PI_CODING_AGENT_DIR: agentDir, PI_SKIP_VERSION_CHECK: '1',
+    // Keep the isolated fixture offline so startup never waits on downloading
+    // optional fd/ripgrep binaries before the local provider can open.
+    PI_CODING_AGENT_DIR: agentDir, PI_SKIP_VERSION_CHECK: '1', PI_OFFLINE: '1',
     HERDR_FIXTURE_LOG: trace, HERDR_FIXTURE_LIFECYCLE: lifecycle,
   });
   const args = ['--provider', 'herdr-fixture', '--model', model, '--thinking', 'off', '--no-extensions', '--no-themes',
