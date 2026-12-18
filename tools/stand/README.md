@@ -75,6 +75,38 @@ The job requests the App and Core CI artifacts from the runner's cache. Pi and e
 
 A run ID is 6–32 lowercase letters, digits and dashes. `-light` selects the light theme. The result is `stand/result.json` under `PI_NATIVE_RESULT_DIR`, alongside screenshots and worker logs; the native runner can return these with `--results`. Check its `code`, not only the launch receipt. The result includes cache hit/miss and CI run records, snapshot identities, timings and screenshots. `requestedSnapshot` records the selected Pi and extension pins even if preparation fails; it is null if the snapshot file could not be read. App and Core commit fields also record the requested commits when a worker fails before reporting its artifact identities. Scenarios run on separate desktops.
 
+## Offline validation and submission
+
+Before a native submit, prepare a self-contained packet directory whose `spec.json` uses only paths relative to that directory. The selected App commit must contain `tools/stand` and `defaults/frame/settings`; the loader and fixture are extracted from that commit, not from uncommitted worktree edits. The packet also carries the plugins archive and pin, source bundles, optional snapshot override and staged App/Core builds, plus `offline-deps/npm-cache`, a pre-populated npm cache. If the packet contains `offline-deps/snapshot-cache`, its `pi` and `ext` entries are reused; a miss in either offline dependency input fails without fetching.
+
+```json
+{
+  "scenario": "smoke",
+  "runId": "smoke-123456",
+  "source": "/path/to/herdr-app",
+  "appRevision": "<full-app-commit>",
+  "coreRevision": "<full-core-commit>",
+  "plugins": {"name": "main", "archive": "main.tar.gz", "pin": "main.archive.json"},
+  "bundles": "bundles",
+  "offlineDeps": {"npmCache": "offline-deps/npm-cache"},
+  "submission": {
+    "owner": "my-terminal",
+    "task": "LPT-0000",
+    "nativeCheck": "/path/to/native-runner/scripts/native-check.mjs",
+    "results": "/path/to/new-results"
+  }
+}
+```
+
+Run `python3 tools/stand/submit.py validate --spec PACKET/spec.json`. This extracts the App commit's stand sources, runs the real `profile/snapshot.py` loader and the fixture `Prepare-Home` in scratch using a private scratch snapshot cache and a copy of the offline npm cache, and writes `validation.json` plus a frozen `validation.json.packet` directory. It allocates no desktop and starts no App, Core or live profile. Refusals name the loader step and input, for example `pin: pi-stereo-view: snapshot does not match the prepared Stereo bundle`, `package-path: bundles/pi-agent-paste.bundle: package source bundle is missing`, `fixture-marker: smoke-input.json: fixture marker does not match the selected inputs`, or `stereo-bundle: pi-stereo-view.bundle: bundle does not provide refs/heads/snapshot`. A `fixtureMarker` packet input can demand the fixture marker check for the selected scenario.
+
+`python3 tools/stand/submit.py submit --spec PACKET/spec.json` refuses missing, failed or stale validation before invoking the native runner. It rechecks the original inputs and frozen packet bytes and constructs the single fixed `native-check.mjs` invocation from the validated spec: the App commit's `tools/stand` and `defaults/frame/settings`, frozen `inputs/...` artifacts, the selected scenario/run ID/plugins, a fixed worker script, and a `--preflight` hook that verifies the uploaded bytes against `validation.json` before admission. No submit command or payload override is accepted. If a packet file changes after validation, both the frozen-payload check and the native preflight refuse it.
+
+```sh
+python3 tools/stand/submit.py validate --spec PACKET/spec.json
+python3 tools/stand/submit.py submit --spec PACKET/spec.json
+```
+
 For App diagnostics, set `HERDR_APP_LOG=debug` in the environment of `stand.sh run` (or use a tracing filter such as `warn,herdr_app=debug`). It is passed into the fixture's isolated process environment; without it the App uses its normal default filter. The App's per-start `app-NNN.stdout.log` and `app-NNN.stderr.log`, Windows Core streams, WSL Core journal and available holder logs are collected under `stand/` in `PI_NATIVE_RESULT_DIR`, alongside the worker's stdout and stderr. Core has no equivalent log-level switch; the stand saves its existing diagnostic output. Evidence is raw and may contain credentials or other private data. Use synthetic sessions; keep all results in local evidence folders outside repositories and never commit or upload them.
 
 ## The driver library (`Stand.ps1`)

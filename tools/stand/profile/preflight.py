@@ -169,6 +169,7 @@ class Spec:
     core_revision: str
     offline_npm_cache: Path
     offline_rel: str
+    offline_snapshot_cache: Path | None
     app_dir: Path | None
     app_rel: str | None
     core_windows_dir: Path | None
@@ -218,12 +219,19 @@ def parse_spec(spec_path: Path) -> Spec:
     offline = raw.get('offlineDeps')
     if isinstance(offline, dict):
         offline_value: object = offline.get('npmCache')
+        snapshot_cache_value: object = offline.get('snapshotCache')
     else:
         offline_value = offline
+        snapshot_cache_value = None
     offline_path, offline_rel = resolve_input(base, offline_value, 'offline-deps', 'npm-cache')
     if not (offline_path / '_cacache').is_dir() and (offline_path / 'npm-cache').is_dir():
         offline_path = offline_path / 'npm-cache'
         offline_rel = offline_rel + '/npm-cache'
+    offline_snapshot_cache = None
+    if snapshot_cache_value is not None:
+        offline_snapshot_cache, _ = resolve_input(base, snapshot_cache_value, 'offline-deps', 'snapshot-cache')
+    elif (base / 'offline-deps/snapshot-cache').is_dir():
+        offline_snapshot_cache = base / 'offline-deps/snapshot-cache'
     def optional_dir(key: str) -> tuple[Path | None, str | None]:
         value = raw.get(key)
         if value is None:
@@ -264,7 +272,7 @@ def parse_spec(spec_path: Path) -> Spec:
     return Spec(spec_path, raw, base, scenario, run_id, plugins_name,
                 plugins_archive, plugins_archive_rel, plugins_pin_path, plugins_pin_rel, pin,
                 bundles, bundles_rel, snapshot_override, snapshot_rel,
-                app_revision, core_revision, offline_path, offline_rel,
+                app_revision, core_revision, offline_path, offline_rel, offline_snapshot_cache,
                 app_dir, app_rel, core_windows_dir, core_windows_rel,
                 core_linux_dir, core_linux_rel, fixture_marker, fixture_marker_rel,
                 source, submission)
@@ -368,6 +376,8 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
         add_tree(manifest, 'core-linux', spec.core_linux_dir)
     if require_offline:
         add_tree_digest(manifest, 'offline-deps/npm-cache', spec.offline_npm_cache)
+        if spec.offline_snapshot_cache is not None:
+            add_tree_digest(manifest, 'offline-deps/snapshot-cache', spec.offline_snapshot_cache)
     if spec.fixture_marker is not None:
         if not spec.fixture_marker.is_file():
             raise Refusal('fixture-marker', spec.fixture_marker.name, 'fixture marker input is missing')
@@ -508,7 +518,10 @@ def extract_commit(source: Path, revision: str, destination: Path) -> None:
 
 
 def local_work_dirs() -> tuple[Path, Path]:
-    base = Path('/mnt/c/Users/user/.tmp') / ('herdr-stand-validate-' + os.urandom(6).hex())
+    profile_raw = subprocess.check_output(
+        ['/mnt/c/Windows/System32/cmd.exe', '/c', 'echo %USERPROFILE%'], cwd='/mnt/c', text=True, timeout=20).strip()
+    profile = Path(subprocess.check_output(['wslpath', '-u', profile_raw], text=True, timeout=20).strip())
+    base = profile / '.tmp' / ('herdr-stand-validate-' + os.urandom(6).hex())
     wsl = Path(tempfile.mkdtemp(prefix='herdr-stand-validate-wsl-', dir='/tmp'))
     base.mkdir(parents=True, mode=0o700)
     return base, wsl
@@ -638,6 +651,8 @@ def run_preflight(spec_path: Path, receipt_path: Path, *, work: Path | None = No
         win_work_tmp = win_root / 'tmp'
         win_work_tmp.mkdir(parents=True, exist_ok=True)
         env = loader_environment(wsl_root, win_root, npm_win, npm_wsl)
+        if spec.offline_snapshot_cache is not None:
+            shutil.copytree(spec.offline_snapshot_cache, wsl_root / 'snapshot-cache', symlinks=True)
         stand_home = win_root / 'stand'
         scripts = stand_home / 'scripts'
         shutil.copytree(stand_dir, scripts, dirs_exist_ok=True)
