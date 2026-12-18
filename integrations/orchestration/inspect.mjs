@@ -169,8 +169,10 @@ export function createInspection(ctx, collectPending = () => ({ items: [], omitt
       }
       const { items: pending, omitted: pendingOmitted, handoff } = collectPending(onHandoff ? { handoff: true } : undefined);
       const pendingQuestion = currentQuestion(pending);
-      // Do not attribute a generic native dialog to unrelated background work.
-      if (pendingQuestion && handoff?.causes.some(cause => cause.type === 'question')) onHandoff?.(handoff.causes);
+      // The guard also treats other question-shaped tool arguments as dialogs.
+      // They cannot establish that a separately published question caused it.
+      const askWait = [...tools.values()].some(tool => tool.name === 'ask_user' && tool.args?.background !== true && Array.isArray(tool.args?.questions) && tool.args.questions.length > 0) || questionWait();
+      if (pendingQuestion && askWait && handoff?.causes.some(cause => cause.type === 'question')) onHandoff?.(handoff.causes);
       const assignment = includeAssignment ? initialAssignment(branch) : undefined;
       const abortSource = startingTurn ? undefined : abortSourceOf(branch);
       return boundTimeline({ busy: !ctx.isIdle(), failed, aborted: aborted || !!abortSource, ...(abortSource && { abortSource }), pending, pendingOmitted, ...(assignment ? { assignment } : {}), ...(pendingQuestion ? { pendingQuestion: clip(pendingQuestion, 4000) } : {}), ...(lastError ? { lastError: clip(lastError, 4000) } : {}), omitted, events: reversed.reverse() });

@@ -177,6 +177,21 @@ test('handoff attribution comes from the same timeline emission, without leaking
   assert.equal(captured, undefined);
 });
 
+test('an unrelated tool with question-shaped arguments cannot attribute a queued question and review to the refusal', () => {
+  const generation = '11111111-1111-4111-8111-111111111111';
+  const events = { emit(_event, request) {
+    const base = { summary: 'fixture', state: 'open', wakes: true, startedAt: 1 };
+    request.add({ ...base, kind: 'question' });
+    request.add({ ...base, kind: 'review', paneHandoffCause: { type: 'review', token: generation } });
+  } };
+  const inspection = createInspection({ isIdle: () => false, sessionManager: { getBranch: () => [] } }, options => collectPending(events, options));
+  inspection.event({ type: 'tool_execution_start', toolCallId: 'other', toolName: 'unrelated_tool', args: { questions: [{ prompt: 'Not a form' }] } });
+  let captured;
+  const timeline = inspection.timeline({ onHandoff: causes => { captured = causes; } });
+  assert.ok(timeline.pendingQuestion);
+  assert.equal(captured, undefined);
+});
+
 test('a foreground question remains a wait without a Pi prompt event', () => {
   const inspection = createInspection({ isIdle: () => false, sessionManager: { getBranch: () => [] } });
   inspection.event({ type: 'tool_execution_start', toolCallId: 'foreground', toolName: 'ask_user', args: { questions: [{ prompt: 'Pick one', options: [{ label: 'Stable' }] }] } });
