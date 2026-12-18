@@ -40,31 +40,50 @@ def validate(spec: Path, receipt_path: Path, work: Path | None) -> int:
     return 0
 
 
-def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path) -> list[str]:
-    """Construct the native runner argv solely from the validated spec and frozen packet."""
+def worker_script(spec: preflight.Spec) -> str:
+    """Emit the fixed worker shell that consumes the sealed source and frozen inputs."""
+    if spec.app_rel is None or spec.core_windows_rel is None or spec.core_linux_rel is None:
+        raise preflight.Refusal('package-path', 'builds', 'exact staged build directories are required; the runner binary cache is not byte-bound')
     q = shlex.quote
-    inputs = '$PWD/inputs'
+    def input_path(relative: str) -> str:
+        # Safe spec paths contain no quote or shell metacharacter. Keep $PWD outside single quotes
+        # so the shell resolves it in the native job's uploaded source root.
+        return f'"$PWD/inputs/{relative}"'
     lines = [
         'set -uo pipefail',
-        f'export HERDR_STAND_BUNDLES_DIR={q(inputs + "/" + spec.bundles_rel)}',
+        f'export HERDR_STAND_BUNDLES_DIR={input_path(spec.bundles_rel)}',
         f'export HERDR_STAND_APP_COMMIT={q(spec.app_revision)}',
         f'export HERDR_STAND_CORE_COMMIT={q(spec.core_revision)}',
+        f'export HERDR_STAND_APP_DIR={input_path(spec.app_rel)}',
+        f'export HERDR_STAND_CORE_WINDOWS_DIR={input_path(spec.core_windows_rel)}',
+        f'export HERDR_STAND_CORE_LINUX_DIR={input_path(spec.core_linux_rel)}',
     ]
-    if spec.app_rel is not None:
-        lines.append(f'export HERDR_STAND_APP_DIR={q(inputs + "/" + spec.app_rel)}')
-    if spec.core_windows_rel is not None:
-        lines.append(f'export HERDR_STAND_CORE_WINDOWS_DIR={q(inputs + "/" + spec.core_windows_rel)}')
-    if spec.core_linux_rel is not None:
-        lines.append(f'export HERDR_STAND_CORE_LINUX_DIR={q(inputs + "/" + spec.core_linux_rel)}')
     if spec.snapshot_rel is not None:
-        lines.append(f'export HERDR_STAND_SNAPSHOT={q(inputs + "/" + spec.snapshot_rel)}')
+        lines.append(f'export HERDR_STAND_SNAPSHOT={input_path(spec.snapshot_rel)}')
     lines += [
         'bash tools/stand/stand.sh install || exit $?',
-        'mkdir -p -- "$PI_NATIVE_WINDOWS_TMP/s/plugins" || exit $?',
-        f'cp -- {q(inputs + "/" + spec.plugins_archive_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.tar.gz" || exit $?',
-        f'cp -- {q(inputs + "/" + spec.plugins_pin_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.archive.json" || exit $?',
-        f'bash tools/stand/stand.sh run {q(spec.run_id)} {q(spec.scenario)} {q(spec.plugins_name)}',
+        'mkdir -p -- "$PI_NATIVE_WINDOWS_TMP/s/plugins" "$PI_NATIVE_WINDOWS_TMP/s/npm-cache" '
+        '"$PI_NATIVE_WSL_TMP/s/snapshot-cache" || exit $?',
+        f'cp -- {input_path(spec.plugins_archive_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.tar.gz" || exit $?',
+        f'cp -- {input_path(spec.plugins_pin_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.archive.json" || exit $?',
+        f'tar -xzf {input_path(preflight.NPM_CACHE_ARCHIVE_REL)} -C "$PI_NATIVE_WINDOWS_TMP/s/npm-cache" || exit $?',
+        'export HERDR_STAND_OFFLINE_NPM_CACHE="$PI_NATIVE_WINDOWS_TMP/s/npm-cache"',
+        'export HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS="$(wslpath -w "$HERDR_STAND_OFFLINE_NPM_CACHE")"',
+        'export HERDR_STAND_VALIDATION_CACHE="$PI_NATIVE_WSL_TMP/s/snapshot-cache"',
+        'export PI_SNAPSHOT_CACHE="$PWD/tools/stand/profile/offline-cache.py"',
     ]
+    if spec.snapshot_rel is not None:
+        lines.append(f'tar -xzf {input_path(preflight.SNAPSHOT_CACHE_ARCHIVE_REL)} '
+                     '-C "$PI_NATIVE_WSL_TMP/s/snapshot-cache" || exit $?')
+    if spec.fixture_marker_rel is not None:
+        lines.append(f'export HERDR_STAND_FIXTURE_MARKER={input_path(spec.fixture_marker_rel)}')
+    lines.append(f'bash tools/stand/stand.sh run {q(spec.run_id)} {q(spec.scenario)} {q(spec.plugins_name)}')
+    return '\n'.join(lines)
+
+
+def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path) -> list[str]:
+    """Construct the native runner argv solely from the validated spec and frozen packet."""
+    lines = worker_script(spec)
     args = ['--owner', spec.submission.owner]
     if spec.submission.task is not None:
         args += ['--task', spec.submission.task]
@@ -88,7 +107,7 @@ def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path
     if spec.submission.results is not None:
         args += ['--results', str(spec.submission.results)]
     hook = 'python3 tools/stand/native-preflight.py --verify --spec inputs/spec.json --receipt inputs/validation.json'
-    args += ['--preflight', hook, '--', 'bash', '-c', '\n'.join(lines)]
+    args += ['--preflight', hook, '--', 'bash', '-c', lines]
     return [str(spec.submission.native_check), *args]
 
 

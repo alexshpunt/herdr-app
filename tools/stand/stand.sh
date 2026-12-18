@@ -17,6 +17,8 @@ set -euo pipefail
 umask 077
 
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=profile/fixture-marker.sh
+source "$src/profile/fixture-marker.sh"
 stand=herdr-stand
 if [[ -n ${HERDR_STAND_INSTANCE:-} ]]; then
     [[ $HERDR_STAND_INSTANCE =~ ^[a-z0-9][a-z0-9-]{0,20}$ ]] || { echo "Invalid HERDR_STAND_INSTANCE" >&2; exit 64; }
@@ -227,6 +229,7 @@ cmd_run() {
     [[ -f '/mnt/c/Program Files/nodejs/node.exe' ]] || die 'Node.js is missing on Windows'
     printf 'stand run %s (%s) preparing %s\n' "$run" "$scenario" "$(date -u +%FT%TZ)"
     mkdir -p -- "$runs/run-$run" "$root/core"
+    stage_fixture_marker
     local cache_started=$SECONDS app_snapshot core_snapshot app_revision app_build core_windows core_linux
     if [[ -n ${HERDR_STAND_APP_DIR:-}${HERDR_STAND_CORE_WINDOWS_DIR:-}${HERDR_STAND_CORE_LINUX_DIR:-} ]]; then
         [[ -n ${HERDR_STAND_APP_DIR:-} && -n ${HERDR_STAND_CORE_WINDOWS_DIR:-} && -n ${HERDR_STAND_CORE_LINUX_DIR:-} ]] || die 'supply all three staged build directories'

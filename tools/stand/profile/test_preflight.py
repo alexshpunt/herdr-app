@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,15 @@ class SubmitBindingTest(unittest.TestCase):
         (self.packet / 'bundles').mkdir()
         (self.packet / 'offline-deps/npm-cache/_cacache').mkdir(parents=True)
         (self.packet / 'offline-deps/npm-cache/_cacache/content').write_text('dependency', encoding='utf-8')
+        for name, commit, binary in (
+            ('app', self.revision, 'herdr-app.exe'),
+            ('core-windows', 'd' * 40, 'herdr-core.exe'),
+            ('core-linux', 'd' * 40, 'herdr-core'),
+        ):
+            build = self.packet / name
+            build.mkdir()
+            (build / 'manifest.json').write_text(json.dumps({'commit': commit}), encoding='utf-8')
+            (build / binary).write_bytes(name.encode() + b' binary')
         snapshot = {
             'piVersion': '1.10.0',
             'pierdrRevision': 'b' * 40,
@@ -79,6 +89,9 @@ class SubmitBindingTest(unittest.TestCase):
             'bundles': 'bundles',
             'appRevision': self.revision,
             'coreRevision': 'd' * 40,
+            'appDir': 'app',
+            'coreWindowsDir': 'core-windows',
+            'coreLinuxDir': 'core-linux',
             'offlineDeps': {'npmCache': 'offline-deps/npm-cache'},
             'source': str(self.source),
             'submission': {
@@ -160,8 +173,131 @@ class SubmitBindingTest(unittest.TestCase):
             result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
             self.assertEqual(result['status'], 'failed')
             self.assertIn('not match the validated bytes', result['error']['reason'])
+            (native / 'inputs/bundles/pi-agent-ask.bundle').write_bytes(b'pi-agent-ask.bundle')
+            (native / 'tools/stand/Stand.ps1').write_text('# substituted loader\n', encoding='utf-8')
+            result = preflight.verify_uploaded_packet(Path('inputs/spec.json'), Path('inputs/validation.json'))
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('uploaded stand inputs do not match the validated bytes', result['error']['reason'])
         finally:
             os.chdir(old)
+
+    def test_worker_shell_resolves_and_consumes_frozen_bytes(self) -> None:
+        self.refresh_packet()
+        parsed = preflight.parse_spec(self.spec_path)
+        work = self.root / 'worker'
+        (work / 'tools/stand/profile').mkdir(parents=True)
+        (work / 'tools/stand/profile/offline-cache.py').write_text('# cache tool\n', encoding='utf-8')
+        (work / 'tools/stand/stand.sh').write_text(
+            '#!/bin/bash\nset -euo pipefail\n'
+            'echo "$1 $*" >> "$TEST_LOG"\n'
+            'if [ "$1" = install ]; then\n'
+            '  echo "bundles=$(sha256sum "$HERDR_STAND_BUNDLES_DIR/snapshot.json" | cut -d" " -f1)" >> "$TEST_LOG"\n'
+            'else\n'
+            '  for name in HERDR_STAND_BUNDLES_DIR HERDR_STAND_APP_DIR HERDR_STAND_CORE_WINDOWS_DIR '
+            'HERDR_STAND_CORE_LINUX_DIR HERDR_STAND_OFFLINE_NPM_CACHE HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS '
+            'HERDR_STAND_VALIDATION_CACHE PI_SNAPSHOT_CACHE; do printf "%s=%s\\n" "$name" "${!name}" >> "$TEST_LOG"; done\n'
+            '  echo "plugin=$(sha256sum "$PI_NATIVE_WINDOWS_TMP/s/plugins/main.tar.gz" | cut -d" " -f1)" >> "$TEST_LOG"\n'
+            '  echo "pin=$(sha256sum "$PI_NATIVE_WINDOWS_TMP/s/plugins/main.archive.json" | cut -d" " -f1)" >> "$TEST_LOG"\n'
+            '  echo "npm=$(sha256sum "$HERDR_STAND_OFFLINE_NPM_CACHE/_cacache/content" | cut -d" " -f1)" >> "$TEST_LOG"\n'
+            'fi\n', encoding='utf-8')
+        (work / 'tools/stand/stand.sh').chmod(0o755)
+        shutil.copytree(self.packet / 'validation.json.packet', work / 'inputs')
+        fake_bin = work / 'bin'
+        fake_bin.mkdir()
+        (fake_bin / 'wslpath').write_text("#!/bin/sh\nprintf '%s\\n' 'C:/fake'\n", encoding='utf-8')
+        (fake_bin / 'wslpath').chmod(0o755)
+        env = {
+            **os.environ,
+            'PATH': str(fake_bin) + os.pathsep + os.environ['PATH'],
+            'TEST_LOG': str(work / 'log.txt'),
+            'PI_NATIVE_WINDOWS_TMP': str(self.root / 'win'),
+            'PI_NATIVE_WSL_TMP': str(self.root / 'wsl'),
+        }
+        (self.root / 'win').mkdir()
+        (self.root / 'wsl').mkdir()
+        script = submit_module.worker_script(parsed)
+        self.assertNotIn("'$PWD", script)
+        subprocess.run(['bash', '-c', script], cwd=work, env=env, check=True)
+        log = (work / 'log.txt').read_text(encoding='utf-8')
+        self.assertIn('install', log)
+        self.assertIn('run lpt2973-smoke smoke main', log)
+        frozen = self.packet / 'validation.json.packet'
+        self.assertIn('bundles=' + digest(frozen / 'bundles/snapshot.json'), log)
+        self.assertIn('plugin=' + digest(frozen / 'main.tar.gz'), log)
+        self.assertIn('pin=' + digest(frozen / 'main.archive.json'), log)
+        self.assertIn('npm=' + digest(self.packet / 'offline-deps/npm-cache/_cacache/content'), log)
+        self.assertIn('HERDR_STAND_BUNDLES_DIR=' + str(work / 'inputs/bundles'), log)
+        self.assertIn('HERDR_STAND_APP_DIR=' + str(work / 'inputs/app'), log)
+        self.assertIn('HERDR_STAND_OFFLINE_NPM_CACHE=' + str(self.root / 'win/s/npm-cache'), log)
+        self.assertIn('HERDR_STAND_VALIDATION_CACHE=' + str(self.root / 'wsl/s/snapshot-cache'), log)
+        self.assertIn('PI_SNAPSHOT_CACHE=' + str(work / 'tools/stand/profile/offline-cache.py'), log)
+        self.assertIn('HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS=C:/fake', log)
+        self.assertNotIn('$PWD', log)
+
+    def test_missing_builds_missing_path_wrong_pin_and_stale_marker(self) -> None:
+        def failure(**overrides: object) -> dict[str, object]:
+            self.write_spec(**overrides)
+            receipt_path = self.root / f'failure-{len(list(self.root.glob("failure-*.json")))}.json'
+            receipt = preflight.run_preflight(self.spec_path, receipt_path)
+            self.assertEqual(receipt['status'], 'failed')
+            return receipt['error']
+
+        error = failure(appDir=None)
+        self.assertEqual((error['step'], error['input']), ('package-path', 'appDir'))
+        self.assertIn('runner binary cache is not byte-bound', error['reason'])
+
+        self.setUp_packet_restore = None
+        saved = (self.packet / 'bundles/pi-agent-paste.bundle').read_bytes()
+        (self.packet / 'bundles/pi-agent-paste.bundle').unlink()
+        try:
+            error = failure()
+            self.assertEqual((error['step'], error['input']), ('package-path', 'bundles/pi-agent-paste.bundle'))
+            self.assertEqual(error['reason'], 'package source bundle is missing')
+        finally:
+            (self.packet / 'bundles/pi-agent-paste.bundle').write_bytes(saved)
+
+        stereo = self.packet / 'bundles/stereo-revision.txt'
+        original_stereo = stereo.read_text(encoding='ascii')
+        stereo.write_text('e' * 40 + '\n', encoding='ascii')
+        try:
+            error = failure()
+            self.assertEqual((error['step'], error['input']), ('pin', 'pi-stereo-view'))
+            self.assertIn('snapshot does not match the prepared Stereo bundle', error['reason'])
+        finally:
+            stereo.write_text(original_stereo, encoding='ascii')
+
+        marker = self.packet / 'marker.json'
+        marker.write_text(json.dumps({'phase': 'smoke', 'pluginsCommit': '0' * 40,
+                                      'archiveSha256': '0' * 64}), encoding='utf-8')
+        error = failure(fixtureMarker='marker.json')
+        self.assertEqual((error['step'], error['input']), ('fixture-marker', 'smoke-input.json'))
+        self.assertIn('fixture marker does not match the selected inputs', error['reason'])
+
+    def test_worker_fixture_marker_is_frozen_and_staged(self) -> None:
+        marker = self.packet / 'marker.json'
+        marker.write_text(json.dumps({
+            'phase': 'smoke', 'pluginsCommit': 'c' * 40,
+            'archiveSha256': digest(self.packet / 'main.tar.gz'),
+        }), encoding='utf-8')
+        self.write_spec(fixtureMarker='marker.json')
+        self.refresh_packet()
+        parsed = preflight.parse_spec(self.spec_path)
+        script = submit_module.worker_script(parsed)
+        self.assertIn('export HERDR_STAND_FIXTURE_MARKER="$PWD/inputs/marker.json"', script)
+        staged = self.root / 'stage'
+        (staged / 'runs/run-lpt2973-smoke').mkdir(parents=True)
+        env = {
+            **os.environ,
+            'HERDR_STAND_FIXTURE_MARKER': str(self.packet / 'validation.json.packet/marker.json'),
+            'RUNS': str(staged / 'runs'),
+        }
+        subprocess.run(['bash', '-c', (
+            "die() { echo \"$*\" >&2; exit 64; }\n"
+            f"source {HERE / 'fixture-marker.sh'}\n"
+            'runs=$RUNS; run=lpt2973-smoke; scenario=smoke; stage_fixture_marker\n'
+        )], env=env, check=True)
+        self.assertEqual((staged / 'runs/run-lpt2973-smoke/smoke-input.json').read_bytes(),
+                         (self.packet / 'validation.json.packet/marker.json').read_bytes())
 
 
 if __name__ == '__main__':

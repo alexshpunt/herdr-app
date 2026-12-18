@@ -10,8 +10,9 @@ instead of being fetched. No desktop, App, Core or live profile is opened.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -32,7 +33,9 @@ REQUIRED_BUNDLES = ('snapshot.json', 'app-revision.txt', 'stereo-revision.txt',
                     'app-orchestration.tar', 'pierdr.bundle', *(f'{name}.bundle' for name in PACKAGES))
 POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 SAFE_RELATIVE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
-SOURCE_LABELS = ('scenario/', 'defaults/frame/settings/', 'defaults/frame/settings')
+SOURCE_LABELS = ('scenario/', 'defaults/frame/settings/', 'defaults/frame/settings', 'tools/stand', 'tools/stand/')
+NPM_CACHE_ARCHIVE_REL = 'offline-deps/npm-cache.tar.gz'
+SNAPSHOT_CACHE_ARCHIVE_REL = 'offline-deps/snapshot-cache.tar.gz'
 
 
 class Refusal(Exception):
@@ -105,6 +108,69 @@ def add_tree_digest(manifest: dict[str, str], label: str, root: Path) -> None:
     if files == 0:
         raise Refusal('offline-deps', label, 'offline dependency input is empty')
     manifest[label] = hashlib.sha256(canonical_json(entries).encode('ascii')).hexdigest()
+
+
+def tree_digest(root: Path, label: str) -> str:
+    if not root.is_dir():
+        raise Refusal('offline-deps', label, 'offline dependency input is missing')
+    entries: dict[str, str] = {}
+    files = 0
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs.sort()
+        names.sort()
+        for name in names:
+            path = Path(folder) / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or not path.is_file():
+                raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
+            entries[relative] = sha256_file(path)
+            files += 1
+            if len(entries) > 200000:
+                raise Refusal('offline-deps', label, 'offline dependency input has too many files')
+    if files == 0:
+        raise Refusal('offline-deps', label, 'offline dependency input is empty')
+    return hashlib.sha256(canonical_json(entries).encode('ascii')).hexdigest()
+
+
+def archive_tree(root: Path, destination: Path, label: str) -> None:
+    """Write a deterministic gzip tar of a regular-file tree for sealed transfer."""
+    if not root.is_dir():
+        raise Refusal('offline-deps', label, 'offline dependency input is missing')
+    if destination.exists():
+        raise Refusal('package-path', destination.name, 'frozen payload path collides with an input')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    files: list[tuple[str, Path]] = []
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs.sort()
+        names.sort()
+        for name in names:
+            path = Path(folder) / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or not path.is_file():
+                raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
+            files.append((relative, path))
+    if not files:
+        raise Refusal('offline-deps', label, 'offline dependency input is empty')
+    with destination.open('wb') as raw:
+        with gzip.GzipFile(fileobj=raw, mode='wb', mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w') as archive:
+                for relative, path in files:
+                    info = tarfile.TarInfo(relative)
+                    info.size = path.stat().st_size
+                    info.mode = 0o644
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ''
+                    info.mtime = 0
+                    with path.open('rb') as stream:
+                        archive.addfile(info, stream)
+
+
+def extract_tree_archive(source: Path, destination: Path) -> None:
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(source, 'r:gz') as archive:
+        archive.extractall(destination, filter='data')
 
 
 def safe_relative(value: object, step: str, label: str) -> str:
@@ -341,14 +407,14 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
         raise Refusal('offline-deps', 'npm-cache', 'offline dependency cache is empty')
 
     builds: dict[str, tuple[Path, str]] = {}
-    if spec.app_dir is not None:
-        builds['app'] = (spec.app_dir, spec.app_revision)
-    if spec.core_windows_dir is not None:
-        builds['core-windows'] = (spec.core_windows_dir, spec.core_revision)
-    if spec.core_linux_dir is not None:
-        builds['core-linux'] = (spec.core_linux_dir, spec.core_revision)
-    if (spec.core_windows_dir is None) != (spec.core_linux_dir is None):
-        raise Refusal('package-path', 'core build inputs', 'supply both Windows and Linux Core builds')
+    for key, value in (('appDir', spec.app_dir), ('coreWindowsDir', spec.core_windows_dir),
+                       ('coreLinuxDir', spec.core_linux_dir)):
+        if value is None:
+            raise Refusal('package-path', key, 'exact staged build directory is required; the runner binary cache is not byte-bound')
+    assert spec.app_dir is not None and spec.core_windows_dir is not None and spec.core_linux_dir is not None
+    builds['app'] = (spec.app_dir, spec.app_revision)
+    builds['core-windows'] = (spec.core_windows_dir, spec.core_revision)
+    builds['core-linux'] = (spec.core_linux_dir, spec.core_revision)
     for label, (directory, expected) in builds.items():
         if not directory.is_dir():
             raise Refusal('package-path', label, 'staged build directory is missing')
@@ -359,6 +425,7 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
     manifest: dict[str, str] = {}
     add_file(manifest, 'spec.json', spec.path)
     if stand_dir is not None and scenario_file is not None and provider_file is not None:
+        add_tree(manifest, 'tools/stand', stand_dir)
         add_file(manifest, f'scenario/{spec.scenario}.ps1', scenario_file)
         add_file(manifest, f'scenario/{spec.scenario}.provider.json', provider_file)
     if source_root is not None:
@@ -381,6 +448,11 @@ def validate_revisions_and_inputs(spec: Spec, *, stand_dir: Path | None,
     if spec.fixture_marker is not None:
         if not spec.fixture_marker.is_file():
             raise Refusal('fixture-marker', spec.fixture_marker.name, 'fixture marker input is missing')
+        prior = read_json_input(spec.fixture_marker, 'fixture-marker', spec.fixture_marker.name)
+        if (prior.get('phase') != spec.scenario or prior.get('pluginsCommit') != commit
+                or prior.get('archiveSha256') != actual_archive):
+            raise Refusal('fixture-marker', f'{spec.scenario}-input.json',
+                          'fixture marker does not match the selected inputs')
         add_file(manifest, 'fixture-marker', spec.fixture_marker)
     effective_stereo = override if override is not None else revisions_by_package['pi-stereo-view']
     revisions = {
@@ -583,6 +655,19 @@ def frost_payload(spec: Spec, packet: Path) -> list[dict[str, str]]:
         if not spec.fixture_marker.is_file():
             raise Refusal('fixture-marker', spec.fixture_marker_rel, 'fixture marker input is missing')
         copy_file(spec.fixture_marker, spec.fixture_marker_rel, 'fixture-marker')
+    npm_archive = packet / NPM_CACHE_ARCHIVE_REL
+    if npm_archive.exists():
+        raise Refusal('package-path', NPM_CACHE_ARCHIVE_REL, 'frozen payload path collides with an input')
+    archive_tree(spec.offline_npm_cache, npm_archive, 'offline-deps/npm-cache')
+    entries.append({'path': NPM_CACHE_ARCHIVE_REL, 'label': NPM_CACHE_ARCHIVE_REL,
+                    'sha256': sha256_file(npm_archive)})
+    if spec.offline_snapshot_cache is not None:
+        snapshot_archive = packet / SNAPSHOT_CACHE_ARCHIVE_REL
+        if snapshot_archive.exists():
+            raise Refusal('package-path', SNAPSHOT_CACHE_ARCHIVE_REL, 'frozen payload path collides with an input')
+        archive_tree(spec.offline_snapshot_cache, snapshot_archive, 'offline-deps/snapshot-cache')
+        entries.append({'path': SNAPSHOT_CACHE_ARCHIVE_REL, 'label': SNAPSHOT_CACHE_ARCHIVE_REL,
+                        'sha256': sha256_file(snapshot_archive)})
     entries.sort(key=lambda item: item['path'])
     return entries
 
@@ -637,51 +722,63 @@ def run_preflight(spec_path: Path, receipt_path: Path, *, work: Path | None = No
         payload = frost_payload(spec, packet)
         npm_wsl = wsl_root / 'npm-cache'
         npm_win = win_root / 'npm-cache'
-        shutil.copytree(spec.offline_npm_cache, npm_wsl, symlinks=True)
-        shutil.copytree(spec.offline_npm_cache, npm_win, symlinks=True)
-        copied_bundles = win_root / 'bundles'
-        shutil.copytree(spec.bundles, copied_bundles, symlinks=True)
-        copied_plugins = win_root / 'plugins'
-        copied_plugins.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(spec.plugins_archive, copied_plugins / f'{spec.plugins_name}.tar.gz')
-        shutil.copy2(spec.plugins_pin_path, copied_plugins / f'{spec.plugins_name}.archive.json')
-        copied_snapshot = None
-        if spec.snapshot_override is not None:
-            copied_snapshot = win_root / 'selected-snapshot.json'
-            shutil.copy2(spec.snapshot_override, copied_snapshot)
-        win_work_tmp = win_root / 'tmp'
-        win_work_tmp.mkdir(parents=True, exist_ok=True)
-        env = loader_environment(wsl_root, win_root, npm_win, npm_wsl)
+        extract_tree_archive(packet / NPM_CACHE_ARCHIVE_REL, npm_wsl)
+        extract_tree_archive(packet / NPM_CACHE_ARCHIVE_REL, npm_win)
+        snapshot_cache = None
         if spec.offline_snapshot_cache is not None:
-            shutil.copytree(spec.offline_snapshot_cache, wsl_root / 'snapshot-cache', symlinks=True)
+            snapshot_cache = wsl_root / 'snapshot-cache'
+            extract_tree_archive(packet / SNAPSHOT_CACHE_ARCHIVE_REL, snapshot_cache)
+        frozen = replace(
+            spec,
+            path=packet / 'spec.json',
+            base=packet,
+            plugins_archive=packet / spec.plugins_archive_rel,
+            plugins_pin_path=packet / spec.plugins_pin_rel,
+            bundles=packet / spec.bundles_rel,
+            snapshot_override=packet / spec.snapshot_rel if spec.snapshot_rel is not None else None,
+            offline_npm_cache=npm_wsl,
+            offline_snapshot_cache=snapshot_cache,
+            app_dir=packet / spec.app_rel if spec.app_rel is not None else None,
+            core_windows_dir=packet / spec.core_windows_rel if spec.core_windows_rel is not None else None,
+            core_linux_dir=packet / spec.core_linux_rel if spec.core_linux_rel is not None else None,
+            fixture_marker=packet / spec.fixture_marker_rel if spec.fixture_marker_rel is not None else None,
+        )
+        frozen_revisions, frozen_manifest = validate_revisions_and_inputs(
+            frozen, stand_dir=stand_dir, source_root=source_root)
+        if frozen_manifest != manifest or frozen_revisions != revisions:
+            raise Refusal('stale-input', 'frozen payload', 'selected inputs changed while freezing the validation packet')
         stand_home = win_root / 'stand'
         scripts = stand_home / 'scripts'
         shutil.copytree(stand_dir, scripts, dirs_exist_ok=True)
         plugins_dir = stand_home / 'plugins'
         plugins_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(copied_plugins / f'{spec.plugins_name}.tar.gz', plugins_dir / f'{spec.plugins_name}.tar.gz')
-        shutil.copy2(copied_plugins / f'{spec.plugins_name}.archive.json', plugins_dir / f'{spec.plugins_name}.archive.json')
+        shutil.copy2(frozen.plugins_archive, plugins_dir / f'{spec.plugins_name}.tar.gz')
+        shutil.copy2(frozen.plugins_pin_path, plugins_dir / f'{spec.plugins_name}.archive.json')
+        win_work_tmp = win_root / 'tmp'
+        win_work_tmp.mkdir(parents=True, exist_ok=True)
+        env = loader_environment(wsl_root, win_root, npm_win, npm_wsl)
         run_root_win = stand_home / 'runs' / f'run-{spec.run_id}'
-        if spec.fixture_marker is not None:
+        if frozen.fixture_marker is not None:
             run_root_win.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(spec.fixture_marker, run_root_win / f'{spec.scenario}-input.json')
+            shutil.copy2(frozen.fixture_marker, run_root_win / f'{spec.scenario}-input.json')
         run_root_wsl = wsl_root / 'runs' / f'run-{spec.run_id}'
         windows_profile = run_root_win / 'profile'
         linux_profile = run_root_wsl / 'profile'
         loader_args = [
             sys.executable, str(stand_dir / 'profile/snapshot.py'), 'create',
-            '--bundles', str(copied_bundles), '--cache-tool', str(stand_dir / 'profile/offline-cache.py'),
+            '--bundles', str(frozen.bundles), '--cache-tool', str(stand_dir / 'profile/offline-cache.py'),
             '--windows-root', str(windows_profile), '--linux-root', str(linux_profile),
             '--app-revision', spec.app_revision,
         ]
-        if copied_snapshot is not None:
-            loader_args += ['--snapshot', str(copied_snapshot)]
+        if frozen.snapshot_override is not None:
+            loader_args += ['--snapshot', str(frozen.snapshot_override)]
         if spec.scenario == 'smoke':
             loader_args.append('--skip-stereo-broker')
         loader = subprocess.run(loader_args, env=env, text=True, capture_output=True, timeout=900)
         if loader.returncode != 0:
             raise classify_loader_failure(loader.stderr, loader.stdout, spec)
-        core_placeholder = (spec.core_windows_dir / 'herdr-core.exe') if spec.core_windows_dir is not None else (spec.app_dir / 'herdr-core.exe' if spec.app_dir is not None else stand_home / 'no-core.exe')
+        assert frozen.core_windows_dir is not None
+        core_placeholder = frozen.core_windows_dir / 'herdr-core.exe'
         fixture_result = powershell_script(scripts / 'preflight-fixture.ps1', {
             'Id': spec.run_id,
             'Root': windows_path(run_root_win),
