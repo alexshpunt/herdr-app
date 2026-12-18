@@ -493,6 +493,14 @@ fn exists(
     Ok((value["file"] == true, value["folder"] == true))
 }
 
+const RECOVERY_FALLBACK_LIMIT: usize = 128 * 1024;
+
+fn valid_recovery_fallback(value: &Value) -> bool {
+    value.as_str().is_some_and(|fallback| {
+        fallback.len() <= RECOVERY_FALLBACK_LIMIT && !fallback.contains('\0')
+    })
+}
+
 /// Read only the private recovery plan referenced by this kept headless pane.
 /// The result is data, never a command to execute: a fresh verified Pi runtime
 /// is prepended after the plan and the saved session header agree with Core.
@@ -528,6 +536,101 @@ try {
 } catch { process.exitCode = 1; }
 "#;
 
+/// Read only the private recovery plan referenced by a kept visible GUI v2 pane.
+/// It has the same file and session checks as a headless plan, but its direct Pi
+/// arguments and profile replace the GUI v2 command only after they are verified.
+const VISIBLE_PLAN: &str = r#"
+const fs = require('node:fs');
+const path = require('node:path');
+const [file, terminal, session, folder, recordedRuntime] = process.argv.slice(1);
+try {
+  if (!path.isAbsolute(file) || !path.isAbsolute(folder)) throw Error();
+  const planFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let plan;
+  try {
+    const stat = fs.fstatSync(planFd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 1024 * 1024) throw Error();
+    plan = JSON.parse(fs.readFileSync(planFd, 'utf8'));
+  } finally { fs.closeSync(planFd); }
+  if (plan.version !== 2 || plan.headless !== undefined || plan.terminal !== terminal || plan.sessionId !== session ||
+      plan.cwd !== folder || typeof plan.sessionFile !== 'string' || !path.isAbsolute(plan.sessionFile) ||
+      !plan.sessionFile.endsWith('.jsonl') || typeof plan.entry !== 'string' || !path.isAbsolute(plan.entry) ||
+      typeof plan.agentDir !== 'string' || !path.isAbsolute(plan.agentDir) || plan.agentDir.includes('\0') ||
+      !Array.isArray(plan.args) || plan.args.length > 256 ||
+      !plan.args.every(arg => typeof arg === 'string' && !arg.includes('\0') && arg.length <= 65536)) throw Error();
+  const args = plan.args;
+  const sessions = args.flatMap((arg, index) => arg === '--session' ? [index] : []);
+  if (sessions.length !== 1 || args[sessions[0] + 1] !== plan.sessionFile) throw Error();
+  if (fs.realpathSync(plan.sessionFile) !== plan.sessionFile) throw Error();
+  if (typeof recordedRuntime !== 'string' || !path.isAbsolute(recordedRuntime) ||
+      !recordedRuntime.endsWith('/src/rpc-pane-runtime.ts') || !fs.statSync(recordedRuntime).isFile()) throw Error();
+  const packageRoot = path.join(plan.agentDir, 'pierdr-packages', 'pi-stereo-view');
+  if (fs.lstatSync(packageRoot, { throwIfNoEntry: false })) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
+    const pin = manifest.pierdrManaged;
+    if (!pin || pin.owner !== 'pierdr/curated-package-v1' || typeof pin.revision !== 'string' || !/^[a-f0-9]{40}$/.test(pin.revision)) throw Error();
+    const selected = path.join(packageRoot, 'revisions', pin.revision, 'src');
+    const contract = JSON.parse(fs.readFileSync(path.join(selected, 'rpc-switch-contract.json'), 'utf8'));
+    if (contract.version !== 1 || fs.realpathSync(path.join(selected, 'rpc-pane-runtime.ts')) !== fs.realpathSync(recordedRuntime)) throw Error();
+  } else if (fs.realpathSync(recordedRuntime) !== recordedRuntime) throw Error();
+  const fd = fs.openSync(plan.sessionFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let first;
+  try { if (!fs.fstatSync(fd).isFile()) throw Error(); const buf = Buffer.alloc(65536); const n = fs.readSync(fd, buf, 0, buf.length, 0); first = buf.subarray(0, n).toString('utf8').split('\n')[0]; }
+  finally { fs.closeSync(fd); }
+  const header = JSON.parse(first);
+  if (header.type !== 'session' || header.id !== session || typeof header.cwd !== 'string' ||
+      fs.realpathSync(header.cwd) !== fs.realpathSync(folder)) throw Error();
+  process.stdout.write(JSON.stringify({ args, profile: plan.agentDir }));
+} catch { process.exitCode = 1; }
+"#;
+
+fn verified_plan(
+    core: &Core,
+    machine: Option<&str>,
+    runtime: &[String],
+    script: &str,
+    file: &str,
+    terminal: &str,
+    session: &str,
+    folder: &str,
+    recorded_runtime: &str,
+    kind: &str,
+) -> Result<Value, String> {
+    let result = core.call_timeout("machine.exec", json!({
+        "on": machine, "argv": [runtime[0], "-e", script, file, terminal, session, folder, recorded_runtime], "timeout": 12,
+    }), Duration::from_secs(15)).map_err(|error| rpc_error(&error))?;
+    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
+        return Err(format!(
+            "the private {kind} recovery plan or saved session could not be verified"
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(result["stdout"].as_str().unwrap_or_default())
+        .map_err(|_| format!("invalid {kind} recovery response"))?;
+    if bytes.len() > 128 * 1024 {
+        return Err(format!("{kind} recovery response exceeds its transport bound"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| format!("invalid {kind} recovery response"))
+}
+
+fn recovery_command(runtime: &[String], plan: &Value, kind: &str) -> Result<Vec<String>, String> {
+    let args = plan["args"]
+        .as_array()
+        .ok_or_else(|| format!("invalid {kind} recovery arguments"))?;
+    let mut command = runtime.to_vec();
+    for arg in args {
+        command.push(
+            arg.as_str()
+                .ok_or_else(|| format!("invalid {kind} recovery argument"))?
+                .to_owned(),
+        );
+    }
+    if !command.iter().any(|arg| arg == "--herdr-workflow-recovery") {
+        command.push("--herdr-workflow-recovery".into());
+    }
+    Ok(command)
+}
+
 fn headless_recovery_command(
     core: &Core,
     address: &str,
@@ -550,6 +653,7 @@ fn headless_recovery_command(
         .as_array()
         .ok_or("no recovery command")?;
     if command.len() != 6
+        || !command.iter().all(Value::is_string)
         || command[2] != "recover"
         || command[4] != "headless"
         || command[5] != ""
@@ -559,6 +663,8 @@ fn headless_recovery_command(
     {
         return Err("the recorded command is not a headless pane recovery".into());
     }
+    // The fallback is only for the runtime's TUI reopen; the verified plan is
+    // the sole source of this bookmark's direct Pi command and profile.
     let file = command[3]
         .as_str()
         .ok_or("invalid headless recovery plan")?;
@@ -588,37 +694,99 @@ fn headless_recovery_command(
         return Err("the headless route identity does not match the Pi session".into());
     }
     let profile = json!(profile);
-    let result = core.call_timeout("machine.exec", json!({
-        "on": machine, "argv": [runtime[0], "-e", HEADLESS_PLAN, file, terminal, session, folder], "timeout": 12,
-    }), Duration::from_secs(15)).map_err(|error| rpc_error(&error))?;
-    if result["timed_out"] == true || result["code"].as_i64() != Some(0) {
-        return Err(
-            "the private headless recovery plan or saved session could not be verified".into(),
-        );
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(result["stdout"].as_str().unwrap_or_default())
-        .map_err(|_| "invalid headless recovery response")?;
-    if bytes.len() > 128 * 1024 {
-        return Err("headless recovery response exceeds its transport bound".into());
-    }
-    let plan: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid headless recovery response")?;
-    let args = plan["args"]
-        .as_array()
-        .ok_or("invalid headless recovery arguments")?;
-    let mut command = runtime.to_vec();
-    for arg in args {
-        command.push(
-            arg.as_str()
-                .ok_or("invalid headless recovery argument")?
-                .to_owned(),
-        );
-    }
-    if !command.iter().any(|arg| arg == "--herdr-workflow-recovery") {
-        command.push("--herdr-workflow-recovery".into());
-    }
+    let plan = verified_plan(
+        core,
+        machine,
+        runtime,
+        HEADLESS_PLAN,
+        file,
+        terminal,
+        session,
+        folder,
+        "",
+        "headless",
+    )?;
+    let command = recovery_command(runtime, &plan, "headless")?;
     Ok((command, profile))
+}
+
+fn visible_recovery_command(
+    core: &Core,
+    address: &str,
+    record: &Value,
+    session: &str,
+    runtime: &[String],
+) -> Result<(Vec<String>, Value), String> {
+    if runtime.len() != 2
+        || record["labels"]["herdr.view"] != "gui-v2"
+        || record["labels"]["herdr.rpc.headless"] == "true"
+    {
+        return Err("the visible GUI v2 recovery target is invalid".into());
+    }
+    let (machine, terminal) = address
+        .split_once('/')
+        .map_or((None, address), |(machine, terminal)| {
+            (Some(machine), terminal)
+        });
+    if record["state"] == "live" && agents::rpc_pane(record).is_none() {
+        return Err("the broker and Pi session are not connected".into());
+    }
+    let command = record["recovery"]["command"]
+        .as_array()
+        .ok_or("no recovery command")?;
+    if command.len() != 6
+        || !command.iter().all(Value::is_string)
+        || command[2] != "recover"
+        || !matches!(command[4].as_str(), Some("tui" | "gui"))
+        || !valid_recovery_fallback(&command[5])
+        || command[1].as_str().is_none_or(|value| {
+            !value.starts_with('/') || !value.ends_with("/src/rpc-pane-runtime.ts")
+        })
+    {
+        return Err("the recorded command is not a visible GUI v2 pane recovery".into());
+    }
+    // The fallback is never read or chosen; only the verified plan and its
+    // saved session may supply the direct Pi command.
+    let file = command[3]
+        .as_str()
+        .ok_or("invalid visible recovery plan")?;
+    let folder = record["recovery"]["folder"]
+        .as_str()
+        .ok_or("no recovery folder")?;
+    let pi = agents::pi_label(record).ok_or("Pi identity unavailable")?;
+    let route: Value = serde_json::from_str(
+        record["labels"]["herdr.rpc"]
+            .as_str()
+            .ok_or("the visible route is missing")?,
+    )
+    .map_err(|_| "the visible route is invalid")?;
+    if route["version"] != 1
+        || route["session"] != session
+        || route["session"] != pi["session"]
+        || !route["owner"].is_u64()
+        || route["owner"] != pi["rpcOwner"]
+        || route["pid"] != pi["pid"]
+    {
+        return Err("the visible route identity does not match the Pi session".into());
+    }
+    let plan = verified_plan(
+        core,
+        machine,
+        runtime,
+        VISIBLE_PLAN,
+        file,
+        terminal,
+        session,
+        folder,
+        command[1].as_str().unwrap_or_default(),
+        "visible pane",
+    )?;
+    let profile = plan["profile"]
+        .as_str()
+        .filter(|value| value.starts_with('/') && !value.contains('\0'))
+        .ok_or("the visible Pi profile is invalid")?;
+    let command = recovery_command(runtime, &plan, "visible pane")?;
+    Ok((command, json!(profile)))
 }
 
 /// Compare on the target Core, not in the App process: only the Core's
@@ -1203,7 +1371,7 @@ fn park_impl(
         .unwrap_or_default();
     let runtime = (ctx.runtime)(machine)
         .map_err(|e| not_reopenable(format!("the Pi runtime could not be verified: {e}")))?;
-    let (command, headless_profile) = if crate::pi_install::is_direct_pi(&command) {
+    let (command, recovery_profile) = if crate::pi_install::is_direct_pi(&command) {
         (command, None)
     } else {
         let (command, profile) =
@@ -1277,7 +1445,7 @@ fn park_impl(
             "recover": {"command": command, "folder": recovery.get("folder"), "env": recordable(recovery.get("env").unwrap_or(&Value::Null))},
             "task": task, "lastStatus": status, "terminal": address,
         });
-        if let Some(profile) = &headless_profile {
+        if let Some(profile) = &recovery_profile {
             item["headlessProfile"] = json!(profile);
         }
         *id.borrow_mut() = new.clone();
@@ -1333,7 +1501,9 @@ fn park_impl(
         }
         // The extracted plan belongs to this exact recovery record. An agent's
         // caller, like a user selection, must not park a replacement process.
-        if record["labels"]["herdr.rpc.headless"] == "true" {
+        if record["labels"]["herdr.rpc.headless"] == "true"
+            || record["labels"]["herdr.view"] == "gui-v2"
+        {
             let current = ctx
                 .core
                 .call("terminal.get", json!({"terminal": address}))
