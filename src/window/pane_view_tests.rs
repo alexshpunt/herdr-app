@@ -386,7 +386,7 @@ export default class Stereo extends View {
   }
   render() {
     if (!props()?.peekWidthProbe) return div().size_full().child("Review");
-    return div().absolute().top_0().left_0().w(100000).opacity(0.0)
+    return div().absolute().top_0().left_0().w(100000).h(1.0).opacity(0.0)
       .on_size_change((size) => setShared("test.probeWidth", size.width));
   }
 }
@@ -1157,7 +1157,7 @@ fn waiting_peek_review_first_width(cx: &mut gpui::TestAppContext) {
         assert!(this.overlays.iter().all(|o| o.id != "terminal-peek"), "held measurement must not paint a provisional frame");
     });
     // Delivering the held measurement opens the first visible Review frame at the measured width.
-    view.update(cx, |_, _, _| crate::mods::set_shared("test.hold".into(), json!(false)));
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold".into(), json!(false)));
     settle(cx);
     let frame = |cx: &mut VisualTestContext, width: f32, height: f32| {
         let bounds = cx.debug_bounds("terminal-peek-overlay").expect("peek is drawn");
@@ -1253,7 +1253,6 @@ fn waiting_peek_known_cap(cx: &mut gpui::TestAppContext) {
     };
     settle(cx);
     let bounds = cx.debug_bounds("terminal-peek-overlay").expect("known cap opens Review without waiting for the uncovered TUI peer");
-    let viewport = cx.update(|window, _| window.viewport_size());
     assert!((f32::from(bounds.size.width) - 700.0).abs() <= 0.01);
     assert!((f32::from(bounds.origin.x) - 150.0).abs() <= 0.01);
     assert!((f32::from(bounds.size.height) - 640.0).abs() <= 0.01);
@@ -1316,7 +1315,7 @@ fn waiting_peek_review_only_empty(cx: &mut gpui::TestAppContext) {
         assert!(!this.copies.contains_key(super::WAITING_PEEK_PROBE_SLOT));
     });
     // Authoritative empty deck closes the waiting peek.
-    view.update(cx, |_, _, _| {
+    view.update(cx, |_, _| {
         crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[]}));
     });
     settle(cx);
@@ -1374,7 +1373,7 @@ fn waiting_peek_unavailable_fallback(cx: &mut gpui::TestAppContext) {
         crate::mods::shared("test.requests").unwrap()[0]["key"].as_str().unwrap().to_owned()
     });
     // Authoritative unavailable on a new deck generation opens Review at 70%.
-    view.update(cx, |_, _, _| {
+    view.update(cx, |_, _| {
         crate::mods::set_shared("test.hold".into(), json!(true));
         crate::mods::set_shared("test.mode.flow-1".into(), json!("unavailable"));
         crate::mods::set_shared("project-spaces.waiting-forms".into(), json!({"version":1, "forms":[
@@ -1393,7 +1392,7 @@ fn waiting_peek_unavailable_fallback(cx: &mut gpui::TestAppContext) {
         let cancels = crate::mods::shared("test.cancels").unwrap_or_else(|| json!([]));
         assert!(cancels.as_array().is_some_and(|c| c.iter().any(|key| key == first_key.as_str())), "old deck key is cancelled: {cancels}");
     });
-    view.update(cx, |_, _, _| crate::mods::set_shared("test.hold".into(), json!(false)));
+    view.update(cx, |_, _| crate::mods::set_shared("test.hold".into(), json!(false)));
     settle(cx);
     let bounds = cx.debug_bounds("terminal-peek-overlay").expect("authoritative unavailable opens Review at the cap");
     assert!((f32::from(bounds.size.width) - 700.0).abs() <= 0.01);

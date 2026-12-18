@@ -1592,6 +1592,9 @@ impl AppWindow {
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
+            if self.waiting_peek.is_some() {
+                self.update_waiting_peek(window, cx);
+            }
             if changed {
                 self.reset_divider_interaction();
                 self.sync(window, cx);
@@ -2510,6 +2513,9 @@ impl AppWindow {
         self.share_seen(cx);
         self.publish_model(cx);
         self.save();
+        if self.waiting_peek_needs_update() {
+            cx.defer_in(window, |this, window, cx| this.update_waiting_peek(window, cx));
+        }
         cx.notify();
     }
 
@@ -6196,6 +6202,17 @@ impl AppWindow {
         })
     }
 
+    /// A live route or mount change that the waiting width state has not seen.
+    fn waiting_peek_needs_update(&self) -> bool {
+        let Some(state) = self.waiting_peek.as_ref() else { return false; };
+        if self.waiting_probe_needed() && !self.copies.contains_key(WAITING_PEEK_PROBE_SLOT) {
+            return true;
+        }
+        state.questions.iter().any(|question| {
+            state.flows.get(question).is_none_or(|flow| flow.route != self.peek_route_for(&question.0))
+        })
+    }
+
     fn waiting_probe_copy_id(&self) -> Option<u64> {
         self.copies.get(WAITING_PEEK_PROBE_SLOT)
             .filter(|copy| copy.root.is_some() && copy.error.is_none())
@@ -6471,7 +6488,7 @@ impl AppWindow {
         let live_generation = self.copies.get(WAITING_PEEK_PROBE_SLOT)
             .and_then(|current| current.root.as_ref())
             .and_then(|root| root.read(cx).script_view())
-            .map(|view| view.read(cx).application_generation_id());
+            .and_then(|view| view.read(cx).application_generation_id());
         if generation.is_none() || generation != live_generation { return; }
         if reply.get("v").and_then(Value::as_i64) != Some(1) { return; }
         let (Some(key), Some(terminal), Some(flow_id), Some(status)) = (
