@@ -31,6 +31,19 @@ def windows_path(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
 
 
+def powershell_env_prefix() -> str:
+    """Transport the offline dependency contract explicitly to Windows children."""
+    keys = ('HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS', 'HERDR_STAND_OFFLINE_NPM_CACHE',
+            'HERDR_STAND_OFFLINE_REQUIRED', 'PI_OFFLINE', 'npm_config_offline',
+            'npm_config_prefer_offline')
+    prefix = []
+    for key in keys:
+        value = os.environ.get(key)
+        if value is not None:
+            prefix.append(f"$env:{key} = '{value.replace(chr(39), chr(39) * 2)}'; ")
+    return ''.join(prefix)
+
+
 def install(kind: str, version: str, source: Path | None, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     npm = 'npm.cmd' if os.name == 'nt' else 'npm'
@@ -77,7 +90,7 @@ def windows_install(kind: str, version: str, source: Path | None, destination: P
             shutil.copytree(source, work / 'source')
             args.append(windows_path(work / 'source'))
         quoted = ' '.join("'" + arg.replace("'", "''") + "'" for arg in args[1:])
-        ps = f"& {args[0]} {quoted}; exit $LASTEXITCODE"
+        ps = f"{powershell_env_prefix()}& {args[0]} {quoted}; exit $LASTEXITCODE"
         encoded = base64.b64encode(ps.encode('utf-16le')).decode('ascii')
         command(['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
                  '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])
@@ -209,7 +222,8 @@ def windows_pierdr(root: Path, bundles: Path, snapshot: dict[str, Any], bin_dir:
     args = ['-3', windows_path(HERE), '_pierdr', windows_path(root), windows_path(bundles),
             windows_path(snapshot_file), windows_path(bin_dir)]
     quoted = ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
-    ps = f"Set-Location -LiteralPath '{windows_path(root).replace(chr(39), chr(39) * 2)}'; & py {quoted}; exit $LASTEXITCODE"
+    ps = (f"{powershell_env_prefix()}Set-Location -LiteralPath "
+          f"'{windows_path(root).replace(chr(39), chr(39) * 2)}'; & py {quoted}; exit $LASTEXITCODE")
     encoded = base64.b64encode(ps.encode('utf-16le')).decode('ascii')
     command(['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
              '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])

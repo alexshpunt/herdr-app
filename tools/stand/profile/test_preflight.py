@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -304,6 +305,57 @@ class SubmitBindingTest(unittest.TestCase):
         )], env=env, check=True)
         self.assertEqual((staged / 'runs/run-lpt2973-smoke/smoke-input.json').read_bytes(),
                          (self.packet / 'validation.json.packet/marker.json').read_bytes())
+
+    def test_results_path_is_required(self) -> None:
+        self.write_spec()
+        value = json.loads(self.spec_path.read_text(encoding='utf-8'))
+        del value['submission']['results']
+        self.spec_path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
+        with self.assertRaises(preflight.Refusal) as raised:
+            preflight.parse_spec(self.spec_path)
+        self.assertEqual((raised.exception.step, raised.exception.input), ('submit', 'submission.results'))
+
+    def test_work_uses_unique_scratch_and_keeps_preexisting_children(self) -> None:
+        work = self.root / 'work'
+        (work / 'windows').mkdir(parents=True)
+        (work / 'wsl').mkdir()
+        marker = work / 'windows' / 'keep.txt'
+        marker.write_text('keep', encoding='utf-8')
+        self.write_spec(appDir=None)
+        receipt = preflight.run_preflight(self.spec_path, self.root / 'work-receipt.json', work=work)
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertEqual(receipt['error']['input'], 'appDir')
+        self.assertEqual(marker.read_text(encoding='utf-8'), 'keep')
+        self.assertEqual(sorted(path.name for path in work.iterdir()), ['windows', 'wsl'])
+
+    def test_archive_preserves_executable_and_symlink_modes(self) -> None:
+        source = self.root / 'cache'
+        (source / 'lib').mkdir(parents=True)
+        tool = source / 'lib/tool.js'
+        tool.write_bytes(b'#!/usr/bin/env node\n')
+        tool.chmod(0o755)
+        (source / 'bin').mkdir()
+        os.symlink('../lib/tool.js', source / 'bin/tool.js')
+        before = preflight.tree_digest(source, 'offline-deps/test')
+        archive = self.root / 'cache.tar.gz'
+        preflight.archive_tree(source, archive, 'offline-deps/test')
+        self.assertEqual(preflight.archive_tree_digest(archive, 'offline-deps/test'), before)
+        python_out = self.root / 'python-out'
+        preflight.extract_tree_archive(archive, python_out)
+        self.assertEqual(os.readlink(python_out / 'bin/tool.js'), '../lib/tool.js')
+        self.assertEqual(stat.S_IMODE((python_out / 'lib/tool.js').stat().st_mode), 0o755)
+        tar_out = self.root / 'tar-out'
+        tar_out.mkdir()
+        subprocess.run([
+            'bash', '-c',
+            'umask 077; STAND_UMASK=$(umask); umask 022; tar -xzf "$1" -C "$2"; umask "$STAND_UMASK"',
+            '_', str(archive), str(tar_out),
+        ], check=True)
+        self.assertEqual(os.readlink(tar_out / 'bin/tool.js'), '../lib/tool.js')
+        self.assertEqual(stat.S_IMODE((tar_out / 'lib/tool.js').stat().st_mode), 0o755)
+        self.assertTrue(os.access(tar_out / 'bin/tool.js', os.X_OK))
+        tool.chmod(0o644)
+        self.assertNotEqual(preflight.tree_digest(source, 'offline-deps/test'), before)
 
 
 if __name__ == '__main__':

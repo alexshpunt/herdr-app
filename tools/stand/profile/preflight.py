@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -99,7 +100,8 @@ def add_tree_digest(manifest: dict[str, str], label: str, root: Path) -> None:
             if path.is_symlink():
                 entries[relative] = 'symlink:' + os.readlink(path)
             elif path.is_file():
-                entries[relative] = sha256_file(path)
+                mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                entries[relative] = f'{mode:03o}:{sha256_file(path)}'
                 files += 1
             else:
                 raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
@@ -134,7 +136,8 @@ def tree_digest(root: Path, label: str) -> str:
                     raise Refusal('offline-deps', f'{label}/{relative}', 'input symlink leaves the tree')
                 entries[relative] = 'symlink:' + target
             elif path.is_file():
-                entries[relative] = sha256_file(path)
+                mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                entries[relative] = f'{mode:03o}:{sha256_file(path)}'
                 files += 1
             else:
                 raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
@@ -183,7 +186,7 @@ def archive_tree(root: Path, destination: Path, label: str) -> None:
                         archive.addfile(info)
                     else:
                         info.size = path.stat().st_size
-                        info.mode = 0o644
+                        info.mode = stat.S_IMODE(path.stat().st_mode) & 0o777
                         with path.open('rb') as stream:
                             archive.addfile(info, stream)
 
@@ -222,7 +225,8 @@ def archive_tree_digest(source: Path, label: str) -> str:
                     digest = hashlib.sha256()
                     for block in iter(lambda: stream.read(1024 * 1024), b''):
                         digest.update(block)
-                    entries[relative] = digest.hexdigest()
+                    mode = member.mode & 0o777
+                    entries[relative] = f'{mode:03o}:{digest.hexdigest()}'
                     files += 1
                 else:
                     raise Refusal('offline-deps', label, 'frozen dependency archive entry is not a file')
@@ -273,7 +277,7 @@ class Submission:
     owner: str
     task: str | None
     native_check: Path
-    results: Path | None
+    results: Path
 
 
 @dataclass
@@ -388,14 +392,12 @@ def parse_spec(spec_path: Path) -> Spec:
     native_path = Path(native_raw)
     if not native_path.is_absolute():
         native_path = (base / native_path).resolve()
-    results = None
-    if submission_raw.get('results') is not None:
-        result_raw = submission_raw.get('results')
-        if not isinstance(result_raw, str) or not result_raw:
-            raise Refusal('submit', 'submission.results', 'results path must be a non-empty string')
-        results = Path(result_raw)
-        if not results.is_absolute():
-            results = (base / results).resolve()
+    result_raw = submission_raw.get('results')
+    if not isinstance(result_raw, str) or not result_raw:
+        raise Refusal('submit', 'submission.results', 'results path is required')
+    results = Path(result_raw)
+    if not results.is_absolute():
+        results = (base / results).resolve()
     submission = Submission(owner, cast(str | None, task), native_path, results)
     return Spec(spec_path, raw, base, scenario, run_id, plugins_name,
                 plugins_archive, plugins_archive_rel, plugins_pin_path, plugins_pin_rel, pin,
@@ -625,6 +627,7 @@ def loader_environment(work_wsl: Path, win_tmp: Path, win_npm: Path, npm_wsl: Pa
         'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         'HERDR_STAND_OFFLINE_NPM_CACHE': str(npm_wsl),
         'HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS': windows_path(win_npm),
+        'HERDR_STAND_OFFLINE_REQUIRED': '1',
         'HERDR_STAND_VALIDATION_CACHE': str(work_wsl / 'snapshot-cache'),
         'npm_config_offline': 'true', 'npm_config_prefer_offline': 'true',
         'npm_config_update_notifier': 'false', 'npm_config_audit': 'false', 'npm_config_fund': 'false',
@@ -750,32 +753,32 @@ def run_preflight(spec_path: Path, receipt_path: Path, *, work: Path | None = No
     revisions: dict[str, Any] | None = None
     manifest: dict[str, str] | None = None
     payload: list[dict[str, str]] = []
-    created_win: Path | None = None
-    created_wsl: Path | None = None
-    used_env_roots = False
+    created_roots: list[Path] = []
     try:
         if work is not None:
-            win_root = work / 'windows'
-            wsl_root = work / 'wsl'
-            win_root.mkdir(parents=True, exist_ok=True)
-            wsl_root.mkdir(parents=True, exist_ok=True)
-            created_win, created_wsl = win_root, wsl_root
+            work = work.resolve()
+            work.mkdir(parents=True, exist_ok=True, mode=0o700)
+            scratch = Path(tempfile.mkdtemp(prefix='herdr-stand-work-', dir=work))
+            created_roots.append(scratch)
+            win_root = scratch / 'windows'
+            wsl_root = scratch / 'wsl'
+            win_root.mkdir(mode=0o700)
+            wsl_root.mkdir(mode=0o700)
         elif os.environ.get('PI_NATIVE_WINDOWS_TMP') and os.environ.get('PI_NATIVE_WSL_TMP'):
-            used_env_roots = True
             win_root = Path(os.environ['PI_NATIVE_WINDOWS_TMP']) / 'preflight'
             wsl_root = Path(os.environ['PI_NATIVE_WSL_TMP']) / 'preflight'
             if win_root.exists() or wsl_root.exists():
                 raise Refusal('fixture-marker', 'preflight scratch', 'scratch already contains a fixture marker or state')
             win_root.mkdir(parents=True, mode=0o700)
             wsl_root.mkdir(parents=True, mode=0o700)
-            created_win, created_wsl = win_root, wsl_root
+            created_roots = [win_root, wsl_root]
         else:
             base, wsl = local_work_dirs()
-            created_win, created_wsl = base, wsl
             win_root = base / 'preflight'
             wsl_root = wsl / 'preflight'
             win_root.mkdir(parents=True, mode=0o700)
             wsl_root.mkdir(parents=True, mode=0o700)
+            created_roots = [base, wsl]
         source_root = wsl_root / 'source-commit'
         extract_commit(spec.source, spec.app_revision, source_root)
         stand_dir = source_root / 'tools/stand'
@@ -903,15 +906,8 @@ def run_preflight(spec_path: Path, receipt_path: Path, *, work: Path | None = No
         return receipt
     finally:
         if not keep:
-            if used_env_roots:
-                for path in (created_win, created_wsl):
-                    if path is not None:
-                        shutil.rmtree(path, ignore_errors=True)
-            else:
-                if created_win is not None:
-                    shutil.rmtree(created_win.parent if created_win.name == 'preflight' else created_win, ignore_errors=True)
-                if created_wsl is not None:
-                    shutil.rmtree(created_wsl.parent if created_wsl.name == 'preflight' else created_wsl, ignore_errors=True)
+            for root in created_roots:
+                shutil.rmtree(root, ignore_errors=True)
 
 
 def verify_original_inputs(spec: Spec, receipt: dict[str, Any]) -> str | None:

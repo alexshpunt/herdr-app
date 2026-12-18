@@ -68,15 +68,21 @@ def worker_script(spec: preflight.Spec) -> str:
         '"$PI_NATIVE_WSL_TMP/s/snapshot-cache" || exit $?',
         f'cp -- {input_path(spec.plugins_archive_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.tar.gz" || exit $?',
         f'cp -- {input_path(spec.plugins_pin_rel)} "$PI_NATIVE_WINDOWS_TMP/s/plugins/{spec.plugins_name}.archive.json" || exit $?',
+        'STAND_UMASK=$(umask)',
+        'umask 022',
         f'tar -xzf {input_path(preflight.NPM_CACHE_ARCHIVE_REL)} -C "$PI_NATIVE_WINDOWS_TMP/s/npm-cache" || exit $?',
-        'export HERDR_STAND_OFFLINE_NPM_CACHE="$PI_NATIVE_WINDOWS_TMP/s/npm-cache"',
-        'export HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS="$(wslpath -w "$HERDR_STAND_OFFLINE_NPM_CACHE")"',
-        'export HERDR_STAND_VALIDATION_CACHE="$PI_NATIVE_WSL_TMP/s/snapshot-cache"',
-        'export PI_SNAPSHOT_CACHE="$PWD/tools/stand/profile/offline-cache.py"',
     ]
     if spec.offline_snapshot_cache is not None:
         lines.append(f'tar -xzf {input_path(preflight.SNAPSHOT_CACHE_ARCHIVE_REL)} '
                      '-C "$PI_NATIVE_WSL_TMP/s/snapshot-cache" || exit $?')
+    lines += [
+        'umask "$STAND_UMASK"',
+        'export HERDR_STAND_OFFLINE_NPM_CACHE="$PI_NATIVE_WINDOWS_TMP/s/npm-cache"',
+        'export HERDR_STAND_OFFLINE_NPM_CACHE_WINDOWS="$(wslpath -w "$HERDR_STAND_OFFLINE_NPM_CACHE")"',
+        'export HERDR_STAND_OFFLINE_REQUIRED=1',
+        'export HERDR_STAND_VALIDATION_CACHE="$PI_NATIVE_WSL_TMP/s/snapshot-cache"',
+        'export PI_SNAPSHOT_CACHE="$PWD/tools/stand/profile/offline-cache.py"',
+    ]
     if spec.fixture_marker_rel is not None:
         lines.append(f'export HERDR_STAND_FIXTURE_MARKER={input_path(spec.fixture_marker_rel)}')
     lines.append(f'bash tools/stand/stand.sh run {q(spec.run_id)} {q(spec.scenario)} {q(spec.plugins_name)}')
@@ -127,8 +133,7 @@ def verify_worker_command(spec: preflight.Spec, packet: Path, receipt_path: Path
         if preflight.archive_tree_digest(archive, label) != recorded:
             raise preflight.Refusal('verification', archive_rel, 'frozen dependency archive does not match validated bytes')
     args += ['--artifact', f'{receipt_path}:inputs/validation.json']
-    if spec.submission.results is not None:
-        args += ['--results', str(spec.submission.results)]
+    args += ['--results', str(spec.submission.results)]
     hook = 'python3 tools/stand/native-preflight.py --verify --spec inputs/spec.json --receipt inputs/validation.json'
     args += ['--preflight', hook, '--', 'bash', '-c', lines]
     return [str(spec.submission.native_check), *args]
