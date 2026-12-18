@@ -656,7 +656,7 @@ fn headless_recovery_command(
         || !command.iter().all(Value::is_string)
         || command[2] != "recover"
         || command[4] != "headless"
-        || command[5] != ""
+        || !valid_recovery_fallback(&command[5])
         || command[1].as_str().is_none_or(|value| {
             !value.starts_with('/') || !value.ends_with("/src/rpc-pane-runtime.ts")
         })
@@ -1373,11 +1373,20 @@ fn park_impl(
         .map_err(|e| not_reopenable(format!("the Pi runtime could not be verified: {e}")))?;
     let (command, recovery_profile) = if crate::pi_install::is_direct_pi(&command) {
         (command, None)
-    } else {
+    } else if record["labels"]["herdr.rpc.headless"] == "true" {
         let (command, profile) =
             headless_recovery_command(ctx.core, address, &record, session, &runtime)
                 .map_err(not_reopenable)?;
         (command, Some(profile))
+    } else if record["labels"]["herdr.view"] == "gui-v2" {
+        let (command, profile) =
+            visible_recovery_command(ctx.core, address, &record, session, &runtime)
+                .map_err(not_reopenable)?;
+        (command, Some(profile))
+    } else {
+        return Err(not_reopenable(
+            "the recovery record is not a direct Pi or verified pane recovery".into(),
+        ));
     };
     let parsed = parse_command(&command);
     let file = parsed
