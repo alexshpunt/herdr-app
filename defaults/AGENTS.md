@@ -1109,8 +1109,10 @@ The main ones:
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal, view?, flowId?}` (peek over the tab, with keep-as-tab and close;
   use `view: "ask"` with `flowId` for a specific ask form),
-  `terminal.peek.fit {terminal, flowId, height}` (report the ask form's natural
-  height in DIP without the header; stale or invalid reports are ignored),
+  `terminal.peek.fit {terminal, flowId, height, width?}` (report the ask form's natural
+  height in DIP and optionally its natural form-box width at zoom 1, including its
+  padding; the App adds the header and borders, caps at the viewport and 80% height,
+  keeps the old width for a height-only report, and ignores stale or invalid reports),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;

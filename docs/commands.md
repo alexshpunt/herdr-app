@@ -396,13 +396,14 @@ Peek at a running terminal over the tab, with keep-as-tab and close controls. To
 
 ## `terminal.peek.fit`
 
-Report the natural ask-form content height in DIP. The App adds the peek header and overlay borders around it, up to 80% of the window height. Only a report for the currently open terminal and flow changes its height; invalid or stale reports are ignored.
+Report the natural ask-form content height in DIP and optionally its natural form-box width in design DIP at zoom 1 (including the form's padding, excluding the App header and borders). The App adds the peek header and borders, caps the width at the viewport, and caps the height at 80% of the window height. A report without width keeps the old width. Only a report for the currently open terminal and flow changes the size; invalid or stale reports are ignored.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
 | `flowId` | yes |
 | `height` | yes |
+| `width` | no |
 
 ## `terminal.show`
 
