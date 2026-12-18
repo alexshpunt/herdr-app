@@ -93,23 +93,28 @@ export class Orchestrator {
       let saved;
       try { saved = JSON.parse(await readFile(file, 'utf8')); }
       catch { throw new Error(`Request ${input.requestId} is being recorded or has an unreadable receipt; inspect Herdr before retrying`); }
-      if (saved.fingerprint !== fingerprint) throw new Error(`Request ${input.requestId} already records different inputs; inspect its agent rather than reusing its key`);
-      // Older versions saved explicit mailbox admission refusals as unknown.
-      // Only their exact first-attempt messages prove no launch was submitted.
-      const legacyRefusal = value => value?.outcome === 'unknown' && Array.isArray(value.attempts) && value.attempts.length === 0 && !value.terminal && !value.tab && !value.space && [
-        'The Herdr App request mailbox remained busy. This request was not submitted.. Inspect the existing agent before using another requestId.',
-        'The Herdr App request queue is full. This request was not submitted.. Inspect the existing agent before using another requestId.',
-      ].includes(value.detail);
-      if (!legacyRefusal(saved)) return { ...saved, reused: true };
+      const reuse = value => {
+        if (value.fingerprint !== fingerprint) throw new Error(`Request ${input.requestId} already records different inputs; inspect its agent rather than reusing its key`);
+        return { ...value, reused: true };
+      };
+      // Only explicit first-attempt refusals prove that no launch was submitted.
+      const unsent = value => Array.isArray(value.attempts) && value.attempts.length === 0 &&
+        !['terminal', 'tab', 'space', 'pid', 'session', 'retainedPrimary'].some(field => field in value) &&
+        (value.outcome === 'not-sent' || (value.outcome === 'unknown' && [
+          'Core connection is closed; request not sent. Inspect the existing agent before using another requestId.',
+          'The Herdr App request mailbox remained busy. This request was not submitted.. Inspect the existing agent before using another requestId.',
+          'The Herdr App request queue is full. This request was not submitted.. Inspect the existing agent before using another requestId.',
+        ].includes(value.detail)));
+      if (!unsent(saved)) return reuse(saved);
       // Keep this lock file: deleting it could split contenders across inodes.
       // SQLite releases its OS lock after a crash, unlike a stale lock marker.
       const lock = new DatabaseSync(`${file}.legacy-lock.sqlite`);
       let held = false;
       try {
         try { lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE'); held = true; }
-        catch { return { ...saved, reused: true }; }
+        catch { return reuse(saved); }
         const current = JSON.parse(await readFile(file, 'utf8'));
-        if (current.fingerprint !== fingerprint || !legacyRefusal(current)) return { ...current, reused: true };
+        if (current.fingerprint !== saved.fingerprint || !unsent(current)) return reuse(current);
         await unlink(file);
         const handle = await open(file, 'wx', 0o600);
         try { await handle.writeFile(JSON.stringify(receipt)); } finally { await handle.close(); }
