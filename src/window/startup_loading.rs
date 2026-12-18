@@ -156,6 +156,14 @@ fn cold_tui_settled(
     })
 }
 impl AppWindow {
+    pub(super) fn startup_refused(&mut self, pane: &str, id: &str) {
+        if self.startup_loading.get(pane).is_some_and(|state| {
+            !state.reserved() && !state.saw_start && state.attempt.as_deref() == Some(id)
+        }) {
+            self.startup_loading.remove(pane);
+        }
+    }
+
     pub(super) fn startup_blocks_completion(&self, pane: &str, id: &str) -> bool {
         self.startup_loading
             .get(pane)
@@ -205,17 +213,24 @@ impl AppWindow {
             .iter()
             .filter(|(_, state)| state.visible())
             .map(|(pane, _)| pane.clone())
+            .chain(self.fresh_pi_loading.keys().cloned())
             .collect()
     }
 
     pub(super) fn startup_visible(&self, pane: &str) -> bool {
-        self.startup_loading.get(pane).is_some_and(Loading::visible)
+        self.fresh_pi_loading.contains_key(pane)
+            || self.startup_loading.get(pane).is_some_and(Loading::visible)
     }
     pub(super) fn startup_focus(&self, pane: &str) -> Option<FocusHandle> {
-        self.startup_loading
+        self.fresh_pi_loading
             .get(pane)
-            .filter(|s| s.visible())
             .map(|s| s.focus.clone())
+            .or_else(|| {
+                self.startup_loading
+                    .get(pane)
+                    .filter(|s| s.visible())
+                    .map(|s| s.focus.clone())
+            })
     }
 
     pub(super) fn startup_address_reserved(&self, address: &str) -> bool {

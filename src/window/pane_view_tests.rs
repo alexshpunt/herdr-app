@@ -1,4 +1,156 @@
 #[test]
+fn fresh_pi_wait_can_be_cancelled_without_changing_another_pane() {
+    in_own_process("fresh_pi_wait_cancel");
+}
+
+#[gpui::test]
+fn fresh_pi_wait_cancel(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("fresh_pi_wait_cancel") { return; }
+    let (view, cx) = open_window(cx, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        let mut tab = super::Tab::new("tab", "", "pane", "t1");
+        tab.root.split("pane", super::Axis::Row, crate::model::pane("other", "t2"), "split".into());
+        this.model.add_space("local", "local", "/", tab);
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17,"labels":{}}));
+        this.live.insert("t2".into(), json!({"address":"t2", "state":"live", "pid":18,"labels":{}}));
+        this.sync(window, cx);
+        this.begin_fresh_pi_loading("t1", window, cx);
+        assert!(this.startup_visible("pane"));
+        assert!(!this.startup_visible("other"));
+        this.cancel_fresh_pi_loading("pane", window, cx);
+        assert!(!this.startup_visible("pane"));
+        assert_eq!(this.pane_view_mode("pane"), "tui");
+        assert_eq!(this.pane_view_mode("other"), "tui");
+    });
+}
+
+#[test]
+fn fresh_pi_wait_does_not_follow_a_replaced_root() {
+    in_own_process("fresh_pi_wait_replaced_root");
+}
+
+#[gpui::test]
+fn fresh_pi_wait_replaced_root(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("fresh_pi_wait_replaced_root") { return; }
+    let (view, cx) = open_window(cx, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17,"labels":{}}));
+        this.sync(window, cx);
+        this.begin_fresh_pi_loading("t1", window, cx);
+        assert!(this.startup_visible("pane"));
+        this.live.get_mut("t1").unwrap()["pid"] = json!(18);
+        this.sync_fresh_pi_loading(window, cx);
+        assert!(!this.startup_visible("pane"));
+        assert!(this.pending_pane_view("pane").is_none());
+    });
+}
+#[test]
+fn fresh_pi_wait_does_not_dispatch_after_focus_moves() {
+    in_own_process("fresh_pi_focus_moves");
+}
+
+#[gpui::test]
+fn fresh_pi_focus_moves(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("fresh_pi_focus_moves") { return; }
+    let (view, cx) = open_window(cx, "unused", "export default () => null;",
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17,"labels":{}}));
+        this.sync(window, cx);
+        this.begin_fresh_pi_loading("t1", window, cx);
+        assert!(this.startup_visible("pane"));
+        let other_focus = cx.focus_handle();
+        other_focus.focus(window, cx);
+        this.sync_fresh_pi_loading(window, cx);
+        assert!(!this.startup_visible("pane"));
+        assert!(this.pending_pane_view("pane").is_none());
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    view.update(cx, |this, _| {
+        assert!(!this.startup_visible("pane"));
+        assert!(this.pending_pane_view("pane").is_none());
+    });
+}
+
+#[test]
+fn fresh_pi_dispatches_once_and_does_not_retry_an_unknown_handoff() {
+    in_own_process("fresh_pi_unknown_handoff");
+}
+
+#[gpui::test]
+fn fresh_pi_unknown_handoff(cx: &mut gpui::TestAppContext) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    if !running_alone("fresh_pi_unknown_handoff") { return; }
+    let (sent, received) = std::sync::mpsc::channel();
+    let core = crate::hc::test_rpc(move |request| match request["method"].as_str() {
+        Some("machine.exec") if request["params"]["argv"][1] == "--input-type=commonjs" => {
+            let receipt = json!({"state":"ready", "path":"/fixture/extension", "revision":"a".repeat(64),
+                "request":"/fixture/current/request.mjs"});
+            Ok(json!({"code":0, "stdout":STANDARD.encode(format!("herdr-pi-install:{receipt}\n"))}))
+        }
+        Some("machine.exec") => {
+            sent.send(request["params"].clone()).unwrap();
+            Ok(json!({"code":0, "stdout":STANDARD.encode(json!({"outcome":"unknown"}).to_string())}))
+        }
+        _ => Ok(json!({})),
+    });
+    crate::pi_install::ensure(&core, None).unwrap();
+    let probe = r#"import { View, div } from 'gpui-kit';
+import { props, run } from 'herdr';
+export default class Probe extends View {
+  init(_, cx) { if (props().rpcProbe) cx.spawn(async () => { run('pane.view_result', {outcome:'ready', connected:true}); }); }
+  render() { return div().size_full(); }
+}
+"#;
+    let (view, cx) = open_window_on(cx, core, "stereo-view", probe,
+        json!({"id":"context", "type":"block", "content":{"tab":"active"}}));
+    let manifest = crate::mods::app_dir().join("mods/stereo-view/mod.json");
+    std::fs::write(&manifest, r#"{"place":"none","rpc_return_result":true,"rpc_return_result_version":2,"rpc_probe":1}"#).unwrap();
+    let pi = json!({"version":1, "pid":17, "session":"chat", "inspect":1, "rpcCapable":1, "rpcSaved":false,
+        "node":"node", "request":"request.mjs", "hc":"hc", "socket":"/test/socket", "token":"test-token"});
+    view.update_in(cx, |this, window, cx| {
+        this.sync_folders(window, cx);
+        this.model = crate::model::Model::default();
+        this.model.add_space("local", "local", "/", super::Tab::new("tab", "", "pane", "t1"));
+        this.live.insert("t1".into(), json!({"address":"t1", "state":"live", "pid":17, "keep":true,
+            "status":"idle", "labels":{"herdr.pi":pi.to_string(), "herdr.stereo.switch":json!({"pid":17,"contract":1}).to_string(), "herdr.view":"tui"}}));
+        this.sync(window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| {
+        assert!(this.rpc_probe_ready(cx));
+        this.begin_fresh_pi_loading("t1", window, cx);
+        assert!(this.startup_visible("pane"));
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let request = received.try_recv().expect("fresh Pi dispatches the existing handoff");
+    assert_eq!(request["argv"][2], "t1");
+    let wire = STANDARD.decode(request["input"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&wire).unwrap(), json!({"action":"pane-rpc", "resultVersion":3}));
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    assert!(received.try_recv().is_err(), "unknown handoff must never be retried automatically");
+    view.update(cx, |this, _| {
+        assert!(!this.fresh_pi_loading.contains_key("pane"), "the default intent is consumed");
+        assert!(this.startup_visible("pane"), "an unknown handoff keeps the startup safety surface");
+    });
+}
+
+#[test]
 fn startup_reservation_holds_the_original_gui_caller_until_same_tui() {
     in_own_process("startup_reservation_blocks_gui_commit");
 }
