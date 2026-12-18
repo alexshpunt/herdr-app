@@ -5421,9 +5421,13 @@ impl AppWindow {
                     _ => return self.fail("view ask requires a non-empty flowId, and flowId requires view ask"),
                 };
                 let Some(record) = self.live.get(&request.terminal) else {
+                    if flow.is_some() {
+                        self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
+                    }
                     return self.fail(format!("no running terminal {:?}", request.terminal));
                 };
                 if flow.is_some() && (crate::agents::rpc_pane(record).is_none() || self.view_mod("stereo-view").is_none()) {
+                    self.error_notice("Question unavailable", "The agent's GUI connection is no longer available.", window, cx);
                     return self.fail("ask peek requires an available GUI v2 route and Stereo View");
                 }
                 if let Some(flow_id) = flow.as_deref() {
@@ -5440,7 +5444,7 @@ impl AppWindow {
             }
             "terminal.peek.fit" => {
                 if let Ok(request) = serde_json::from_value::<PeekFitRequest>(a.clone()) {
-                    self.fit_ask_peek(request, cx);
+                    self.fit_ask_peek(request, window, cx);
                 }
             }
             "pane.view" => return self.switch_pane_view(a, person, None, window, cx),
@@ -6276,7 +6280,15 @@ impl AppWindow {
             return if state.open { state.last_width.map(|width| width.min(cap)) } else { None };
         }
         // Pending (including an uncovered ordinary TUI): never a guessed width.
+        // An open targeted Ask still waiting for its own measurement keeps its
+        // natural fit; a measured sibling must not suppress a larger target.
         if state.open {
+            if let WaitingTarget::Ask { terminal, flow } = &state.target
+                && !matches!(state.flows.get(&(terminal.clone(), flow.clone())).map(|flow| &flow.status),
+                    Some(WaitingMeasure::Measured(_)) | Some(WaitingMeasure::Unavailable))
+            {
+                return None;
+            }
             if let Some(known) = max_known {
                 return Some(known.min(cap));
             }
@@ -6340,8 +6352,9 @@ impl AppWindow {
     fn start_waiting_ask(&mut self, terminal: &str, flow: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) else { return false; };
         if deck.items.is_empty() {
-            // Authoritative empty deck: close any open waiting peek without painting one.
+            // A targeted stale row has no waiting form anymore; close and explain.
             self.close_overlay(TERMINAL_PEEK, window, cx);
+            self.error_notice("Question unavailable", "This question is no longer waiting for an answer.", window, cx);
             return true;
         }
         let matching = deck.items.iter().any(|item| matches!(item,
@@ -6373,6 +6386,7 @@ impl AppWindow {
         if self.waiting_peek.is_none() { return; }
         let mut cancel_keys: Vec<String> = Vec::new();
         let mut lost_ask = false;
+        let mut target_gone = false;
         if let Some(deck) = parse_waiting_deck(mods::shared(WAITING_FORMS_KEY)) {
             if deck.items.is_empty() {
                 self.close_overlay(TERMINAL_PEEK, window, cx);
@@ -6393,6 +6407,12 @@ impl AppWindow {
                     state.flows.entry(question.clone()).or_insert_with(WaitingFlow::pending);
                 }
             }
+            target_gone = match &state.target {
+                WaitingTarget::Ask { terminal, flow } => !deck.items.iter().any(|item| matches!(item,
+                    WaitingDeckItem::Ask { terminal: item_terminal, flow: item_flow }
+                        if item_terminal == terminal && item_flow == flow)),
+                WaitingTarget::Review(_) => false,
+            };
         }
         let (questions, target_ask) = {
             let state = self.waiting_peek.as_ref().unwrap();
@@ -6423,6 +6443,12 @@ impl AppWindow {
         }
         if !cancel_keys.is_empty() {
             self.send_waiting_cancels(&cancel_keys);
+        }
+        if target_gone {
+            // The deck no longer has this question (normally answered): close
+            // without claiming the agent's GUI connection was lost.
+            self.close_overlay(TERMINAL_PEEK, window, cx);
+            return;
         }
         if lost_ask {
             self.close_overlay(TERMINAL_PEEK, window, cx);
@@ -6485,8 +6511,18 @@ impl AppWindow {
             } else if changed {
                 cx.notify();
             }
-        } else if self.waiting_peek.as_ref().is_some_and(|state| state.open) {
-            cx.notify();
+        } else {
+            // An explicitly opened Question renders while the deck width is still
+            // unresolved; its own Ask fit supplies natural sizing until then.
+            let open_ask = self.waiting_peek.as_ref().is_some_and(|state| {
+                !state.open && matches!(state.target, WaitingTarget::Ask { .. })
+            });
+            if open_ask {
+                if let Some(state) = self.waiting_peek.as_mut() { state.open = true; }
+                self.open_waiting_overlay(window, cx);
+            } else if self.waiting_peek.as_ref().is_some_and(|state| state.open) {
+                cx.notify();
+            }
         }
     }
 
@@ -6535,10 +6571,12 @@ impl AppWindow {
         self.update_waiting_peek(window, cx);
     }
 
-    fn fit_ask_peek(&mut self, request: PeekFitRequest, cx: &mut Context<Self>) {
+    fn fit_ask_peek(&mut self, request: PeekFitRequest, window: &Window, cx: &mut Context<Self>) {
+        // A targeted Question opens before the deck width settles; its own Ask fit
+        // measures it naturally until passive measurements lock a shared width.
         let shared_waiting = self.waiting_peek.as_ref().is_some_and(|state| {
             state.open && matches!(state.target, WaitingTarget::Ask { .. })
-        });
+        }) && self.waiting_peek_outer_px(window).is_some();
         let reported_width = if shared_waiting { None } else { request.width };
         if !request.height.is_finite() || request.height < 0.0
             || reported_width.is_some_and(|width| !width.is_finite() || width <= 0.0)
@@ -8904,6 +8942,8 @@ impl AppWindow {
             if waiting_overlay {
                 if let Some(width) = self.waiting_peek_outer_px(window) {
                     w = width;
+                } else if let Some(width) = self.reported_ask_width(o) {
+                    w = AskPeekWidth::new(window).outer(width, window);
                 }
             } else if let Some(width) = self.reported_ask_width(o) {
                 w = AskPeekWidth::new(window).outer(width, window);
