@@ -825,7 +825,11 @@ def run_preflight(spec_path: Path, receipt_path: Path, *, work: Path | None = No
             raise Refusal('fixture', 'fixture input', sanitize(detail))
         _, after_manifest = validate_revisions_and_inputs(spec, stand_dir=stand_dir, source_root=source_root)
         if after_manifest != manifest:
-            raise Refusal('stale-input', 'stand inputs', 'an input changed while validation was running')
+            changed_labels = sorted(
+                key for key in set(manifest) | set(after_manifest)
+                if manifest.get(key) != after_manifest.get(key))
+            detail = ','.join(changed_labels[:3]) or 'stand inputs'
+            raise Refusal('stale-input', detail, 'an input changed while validation was running')
         receipt = {
             'version': 1, 'status': 'passed',
             'scenario': spec.scenario, 'runId': spec.run_id,
