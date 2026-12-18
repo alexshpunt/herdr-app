@@ -110,6 +110,13 @@ def add_tree_digest(manifest: dict[str, str], label: str, root: Path) -> None:
     manifest[label] = hashlib.sha256(canonical_json(entries).encode('ascii')).hexdigest()
 
 
+def safe_symlink_target(relative: str, target: str) -> bool:
+    if not target or target.startswith('/') or '\\' in target:
+        return False
+    resolved = os.path.normpath(os.path.join(Path(relative).parent.as_posix(), target))
+    return resolved != '..' and not resolved.startswith('../') and not resolved.startswith('/')
+
+
 def tree_digest(root: Path, label: str) -> str:
     if not root.is_dir():
         raise Refusal('offline-deps', label, 'offline dependency input is missing')
@@ -121,10 +128,16 @@ def tree_digest(root: Path, label: str) -> str:
         for name in names:
             path = Path(folder) / name
             relative = path.relative_to(root).as_posix()
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink():
+                target = os.readlink(path)
+                if not safe_symlink_target(relative, target):
+                    raise Refusal('offline-deps', f'{label}/{relative}', 'input symlink leaves the tree')
+                entries[relative] = 'symlink:' + target
+            elif path.is_file():
+                entries[relative] = sha256_file(path)
+                files += 1
+            else:
                 raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
-            entries[relative] = sha256_file(path)
-            files += 1
             if len(entries) > 200000:
                 raise Refusal('offline-deps', label, 'offline dependency input has too many files')
     if files == 0:
@@ -133,7 +146,7 @@ def tree_digest(root: Path, label: str) -> str:
 
 
 def archive_tree(root: Path, destination: Path, label: str) -> None:
-    """Write a deterministic gzip tar of a regular-file tree for sealed transfer."""
+    """Write a deterministic gzip tar of a file/symlink tree for sealed transfer."""
     if not root.is_dir():
         raise Refusal('offline-deps', label, 'offline dependency input is missing')
     if destination.exists():
@@ -146,7 +159,11 @@ def archive_tree(root: Path, destination: Path, label: str) -> None:
         for name in names:
             path = Path(folder) / name
             relative = path.relative_to(root).as_posix()
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink():
+                target = os.readlink(path)
+                if not safe_symlink_target(relative, target):
+                    raise Refusal('offline-deps', f'{label}/{relative}', 'input symlink leaves the tree')
+            elif not path.is_file():
                 raise Refusal('offline-deps', f'{label}/{relative}', 'input is not a regular file')
             files.append((relative, path))
     if not files:
@@ -156,13 +173,19 @@ def archive_tree(root: Path, destination: Path, label: str) -> None:
             with tarfile.open(fileobj=compressed, mode='w') as archive:
                 for relative, path in files:
                     info = tarfile.TarInfo(relative)
-                    info.size = path.stat().st_size
-                    info.mode = 0o644
                     info.uid = info.gid = 0
                     info.uname = info.gname = ''
                     info.mtime = 0
-                    with path.open('rb') as stream:
-                        archive.addfile(info, stream)
+                    if path.is_symlink():
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = os.readlink(path)
+                        info.mode = 0o777
+                        archive.addfile(info)
+                    else:
+                        info.size = path.stat().st_size
+                        info.mode = 0o644
+                        with path.open('rb') as stream:
+                            archive.addfile(info, stream)
 
 
 def extract_tree_archive(source: Path, destination: Path) -> None:
