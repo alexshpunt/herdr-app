@@ -11,6 +11,10 @@ import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.j
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 import { FontsPage } from "./fonts-page.js";
+import { palette, ui } from "./ui.js";
+import { herdPage } from "./pages/herd.js";
+import { alertsPage } from "./pages/alerts.js";
+import { updatesPage } from "./pages/updates.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -151,9 +155,20 @@ export default class Settings extends View {
     ]));
     this.wslDistros = [];
     this.wslListError = null;
+    this.stack = [];
+    this.rootScroll = ScrollHandle.new();
+    this.detailScroll = ScrollHandle.new();
+    this.asked = null;
+    this.updateCheck = null;
+    this.herd = null;
+    this.herdBusy = false;
+    this.herdErrors = {};
+    this.herdConfirm = null;
+    this.copied = null;
     this.handle = cx.focus_handle();
     this.sectionHandle = cx.focus_handle();
     this.fontsPage = new FontsPage(this, cx);
+    this.initHerd();
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
     this.listenToHost(cx);
@@ -283,6 +298,17 @@ export default class Settings extends View {
 
   hostCommand(command, cx) {
     if (command === "settings.close") return this.close(cx);
+    if (command === "focus") {
+      this.handle.focus();
+      return;
+    }
+    if (command.startsWith("section:")) {
+      const section = command.slice("section:".length);
+      const valid = SECTIONS.some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
+        (isAccountSection(section) && hasAccountPages());
+      this.showSection(valid ? section : "look", cx);
+      return;
+    }
     if (!command.startsWith("settings.section:")) return;
     let section;
     try { section = JSON.parse(command.slice("settings.section:".length)); }
@@ -1543,7 +1569,8 @@ export default class Settings extends View {
   }
 
   render(cx) {
-    const t = theme();
+    const colors = theme();
+    const t = colors?.background ? { ...colors, ...palette(colors) } : colors;
     if (this.fontsPage.open) return this.fontsPage.render(t);
     const fontsToast = this.section === "look" ? this.fontsPage.lookToast(t) : null;
     const u = updates();
@@ -1647,3 +1674,69 @@ export default class Settings extends View {
       .child(title).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
   }
 }
+
+// Fork settings pages and upstream design helpers share one Settings controller.
+// Copy only ui helpers the fork controller does not define; keep its own scaled
+// row/card/button/stepper controls so the Fonts editor and number fields work.
+Object.assign(Settings.prototype, {
+  notice: ui.notice,
+  confirmStrip: ui.confirmStrip,
+  pill: ui.pill,
+  iconBox: ui.iconBox,
+  primaryButton: ui.primaryButton,
+  segmented: ui.segmented,
+}, herdPage, alertsPage, updatesPage);
+
+Object.assign(Settings.prototype, {
+  selectSection(section, cx) {
+    this.showSection(section, cx);
+  },
+  pushDevice(member, cx) {
+    this.cancelHerdEdit();
+    this.stack.push({ key: member.key, name: member.name });
+    this.detailScroll?.release();
+    this.detailScroll = ScrollHandle.new();
+    this.handle.focus();
+    cx.notify();
+  },
+  popPage(cx) {
+    this.stack.pop();
+    this.cancelHerdEdit();
+    this.handle.focus();
+    cx.notify();
+  },
+  dismiss(cx) {
+    if (this.picking) this.picking = null;
+    else if (!this.cancelHerdEdit()) {
+      if (this.stack.length) this.popPage(cx);
+      else this.closeWindow();
+      return;
+    }
+    this.handle.focus();
+    cx.notify();
+  },
+  closeWindow() {
+    this.close();
+  },
+  selectWsl(value, cx) {
+    const now = this.person.wsl ?? null;
+    this.picking = null;
+    this.handle.focus();
+    if (now === value) {
+      cx.notify();
+      return;
+    }
+    this.change((p) => {
+      if (Boolean(p.wsl) !== Boolean(value)) {
+        const core = p.core;
+        const windowsCore = typeof core === "string" && (/^[A-Za-z]:[\\/]/.test(core) || core.startsWith("\\\\"));
+        const unixCore = typeof core === "string" && core.startsWith("/");
+        // Switching a Windows setup into WSL (or back) must not keep a core
+        // path that belongs to the other system. Leave other saved paths be.
+        if ((value === null && unixCore) || (value !== null && windowsCore)) delete p.core;
+      }
+      if (value === null) delete p.wsl;
+      else p.wsl = value;
+    }, cx, "wsl");
+  },
+});
