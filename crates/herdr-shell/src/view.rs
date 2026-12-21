@@ -338,13 +338,7 @@ impl Render for ScriptView {
         if self.is_dirty() {
             self.rebuild(window, cx);
         }
-        // The root delegates its spinners to ShellRoot, including after a failure.
-        let may_host = matches!(self.ownership, ViewOwnership::Root);
-        let (built, again) = crate::materialize::build_view(cx.entity_id(), may_host, || self.draw(window, cx));
-        if again {
-            crate::materialize::wake_view_now(window, cx);
-        }
-        built
+        self.draw(window, cx)
     }
 }
 

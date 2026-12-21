@@ -11,13 +11,15 @@ import { PI_SECTION, PiExtensionsSettings, isPiSection } from "./pi-extensions.j
 import { ModSettings, isModSection } from "./mod-settings.js";
 import { AccountSettings, isAccountSection, hasAccountPages } from "./account.js";
 import { FontsPage } from "./fonts-page.js";
+import { MONO, palette } from "./ui.js";
+import { herdPage, herdEnabled } from "./pages/herd.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
-const SECTIONS = [
+const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
-  { id: "machines", title: "Machines", icon: "server" },
+  { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "integrations", title: "Integrations", icon: "integrations" },
   { id: "workflow", title: "Workflow", icon: "layers" },
   { id: "alerts", title: "Alerts", icon: "bell" },
@@ -110,7 +112,12 @@ function settingsEdits(before, after, path = [], edits = []) {
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = SECTIONS.some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) || (isAccountSection(asked) && hasAccountPages()) ? asked : "look";
+    this.section = sections().some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) || (isAccountSection(asked) && hasAccountPages()) ? asked : "look";
+    this.stack = [];
+    this.herdConfirm = null;
+    this.herdBusy = false;
+    this.herdErrors = {};
+    this._cx = cx;
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -135,6 +142,7 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    herdPage.initHerd.call(this);
     this.sleep = Object.create(null); // machine name (empty for local) -> loading, value, or error
     this.sleepNumbers = new Map();
     this.numberEdit = null;
@@ -153,6 +161,8 @@ export default class Settings extends View {
     this.wslListError = null;
     this.handle = cx.focus_handle();
     this.sectionHandle = cx.focus_handle();
+    this.rootScroll = ScrollHandle.new();
+    this.detailScroll = ScrollHandle.new();
     this.fontsPage = new FontsPage(this, cx);
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
@@ -224,21 +234,27 @@ export default class Settings extends View {
   async load() {
     const raw = await readTextFile(this.file());
     let person = null;
+    let broken = false;
     try {
       const parsed = JSON.parse(raw || "{}");
       if (isSettingsObject(parsed)) person = parsed;
-    } catch {}
+      else broken = true;
+    } catch { broken = true; }
     this.person = person ?? {};
+    this.broken = broken;
+    this.readError = null;
     return { raw, person };
   }
 
   // Changes settings.json the way an agent would: read, change, write back
   // only if nobody changed it meanwhile (else read again and redo). Says so
   // when it couldn't.
-  change(edit, cx) {
+  change(edit, cx, control) {
+    if (control) delete (this.settingsErrors ??= {})[control];
     cx.spawn(async (cx) => {
       const failed = await this.save(edit);
-      if (failed) notify({ ...failed, level: "error" });
+      if (failed && control) this.settingsErrors[control] = [failed.title, failed.body].filter(Boolean).join(". ");
+      else if (failed) notify({ ...failed, level: "error" });
       cx.notify();
     });
   }
@@ -266,6 +282,8 @@ export default class Settings extends View {
       try {
         if (text !== null) await writeTextFile(this.file(), text, raw);
         this.person = next;
+        this.broken = false;
+        this.readError = null;
         return null;
       } catch (e) {
         error = e;
@@ -283,12 +301,18 @@ export default class Settings extends View {
 
   hostCommand(command, cx) {
     if (command === "settings.close") return this.close(cx);
+    if (command === "focus") return this.focus?.(cx);
+    if (command.startsWith("section:")) {
+      const section = command.slice("section:".length);
+      if (this.section !== section) this.showSection(section, cx);
+      return;
+    }
     if (!command.startsWith("settings.section:")) return;
     let section;
     try { section = JSON.parse(command.slice("settings.section:".length)); }
     catch { return; }
     if (typeof section !== "string") return;
-    const valid = SECTIONS.some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
+    const valid = sections().some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
       (isAccountSection(section) && hasAccountPages());
     this.showSection(valid ? section : "look", cx);
   }
@@ -298,8 +322,53 @@ export default class Settings extends View {
       for (const source of this.providers ?? []) source.close();
       closeOverlay(props().overlay);
     };
-    if (this.section === "workflow" && cx) return this.workflow.requestLeave(close, cx);
+    if (this.section === "workflow" && cx && this.workflow) return this.workflow.requestLeave(close, cx);
     close();
+  }
+
+  closeWindow() {
+    closeOverlay(props()?.overlay);
+  }
+
+  reload(cx) {
+    cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+  }
+
+  focus(cx) {
+    this.handle?.focus();
+    this.reload?.(cx);
+  }
+
+  pushDevice(member, cx) {
+    this.cancelHerdEdit?.();
+    this.stack ??= [];
+    this.stack.push({ key: member.key, name: member.name });
+    this.detailScroll?.release?.();
+    this.detailScroll = ScrollHandle.new();
+    this.handle?.focus();
+    cx.notify();
+  }
+
+  popPage(cx) {
+    this.stack?.pop();
+    this.cancelHerdEdit?.();
+    this.handle?.focus();
+    cx.notify();
+  }
+
+  dismiss(cx) {
+    if (this.numberEdit) {
+      this.cancelNumber(cx);
+      return;
+    }
+    if (this.picking) this.picking = null;
+    else if (!this.cancelHerdEdit?.()) {
+      if (this.stack?.length) this.popPage(cx);
+      else this.closeWindow();
+      return;
+    }
+    this.handle?.focus();
+    cx.notify();
   }
 
   // Pieces ---------------------------------------------------------------
@@ -337,17 +406,20 @@ export default class Settings extends View {
       .child(i ? row.border_t(1).border_color(t.border) : row));
   }
 
-  group(t, title, rows, caption) {
+  group(t, title, rows, caption, hint) {
     return v_flex().w_full()
-      .child(this.heading(t, title))
+      .child(this.heading(t, title, hint))
       .child(this.card(t, rows))
       .when(Boolean(caption), (el) => el.child(this.caption(t, caption)));
   }
 
   // One setting: what it is on the left, the control on the right.
   row(t, title, about, control, numberEditor) {
-    const rejection = numberEditor?.rejected;
-    const detail = rejection ?? about;
+    const errorKey = typeof numberEditor === "string" ? numberEditor : undefined;
+    const editor = errorKey ? undefined : numberEditor;
+    const rejection = editor?.rejected;
+    const error = errorKey ? this.settingsErrors?.[errorKey] : null;
+    const detail = error ?? rejection ?? about;
     return h_flex()
       .w_full()
       .min_h(uiSize(52))
@@ -365,23 +437,28 @@ export default class Settings extends View {
           .child(div().text_size(uiText.body).text_color(t.foreground).child(title))
           .when(Boolean(detail), (el) => el.child(div()
             .text_size(typography("settings.help").sizeDip).line_height(typography("settings.help").lineHeight)
-            .text_color(rejection ? t.blocked : t.muted).child(detail))),
+            .text_color(rejection || error ? t.blocked : t.muted).child(detail))),
       )
       .child(div().flex_none().max_w_full().child(control));
   }
 
-  button(t, id, label, onClick) {
+  button(t, id, label, onClick, kind = "secondary") {
+    const primary = kind === "primary";
+    const danger = kind === "danger";
+    const confirm = kind === "confirm";
     return div()
       .id(id)
       .px(uiSize(12))
       .py(uiSize(5))
       .rounded(uiSize(7))
       .border_1()
-      .border_color(t.border)
-      .bg(t.raised)
+      .border_color(primary || confirm ? t.accent : t.border)
+      .bg(primary ? t.accent : confirm ? (t.solid ?? t.accent) : t.raised)
       .text_size(uiText.body)
-      .text_color(onClick ? t.foreground : t.dim)
-      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+      .text_color(primary ? (t.accent_foreground ?? t.foreground) : confirm ? (t.solid_foreground ?? "#ffffff") : danger ? t.blocked : t.foreground)
+      .when(primary || confirm, (el) => el.font_weight(typography("weights").label))
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => primary || confirm ? s.opacity(0.9) : s.bg(t.hover)).on_click(onClick))
+      .when(!onClick, (el) => el.opacity(0.6))
       .child(label);
   }
 
@@ -527,12 +604,54 @@ export default class Settings extends View {
       .h(uiSize(20))
       .rounded(uiSize(10))
       .p(uiSize(2))
-      .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
-      .on_click(onClick)
+      .when(Boolean(onClick), (el) => el.cursor_pointer().on_click(onClick))
+      .when(!onClick, (el) => el.opacity(0.55))
       .child(div().w(uiSize(16)).h(uiSize(16)).rounded(uiSize(8)).bg(on ? t.accent_foreground : t.muted));
+  }
+
+  notice(t, message) {
+    return div().text_size(uiText.secondary).text_color(t.danger ?? t.blocked).child(message);
+  }
+
+  confirmStrip(t, id, message, cancel, confirm) {
+    return h_flex().id(id).w_full().gap(uiSize(12)).justify_between().items_center().flex_wrap()
+      .child(message ? div().flex_grow(1).flex_basis(185).min_w(0)
+        .text_size(uiText.secondary).line_height(typography("settings.help").lineHeight).text_color(t.muted).child(message) : div().flex_grow(1))
+      .child(h_flex().flex_none().gap(uiSize(8)).items_center()
+        .child(this.button(t, id + "-cancel", "Cancel", cancel))
+        .child(this.button(t, id + "-confirm", "Confirm", confirm, "confirm")));
+  }
+
+  pill(t, label, tone = "muted") {
+    const color = tone === "accent" ? t.accent : tone === "warn" ? t.working : t.muted;
+    const bg = tone === "warn" ? t.working + "1a" : tone === "accent" ? t.accent + "1a" : (t.control ?? t.hover);
+    return div().flex_none().px(uiSize(6)).py(uiSize(1)).rounded(uiSize(4)).bg(bg)
+      .text_size(uiText.caption).font_weight(typography("weights").medium).text_color(color).child(label);
+  }
+
+  iconBox(t, name) {
+    const dir = name === "smartphone" ? "frame/settings/" : "mods/workspace-chrome/";
+    return div().size(uiSize(20)).flex_none().flex().items_center().justify_center()
+      .child(svg(dir + name + ".svg").size(uiSize(15)).text_color(t.dim));
+  }
+
+  segmented(t, id, options, current, select) {
+    return h_flex().p(uiSize(2)).gap(uiSize(2)).rounded(uiSize(8)).border_1().border_color(t.subtleBorder ?? t.border).bg(t.rail ?? t.raised)
+      .children(options.map(([value, label]) => {
+        const selected = current === value;
+        return div().id(`${id}-${label}`).px(uiSize(10)).h(uiSize(24)).flex().items_center().rounded(uiSize(6))
+          .text_size(uiText.body).font_weight(typography("weights").medium).text_color(selected ? t.foreground : t.muted).cursor_pointer()
+          .when(selected, (el) => el.bg(t.control ?? t.hover).border_1().border_color(t.border))
+          .hover((s) => s.bg(t.controlHover ?? t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => select(value, cx)).child(label);
+      }));
+  }
+
+  primaryButton(t, id, label, onClick) {
+    return this.button(t, id, label, onClick, "primary");
   }
 
   // Look -----------------------------------------------------------------
@@ -650,7 +769,7 @@ export default class Settings extends View {
       ensureMap(previous, `layouts.${name}`);
       const saved = previous && Object.hasOwn(previous, key) ? previous[key] : undefined;
       p.layouts = { ...layouts, [name]: { ...previous, [key]: edit(saved) } };
-    }, cx);
+    }, cx, `layout:${name}:${key}`);
 
     return v_flex()
       .w_full()
@@ -668,11 +787,11 @@ export default class Settings extends View {
         const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
         if (isSwitch && !availability) {
           const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx));
-          return this.row(t, option.label, description, control);
+          return this.row(t, option.label, description, control, `layout:${name}:${key}`);
         }
         const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
         const control = this.layoutOptionPicker(t, id, choices, availability ? availability.active : value, choose, blocked);
-        return this.row(t, option.label, description, control);
+        return this.row(t, option.label, description, control, `layout:${name}:${key}`);
       })));
   }
 
@@ -1312,75 +1431,125 @@ export default class Settings extends View {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
-    return this.group(t, "Sounds", [
-      this.row(
+    return v_flex().w_full().gap(uiSize(26))
+      .child(this.group(t, "Sounds", [
+        this.row(
           t,
           "Play sounds",
           "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
-          this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
-      ),
-      this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-      this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
+          this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx, "sounds")),
+          "sounds",
+        ),
+        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
+        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
+      ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."))
+      .child(this.group(t, "Notifications", [
+        this.row(
+          t,
+          "Show notifications",
+          "Choose where Herdr shows app and agent alerts.",
+          this.segmented(t, "st-notifications", [
+            ["in_app", "In-app"], ["system", "System"],
+          ], this.person.notifications ?? "in_app", (value, cx) => this.change((p) => {
+            if (value === "in_app") delete p.notifications;
+            else p.notifications = value;
+          }, cx, "notifications")),
+          "notifications",
+        ),
+        this.row(
+          t,
+          "Send a test notification",
+          window()?.platform === "macos"
+            ? "macOS may ask for permission the first time."
+            : "See how a notification shows outside Herdr.",
+          this.button(t, "st-test-notification", "Send", () => run("app.test_notification")),
+        ),
+      ]));
   }
 
   // Updates --------------------------------------------------------------
 
   updates(t) {
     const u = updates();
+    const a = u.app ?? {};
+    const c = u.core ?? {};
+    const checks = !u.off_because && u.checks !== false;
     const at = (secs) => {
       const d = new Date(secs * 1000);
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-    const checked = u.checked ? ` Checked at ${at(u.checked)}.` : "";
-    const result = u.checking ? "Checking\u2026" : u.checked
-      ? `Up to date.${checked}`
-      : "No successful check. Check your connection and try again.";
-    // Pressed: "Checking\u2026" while it looks, then "Up to date" for a moment
-    // (a find changes the row instead). One per row: an element shows once.
     const asked = this.asked && Date.now() - this.asked < 3000;
-    const check = (id) =>
-      !u.checks
-        ? null
-        : u.checking && this.asked
-          ? div().px(uiSize(12)).py(uiSize(5)).text_size(uiText.body).text_color(t.dim).child("Checking\u2026")
-          : asked && u.checked && !u.checking
-            ? div().px(uiSize(12)).py(uiSize(5)).text_size(uiText.body).text_color(t.ansi2).child("\u2713 Up to date")
-            : this.button(t, id, "Check now", (_e, cx) => {
-                this.asked = Date.now();
-                run("app.check_updates");
-                cx.notify();
-              });
-    const primary = (id, label, f) =>
-      div().id(id).px(uiSize(12)).py(uiSize(5)).rounded(uiSize(7)).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(uiText.body).font_weight(typography("weights").label).hover((s) => s.opacity(0.9)).on_click(f).child(label);
-    const app = !u.app.updates
-      ? ["A build from source: it updates with git, not here.", null]
-      : u.app.ready
-        ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
-        : [result, check("st-check-app")];
-    const c = u.core;
-    const failure = !c.managed && !c.updating && c.error;
-    const core = c.managed
-      ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
-      : c.updating
-        ? ["Updating\u2026 your terminals keep running.", null]
-        : failure
-          ? ["The update failed.", primary("st-core-retry", "Try again", () => run("app.update_core"))]
-          : c.ready
-            ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
-            : u.checks
-              ? [result, check("st-check-core")]
-              : ["Not checked: a build from source looks for no updates.", null];
-    return v_flex().w_full().gap(uiSize(26))
+    const current = !a.ready && !a.available && !c.ready;
+    const result = u.checking ? null : u.checked
+      ? `${current ? `${asked ? "\u2713 " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
+      : u.check_failed
+        ? "No successful check. Check your connection and try again."
+        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
+    const check = u.checking
+      ? div().px(uiSize(12)).py(uiSize(5)).text_size(uiText.body).text_color(t.dim).child("Checking\u2026")
+      : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
+          this.asked = Date.now();
+          run("app.check_updates");
+          cx.notify();
+        });
+    const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
+    const ready = !u.off_because && a.updates && a.ready;
+    const staged = !ready ? null : u.mode === "auto"
+      ? `${ready} is ready. It installs when you quit or restart.`
+      : `${ready} is ready. Restart to install it.`;
+    const appCanDownload = !u.off_because && a.updates && !a.downloading && Boolean(a.available);
+    const primaryId = ready ? "st-app-update" : appCanDownload ? "st-app-download" : c.error ? "st-core-retry" : "st-core-update";
+    const action = (id, label, callback) =>
+      this.button(t, id, label, callback, id === primaryId ? "primary" : "secondary");
+    let app;
+    if (u.off_because) app = [disabled, null];
+    else if (!a.updates) app = ["This build updates with git.", null];
+    else if (a.downloading) app = [a.available ? `Downloading ${a.available}\u2026` : "Downloading\u2026", null];
+    else if (a.available || a.error) app = [
+      a.error ? `Download failed. ${a.error}` : `${a.available} is available.`,
+      a.available ? action("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
+    ];
+    else app = [result, null];
+    const core = u.off_because
+      ? ["In-app core updates are off.", null]
+      : c.managed
+        ? [`Managed by ${c.managed}.${c.ready ? ` ${c.ready} is available.` : ""}`, null]
+        : c.updating
+          ? ["Updating\u2026 your terminals keep running.", null]
+          : c.error
+            ? [`The update failed: ${c.error}`, action("st-core-retry", "Try again", () => run("app.update_core"))]
+            : c.ready
+              ? [`${c.ready} is available. Your terminals keep running through the update.`, action("st-core-update", "Update herdr-core", () => run("app.update_core"))]
+              : checks
+                ? [result, checks ? check : null]
+                : ["This build does not check for new core releases.", null];
+    const version = (label, value) => h_flex().items_center().gap(uiSize(6)).child(label)
+      .when(Boolean(value), el => el.child(div().font_family(MONO).text_size(uiText.secondary).text_color(t.dim).child(value)));
+    const descriptions = {
+      auto: "Checks hourly and installs downloaded updates when you quit or restart.",
+      notify: "Checks hourly. You choose when to download and restart.",
+      off: "Checks only when you choose Check now.",
+    };
+    return v_flex().w_full().gap(uiSize(20))
+      .when(Boolean(checks), (el) => el.child(this.group(t, "Update mode", [
+        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
+          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
+        ], u.mode, (value, cx) => this.change((p) => {
+          if (value === "auto") delete p.updates;
+          else p.updates = value;
+        }, cx, "updates")), "updates"),
+        this.row(t, "Check for updates", result, check),
+      ])))
       .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(uiSize(8))
-          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
-          .when(Boolean(app[1]), (el) => el.child(app[1]))),
+        this.row(t, version("Herdr", a.version), [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(uiSize(8))
+          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay?.(props()?.overlay); run("app.whats_new"); }))
+          .when(Boolean(app[1]), (el) => el.child(app[1]))
+          .when(Boolean(ready), (el) => el.child(action("st-app-update", "Restart to update", () => run("app.update"))))),
       ]))
       .child(this.group(t, "herdr-core", [
-        this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-        ...(failure ? [this.updateLog(t, c.error)] : []),
-      ], "Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+        this.row(t, version("herdr-core", c.version), core[0], core[1] ?? div()),
+        ...(c.error ? [this.updateLog(t, c.error)] : []),
+      ]));
   }
 
 
@@ -1425,8 +1594,8 @@ export default class Settings extends View {
     const usage = this.person.usage_enabled !== false;
     return v_flex().w_full()
       .child(this.heading(t, "Integrations"))
-      .child(this.row(t, "Workflow", "Agent tools and Herdr prompt context. Edit roles in Workflow. Reload running Pi sessions to apply changes.", this.toggle(t, "st-workflow", workflow, (_e, cx) => this.change(p => { p.workflow_enabled = !workflow; }, cx))))
-      .child(this.row(t, "Usage", "Record model tokens and costs locally and show the Usage panel. Turning this off keeps existing records and stops new recording; disabled periods are not imported later.", this.toggle(t, "st-usage", usage, (_e, cx) => this.change(p => { p.usage_enabled = !usage; }, cx))))
+      .child(this.row(t, "Workflow", "Agent tools and Herdr prompt context. Edit roles in Workflow. Reload running Pi sessions to apply changes.", this.toggle(t, "st-workflow", workflow, (_e, cx) => this.change(p => { p.workflow_enabled = !workflow; }, cx, "workflow_enabled"))))
+      .child(this.row(t, "Usage", "Record model tokens and costs locally and show the Usage panel. Turning this off keeps existing records and stops new recording; disabled periods are not imported later.", this.toggle(t, "st-usage", usage, (_e, cx) => this.change(p => { p.usage_enabled = !usage; }, cx, "usage_enabled"))))
       .child(div().pt(uiSize(14)).text_size(uiText.body).text_color(t.dim).child("Applies to every connected machine and to other machines when they reconnect. Usage recording is separate from anonymous usage sharing in Privacy."));
   }
   privacy(t) {
@@ -1443,7 +1612,7 @@ export default class Settings extends View {
             this.change((p) => {
               if (on) p.telemetry = false;
               else delete p.telemetry;
-            }, cx),
+            }, cx, "telemetry"),
           ),
       ),
       this.row(
@@ -1488,7 +1657,7 @@ export default class Settings extends View {
 
   /** The source of schema pages that owns a section, or undefined for a built-in section. */
   owner(section) {
-    return this.providers.find((source) => source.owns(section));
+    return (this.providers ?? []).find((source) => source.owns(section));
   }
 
   focusSection(cx) {
@@ -1501,7 +1670,7 @@ export default class Settings extends View {
   }
 
   navigation(t, waiting, compact, narrow, modal) {
-    const entries = [...SECTIONS, ...this.providers.flatMap(source => source.navGroups().flatMap(group => [
+    const entries = [...sections(), ...(this.providers ?? []).flatMap(source => source.navGroups().flatMap(group => [
       ...(group.heading ? [{ heading: group.heading }] : []), ...group.entries,
     ]))];
     const nav = narrow ? h_flex().items_center().p(uiSize(6)).gap(uiSize(2)) : v_flex().min_h_full().p(uiSize(10)).gap(uiSize(2));
@@ -1543,11 +1712,12 @@ export default class Settings extends View {
   }
 
   render(cx) {
-    const t = theme();
-    if (this.fontsPage.open) return this.fontsPage.render(t);
-    const fontsToast = this.section === "look" ? this.fontsPage.lookToast(t) : null;
+    const colors = theme() ?? {};
+    const t = { ...colors, ...(colors && colors.background ? palette(colors) : {}) };
+    if (this.fontsPage?.open) return this.fontsPage.render(t);
+    const fontsToast = this.section === "look" ? this.fontsPage?.lookToast(t) : null;
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const waiting = Boolean(u.app?.ready || (u.app?.available && !(u.mode === "auto" && u.app?.downloading)) || (u.core?.ready && !u.core?.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const available = viewport.width / zoom / uiPixels(1);
@@ -1557,25 +1727,35 @@ export default class Settings extends View {
     const narrow = width <= HORIZONTAL_NAV_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
     const owner = this.owner(this.section);
-    const chrome = this.pi.chrome;
-    const feedback = this.pi.feedback;
-    const accountModal = isAccountSection(this.section) && this.account.pageSheetOpen;
+    const detail = this.stack?.at(-1);
+    const member = detail && this.herd?.members?.find(({ key }) => key === detail.key);
+    const chrome = this.pi?.chrome ?? { title: () => div(), overlay: () => null, keyDown: () => false, escapable: false, actionError: null };
+    const feedback = this.pi?.feedback;
+    const accountModal = isAccountSection(this.section) && this.account?.pageSheetOpen;
     const title = chrome.title(t, { width, compact, narrow, accountModal });
-    const page = this.section === "look" ? this.look(t, cx)
+    let rawPage = detail
+      ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
+      : this.section === "look" ? this.look(t, cx)
       : this.section === "machines" ? this.machines(t)
-      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
+      : this.section === "workflow" && this.workflow ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
       : owner ? owner.render(t, this.section, cx)
-      : [this.section === "keyboard" ? this.keyboard(t)
-        : this.section === "integrations" ? this.integrations(t)
-        : this.section === "alerts" ? this.alerts(t)
-        : this.section === "privacy" ? this.privacy(t)
-        : this.updates(t)];
-    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account.overlay(t, cx) : null);
+      : this.section === "keyboard" ? this.keyboard(t)
+      : this.section === "integrations" ? this.integrations(t)
+      : this.section === "alerts" ? this.alerts(t)
+      : this.section === "privacy" ? this.privacy(t)
+      : this.updates(t);
+    let page = Array.isArray(rawPage) ? rawPage : [rawPage];
+    if (!detail && this.section === "machines" && this.machineHeaderAction) {
+      page = [h_flex().w_full().justify_end().child(this.machineHeaderAction(t)), ...page];
+    }
+    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account?.overlay(t, cx) : null);
     const body = (narrow ? v_flex() : h_flex()).flex_1().min_h(0).min_w(0).w_full()
       .child(this.navigation(t, waiting, compact, narrow, Boolean(sheet)))
       .child(v_flex().flex_1().min_h(0).min_w(0).when(!narrow, el => el.h_full()).when(narrow, el => el.w_full())
         .child(div().relative().flex_1().min_h(0).w_full()
           .child(v_flex().id("st-body").size_full().overflow_y_scroll().track_scroll(this.bodyScroll)
+            .when(Boolean(this.broken || this.readError), (el) => el.child(div().px(uiSize(compact ? 14 : 28)).pt(uiSize(12))
+              .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))
             // Padding scrolls with the content.
             .children(page.map((item, index) => div().flex_none().px(uiSize(compact ? 14 : 28))
               .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
@@ -1592,12 +1772,12 @@ export default class Settings extends View {
         this.panelWidth = width;
         kx.notify();
       })
-      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && (this.workflow.canCancel() || this.workflow.draft || this.workflow.busy)) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && this.workflow && (this.workflow.canCancel() || this.workflow.draft || this.workflow.busy)) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
         if (chrome.keyDown({ key: "escape" }, cx)) return;
         if (this.numberEdit) this.cancelNumber(cx);
         else if (owner?.escapable?.()) owner.keyDown({ key: "escape" }, cx);
-        else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
-        else if (this.section === "workflow" && (this.workflow.draft || this.workflow.busy)) this.close(cx);
+        else if (this.section === "workflow" && this.workflow?.canCancel()) this.workflow.cancel(cx);
+        else if (this.section === "workflow" && (this.workflow?.draft || this.workflow?.busy)) this.close(cx);
         else {
           this.picking = null;
           this.handle.focus();
@@ -1609,19 +1789,19 @@ export default class Settings extends View {
         const k = e.key;
         if (chrome.keyDown(e, cx)) return;
         if (this.section === "workflow") {
-          if (k === "escape" && this.workflow.canCancel()) {
+          if (k === "escape" && this.workflow?.canCancel()) {
             this.workflow.cancel(cx);
             cx.stop_propagation();
             return;
           }
-          if (this.workflow.picking) return this.workflow.keyDown(e, cx);
+          if (this.workflow?.picking) return this.workflow.keyDown(e, cx);
         }
         if (this.numberEdit && k === "escape") {
           this.cancelNumber(cx);
           cx.stop_propagation();
           return;
         }
-        if (owner?.keyDown(e, cx)) return;
+        if (owner?.keyDown?.(e, cx)) return;
         if (k === "tab" && !this.picking && !this.machineEdit) {
           if (e.modifiers.shift) globalThis.window.focus_prev();
           else globalThis.window.focus_next();
@@ -1647,3 +1827,62 @@ export default class Settings extends View {
       .child(title).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
   }
 }
+
+// Upstream's "Your herd" pages and settings store share this view. Keep the
+// fork's sleep controls and platform-aware core reset on top.
+for (const name of [
+  "initHerd", "enterHerd", "leaveHerd", "cancelHerdEdit", "copyHerdText", "openMachineAdd",
+  "readMachines", "refreshMachines", "loadWsl", "machineHeaderAction", "herdStatus", "herdAction",
+  "memberRow", "deviceDetail", "herdDanger", "machineAction", "olderCore",
+]) Settings.prototype[name] = herdPage[name];
+
+const baseLoadMachines = herdPage.loadMachines;
+Settings.prototype.loadMachines = function (cx) {
+  const c = cx ?? this._cx;
+  const run = async () => {
+    if (window()?.platform === "windows") await this.loadWsl();
+    await baseLoadMachines.call(this);
+    if (c && this.sleep) {
+      const names = (this.machineList ?? []).filter((m) => !m.temporary).map((m) => m.name);
+      for (const machine of ["", ...names]) {
+        if (!this.sleep[machine]) this.readSleep(machine, c);
+      }
+    }
+  };
+  return run();
+};
+
+const baseMachineRow = herdPage.machineRow;
+Settings.prototype.machineRow = function (t, m, localVersion) {
+  const row = baseMachineRow.call(this, t, m, localVersion);
+  return this.sleep ? row.child(this.sleepRow(t, m.name)) : row;
+};
+
+const baseMachines = herdPage.machines;
+Settings.prototype.machines = function (t) {
+  const result = baseMachines.call(this, t);
+  const page = this.sleep ? [result, this.sleepRow(t, "")] : [result];
+  page.items = page.slice();
+  return page;
+};
+
+Settings.prototype.selectWsl = function (value, cx) {
+  const now = this.person?.wsl ?? null;
+  this.picking = null;
+  this.handle?.focus();
+  if (now === value) {
+    cx.notify();
+    return;
+  }
+  this.change((p) => {
+    const wasWsl = Boolean(p.wsl);
+    const isWsl = Boolean(value);
+    if (wasWsl !== isWsl && typeof p.core === "string") {
+      const windowsPath = /^[A-Za-z]:[\\/]/.test(p.core) || p.core.startsWith("\\\\");
+      const posixPath = p.core.startsWith("/");
+      if ((isWsl && windowsPath) || (!isWsl && posixPath)) delete p.core;
+    }
+    if (value === null) delete p.wsl;
+    else p.wsl = value;
+  }, cx, "wsl");
+};
