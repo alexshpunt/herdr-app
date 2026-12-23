@@ -19,7 +19,8 @@ pub(crate) fn is_pane_view_command(cmd: &Value) -> bool {
 /// Async launches may install the bundled extension before spawning Pi.
 /// Keep ordinary UI commands short while allowing those bounded worker jobs.
 fn request_timeout(cmd: &Value) -> Duration {
-    let seconds = match cmd["do"].as_str() {
+    let name = cmd["do"].as_str().map(crate::keys::current);
+    let seconds = match name.as_deref() {
         Some("space.new" | "tab.new" | "pane.split" | "terminal.open" | "workflow.snapshot") => 90,
         Some("agent.send") => 60,
         Some("terminal.restart") => 20,
