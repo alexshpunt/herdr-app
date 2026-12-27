@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a pinned App/Core pair on the stand and optionally promote their masters."""
+"""Check an App candidate with the published Core on the stand and optionally promote the App."""
 import argparse
 import hashlib
 import io
@@ -21,6 +21,7 @@ CORE = 'alexshpunt/circus-core'
 # Manifests of the Core keep the first name of its repository: older installed cores accept no other.
 FORMER_NAMES = {CORE: 'alexshpunt/herdr-core'}
 PLUGINS = 'alexshpunt/herdr-app-plugins'
+CORE_TARGETS = ('windows-x86_64', 'linux-x86_64')
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
 RUNNER = Path(os.environ.get('HERDR_NATIVE_RUNNER', HOME / 'dev/native-runner/scripts'))
@@ -116,46 +117,28 @@ def published_release(repo, targets):
         'kind': 'release', 'tag': tag, 'version': version, 'hashes': hashes}, 'urls': urls}
 
 
-def resolve_pair(app, core, receipt=None):
-    pair = {}
-    for name, repo, ref, targets in [('app', APP, app, ('windows-x86_64',)),
-                                      ('core', CORE, core, ('windows-x86_64', 'linux-x86_64'))]:
-        if ref is None:
-            pair[name] = published_release(repo, targets)
-            continue
-        if not SHA.fullmatch(ref):
-            raise RuntimeError(f'{repo}: candidate must be a full lowercase SHA')
-        sha = commit(repo, ref)
-        if sha != ref:
-            raise RuntimeError(f'{repo}: resolved candidate differs from requested SHA')
-        develop = commit(repo, 'develop')
-        master = commit(repo, 'master')
-        if not ancestor(repo, sha, develop):
-            raise RuntimeError(f'{repo}: {sha} is not on develop')
-        if not ancestor(repo, master, sha):
-            raise RuntimeError(f'{repo}: candidate is not a fast-forward from master')
-        if receipt is not None:
-            sources = receipt.get('sources') if isinstance(receipt, dict) else None
-            source = sources.get(name) if isinstance(sources, dict) else None
-            accepted = source.get('run') if isinstance(source, dict) and source.get('kind') == 'ci' else None
-            if not isinstance(accepted, dict):
-                raise RuntimeError(f'{repo}: receipt has no accepted CI run')
-            ci = check_ci(repo, sha, accepted)
-        else:
-            ci = check_ci(repo, sha)
-        pair[name] = {'sha': sha, 'master': master, 'source': {'kind': 'ci', 'run': ci}}
-    return pair
-
-
-def require_stand_of(app):
-    """The stand checks what the App of its own revision does. An older published App can fail a newer stand."""
-    if app['source']['kind'] != 'release':
-        return
-    if run('git', '-C', ROOT, 'diff', '--name-only', app['sha'], 'HEAD', '--', 'tools/stand'):
-        raise RuntimeError(f'the stand of this checkout is not the one of the published App {app["source"]["tag"]}. '
-                           f'Run the check from a worktree of that App with this version of the check: '
-                           f'git worktree add --detach PATH {app["sha"]}, '
-                           'then git -C PATH checkout develop -- tools/release-check')
+def resolve_pair(app, receipt=None):
+    if not SHA.fullmatch(app):
+        raise RuntimeError(f'{APP}: candidate must be a full lowercase SHA')
+    if commit(APP, app) != app:
+        raise RuntimeError(f'{APP}: resolved candidate differs from requested SHA')
+    develop = commit(APP, 'develop')
+    master = commit(APP, 'master')
+    if not ancestor(APP, app, develop):
+        raise RuntimeError(f'{APP}: {app} is not on develop')
+    if not ancestor(APP, master, app):
+        raise RuntimeError(f'{APP}: candidate is not a fast-forward from master')
+    if receipt is None:
+        ci = check_ci(APP, app)
+    else:
+        sources = receipt.get('sources')
+        source = sources.get('app') if isinstance(sources, dict) else None
+        accepted = source.get('run') if isinstance(source, dict) and source.get('kind') == 'ci' else None
+        if not isinstance(accepted, dict):
+            raise RuntimeError(f'{APP}: receipt has no accepted CI run')
+        ci = check_ci(APP, app, accepted)
+    return {'app': {'sha': app, 'master': master, 'source': {'kind': 'ci', 'run': ci}},
+            'core': published_release(CORE, CORE_TARGETS)}
 
 
 def release_build(entry, target, binary, scratch):
@@ -187,12 +170,6 @@ def release_build(entry, target, binary, scratch):
     return directory
 
 
-def staged_build(repo, entry, artifact, target, binary, scratch):
-    if entry['source']['kind'] == 'release':
-        return release_build(entry, target, binary, scratch)
-    return fetch_build(repo, entry['sha'], artifact, scratch)
-
-
 def fetch_build(repo, sha, artifact, scratch):
     # fetch-build uses TMPDIR for its returned directory; the caller owns scratch.
     result = run('env', f'TMPDIR={scratch}', 'node', RUNNER / 'fetch-build.mjs', repo, sha, '--artifact', artifact)
@@ -220,9 +197,9 @@ def smoke(pair, plugins_sha, source_revision, evidence, work, pierdr, packages, 
         raise RuntimeError('STAND_STEREO_REVISION must not be set for release smoke')
     scratch = work / 'fetch-builds'
     scratch.mkdir()
-    builds = [staged_build(APP, pair['app'], 'windows-build', 'windows-x86_64', 'herdr-app.exe', scratch),
-              staged_build(CORE, pair['core'], 'windows-build', 'windows-x86_64', 'herdr-core.exe', scratch),
-              staged_build(CORE, pair['core'], 'linux-build', 'linux-x86_64', 'herdr-core', scratch)]
+    builds = [fetch_build(APP, pair['app']['sha'], 'windows-build', scratch),
+              release_build(pair['core'], 'windows-x86_64', 'herdr-core.exe', scratch),
+              release_build(pair['core'], 'linux-x86_64', 'herdr-core', scratch)]
     app_repo = work / 'app.git'
     run('git', 'init', '--bare', app_repo)
     run('git', '-C', app_repo, 'fetch', '--depth=1', f'https://github.com/{APP}.git', pair['app']['sha'])
@@ -293,63 +270,51 @@ bash tools/stand/stand.sh run release-smoke smoke main
 
 
 def check_served_core(result, windows_exe, linux_exe):
-    """The Cores left in place after the run must be the staged ones, byte for byte."""
+    """The Cores left in place after the run must be the staged releases, byte for byte."""
     core = result.get('core') if isinstance(result.get('core'), dict) else {}
     for side, staged in (('windows', windows_exe), ('linux', linux_exe)):
         served = (core.get(side) or {}).get('sha256')
         expected = hashlib.sha256(Path(staged).read_bytes()).hexdigest()
         if served != expected:
-            raise RuntimeError(f'the {side} Core that served the run is not the staged candidate: '
+            raise RuntimeError(f'the {side} Core that served the run is not the staged release: '
                                f'sha256 {served or "missing"}, expected {expected}')
 
 
 def promote(pair, work, dry_run=False, reuse_receipt=False):
-    repos = {name: repo for name, repo in [('core', CORE), ('app', APP)]
-             if pair[name]['source']['kind'] == 'ci'}
-    for name, repo, targets in [('app', APP, ('windows-x86_64',)),
-                                ('core', CORE, ('windows-x86_64', 'linux-x86_64'))]:
-        if pair[name]['source']['kind'] == 'release':
-            current = published_release(repo, targets)
-            if current['sha'] != pair[name]['sha'] or current['source'] != pair[name]['source']:
-                raise RuntimeError(f'{repo}: published baseline changed during check; rerun')
-    for name, repo in repos.items():
-        accepted = pair[name]['source']['run']
-        current_ci = check_ci(repo, pair[name]['sha'], accepted) if reuse_receipt else check_ci(repo, pair[name]['sha'])
-        if current_ci != accepted:
-            raise RuntimeError(f'{repo}: CI run changed during check; rerun')
-        if commit(repo, 'master') != pair[name]['master']:
-            raise RuntimeError(f'{repo}: master changed during check; rerun')
-        if not ancestor(repo, pair[name]['master'], pair[name]['sha']):
-            raise RuntimeError(f'{repo}: promotion is not fast-forward')
-        if not ancestor(repo, pair[name]['sha'], commit(repo, 'develop')):
-            raise RuntimeError(f'{repo}: candidate no longer on develop')
+    app = pair['app']
+    sha, master = app['sha'], app['master']
+    core = published_release(CORE, CORE_TARGETS)
+    if core['sha'] != pair['core']['sha'] or core['source'] != pair['core']['source']:
+        raise RuntimeError(f'{CORE}: published Core changed during check; rerun')
+    accepted = app['source']['run']
+    current_ci = check_ci(APP, sha, accepted) if reuse_receipt else check_ci(APP, sha)
+    if current_ci != accepted:
+        raise RuntimeError(f'{APP}: CI run changed during check; rerun')
+    if commit(APP, 'master') != master:
+        raise RuntimeError(f'{APP}: master changed during check; rerun')
+    if not ancestor(APP, master, sha):
+        raise RuntimeError(f'{APP}: promotion is not fast-forward')
+    if not ancestor(APP, sha, commit(APP, 'develop')):
+        raise RuntimeError(f'{APP}: candidate no longer on develop')
     if dry_run:
-        for name, repo in repos.items():
-            action = 'no-op' if pair[name]['sha'] == pair[name]['master'] else 'would promote'
-            print(f'{action}: {repo} master -> {pair[name]["sha"]}')
+        print(f'{"no-op" if sha == master else "would promote"}: {APP} master -> {sha}')
         return
-    released_core = False
-    for name, repo in repos.items():
-        if pair[name]['sha'] == pair[name]['master']:
-            print(f'Already released {repo} master at {pair[name]["sha"]}', flush=True)
-            continue
-        try:
-            url = f'https://github.com/{repo}.git'
-            bare = work / f'{name}.git'
-            run('git', 'init', '--bare', bare)
-            run('git', '-C', bare, 'fetch', '--no-tags', url, pair[name]['sha'])
-            if commit(repo, 'master') != pair[name]['master']:
-                raise RuntimeError(f'{repo}: master changed during promotion')
-            helper = str(HOME / 'dev/pi/pi-clanker/bin/git-credential-clanker')
-            run('git', '-C', bare, '-c', 'credential.helper=', '-c', f'credential.helper={helper}',
-                'push', url, f'{pair[name]["sha"]}:refs/heads/master')
-        except (RuntimeError, OSError) as exc:
-            if name == 'app' and released_core:
-                raise RuntimeError(f'Core released at {pair["core"]["sha"]}; App promotion failed or has an unknown outcome. Check App master before rerunning --promote. {exc}') from exc
-            raise RuntimeError(f'{repo}: promotion failed or has an unknown outcome; check master before rerunning. {exc}') from exc
-        if name == 'core':
-            released_core = True
-        print(f'Promoted {repo} master to {pair[name]["sha"]}', flush=True)
+    if sha == master:
+        print(f'Already released {APP} master at {sha}', flush=True)
+        return
+    try:
+        url = f'https://github.com/{APP}.git'
+        bare = work / 'promote.git'
+        run('git', 'init', '--bare', bare)
+        run('git', '-C', bare, 'fetch', '--no-tags', url, sha)
+        if commit(APP, 'master') != master:
+            raise RuntimeError(f'{APP}: master changed during promotion')
+        helper = str(HOME / 'dev/pi/pi-clanker/bin/git-credential-clanker')
+        run('git', '-C', bare, '-c', 'credential.helper=', '-c', f'credential.helper={helper}',
+            'push', url, f'{sha}:refs/heads/master')
+    except (RuntimeError, OSError) as exc:
+        raise RuntimeError(f'{APP}: promotion failed or has an unknown outcome; check master before rerunning. {exc}') from exc
+    print(f'Promoted {APP} master to {sha}', flush=True)
 
 
 def run_identity(pair, plugins):
@@ -422,9 +387,8 @@ def validate_receipt(receipt, pair, plugins):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--app', help='App candidate full SHA (default: latest published release)')
-    p.add_argument('--core', help='Core candidate full SHA (default: latest published release)')
-    p.add_argument('--promote', action='store_true', help='promote the checked pair after the smoke')
+    p.add_argument('--app', required=True, help='App candidate full SHA')
+    p.add_argument('--promote', action='store_true', help='promote the checked App after the smoke')
     p.add_argument('--results', type=Path, help='new evidence directory outside a Git repository')
     p.add_argument('--receipt', type=Path, help='reuse an existing passing release-result.json with --promote')
     p.add_argument('--dry-run', action='store_true', help='check promotion eligibility without pushing (requires --promote)')
@@ -433,8 +397,6 @@ def main():
     p.add_argument('--pierdr', type=Path, default=HOME / 'dev/pierdr')
     p.add_argument('--packages', type=Path, default=HOME / 'dev/pi')
     args = p.parse_args()
-    if args.app is None and args.core is None:
-        p.error('at least one of --app or --core is required')
     if args.dry_run and not args.promote:
         p.error('--dry-run requires --promote')
     if args.receipt and not args.promote:
@@ -449,14 +411,13 @@ def main():
         receipt = json.loads(args.receipt.read_text(encoding='utf-8')) if args.receipt else None
         if args.receipt and not isinstance(receipt, dict):
             raise RuntimeError('missing or invalid passing receipt')
-        pair = resolve_pair(args.app, args.core, receipt)
+        pair = resolve_pair(args.app, receipt)
         plugins = receipt.get('plugins') if receipt is not None else commit(PLUGINS, 'main')
         if not isinstance(plugins, str) or not SHA.fullmatch(plugins):
             raise RuntimeError('receipt plugins SHA is invalid')
         identity = run_identity(pair, plugins)
         if not args.receipt:
-            # Both before any fetch or ZinPC job.
-            require_stand_of(pair['app'])
+            # Before any fetch or ZinPC job.
             refuse_repeat_failure(identity, args.defect)
         source = run('git', '-C', ROOT, 'rev-parse', 'HEAD')
         with tempfile.TemporaryDirectory(prefix='herdr-release-check-') as tmp:

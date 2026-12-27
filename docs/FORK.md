@@ -26,18 +26,16 @@ herdr-app --browser-api
 
 ## Release gate
 
-CI and the `smoke` scenario are the release checks for App and Core. The smoke
-runs on a private Windows desktop against candidate CI builds, unchanged
-published releases and plugins `main`. It starts the personal layout and mods,
-checks for mod errors for 60 seconds, and runs a scripted Pi turn with the
-installed extensions. GUI v2 checks are a separate scenario and do not gate
-App or Core releases.
+CI and the `smoke` scenario are the release checks for the App. Circus Core has a
+release check of its own. The smoke runs on a private Windows desktop against the
+candidate CI build of the App, the published Core and plugins `main`. It starts
+the personal layout and mods, checks for mod errors for 60 seconds, and runs a
+scripted Pi turn with the installed extensions. GUI v2 checks are a separate scenario and do not gate
+App releases.
 
 Use the release-check command described in the [stand guide](../tools/stand/README.md)
-to check the recorded candidates, base releases and plugins SHA. Promotion moves
-only selected candidates, Core first and App second, by fast-forward only. If
-the second push fails, rerun promotion to finish the checked set; never roll
-back the first push.
+to check the candidate, the published Core and the plugins SHA. Promotion moves
+only the App, by fast-forward only.
 
 ## Install a release
 
