@@ -162,7 +162,7 @@ any conflict marker is left, and the candidate still has to pass the Windows CI
 before master moves, so a wrong resolution fails instead of landing.
 
 Pushes use the `FORK_SYNC_TOKEN` repository secret: a fine-grained personal
-access token of the owner, limited to this repository and `alexshpunt/circus-herdr-core`
+access token of the owner, limited to this repository and `alexshpunt/circus-core`
 with Contents, Workflows and Actions write access and no expiration. The default
 `GITHUB_TOKEN` cannot push upstream commits that change `.github/workflows`, and
 upstream changes them about once a week. The model never runs in a job that holds
