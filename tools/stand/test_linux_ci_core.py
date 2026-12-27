@@ -62,7 +62,7 @@ class CoreDownloadTests(unittest.TestCase):
 
         with patch.dict("os.environ", {"GH_TOKEN": "test-secret"}), patch("urllib.request.build_opener", return_value=Mock(open=open_request)), contextlib.redirect_stderr(io.StringIO()) as log:
             core.get(f"{core.API}/actions/runs")
-            core.get("https://nightly.link/alexshpunt/herdr-core/archive.zip")
+            core.get(f"https://nightly.link/{core.REPO}/archive.zip")
         self.assertEqual(requests[0].get_header("Authorization"), "Bearer test-secret")
         self.assertIsNone(requests[1].get_header("Authorization"))
         self.assertIn("1000", log.getvalue())

@@ -17,7 +17,9 @@ from urllib.request import urlopen
 import zipfile
 
 APP = 'alexshpunt/herdr-app'
-CORE = 'alexshpunt/herdr-core'
+CORE = 'alexshpunt/circus-herdr-core'
+# Manifests of the Core keep the first name of its repository: older installed cores accept no other.
+FORMER_NAMES = {CORE: 'alexshpunt/herdr-core'}
 PLUGINS = 'alexshpunt/herdr-app-plugins'
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
@@ -99,6 +101,8 @@ def published_release(repo, targets):
     for target in targets:
         item = manifest.get('targets', {}).get(target, {})
         url, digest = item.get('url', ''), item.get('sha256', '')
+        if repo in FORMER_NAMES:
+            url = url.replace(f'https://github.com/{FORMER_NAMES[repo]}/', f'https://github.com/{repo}/', 1)
         asset = next((a for a in assets.values() if a.get('browser_download_url') == url), None)
         if not asset or not re.fullmatch(r'[0-9a-f]{64}', digest):
             raise RuntimeError(f'{repo}: invalid {target} release asset')
@@ -149,7 +153,9 @@ def require_stand_of(app):
         return
     if run('git', '-C', ROOT, 'diff', '--name-only', app['sha'], 'HEAD', '--', 'tools/stand'):
         raise RuntimeError(f'the stand of this checkout is not the one of the published App {app["source"]["tag"]}. '
-                           f'Run the check from a worktree of that App: git worktree add --detach PATH {app["sha"]}')
+                           f'Run the check from a worktree of that App with this version of the check: '
+                           f'git worktree add --detach PATH {app["sha"]}, '
+                           'then git -C PATH checkout develop -- tools/release-check')
 
 
 def release_build(entry, target, binary, scratch):

@@ -336,6 +336,23 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertIn('--defect LPT-', stderr.getvalue())
         self.assertEqual(len(self.records()), 1)
 
+    def test_release_manifest_may_keep_the_former_name_of_the_core(self):
+        def published(manifest_repo):
+            raw = json.dumps({'version': '1', 'targets': {'linux-x86_64': {
+                'url': f'https://github.com/{manifest_repo}/releases/download/fork-1-1/core.tar.gz', 'sha256': '1' * 64}}}).encode()
+            assets = [{'name': name, 'state': 'uploaded',
+                       'browser_download_url': f'https://github.com/{release.CORE}/releases/download/fork-1-1/{name}'}
+                      for name in ('manifest.json', 'core.tar.gz')]
+            with patch.object(release, 'gh', return_value={'tag_name': 'fork-1-1', 'assets': assets}), \
+                 patch.object(release, 'download', return_value=raw), patch.object(release, 'commit', return_value='c' * 40):
+                return release.published_release(release.CORE, ('linux-x86_64',))
+
+        for name in ('alexshpunt/herdr-core', release.CORE):
+            with self.subTest(name=name):
+                self.assertEqual(published(name)['source']['hashes'], {'linux-x86_64': '1' * 64})
+        with self.assertRaisesRegex(RuntimeError, 'invalid linux-x86_64 release asset'):
+            published('somebody/herdr-core')
+
     def test_published_app_needs_its_own_stand(self):
         with tempfile.TemporaryDirectory() as tmp:
             git = ('git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@example.com')
