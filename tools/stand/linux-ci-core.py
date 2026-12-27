@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-REPO = "alexshpunt/circus-herdr-core"
+REPO = "alexshpunt/circus-core"
 # Builds from before the rename of the repository name it in their manifest.
 FORMER_REPO = "alexshpunt/herdr-core"
 API = f"https://api.github.com/repos/{REPO}"

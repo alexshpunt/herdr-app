@@ -17,7 +17,7 @@ from urllib.request import urlopen
 import zipfile
 
 APP = 'alexshpunt/herdr-app'
-CORE = 'alexshpunt/circus-herdr-core'
+CORE = 'alexshpunt/circus-core'
 # Manifests of the Core keep the first name of its repository: older installed cores accept no other.
 FORMER_NAMES = {CORE: 'alexshpunt/herdr-core'}
 PLUGINS = 'alexshpunt/herdr-app-plugins'
