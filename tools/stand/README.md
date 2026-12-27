@@ -35,21 +35,18 @@ not run `gui-v2`, theme or scale scenarios.
 Run `tools/release-check/release-check.py` from a committed checkout. It checks
 candidate ancestry and CI, fetches and verifies the builds, and runs the smoke
 on the native runner. The resulting evidence identifies the checked set.
-Promotion validates that set, then fast-forwards Core and App in that order. If
-the App push fails after Core was released, rerun promotion to finish it.
+Promotion validates that set, then fast-forwards the App.
 
 ```sh
-python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --results /tmp/release-evidence
-python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --receipt /tmp/release-evidence/release-result.json --promote --dry-run
-python3 tools/release-check/release-check.py --app <app-sha> --core <core-sha> --receipt /tmp/release-evidence/release-result.json --promote
+python3 tools/release-check/release-check.py --app <app-sha> --results /tmp/release-evidence
+python3 tools/release-check/release-check.py --app <app-sha> --receipt /tmp/release-evidence/release-result.json --promote --dry-run
+python3 tools/release-check/release-check.py --app <app-sha> --receipt /tmp/release-evidence/release-result.json --promote
 ```
 
-Omit `--app` or `--core` to use that product's current published release as
-the unchanged base; it will not be promoted. `--promote` can also follow a
+The Core is always its current published release. `--promote` can also follow a
 fresh smoke in the same invocation; `--dry-run` checks promotion without pushing.
 Use a new evidence directory outside a repository. The configured clanker Git
-credential helper is used for promotion; never force or roll a partially
-released pair back.
+credential helper is used for promotion; never force it.
 
 ## Running
 
