@@ -667,6 +667,20 @@ export function setWindowTitle(title: string | null): null;
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
 
+/** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
+ *  with the same `tag` replaces the older one; another mod's tags never clash with yours. Nothing
+ *  decides for you when to post: check `window().active` yourself if it should only show while
+ *  the person is away. On macOS this requires an app bundle and notification permission. */
+export function systemNotify(notification: { tag: string; title: string; body?: string }): null;
+
+/** Takes down this mod's notification with `tag`, if it is still up. */
+export function withdrawSystemNotification(tag: string): null;
+
+/** Waits for a click on a notification this mod posted, after Herdr comes forward. A click on one
+ *  from an earlier run waits for a listening copy if the OS opens Herdr.
+ *   cx.spawn(async () => { for (;;) { const { tag } = await nextSystemNotificationClick(); ... } }); */
+export function nextSystemNotificationClick(): Promise<{ tag: string }>;
+
 /** For a floating mod: where it sits now. `vertical` on the left/right edges, horizontal on
  *  top/bottom; while dragged, where it would land. `hovered` is true while the pointer is on it
  *  (or it's dragged); a `peek` drawer is open then. Null for mods that don't float. */
@@ -693,17 +707,20 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
-/** Herdr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
- *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
- *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful
- *  check; null before success or after a failed check.
- *  `checks`: anything is checked at all (not in a build from source); `checking`: looking now
- *  (`app.check_updates` starts a look). */
+/** Herdr's and herdr-core's versions and what's waiting. `app.available` can be downloaded and
+ *  `app.ready` is staged for restart. `app.updates` indicates that this installation can update
+ *  itself. `core.managed` names the package manager that owns the core, if there is one.
+ *  `mode` is the setting. `off_because` names the environment override when set.
+ *  `checks` indicates that a manual check is supported. `checking` indicates a check in progress.
+ *  `checked` records the last successful check in unix seconds and clears on failure. */
 export function updates(): {
-  app: { version: string; ready: string | null; updates: boolean };
+  app: { version: string; available: string | null; ready: string | null; updates: boolean; downloading: boolean; error: string | null };
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
+  mode: "auto" | "notify" | "off";
+  off_because: "HERDR_APP_NO_UPDATE" | null;
   checked: number | null;
+  check_failed: boolean;
   checks: boolean;
   checking: boolean;
 };
@@ -748,8 +765,9 @@ export function sendFeedback(body: HostValue, images?: string[]): Promise<string
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
  *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
  *  settings.json. `ui_font_size` is in logical px before zoom for compatibility;
- *  `ui_font_size_pt` is the same size in pt. On Windows, `wsl` is the active
- *  WSL distribution name when Herdr is using WSL. The field is omitted otherwise. */
+ *  `ui_font_size_pt` is the same size in pt.
+ *  On Windows, `wsl` is the active WSL distribution name when
+ *  Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 
 /** Interface type roles. Body is exactly the configured UI font size.
@@ -887,8 +905,9 @@ export interface OverlaySpec {
   layout?: unknown;
   /** dialog: centered, dims the window. popup: at `at` (default: the pointer).
    *  window: stays open until closed (no dimming, a click beside it doesn't close it, Esc goes to
-   *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
-   *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
+   *  the mod). Selectable text and inputs keep their own drags, so let mouse down propagate there.
+   *  Other presses drag the window unless stopped with `cx.stop_propagation()` on mouse down.
+   *  It stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
    *  when it opens (a mod may focus itself). A layout switch closes windows.
    *  dock: reserves space at the workspace's right edge, below its toolbar and above its status.
@@ -920,8 +939,8 @@ export function openOverlay(spec: OverlaySpec): string;
  *  dialog or popup. A kept window closed this way stays closed. */
 export function closeOverlay(id: string): null;
 
-/** Posts a notification. Shown by the `toast` mod (replaceable), which runs `action` when clicked.
- *  Herdr posts one itself when an agent needs you or finished while you weren't looking. Returns its id. */
+/** Posts a notification using the delivery selected in Settings > Alerts. Clicking runs `action`
+ *  in the session that posted it. Returns its id. */
 export function notify(n: {
   title: string;
   body?: string;
@@ -1045,8 +1064,8 @@ export function props(): any;
  * first full frame is laid out, so the pane may switch from its terminal to this view.
  * Until then the pane keeps showing its terminal, on first entry and on every switch to the view
  * (`pane.view`, the toggle, a saved choice), while the view is rendered beneath it at zero
- * opacity, so what appears is the finished picture. After `readyTimeout` ms (default 1000, at
- * most 10000) the view is shown anyway.
+ * opacity, so what appears is the finished picture. After `readyTimeout` ms (default 1000, at most
+ * 10000) the view is shown anyway.
  * Each time the pane starts to wait (first entry and every switch) the copy gets the command
  * `"prepare"` through `nextCommand()`: refresh the content, let it render, then call `ready()`.
  * A call while the pane is not waiting is ignored, so an earlier `ready()` does not carry over to
@@ -1055,10 +1074,11 @@ export function props(): any;
  */
 export function ready(): null;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**

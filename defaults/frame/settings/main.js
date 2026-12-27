@@ -2,8 +2,16 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, typography, uiText, uiSize, uiPixels } from "herdr";
+import { hc, exec, sleepSettings, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, openOverlay, notify, window, typography, uiText, uiSize, uiPixels, nextCommand } from "herdr";
 import * as herdr from "herdr";
+
+import { MONO, palette, ui } from "./ui.js";
+import { store } from "./store.js";
+import { keyboardPage } from "./pages/keyboard.js";
+import { herdEnabled, herdPage } from "./pages/herd.js";
+import { alertsPage } from "./pages/alerts.js";
+import { updatesPage } from "./pages/updates.js";
+import { privacyPage } from "./pages/privacy.js";
 
 import { WorkflowSettings } from "./workflow.js";
 import { SchemaControls } from "./schema-controls.js";
@@ -14,10 +22,10 @@ import { FontsPage } from "./fonts-page.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
-const SECTIONS = [
+const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
-  { id: "machines", title: "Machines", icon: "server" },
+  { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "integrations", title: "Integrations", icon: "integrations" },
   { id: "workflow", title: "Workflow", icon: "layers" },
   { id: "alerts", title: "Alerts", icon: "bell" },
@@ -110,23 +118,11 @@ function settingsEdits(before, after, path = [], edits = []) {
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = SECTIONS.some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) || (isAccountSection(asked) && hasAccountPages()) ? asked : "look";
+    this.person = {};
+    this.stack = [];
+    this.section = sections().some((s) => s.id === asked) || isPiSection(asked) || isModSection(asked) || (isAccountSection(asked) && hasAccountPages()) ? asked : "look";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
-    this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
-    this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
-    this.renameInput = InputState.new();
-    this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
-    this.renameInput.on("blur", (_e, cx) => { this.renameFocused = false; cx.notify(); });
-    this.renameInput.on("change", (_e, cx) => { if (this.machineEdit?.action === "rename") this.machineEdit.name = this.renameInput.value(); cx.notify(); });
-    this.renameInput.on("submit", (_e, cx) => {
-      const edit = this.machineEdit;
-      if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
-    });
-    this.person = {};
-    this.previews = Object.create(null);
-    this.previewsOf = "";
-    this.layoutTitles = Object.create(null);
     this.showData = false;
     this.machineList = null;
     this.machineLoading = false;
@@ -139,6 +135,23 @@ export default class Settings extends View {
     this.sleepNumbers = new Map();
     this.numberEdit = null;
     this.bodyScroll = ScrollHandle.new();
+    this.rootScroll = ScrollHandle.new();
+    this.detailScroll = null;
+    this.wslDistros = [];
+    this.wslListError = null;
+    this.broken = false;
+    this.readError = null;
+    this.herd = null;
+    this.herdBusy = false;
+    this.herdErrors = {};
+    this.herdConfirm = null;
+    this.asked = null;
+    this.rootScroll = ScrollHandle.new();
+    this.detailScroll = ScrollHandle.new();
+    this.handle = cx.focus_handle();
+    this.sectionHandle = cx.focus_handle();
+    this.initLook();
+    this.initHerd();
     this.lookNumbers = Object.fromEntries(Object.entries(LOOK_NUMBERS).map(([key, spec]) => [
       key,
       this.numberEditor(
@@ -146,13 +159,9 @@ export default class Settings extends View {
         (value, cx) => this.change((q) => {
           q[key] = spec.percent ? value / 100 : value;
           if (key === "ui_font_size") q.ui_font_size_unit = "pt";
-        }, cx),
+        }, cx, key),
       ),
     ]));
-    this.wslDistros = [];
-    this.wslListError = null;
-    this.handle = cx.focus_handle();
-    this.sectionHandle = cx.focus_handle();
     this.fontsPage = new FontsPage(this, cx);
     this.handle.focus();
     this.workflow = new WorkflowSettings(this);
@@ -222,23 +231,58 @@ export default class Settings extends View {
   }
 
   async load() {
-    const raw = await readTextFile(this.file());
-    let person = null;
     try {
-      const parsed = JSON.parse(raw || "{}");
-      if (isSettingsObject(parsed)) person = parsed;
-    } catch {}
-    this.person = person ?? {};
-    return { raw, person };
+      const raw = await readTextFile(this.file());
+      let person = null;
+      try {
+        const parsed = JSON.parse(raw || "{}");
+        if (isSettingsObject(parsed)) person = parsed;
+      } catch {}
+      this.person = person ?? {};
+      this.broken = person === null;
+      this.readError = null;
+      return { raw, person };
+    } catch (e) {
+      this.readError = `Cannot read settings.json. ${e?.message ?? e}`;
+      throw e;
+    }
+  }
+
+  focus(cx) {
+    this.handle?.focus();
+    this.reload(cx);
+  }
+
+  reload(cx) {
+    cx.spawn(async (cx) => {
+      await this.load();
+      cx.notify();
+    });
+  }
+
+  selectSection(asked, cx) {
+    const valid = sections().some((option) => option.id === asked) || isPiSection(asked) || isModSection(asked) ||
+      (isAccountSection(asked) && hasAccountPages());
+    const requested = valid ? asked : "look";
+    if (this.section === requested) {
+      this.focus(cx);
+      return;
+    }
+    this.showSection(requested, cx);
   }
 
   // Changes settings.json the way an agent would: read, change, write back
   // only if nobody changed it meanwhile (else read again and redo). Says so
   // when it couldn't.
-  change(edit, cx) {
+  change(edit, cx, control) {
+    if (control) delete (this.settingsErrors ??= {})[control];
     cx.spawn(async (cx) => {
-      const failed = await this.save(edit);
-      if (failed) notify({ ...failed, level: "error" });
+      const pending = (this.pendingSave ?? Promise.resolve()).then(() => this.save(edit));
+      this.pendingSave = pending;
+      const failed = await pending;
+      if (this.pendingSave === pending) this.pendingSave = null;
+      if (failed && control) (this.settingsErrors ??= {})[control] = [failed.title, failed.body].filter(Boolean).join(". ");
+      else if (failed) notify({ ...failed, level: "error" });
       cx.notify();
     });
   }
@@ -266,6 +310,9 @@ export default class Settings extends View {
       try {
         if (text !== null) await writeTextFile(this.file(), text, raw);
         this.person = next;
+        this.broken = false;
+        this.readError = null;
+        this.settingsRevision = (this.settingsRevision ?? 0) + 1;
         return null;
       } catch (e) {
         error = e;
@@ -282,24 +329,76 @@ export default class Settings extends View {
   }
 
   hostCommand(command, cx) {
+    if (command === "focus") return this.focus(cx);
+    if (command.startsWith("section:")) {
+      const section = command.slice("section:".length);
+      this.selectSection(section, cx);
+      return;
+    }
     if (command === "settings.close") return this.close(cx);
     if (!command.startsWith("settings.section:")) return;
     let section;
     try { section = JSON.parse(command.slice("settings.section:".length)); }
     catch { return; }
     if (typeof section !== "string") return;
-    const valid = SECTIONS.some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
+    const valid = sections().some(s => s.id === section) || isPiSection(section) || isModSection(section) ||
       (isAccountSection(section) && hasAccountPages());
     this.showSection(valid ? section : "look", cx);
+  }
+
+  closeWindow() {
+    closeOverlay(props()?.overlay);
   }
 
   close(cx) {
     const close = () => {
       for (const source of this.providers ?? []) source.close();
-      closeOverlay(props().overlay);
+      this.closeWindow();
     };
     if (this.section === "workflow" && cx) return this.workflow.requestLeave(close, cx);
     close();
+  }
+
+  popPage(cx) {
+    this.stack.pop();
+    this.cancelHerdEdit();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  dismiss(cx) {
+    if (this.picking) this.picking = null;
+    else if (!this.cancelHerdEdit()) {
+      if (this.stack.length) this.popPage(cx);
+      else this.closeWindow();
+      return;
+    }
+    this.handle.focus();
+    cx.notify();
+  }
+
+  header(t, padding, detail, title, action) {
+    return h_flex().id("st-header").h(48).flex_none().pl(padding).pr(Math.max(10, padding - 10))
+      .gap(10).items_center().border_b(1).border_color(t.subtleBorder ?? t.border)
+      .on_mouse_down("left", (_e, cx) => this.focus(cx))
+      .when(Boolean(detail), el => el
+        .child(h_flex().id("st-device-back").flex_none().h(26).pl(4).pr(8).gap(3).rounded(6).items_center()
+          .text_size(12.5).text_color(t.dim).cursor_pointer().role("button")
+          .hover(s => s.bg(t.controlHover ?? t.hover).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.popPage(cx))
+          .child(svg("mods/workspace-chrome/chevron-left.svg").size(13))
+          .child("Your herd"))
+        .child(div().text_size(12.5).text_color(t.dim).child("/")))
+      .child(div().flex_1().min_w(0).truncate().text_size(detail ? 15 : 17)
+        .font_semibold().text_color(t.foreground).child(title))
+      .when(Boolean(action), el => el.child(action))
+      .child(div().id("st-close").size(26).flex_none().rounded(6).flex().items_center().justify_center()
+        .cursor_pointer().text_color(t.dim).hover(s => s.bg(t.controlHover ?? t.hover).text_color(t.foreground))
+        .role("button").accessibility_label("Close Settings").tooltip("Close Settings")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => this.closeWindow())
+        .child(svg("mods/workspace-chrome/x.svg").size(14)));
   }
 
   // Pieces ---------------------------------------------------------------
@@ -346,7 +445,9 @@ export default class Settings extends View {
 
   // One setting: what it is on the left, the control on the right.
   row(t, title, about, control, numberEditor) {
-    const rejection = numberEditor?.rejected;
+    const error = typeof numberEditor === "string" ? this.settingsErrors?.[numberEditor] : null;
+    const editor = numberEditor && typeof numberEditor === "object" ? numberEditor : null;
+    const rejection = editor?.rejected ?? error;
     const detail = rejection ?? about;
     return h_flex()
       .w_full()
@@ -370,7 +471,9 @@ export default class Settings extends View {
       .child(div().flex_none().max_w_full().child(control));
   }
 
-  button(t, id, label, onClick) {
+  button(t, id, label, onClick, kind = "secondary") {
+    const primary = kind === "primary";
+    const danger = kind === "danger";
     return div()
       .id(id)
       .px(uiSize(12))
@@ -378,9 +481,10 @@ export default class Settings extends View {
       .rounded(uiSize(7))
       .border_1()
       .border_color(t.border)
-      .bg(t.raised)
+      .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
+      .when(!primary && danger, (el) => el.bg(t.raised).text_color(t.blocked))
+      .when(!primary && !danger, (el) => el.bg(t.raised).text_color(onClick ? t.foreground : t.dim))
       .text_size(uiText.body)
-      .text_color(onClick ? t.foreground : t.dim)
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
   }
@@ -650,7 +754,7 @@ export default class Settings extends View {
       ensureMap(previous, `layouts.${name}`);
       const saved = previous && Object.hasOwn(previous, key) ? previous[key] : undefined;
       p.layouts = { ...layouts, [name]: { ...previous, [key]: edit(saved) } };
-    }, cx);
+    }, cx, `layout:${name}:${key}`);
 
     return v_flex()
       .w_full()
@@ -668,11 +772,11 @@ export default class Settings extends View {
         const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
         if (isSwitch && !availability) {
           const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx));
-          return this.row(t, option.label, description, control);
+          return this.row(t, option.label, description, control, `layout:${name}:${key}`);
         }
         const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
         const control = this.layoutOptionPicker(t, id, choices, availability ? availability.active : value, choose, blocked);
-        return this.row(t, option.label, description, control);
+        return this.row(t, option.label, description, control, `layout:${name}:${key}`);
       })));
   }
 
@@ -1471,24 +1575,31 @@ export default class Settings extends View {
     if (this.section === "workflow" && this.workflow.draft) {
       return this.workflow.requestLeave(kx => this.showSection(section, kx), cx);
     }
-    this.pi.chrome.pageChanged();
+    const previous = this.section;
+    if (previous === "machines") this.leaveHerd?.();
+    if (previous === "updates") this.stopUpdateCheck?.();
+    this.pi?.chrome?.pageChanged();
     this.section = section;
+    this.stack = [];
     this.picking = null;
     this.machineEdit = null;
-    this.handle.focus();
+    this.handle?.focus();
     if (section === "workflow") {
       if (this.workflow.draft) this.workflow.refreshCatalog(cx);
       else this.workflow.refresh(cx);
     }
-    if (section === "machines") cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
-    if (isAccountSection(section)) this.pi.activateAccount(cx);
+    if (section === "machines") {
+      if (this.enterHerd) this.enterHerd(cx);
+      else cx.spawn(async (cx) => { await this.loadMachines(cx); cx.notify(); });
+    }
+    if (isAccountSection(section)) this.pi?.activateAccount(cx);
     this.owner(section)?.show(section, cx);
     cx.notify();
   }
 
   /** The source of schema pages that owns a section, or undefined for a built-in section. */
   owner(section) {
-    return this.providers.find((source) => source.owns(section));
+    return (this.providers ?? []).find((source) => source.owns(section));
   }
 
   focusSection(cx) {
@@ -1501,7 +1612,7 @@ export default class Settings extends View {
   }
 
   navigation(t, waiting, compact, narrow, modal) {
-    const entries = [...SECTIONS, ...this.providers.flatMap(source => source.navGroups().flatMap(group => [
+    const entries = [...sections(), ...(this.providers ?? []).flatMap(source => source.navGroups().flatMap(group => [
       ...(group.heading ? [{ heading: group.heading }] : []), ...group.entries,
     ]))];
     const nav = narrow ? h_flex().items_center().p(uiSize(6)).gap(uiSize(2)) : v_flex().min_h_full().p(uiSize(10)).gap(uiSize(2));
@@ -1543,11 +1654,12 @@ export default class Settings extends View {
   }
 
   render(cx) {
-    const t = theme();
-    if (this.fontsPage.open) return this.fontsPage.render(t);
-    const fontsToast = this.section === "look" ? this.fontsPage.lookToast(t) : null;
+    const colors = theme();
+    const t = { ...colors, ...palette(colors) };
+    if (this.fontsPage?.open) return this.fontsPage.render(t);
+    const fontsToast = this.section === "look" ? this.fontsPage?.lookToast?.(t) : null;
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const waiting = Boolean(u.app?.ready || (u.app?.available && !(u.mode === "auto" && u.app?.downloading)) || (u.core?.ready && !u.core?.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const available = viewport.width / zoom / uiPixels(1);
@@ -1556,26 +1668,49 @@ export default class Settings extends View {
     const compact = width <= COMPACT_BELOW;
     const narrow = width <= HORIZONTAL_NAV_BELOW;
     const dialogHeight = Math.max(1, Math.min(uiPixels(620), viewport.height * 0.85 / zoom - 2));
-    const owner = this.owner(this.section);
-    const chrome = this.pi.chrome;
-    const feedback = this.pi.feedback;
-    const accountModal = isAccountSection(this.section) && this.account.pageSheetOpen;
-    const title = chrome.title(t, { width, compact, narrow, accountModal });
-    const page = this.section === "look" ? this.look(t, cx)
-      : this.section === "machines" ? this.machines(t)
-      : this.section === "workflow" ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx)
-      : owner ? owner.render(t, this.section, cx)
-      : [this.section === "keyboard" ? this.keyboard(t)
-        : this.section === "integrations" ? this.integrations(t)
-        : this.section === "alerts" ? this.alerts(t)
-        : this.section === "privacy" ? this.privacy(t)
-        : this.updates(t)];
-    const sheet = chrome.overlay(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account.overlay(t, cx) : null);
+    const detail = this.stack?.at(-1);
+    const member = detail && this.herd?.members?.find(({ key }) => key === detail.key);
+    const owner = this.owner?.(this.section);
+    const chrome = this.pi?.chrome;
+    const feedback = this.pi?.feedback;
+    const accountModal = isAccountSection(this.section) && Boolean(this.account?.pageSheetOpen);
+    const sectionTitle = sections().find(({ id }) => id === this.section)?.title ?? "Look";
+    const title = detail ? member?.name ?? detail.name : sectionTitle;
+    const action = !detail && this.section === "machines" ? this.machineHeaderAction?.(t) : null;
+    const shownTitle = chrome?.title?.(t, { width, compact, narrow, accountModal })
+      ?? this.header(t, compact ? 14 : 28, detail, title, action);
+    let pageResult;
+    if (detail) {
+      pageResult = member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available.");
+    } else if (this.section === "look") {
+      pageResult = this.look(t, cx);
+    } else if (this.section === "machines") {
+      pageResult = this.machines(t);
+    } else if (this.section === "workflow") {
+      pageResult = this.workflow ? this.workflow.render(t, this.person.workflow_enabled !== false, dialogHeight - uiPixels(39), cx) : [];
+    } else if (owner) {
+      pageResult = owner.render(t, this.section, cx);
+    } else if (this.section === "keyboard") {
+      pageResult = this.keyboard(t);
+    } else if (this.section === "integrations") {
+      pageResult = this.integrations(t);
+    } else if (this.section === "alerts") {
+      pageResult = this.alerts(t);
+    } else if (this.section === "privacy") {
+      pageResult = this.privacy(t);
+    } else {
+      pageResult = this.updates(t);
+    }
+    const page = Array.isArray(pageResult) ? pageResult : [pageResult];
+    const sheet = chrome?.overlay?.(t, dialogHeight) ?? (isAccountSection(this.section) ? this.account?.overlay?.(t, cx) : null);
     const body = (narrow ? v_flex() : h_flex()).flex_1().min_h(0).min_w(0).w_full()
       .child(this.navigation(t, waiting, compact, narrow, Boolean(sheet)))
       .child(v_flex().flex_1().min_h(0).min_w(0).when(!narrow, el => el.h_full()).when(narrow, el => el.w_full())
         .child(div().relative().flex_1().min_h(0).w_full()
           .child(v_flex().id("st-body").size_full().overflow_y_scroll().track_scroll(this.bodyScroll)
+            .when(this.broken || Boolean(this.readError), el => el.child(div().px(uiSize(12)).py(uiSize(8)).rounded(uiSize(8))
+              .border_1().border_color(t.blocked + "45").bg(t.blocked + "12")
+              .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))
             // Padding scrolls with the content.
             .children(page.map((item, index) => div().flex_none().px(uiSize(compact ? 14 : 28))
               .when(index === 0, el => el.pt(uiSize(compact ? 16 : 22)))
@@ -1584,7 +1719,7 @@ export default class Settings extends View {
         .when(Boolean(feedback), el => el.child(div().id("pi-page-feedback").role("status").accessibility_label(feedback)
           .flex_none().px(uiSize(compact ? 14 : 28)).py(uiSize(8)).bg(t.surface).border_t(1).border_color(t.border)
           .text_size(uiText.body).text_color(t.muted).child(feedback)))
-        .when(Boolean(chrome.actionError), el => el.child(div().id("pi-project-action-error").role("alert").px(uiSize(14)).py(uiSize(8))
+        .when(Boolean(chrome?.actionError), el => el.child(div().id("pi-project-action-error").role("alert").px(uiSize(14)).py(uiSize(8))
           .border_t(1).border_color(t.border).text_size(uiText.body).text_color(t.blocked).child(chrome.actionError))));
     return v_flex().id("settings").relative().track_focus(this.handle).w_full().h(dialogHeight).min_h(0).bg(t.background)
       .on_size_change(({ width }, kx) => {
@@ -1592,23 +1727,23 @@ export default class Settings extends View {
         this.panelWidth = width;
         kx.notify();
       })
-      .when(Boolean(chrome.escapable || this.picking || this.numberEdit || (this.section === "workflow" && (this.workflow.canCancel() || this.workflow.draft || this.workflow.busy)) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
-        if (chrome.keyDown({ key: "escape" }, cx)) return;
+      .when(Boolean(chrome?.escapable || this.picking || this.numberEdit || (this.section === "workflow" && (this.workflow?.canCancel?.() || this.workflow?.draft || this.workflow?.busy)) || owner?.escapable?.()), el => el.on_action("overlay.close", (_e, cx) => {
+        if (chrome?.keyDown?.({ key: "escape" }, cx)) return;
         if (this.numberEdit) this.cancelNumber(cx);
         else if (owner?.escapable?.()) owner.keyDown({ key: "escape" }, cx);
-        else if (this.section === "workflow" && this.workflow.canCancel()) this.workflow.cancel(cx);
-        else if (this.section === "workflow" && (this.workflow.draft || this.workflow.busy)) this.close(cx);
+        else if (this.section === "workflow" && this.workflow?.canCancel?.()) this.workflow.cancel(cx);
+        else if (this.section === "workflow" && (this.workflow?.draft || this.workflow?.busy)) this.close(cx);
         else {
           this.picking = null;
-          this.handle.focus();
+          this.handle?.focus();
           cx.notify();
         }
         cx.stop_propagation();
       }))
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (chrome.keyDown(e, cx)) return;
-        if (this.section === "workflow") {
+        if (chrome?.keyDown?.(e, cx)) return;
+        if (this.section === "workflow" && this.workflow) {
           if (k === "escape" && this.workflow.canCancel()) {
             this.workflow.cancel(cx);
             cx.stop_propagation();
@@ -1621,7 +1756,7 @@ export default class Settings extends View {
           cx.stop_propagation();
           return;
         }
-        if (owner?.keyDown(e, cx)) return;
+        if (owner?.keyDown?.(e, cx)) return;
         if (k === "tab" && !this.picking && !this.machineEdit) {
           if (e.modifiers.shift) globalThis.window.focus_prev();
           else globalThis.window.focus_next();
@@ -1644,6 +1779,45 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(title).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
+      .child(shownTitle).child(body).when(Boolean(fontsToast), el => el.child(fontsToast)).when(Boolean(sheet), el => el.child(sheet));
   }
 }
+
+
+Object.assign(Settings.prototype, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage);
+for (const [name, method] of Object.entries(ui)) {
+  if (!(name in Settings.prototype)) Settings.prototype[name] = method;
+}
+
+// Keep the fork's sleep and WSL connection behavior alongside the herd pages.
+Object.assign(Settings.prototype, {
+  initLook() {
+    this.filter = "";
+    this.previews = Object.create(null);
+    this.previewsOf = "";
+    this.layoutTitles = Object.create(null);
+    this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
+    this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
+  },
+  async loadMachines(cx) {
+    await Promise.all([
+      herdPage.loadMachines.call(this, cx),
+      window()?.platform === "windows" ? herdPage.loadWsl.call(this) : Promise.resolve(),
+    ]);
+  },
+  selectWsl(value, cx) {
+    const now = this.person.wsl ?? null;
+    this.picking = null;
+    this.handle?.focus();
+    if (now === value) {
+      cx.notify();
+      return;
+    }
+    const wasWsl = Boolean(now);
+    this.change((p) => {
+      if (value === null) delete p.wsl;
+      else p.wsl = value;
+      if (wasWsl !== Boolean(value)) delete p.core;
+    }, cx, "wsl");
+  },
+});
