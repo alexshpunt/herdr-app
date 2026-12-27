@@ -143,6 +143,15 @@ def resolve_pair(app, core, receipt=None):
     return pair
 
 
+def require_stand_of(app):
+    """The stand checks what the App of its own revision does. An older published App can fail a newer stand."""
+    if app['source']['kind'] != 'release':
+        return
+    if run('git', '-C', ROOT, 'diff', '--name-only', app['sha'], 'HEAD', '--', 'tools/stand'):
+        raise RuntimeError(f'the stand of this checkout is not the one of the published App {app["source"]["tag"]}. '
+                           f'Run the check from a worktree of that App: git worktree add --detach PATH {app["sha"]}')
+
+
 def release_build(entry, target, binary, scratch):
     source = entry['source']
     raw = download(entry['urls'][target])
@@ -254,9 +263,10 @@ bash tools/stand/stand.sh run release-smoke smoke main
         worker = evidence / 'stand/release-smoke.worker.json'
         if worker.is_file():
             try:
-                error = json.loads(worker.read_text(encoding='utf-8')).get('error')
-                if error:
-                    details.append(f'worker: {str(error)[:2000]}')
+                receipt = json.loads(worker.read_text(encoding='utf-8'))
+                for name in ('error', 'cleanupError'):
+                    if receipt.get(name):
+                        details.append(f'worker {name}: {str(receipt[name])[:2000]}')
             except (OSError, ValueError, AttributeError):
                 details.append(f'Could not read worker receipt: {worker}')
         for name in ('release-smoke.stderr.txt', 'stand.stderr.log', 'release-smoke.stdout.txt', 'stand.stdout.log'):
@@ -439,7 +449,9 @@ def main():
             raise RuntimeError('receipt plugins SHA is invalid')
         identity = run_identity(pair, plugins)
         if not args.receipt:
-            refuse_repeat_failure(identity, args.defect)  # before any fetch or ZinPC job
+            # Both before any fetch or ZinPC job.
+            require_stand_of(pair['app'])
+            refuse_repeat_failure(identity, args.defect)
         source = run('git', '-C', ROOT, 'rev-parse', 'HEAD')
         with tempfile.TemporaryDirectory(prefix='herdr-release-check-') as tmp:
             work = Path(tmp)
