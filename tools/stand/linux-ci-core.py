@@ -15,7 +15,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-REPO = "alexshpunt/herdr-core"
+REPO = "alexshpunt/circus-herdr-core"
+# Builds from before the rename of the repository name it in their manifest.
+FORMER_REPO = "alexshpunt/herdr-core"
 API = f"https://api.github.com/repos/{REPO}"
 
 
@@ -111,7 +113,7 @@ def main() -> None:
     with zipfile.ZipFile(archive_path) as zipped:
         manifest = json.loads(zipped.read("manifest.json"))
         binary = zipped.read("herdr-core")
-    if (manifest["repo"] != REPO or manifest["branch"] != "develop"
+    if (manifest["repo"] not in (REPO, FORMER_REPO) or manifest["branch"] != "develop"
             or manifest["commit"] != run["head_sha"] or str(manifest["run_id"]) != str(run["id"])
             or hashlib.sha256(binary).hexdigest() != manifest["files"]["herdr-core"]):
         raise RuntimeError("Core manifest identity or binary digest mismatch")
