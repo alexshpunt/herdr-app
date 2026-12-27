@@ -59,6 +59,8 @@ public static class StandWorkerJob {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool QueryInformationJobObject(IntPtr job, int type, out Accounting info, uint length, out uint returnedLength);
     [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int type, IntPtr info, uint length, out uint returnedLength);
+    [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     static IntPtr job;
@@ -74,6 +76,20 @@ public static class StandWorkerJob {
         if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf(typeof(Accounting)), out returned))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return info.ActiveProcesses;
+    }
+    public static int[] ProcessIds() {
+        const int capacity = 1024;
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: two 32-bit counts, then one pointer-sized ID per process.
+        int size = 8 + capacity * IntPtr.Size;
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try {
+            uint returned;
+            if (!QueryInformationJobObject(job, 3, buffer, (uint)size, out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var ids = new int[Marshal.ReadInt32(buffer, 4)];
+            for (int i = 0; i < ids.Length; i++) ids[i] = (int)Marshal.ReadIntPtr(buffer, 8 + i * IntPtr.Size);
+            return ids;
+        } finally { Marshal.FreeHGlobal(buffer); }
     }
     public static void Start() {
         job = CreateJobObject(IntPtr.Zero, null);
@@ -91,6 +107,15 @@ public static class StandWorkerJob {
 }
 '@
     [StandWorkerJob]::Start()
+}
+
+# The processes of the job without the worker itself. One that ends meanwhile has only its PID.
+function Get-FixtureJobProcesses {
+    foreach ($id in [StandWorkerJob]::ProcessIds()) {
+        if ($id -eq $PID) { continue }
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId=$id"
+        [ordered]@{ pid=$id; parent=$process.ParentProcessId; name=$process.Name; commandLine=$process.CommandLine }
+    }
 }
 
 $exitCode = 1
@@ -173,7 +198,10 @@ try {
         }
         if ($fixtureJobStarted) {
             $receipt.jobActiveProcesses = [StandWorkerJob]::ActiveProcesses()
-            if ($receipt.jobActiveProcesses -ne 1) { throw 'Fixture job still contains other processes' }
+            if ($receipt.jobActiveProcesses -ne 1) {
+                $receipt.jobProcessesLeft = @(Get-FixtureJobProcesses)
+                throw "Fixture job still contains other processes: $(($receipt.jobProcessesLeft | ForEach-Object { "$($_.name) ($($_.pid))" }) -join ', ')"
+            }
             if ($exitCode -eq 0) { $receipt.stage = 'complete' }
         }
     } catch {

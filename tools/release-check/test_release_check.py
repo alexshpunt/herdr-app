@@ -336,6 +336,25 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertIn('--defect LPT-', stderr.getvalue())
         self.assertEqual(len(self.records()), 1)
 
+    def test_published_app_needs_its_own_stand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ('git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@example.com')
+            def save(path):
+                (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / path).write_text(path)
+                release.run(*git, 'add', '.')
+                release.run(*git, 'commit', '-qm', path)
+                return release.run(*git, 'rev-parse', 'HEAD')
+            release.run('git', 'init', '-q', tmp)
+            app = {'sha': save('tools/stand/stand.sh'), 'source': {'kind': 'release', 'tag': 'fork-42-1'}}
+            with patch.object(release, 'ROOT', Path(tmp)):
+                save('README.md')
+                release.require_stand_of(app)
+                save('tools/stand/worker.ps1')
+                with self.assertRaisesRegex(RuntimeError, f'fork-42-1.*{app["sha"]}'):
+                    release.require_stand_of(app)
+                release.require_stand_of({**app, 'source': {'kind': 'ci'}})
+
     def test_a_pass_does_not_block_a_repeat(self):
         self.assertEqual(self.run_main()[0], 0)
         code, smoke = self.run_main()
